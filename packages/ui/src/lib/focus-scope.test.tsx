@@ -39,6 +39,21 @@ afterEach(() => {
 })
 
 describe('dialog focus scope', () => {
+  it('reapplies shielding removed by an attribute-only update', async (t) => {
+    document.body.innerHTML =
+      '<main id="background"></main><div id="dialog" tabindex="-1"><input /></div>'
+    let scope = activate(get('#dialog'))
+    get('#background').removeAttribute('inert')
+    get('#background').setAttribute('aria-hidden', 'false')
+    await t.waitFor(() => {
+      expect(get('#background').inert).toBe(true)
+      expect(get('#background').getAttribute('aria-hidden')).toBe('true')
+    })
+    scope.dispose()
+    expect(get('#background').hasAttribute('inert')).toBe(false)
+    expect(get('#background').hasAttribute('aria-hidden')).toBe(false)
+  })
+
   it('focuses the first tabbable control and restores the opener', () => {
     document.body.innerHTML = `
       <button id="opener">Open</button>
