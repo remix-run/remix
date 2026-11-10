@@ -7,6 +7,7 @@ import {
   type ElementProps,
   type Handle,
   type MixinFactory,
+  on,
   type RemixNode,
 } from '@remix-run/component'
 import { anchor as positionAnchor, type AnchorOptions, type AnchorTarget } from './anchor.ts'
@@ -94,6 +95,14 @@ const anchorMixin: MixinFactory<HTMLElement, [options: AnchorOptions], ElementPr
     return (options) => {
       handle.queueTask((node) => {
         context.anchor = { target: node, options }
+      })
+
+      // A mouse press on the anchor must not move focus to it after the surface takes initial
+      // focus, which happens when the anchor activates on press (`press()`) rather than on click.
+      return on('pointerdown', (event) => {
+        if (event.pointerType === 'mouse' && event.button === 0 && context.showFocusTarget) {
+          event.preventDefault()
+        }
       })
     }
   },

@@ -17,6 +17,7 @@ describe('UI docs pages', () => {
         'patterns/listbox',
         'patterns/menu',
         'patterns/popover',
+        'patterns/press',
         'patterns/select',
         'patterns/tabs',
         'patterns/toast',
