@@ -19,12 +19,7 @@ export default function Example(handle: Handle) {
         styles.root,
       ]}
     >
-      <select.Context
-        defaultLabel="Choose framework"
-        defaultValue="remix"
-        labelSwapDelayMs={100}
-        name="framework"
-      >
+      <select.Context defaultLabel="Remix" defaultValue="remix" name="framework">
         <button mix={[select.trigger(), styles.trigger]} type="button">
           <SelectLabel />
         </button>
