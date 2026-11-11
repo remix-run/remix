@@ -26,6 +26,7 @@ import SelectPage, { meta as select } from '../pages/patterns/select.tsx'
 import TabsPage, { meta as tabs } from '../pages/patterns/tabs.tsx'
 import ToastPage, { meta as toast } from '../pages/patterns/toast.tsx'
 import TogglePage, { meta as toggle } from '../pages/patterns/toggle.tsx'
+import TooltipPage, { meta as tooltip } from '../pages/patterns/tooltip.tsx'
 
 export interface PageMeta {
   title: string
@@ -63,6 +64,7 @@ export const pages: UiPage[] = [
   { ...tabs, Component: TabsPage },
   { ...toast, Component: ToastPage },
   { ...toggle, Component: TogglePage },
+  { ...tooltip, Component: TooltipPage },
 ].sort(
   (a, b) =>
     categories.findIndex((category) => category.id === a.category) -
