@@ -214,6 +214,24 @@ export interface RouterOptions<
    */
   defaultHandler?: RequestHandler<MiddlewareContext<middleware, context>>
   /**
+   * The error handler that runs when a route action, action middleware, or the default handler
+   * throws. It runs inside the router middleware, so it receives the same context as an action and
+   * its response passes back through the router middleware like any other response.
+   *
+   * Errors thrown by router middleware, errors from aborted requests, and errors thrown by the
+   * error handler itself are not handled and reject `router.fetch()`.
+   *
+   * By default, errors reject `router.fetch()`.
+   *
+   * @param error The thrown value
+   * @param context The request context
+   * @returns The response to send instead
+   */
+  errorHandler?: (
+    error: unknown,
+    context: MiddlewareContext<middleware, context>,
+  ) => Response | Promise<Response>
+  /**
    * The matcher to use for matching routes.
    *
    * @default `createMultiMatcher()`
@@ -433,6 +451,26 @@ function finalizeDirectResult(
   )
 }
 
+type ErrorHandler = (error: unknown, context: AnyContext) => Response | Promise<Response>
+
+function dispatchWithErrorHandler(
+  context: RequestContext,
+  dispatch: RequestHandler<any>,
+  errorHandler: ErrorHandler,
+): Response | Promise<Response> {
+  function handleError(error: unknown): Response | Promise<Response> {
+    throwIfRequestAborted(context.request.signal)
+    return errorHandler(error, context)
+  }
+
+  try {
+    let result = dispatch(context)
+    return result instanceof Response ? result : Promise.resolve(result).catch(handleError)
+  } catch (error) {
+    return handleError(error)
+  }
+}
+
 /**
  * Create a new router.
  *
@@ -446,6 +484,7 @@ export function createRouter<
   type RouterContext = MiddlewareContext<middleware, context>
 
   let defaultHandler = (options?.defaultHandler ?? noMatchHandler) as RequestHandler<any>
+  let errorHandler = options?.errorHandler as ErrorHandler | undefined
   let customMatcher = options?.matcher
   let routerMiddleware = normalizeMiddleware(options?.middleware)
 
@@ -639,7 +678,7 @@ export function createRouter<
     let headFallback = false
     let routeResolved = false
 
-    let promise = runMiddleware(middleware, context, (ctx) => {
+    function dispatchRoute(ctx: RequestContext): Response | Promise<Response> {
       routeResolved = true
       let staticRoute = matchStaticRoute(ctx, getMatchUrl(ctx))
       if (staticRoute !== undefined) {
@@ -659,7 +698,15 @@ export function createRouter<
       return resolved.route.middleware
         ? runMiddleware(resolved.route.middleware, ctx, resolved.route.handler)
         : resolved.route.handler(ctx)
-    })
+    }
+
+    let promise = runMiddleware(
+      middleware,
+      context,
+      errorHandler === undefined
+        ? dispatchRoute
+        : (ctx) => dispatchWithErrorHandler(ctx, dispatchRoute, errorHandler),
+    )
 
     // Strip the body after router middleware so it sees the same response as for GET.
     // When the route already resolved synchronously, `headFallback` is already known.
@@ -890,9 +937,9 @@ export function createRouter<
       }
       context.router = router
 
-      return routerMiddleware === undefined
+      return routerMiddleware === undefined && errorHandler === undefined
         ? dispatchDirect(context)
-        : dispatchWithRouterMiddleware(context, routerMiddleware)
+        : dispatchWithRouterMiddleware(context, routerMiddleware ?? [])
     },
   }
 
