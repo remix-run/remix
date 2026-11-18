@@ -904,7 +904,7 @@ The error handler does not run for:
 - errors from aborted requests
 - errors thrown by the error handler itself
 
-These reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `createRequestListener()` from [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server), and return a static `500` response that does not depend on the failing app.
+These reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `serve()` from [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server), and return a static `500` response that does not depend on the failing app.
 
 ### Additional Topics
 
