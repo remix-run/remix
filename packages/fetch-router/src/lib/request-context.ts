@@ -125,11 +125,13 @@ type ResolveEntryValue<
   key extends object,
   fallback,
 > = entries extends readonly [...infer rest extends ContextEntries, infer last extends ContextEntry]
-  ? [key] extends [last['key']]
-    ? [last['key']] extends [key]
-      ? last['value']
+  ? number extends rest['length']
+    ? fallback
+    : [key] extends [last['key']]
+      ? [last['key']] extends [key]
+        ? last['value']
+        : ResolveEntryValue<rest, key, fallback>
       : ResolveEntryValue<rest, key, fallback>
-    : ResolveEntryValue<rest, key, fallback>
   : fallback
 
 /**
