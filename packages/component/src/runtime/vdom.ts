@@ -1815,7 +1815,7 @@ function reconcileRaw(
       if (typeof type === 'string') {
         if (curr && (curr.kind !== 'host' || curr.type !== type)) break replaceNode
         let hostProps = parseHostProps(props)
-        let svg = type === 'svg' ? true : type === 'foreignObject' ? false : vParent._svg
+        let svg = type === 'svg' ? true : vParent._svg
         if (!curr && cursor) {
           let c = cursor.current
           if (!c || c === anchor || c.nodeType !== 1 || (c as Element).localName === 'style') {
@@ -2107,6 +2107,9 @@ function reconcileRawHost(
   let dispatchInline = false
   let patched = false
   let lowerTag = svg ? tag : tag.toLowerCase()
+  // `svg` is this element's own namespace. A foreignObject stays an SVG element; only its children
+  // switch back to HTML, so the context they read from `_svg` is false.
+  let childSvg = svg && tag !== 'foreignObject'
   let committed: CommittedHostNode
 
   try {
@@ -2115,7 +2118,7 @@ function reconcileRawHost(
       curr.key = key
       curr.props = hostProps
       curr._parent = vParent
-      curr._svg = svg
+      curr._svg = childSvg
       curr._ctx = vParent._ctx
       committed = curr
     } else {
@@ -2167,7 +2170,7 @@ function reconcileRawHost(
           bindParent = domParent
         }
       }
-      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, svg)
+      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, childSvg)
     }
 
     let resolved: RuntimeHostProps
