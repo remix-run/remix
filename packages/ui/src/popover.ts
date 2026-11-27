@@ -12,6 +12,7 @@ import {
 import { anchor as positionAnchor, type AnchorOptions, type AnchorTarget } from './anchor.ts'
 import { getActiveElement, SurfaceBoundary } from './lib/focus-boundary.tsx'
 import {
+  containsIncludingShadowRoots,
   getDismissableLayerBranch,
   registerDismissableLayer,
   notifyModalExemptRegionsOfScopeClose,
@@ -195,14 +196,20 @@ const surfaceMixin: MixinFactory<HTMLElement, [options: PopoverSurfaceOptions], 
         } else if (!openProp && wasOpen) {
           function finishClose() {
             if (signal.aborted || currentTransition !== transition) return
+            let branch = getDismissableLayerBranch(node)
             node.removeAttribute('data-open')
             cleanup(node)
+            let active = getActiveElement(node.ownerDocument)
             if (
               currentOptions.restoreFocusOnHide !== false &&
               boundary.portal?.restoreFocus !== false &&
-              !isInModalExemptRegion(node.ownerDocument, getActiveElement(node.ownerDocument))
-            )
+              !isInModalExemptRegion(node.ownerDocument, active) &&
+              (!active ||
+                active === node.ownerDocument.body ||
+                branch.some((surface) => containsIncludingShadowRoots(surface, active)))
+            ) {
               context.hideFocusTarget?.focus()
+            }
           }
           let finished = finishAnimations([node])
           if (finished) void finished.then(finishClose)
