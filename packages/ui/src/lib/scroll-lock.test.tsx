@@ -369,6 +369,49 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
+  it('handles horizontal overflow toward the left in vertical writing modes', () => {
+    let { scroller, content } = appendScroller(document.body, 'writing-mode: vertical-rl')
+    let unlock = lockScroll()
+    try {
+      expect(scroller.scrollLeft).toBe(0)
+      expect(scroller.scrollWidth - scroller.clientWidth).toBe(300)
+      scroller.scrollLeft = -150
+      expect(scroller.scrollLeft).toBe(-150)
+      scroller.scrollLeft = 0
+      expect(drag(content, 50, 0).defaultPrevented).toBe(false)
+      expect(drag(content, -50, 0).defaultPrevented).toBe(true)
+      scroller.scrollLeft = -300
+      expect(drag(content, 50, 0).defaultPrevented).toBe(true)
+      expect(drag(content, -50, 0).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('maps RTL and reversed flex axes in vertical writing modes', () => {
+    let rtl = appendScroller(document.body, 'writing-mode: vertical-lr; direction: rtl')
+    let reversed = appendScroller(
+      document.body,
+      'writing-mode: vertical-rl; display: flex; flex-direction: column-reverse',
+    )
+    let unlock = lockScroll()
+    try {
+      rtl.scroller.scrollTop = -150
+      expect(rtl.scroller.scrollTop).toBe(-150)
+      rtl.scroller.scrollTop = 0
+      expect(drag(rtl.content, 0, 50).defaultPrevented).toBe(false)
+      expect(drag(rtl.content, 0, -50).defaultPrevented).toBe(true)
+      expect(drag(reversed.content, -50, 0).defaultPrevented).toBe(false)
+      expect(drag(reversed.content, 50, 0).defaultPrevented).toBe(true)
+      reversed.scroller.scrollLeft = 300
+      expect(reversed.scroller.scrollLeft).toBe(300)
+      expect(drag(reversed.content, -50, 0).defaultPrevented).toBe(true)
+      expect(drag(reversed.content, 50, 0).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
   it('measures a remaining finger from its position after touch cancellation', () => {
     let { content } = appendScroller(document.body)
     let unlock = lockScroll()
@@ -509,6 +552,48 @@ describe('lockScroll touch drags', () => {
       expect(dispatchTouch('touchmove', range, [198, 180]).defaultPrevented).toBe(false)
       dispatchTouch('touchend', range)
       expect(drag(range, -50, 5).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('uses the native range axis rather than the shape of its element', () => {
+    let horizontal = appendElement(document.body, 'input', 'width: 100px; height: 300px')
+    horizontal.setAttribute('type', 'range')
+    let vertical = appendElement(
+      document.body,
+      'input',
+      'writing-mode: vertical-lr; width: 300px; height: 100px',
+    )
+    vertical.setAttribute('type', 'range')
+    let unlock = lockScroll()
+    try {
+      expect(drag(horizontal, 50, 5).defaultPrevented).toBe(false)
+      expect(drag(horizontal, 5, 50).defaultPrevented).toBe(true)
+      expect(drag(vertical, 5, 50).defaultPrevented).toBe(false)
+      expect(drag(vertical, 50, 5).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('preserves Firefox legacy range orientations without applying them to other engines', () => {
+    let range = document.createElement('input')
+    range.type = 'range'
+    document.body.append(range)
+    let unlock = lockScroll()
+    let supportsOrient = CSS.supports('-moz-appearance', 'none')
+    try {
+      range.setAttribute('orient', 'vertical')
+      expect(drag(range, 0, 50).defaultPrevented).toBe(!supportsOrient)
+      expect(drag(range, 50, 0).defaultPrevented).toBe(supportsOrient)
+      range.style.writingMode = 'vertical-lr'
+      range.setAttribute('orient', 'horizontal')
+      expect(drag(range, 50, 0).defaultPrevented).toBe(!supportsOrient)
+      expect(drag(range, 0, 50).defaultPrevented).toBe(supportsOrient)
+      range.setAttribute('orient', 'block')
+      expect(drag(range, 50, 0).defaultPrevented).toBe(!supportsOrient)
+      expect(drag(range, 0, 50).defaultPrevented).toBe(supportsOrient)
     } finally {
       unlock()
     }

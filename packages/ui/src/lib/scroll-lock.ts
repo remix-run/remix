@@ -150,7 +150,16 @@ function adjustsWithDrag(target: Element, deltaX: number, deltaY: number) {
   if (target instanceof view.HTMLInputElement && target.type === 'range') {
     if (deltaX === 0 && deltaY === 0) return true
     // Only along the track. A drag across it does not move the thumb and would scroll the page.
-    return Math.abs(deltaX) > Math.abs(deltaY) === target.offsetWidth > target.offsetHeight
+    let style = view.getComputedStyle(target)
+    let horizontal = style.writingMode === 'horizontal-tb' && style.appearance !== 'slider-vertical'
+    // Firefox's legacy orient attribute overrides the CSS writing mode.
+    if (view.CSS.supports('-moz-appearance', 'none')) {
+      let orient = target.getAttribute('orient')
+      if (orient === 'horizontal') horizontal = true
+      else if (orient === 'vertical') horizontal = false
+      else if (orient === 'block') horizontal = style.writingMode !== 'horizontal-tb'
+    }
+    return Math.abs(deltaX) > Math.abs(deltaY) === horizontal
   }
 
   if (target instanceof view.HTMLInputElement || target instanceof view.HTMLTextAreaElement) {
@@ -164,27 +173,33 @@ function adjustsWithDrag(target: Element, deltaX: number, deltaY: number) {
 function scrollsWithDrag(element: Element, deltaX: number, deltaY: number) {
   let style = element.ownerDocument.defaultView!.getComputedStyle(element)
   let flexDirection = style.display.endsWith('flex') ? style.flexDirection : ''
+  let horizontal = style.writingMode === 'horizontal-tb'
+  let inlineReversed = (style.direction === 'rtl') !== (style.writingMode === 'sideways-lr')
   return (
     axisScrollsWithDrag(
       style.overflowX,
       element.scrollLeft,
       element.scrollWidth - element.clientWidth,
       deltaX,
-      (style.direction === 'rtl') !== (flexDirection === 'row-reverse'),
+      horizontal
+        ? inlineReversed !== (flexDirection === 'row-reverse')
+        : style.writingMode.endsWith('-rl') !== (flexDirection === 'column-reverse'),
     ) ||
     axisScrollsWithDrag(
       style.overflowY,
       element.scrollTop,
       element.scrollHeight - element.clientHeight,
       deltaY,
-      flexDirection === 'column-reverse',
+      horizontal
+        ? flexDirection === 'column-reverse'
+        : inlineReversed !== (flexDirection === 'row-reverse'),
     )
   )
 }
 
 // A drag scrolls an axis when content is hidden on the side the finger moves away from. Scroll
 // offsets run from 0 to `max`, or from `-max` to 0 when content overflows toward the start edge
-// (RTL, reversed flex directions), which `reversed` can only tell apart at offset 0.
+// (RTL, writing modes, reversed flex directions), which `reversed` can only tell apart at offset 0.
 function axisScrollsWithDrag(
   overflow: string,
   offset: number,
