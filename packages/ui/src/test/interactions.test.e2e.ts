@@ -236,6 +236,9 @@ describe('interactions demo', () => {
         )
         expect(released).toEqual(['menu-wrap:1'])
       }
+
+      await page.getByRole('menu', { name: 'View', exact: true }).waitFor({ state: 'hidden' })
+      await section.getByRole('button', { name: 'View' }).and(page.locator(':focus')).waitFor()
     }
   })
 
@@ -270,6 +273,8 @@ describe('interactions demo', () => {
       await page.clock.resume()
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
+      await page.getByRole('menu', { name: 'View', exact: true }).waitFor({ state: 'hidden' })
+      await section.getByRole('button', { name: 'View' }).and(page.locator(':focus')).waitFor()
     }
   })
 
