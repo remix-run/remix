@@ -898,7 +898,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'end', 'start', 'cancel'])
   })
 
-  it('does nothing once the host is removed', async (t) => {
+  it('cancels when the host is removed and stops its long press', async (t) => {
     let timers = t.useFakeTimers()
     let log: string[] = []
     let container = document.createElement('div')
@@ -924,7 +924,7 @@ describe('press lifecycle', () => {
     await timers.advanceAsync(60)
     pointer(document.body, 'pointerup')
     key(document.body, 'keydown', 'Escape')
-    expect(log).toEqual(['start'])
+    expect(log).toEqual(['start', 'end'])
   })
 
   it('ignores another pointer releasing or cancelling while the primary touch is held', async (t) => {
@@ -940,6 +940,39 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'long'])
     pointer(host, 'pointerup', { pointerType: 'touch', pointerId: 1 })
     expect(log).toEqual(['start', 'long', 'cancel'])
+  })
+
+  it('ends an active press as cancelled when the host is unmounted', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    root.render(
+      <button
+        mix={press({
+          onPressStart() {
+            log.push('start')
+          },
+          onPressEnd({ cancelled }) {
+            log.push(cancelled ? 'cancel' : 'end')
+          },
+          onLongPress() {
+            log.push('long')
+          },
+        })}
+      />,
+    )
+    root.flush()
+    let host = container.querySelector('button')
+    if (!host) throw new Error('Missing host')
+    pointer(host, 'pointerdown')
+    root.render(null)
+    root.flush()
+    expect(log).toEqual(['start', 'cancel'])
+    await timers.advanceAsync(500)
+    pointer(document.body, 'pointerup')
+    expect(log).toEqual(['start', 'cancel'])
   })
 
   it('cancels a held mouse press when its host loses focus', async (t) => {

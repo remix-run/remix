@@ -32,7 +32,7 @@ export type PressOptions = {
   /**
    * Called once for every `onPressStart`. `cancelled` is `false` when the press was released over
    * the host, and `true` when the pointer left the host or was interrupted by `pointercancel`
-   * (such as a scroll), the host lost focus, Escape was pressed, or a long press consumed it.
+   * (such as a scroll), the host lost focus, Escape was pressed, the host was removed, or a long press consumed it.
    */
   onPressEnd?(press: PressInfo & { cancelled: boolean }): void
   /**
@@ -190,7 +190,16 @@ function trackPress(
 
   state.tracking = true
   signal.addEventListener('abort', () => clearTimeout(timer))
+  lifetime.addEventListener(
+    'abort',
+    () => {
+      state.tracking = false
+      finish(true)
+    },
+    { once: true, signal: session.signal },
+  )
   onPressStart?.(press)
+  if (signal.aborted) return
 
   if (onLongPress) {
     timer = window.setTimeout(() => {
