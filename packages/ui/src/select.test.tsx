@@ -278,6 +278,39 @@ describe('Select', () => {
     expect(changes).toHaveLength(1)
   })
 
+  it('exposes the new form value to change handlers before exit motion finishes', async (t) => {
+    let snapshots: Array<{ value: FormDataEntryValue | null; label: string | null }> = []
+    let { container, root } = renderApp(
+      <form
+        mix={onSelectChange((event) => {
+          snapshots.push({
+            value: new FormData(event.currentTarget).get('framework'),
+            label: event.currentTarget.querySelector('button')?.textContent ?? null,
+          })
+        })}
+      >
+        {renderSelect({ name: 'framework' })}
+      </form>,
+    )
+    await openSelect(container, root)
+    let surface = getSurface(container)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
+    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    click(getOptionByText(container, 'React'))
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
+
+    expect(snapshots).toEqual([{ value: 'react', label: 'React framework' }])
+    expect(surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
+    expect(snapshots).toHaveLength(1)
+  })
+
   it('does not dispatch when the already-selected value is selected again', async (t) => {
     holdAnimationFrames(t)
     let changes: SelectChangeEvent[] = []

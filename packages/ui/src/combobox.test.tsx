@@ -737,6 +737,46 @@ describe('Combobox', () => {
     expectInputSelection(input)
   })
 
+  it('exposes the new form value to change handlers before exit motion finishes', async (t) => {
+    let snapshots: Array<{ value: FormDataEntryValue | null; text: string | undefined }> = []
+    let { container, root } = renderApp(
+      <form
+        mix={onComboboxChange((event) => {
+          snapshots.push({
+            value: new FormData(event.currentTarget).get('framework'),
+            text: event.currentTarget.querySelector('input')?.value,
+          })
+        })}
+      >
+        {renderCombobox()}
+      </form>,
+    )
+    let input = container.querySelector<HTMLInputElement>('input[type="text"]')
+    let surface = container.querySelector<HTMLElement>('[data-popover]')
+    ok(input)
+    ok(surface)
+    input.focus()
+    key(input, 'ArrowDown')
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
+    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    key(input, 'Enter')
+    expect(input.value).toBe('Remix framework')
+    expectInputSelection(input)
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
+
+    expect(snapshots).toEqual([{ value: 'remix', text: 'Remix framework' }])
+    expect(surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
+    expect(snapshots).toHaveLength(1)
+  })
+
   it('does not dispatch a change when the selected option is already committed', async (t) => {
     holdAnimationFrames(t)
     let changes: ComboboxChangeEvent[] = []
