@@ -1,28 +1,72 @@
 import { expect } from '@remix-run/assert'
 import { describe, it, type TestContext } from '@remix-run/test'
-import { clientEntry, Frame, navigate, run } from '@remix-run/component'
+import { clientEntry, Frame, Portal, navigate, on, run } from '@remix-run/component'
 import type { Handle, RemixNode } from '@remix-run/component'
 import { renderToStream } from '@remix-run/component/server'
 import * as dialog from './dialog.ts'
+import * as popover from './popover.ts'
+import * as toast from './toast.tsx'
 
 const App = clientEntry('/js/app.js#App', function App(handle: Handle<{ label: string }>) {
+  let manager = toast.createToastManager()
   return () => (
-    <dialog.Context>
-      <button id="trigger" mix={dialog.trigger()}>
-        {handle.props.label}
-      </button>
-      <dialog.Portal>
-        <dialog.SurfaceContext>
-          <div mix={dialog.backdrop()} />
-          <section aria-label="Dialog" mix={dialog.surface()}>
-            <input id="field" aria-label="Field" />
-            <button id="close" mix={dialog.close()}>
-              Close
-            </button>
-          </section>
-        </dialog.SurfaceContext>
-      </dialog.Portal>
-    </dialog.Context>
+    <>
+      <dialog.Context>
+        <button id="trigger" mix={dialog.trigger()}>
+          {handle.props.label}
+        </button>
+        <dialog.Portal>
+          <dialog.SurfaceContext>
+            <div mix={dialog.backdrop()} />
+            <section aria-label="Dialog" mix={dialog.surface()}>
+              <input id="field" aria-label="Field" />
+              <Popup />
+              <button
+                id="publish"
+                mix={on('click', () => {
+                  manager.add({ title: 'Saved' })
+                })}
+              >
+                Publish notification
+              </button>
+              <dialog.Context>
+                <button id="child-trigger" mix={dialog.trigger()}>
+                  Open child
+                </button>
+                <dialog.Portal>
+                  <dialog.SurfaceContext>
+                    <section id="child" aria-label="Child" mix={dialog.surface()}>
+                      <input id="child-field" aria-label="Child field" />
+                    </section>
+                  </dialog.SurfaceContext>
+                </dialog.Portal>
+              </dialog.Context>
+              <button id="close" mix={dialog.close()}>
+                Close
+              </button>
+            </section>
+          </dialog.SurfaceContext>
+        </dialog.Portal>
+      </dialog.Context>
+      <Portal>
+        <toast.Context manager={manager}>
+          {(items) => (
+            <section id="notifications" mix={toast.root({ label: 'Notifications' })}>
+              {items.map((item) => (
+                <toast.ItemContext key={item.id} value={item.id}>
+                  <article mix={toast.item()}>
+                    <h2 mix={toast.title()}>{item.title}</h2>
+                    <button id="dismiss" mix={toast.close()}>
+                      Dismiss notification
+                    </button>
+                  </article>
+                </toast.ItemContext>
+              ))}
+            </section>
+          )}
+        </toast.Context>
+      </Portal>
+    </>
   )
 })
 
@@ -30,6 +74,14 @@ function get(selector: string) {
   let node = document.querySelector<HTMLElement>(selector)
   if (!node) throw new Error(`Missing ${selector}`)
   return node
+}
+
+function supportsFrameNavigation() {
+  return (
+    !!window.navigation &&
+    typeof NavigateEvent !== 'undefined' &&
+    'sourceElement' in NavigateEvent.prototype
+  )
 }
 
 // Hydrates a server-rendered document, then opens the modal dialog with focus in its field.
@@ -100,6 +152,51 @@ async function expectCloseReleases(
 }
 
 describe('modal dialog across frame reloads', () => {
+  it('leaves the navigation focus reset alone after interaction with Toast', async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#publish').click()
+    app.flush()
+    get('#dismiss').focus()
+    expect(document.activeElement).toBe(get('#dismiss'))
+
+    await navigate('/next?toast-reset')
+
+    expect(document.activeElement).toBe(document.body)
+    expect(get('[role="dialog"]').hasAttribute('data-open')).toBe(true)
+    expect(get('#notifications').closest('[inert], [aria-hidden="true"]')).toBe(null)
+
+    get('#field').focus()
+    await navigate('/next?modal-again')
+    expect(document.activeElement).toBe(get('#field'))
+  })
+
+  it('restores focus inside a portaled popup after navigation', async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#popup-trigger').click()
+    app.flush()
+    await t.waitFor(() => expect(document.activeElement).toBe(get('#popup-field')))
+    let field = get('#popup-field')
+
+    await navigate('/next?popup')
+
+    expect(document.activeElement).toBe(field)
+    expect(field.closest('[inert], [aria-hidden="true"]')).toBe(null)
+  })
+
+  it('restores focus to the innermost modal after navigation', async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#child-trigger').click()
+    app.flush()
+    await t.waitFor(() => expect(document.activeElement).toBe(get('#child-field')))
+
+    await navigate('/next?nested')
+
+    expect(document.activeElement).toBe(get('#child-field'))
+  })
+
   it('keeps content inside a reloaded named frame inert', async (t) => {
     let app = await openModal(t, { framed: true })
     let shielded = ['#header', '#footer', '#frame-sibling']
@@ -132,7 +229,7 @@ describe('modal dialog across frame reloads', () => {
   })
 
   it('keeps the scroll lock, shielding, and focus through client navigation', async (t) => {
-    if (!('navigation' in window)) return
+    if (!supportsFrameNavigation()) return
     let app = await openModal(t)
     let shielded = ['#header', '#main', '#footer']
 
@@ -146,6 +243,42 @@ describe('modal dialog across frame reloads', () => {
     await expectCloseReleases(t, app, shielded)
   })
 })
+
+function Popup(handle: Handle) {
+  let open = false
+  return () => (
+    <popover.Context>
+      <button
+        id="popup-trigger"
+        mix={[
+          popover.anchor({}),
+          on('click', () => {
+            open = true
+            void handle.update()
+          }),
+        ]}
+      >
+        Open popup
+      </button>
+      <popover.Portal>
+        <popover.SurfaceContext>
+          <div
+            id="popup"
+            mix={popover.surface({
+              open,
+              onHide() {
+                open = false
+                void handle.update()
+              },
+            })}
+          >
+            <input id="popup-field" aria-label="Popup field" mix={popover.focusOnShow()} />
+          </div>
+        </popover.SurfaceContext>
+      </popover.Portal>
+    </popover.Context>
+  )
+}
 
 function Document(handle: Handle<{ label: string; framed?: boolean }>) {
   return () => (

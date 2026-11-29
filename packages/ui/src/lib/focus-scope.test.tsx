@@ -4,6 +4,7 @@ import { activateFocusScope } from './focus-scope.ts'
 import { registerModalExemptRegion } from './dismissable-layer.ts'
 
 let scopes: ReturnType<typeof activateFocusScope>[] = []
+let restoreNavigation: (() => void) | undefined
 
 function activate(
   node: HTMLElement,
@@ -12,6 +13,15 @@ function activate(
   let scope = activateFocusScope(node, options)
   scopes.push(scope)
   return scope
+}
+
+function mockNavigation(navigation: EventTarget | undefined) {
+  let descriptor = Object.getOwnPropertyDescriptor(window, 'navigation')
+  Object.defineProperty(window, 'navigation', { configurable: true, value: navigation })
+  restoreNavigation = () => {
+    if (descriptor) Object.defineProperty(window, 'navigation', descriptor)
+    else Reflect.deleteProperty(window, 'navigation')
+  }
 }
 
 function get(selector: string) {
@@ -35,6 +45,8 @@ function tab(node: HTMLElement, shiftKey = false) {
 afterEach(() => {
   for (let scope of scopes.toReversed()) scope.dispose({ restoreFocus: false })
   scopes = []
+  restoreNavigation?.()
+  restoreNavigation = undefined
   document.body.innerHTML = ''
 })
 
@@ -54,6 +66,88 @@ describe('dialog focus scope', () => {
     child.dispose()
     expect(get('#sibling').hasAttribute('aria-hidden')).toBe(false)
     expect(get('#background').inert).toBe(true)
+  })
+
+  it('keeps modal focus trapping when navigation is unavailable', () => {
+    mockNavigation(undefined)
+    document.body.innerHTML =
+      '<button id="outside">Outside</button><div id="dialog" tabindex="-1"><input id="inside" /></div>'
+    let scope = activate(get('#dialog'))
+    get('#outside').focus()
+    expect(document.activeElement).toBe(get('#inside'))
+    scope.dispose({ restoreFocus: false })
+    get('#outside').focus()
+    expect(document.activeElement).toBe(get('#outside'))
+  })
+
+  it('recovers the last modal control after navigation resets focus', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="dialog" tabindex="-1"><input /><button id="last">Last</button></div>'
+    activate(get('#dialog'))
+    get('#last').focus()
+    get('#last').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#last'))
+  })
+
+  it('recovers the innermost focus trap after navigation', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="parent" tabindex="-1"><button>Parent</button><div id="child" tabindex="-1"><input id="inside" /></div></div>'
+    activate(get('#parent'))
+    let child = activate(get('#child'), { modal: 'trap-focus' })
+    get('#inside').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#inside'))
+    child.dispose()
+    get('#parent').focus()
+    get('#parent').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#parent'))
+  })
+
+  it('does not recover navigation focus for a nonmodal scope', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input id="inside" /></div>'
+    activate(get('#dialog'), { modal: false })
+    get('#inside').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('keeps disabled autofocus until focus has entered the modal', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input /></div>'
+    activate(get('#dialog'), { modal: true, initialFocus: false })
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(document.body)
+
+    let field = get('input')
+    field.focus()
+    field.blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('leaves interactive modal-exempt focus alone on navigation', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="dialog" tabindex="-1"><input /></div><section id="notifications"><button id="action">Undo</button></section>'
+    let unregister = registerModalExemptRegion({ node: get('#notifications') })
+    try {
+      activate(get('#dialog'))
+      get('#action').focus()
+      navigation.dispatchEvent(new Event('navigatesuccess'))
+      expect(document.activeElement).toBe(get('#action'))
+    } finally {
+      unregister()
+    }
   })
 
   it('reapplies shielding removed by an attribute-only update', async (t) => {
