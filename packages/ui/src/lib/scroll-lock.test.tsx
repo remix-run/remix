@@ -290,6 +290,48 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
+  it('allows reversing into a scroller after reaching its boundary in one gesture', () => {
+    let { scroller, content } = appendScroller(document.body, 'overflow-x: hidden')
+    let unlock = lockScroll()
+    try {
+      scroller.scrollTop = 250
+      expect(scroller.scrollHeight - scroller.clientHeight).toBe(300)
+      dispatchTouch('touchstart', content, [200, 200])
+      expect(dispatchTouch('touchmove', content, [200, 150]).defaultPrevented).toBe(false)
+      // Synthetic events do not scroll: put the real scroller where native scrolling would end.
+      scroller.scrollTop = 300
+      expect(dispatchTouch('touchmove', content, [200, 125]).defaultPrevented).toBe(true)
+      expect(dispatchTouch('touchmove', content, [200, 175]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', content, [200, 160]).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('allows reversing after a cancelled drag at the start boundary', () => {
+    let { content } = appendScroller(document.body, 'overflow-x: hidden')
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', content, [200, 200])
+      expect(dispatchTouch('touchmove', content, [200, 250]).defaultPrevented).toBe(true)
+      expect(dispatchTouch('touchmove', content, [200, 225]).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('ignores stationary moves after a cancelled drag', () => {
+    let target = appendElement(document.body, 'div')
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', target, [200, 200])
+      expect(dispatchTouch('touchmove', target, [200, 250]).defaultPrevented).toBe(true)
+      expect(dispatchTouch('touchmove', target, [200, 250]).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
   it('cancels drags in scroll containers that do not overflow', () => {
     let target = appendElement(document.body, 'div', 'height: 100px; overflow: auto')
     let unlock = lockScroll()
@@ -325,6 +367,59 @@ describe('lockScroll touch drags', () => {
     expect(drag(content, 0, 50).defaultPrevented).toBe(true)
 
     unlock()
+  })
+
+  it('measures a remaining finger from its position after touch cancellation', () => {
+    let { content } = appendScroller(document.body)
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', content, [200, 200])
+      dispatchTouch('touchstart', content, [200, 200], [260, 200])
+      dispatchTouch('touchmove', content, [200, 300], [260, 400])
+      dispatchTouch('touchcancel', content, [200, 300])
+      expect(dispatchTouch('touchmove', content, [200, 250]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', content, [200, 275]).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('tracks noncancelable moves without cancelling them', () => {
+    let { scroller, content } = appendScroller(document.body, 'overflow-x: hidden')
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', content, [200, 200])
+      let move = Object.assign(new Event('touchmove', { bubbles: true, composed: true }), {
+        touches: [{ clientX: 200, clientY: 150 }],
+      })
+      content.dispatchEvent(move)
+      expect(move.defaultPrevented).toBe(false)
+      scroller.scrollTop = 300
+      expect(dispatchTouch('touchmove', content, [200, 175]).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('ignores empty touch moves and resets the next gesture', () => {
+    let target = appendElement(document.body, 'div')
+    let unlock = lockScroll()
+    let errors: ErrorEvent[] = []
+    function onError(event: ErrorEvent) {
+      errors.push(event)
+      event.preventDefault()
+    }
+    window.addEventListener('error', onError)
+    try {
+      dispatchTouch('touchstart', target, [200, 200])
+      expect(dispatchTouch('touchmove', target).defaultPrevented).toBe(false)
+      expect(errors.length).toBe(0)
+      dispatchTouch('touchcancel', target)
+      expect(drag(target, 0, -50).defaultPrevented).toBe(true)
+    } finally {
+      window.removeEventListener('error', onError)
+      unlock()
+    }
   })
 
   it('leaves multi-touch gestures to the browser', () => {
@@ -375,6 +470,48 @@ describe('lockScroll touch drags', () => {
     expect(drag(range, 5, -50).defaultPrevented).toBe(true)
 
     unlock()
+  })
+
+  it('leaves a horizontal range drag alone through perpendicular jitter and reversal', () => {
+    let range = appendElement(document.body, 'input', 'width: 200px; height: 20px')
+    range.setAttribute('type', 'range')
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', range, [200, 200])
+      expect(dispatchTouch('touchmove', range, [250, 202]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [250, 204]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [270, 204]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [240, 204]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [200, 200]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [180, 198]).defaultPrevented).toBe(false)
+      dispatchTouch('touchend', range)
+      expect(drag(range, 5, -50).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('leaves a vertical range drag alone through perpendicular jitter and reversal', () => {
+    let range = appendElement(
+      document.body,
+      'input',
+      'writing-mode: vertical-lr; width: 20px; height: 200px',
+    )
+    range.setAttribute('type', 'range')
+    let unlock = lockScroll()
+    try {
+      dispatchTouch('touchstart', range, [200, 200])
+      expect(dispatchTouch('touchmove', range, [202, 250]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [204, 250]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [204, 270]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [204, 240]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [200, 200]).defaultPrevented).toBe(false)
+      expect(dispatchTouch('touchmove', range, [198, 180]).defaultPrevented).toBe(false)
+      dispatchTouch('touchend', range)
+      expect(drag(range, -50, 5).defaultPrevented).toBe(true)
+    } finally {
+      unlock()
+    }
   })
 
   it('leaves drags on selected text', () => {

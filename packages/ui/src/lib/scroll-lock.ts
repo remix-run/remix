@@ -85,23 +85,34 @@ function preventTouchScroll(document: Document, signal: AbortSignal) {
   let view = document.defaultView!
   let startX = 0
   let startY = 0
+  let previousX = 0
+  let previousY = 0
 
-  function trackStart(event: TouchEvent) {
+  function trackTouch(event: TouchEvent) {
     if (event.touches.length === 1) {
-      startX = event.touches[0].clientX
-      startY = event.touches[0].clientY
+      startX = previousX = event.touches[0].clientX
+      startY = previousY = event.touches[0].clientY
     }
   }
 
-  document.addEventListener('touchstart', trackStart, { capture: true, passive: true, signal })
+  document.addEventListener('touchstart', trackTouch, { capture: true, passive: true, signal })
   // A finger that stays down after a pinch drags from where it is now.
-  document.addEventListener('touchend', trackStart, { capture: true, passive: true, signal })
+  document.addEventListener('touchend', trackTouch, { capture: true, passive: true, signal })
+  document.addEventListener('touchcancel', trackTouch, { capture: true, passive: true, signal })
   document.addEventListener(
     'touchmove',
     (event) => {
+      let touch = event.touches.length === 1 ? event.touches[0] : undefined
+      if (!touch) return
+
+      let deltaX = touch.clientX - previousX
+      let deltaY = touch.clientY - previousY
+      // Direction follows each move, even after cancellation or a native-only gesture.
+      previousX = touch.clientX
+      previousY = touch.clientY
+
       if (
         // Pinch-zoom must keep working, and a zoomed page must stay pannable.
-        event.touches.length > 1 ||
         (view.visualViewport?.scale ?? 1) > 1 ||
         // Scrolling has already started and can no longer be stopped.
         !event.cancelable
@@ -109,12 +120,16 @@ function preventTouchScroll(document: Document, signal: AbortSignal) {
         return
       }
 
-      let deltaX = event.touches[0].clientX - startX
-      let deltaY = event.touches[0].clientY - startY
       if (deltaX === 0 && deltaY === 0) return
 
       let path = event.composedPath()
-      if (path[0] instanceof view.Element && adjustsWithDrag(path[0], deltaX, deltaY)) return
+      // Classify native drags from the start so perpendicular jitter stays exempt.
+      if (
+        path[0] instanceof view.Element &&
+        adjustsWithDrag(path[0], touch.clientX - startX, touch.clientY - startY)
+      ) {
+        return
+      }
 
       for (let target of path) {
         if (target === document.body) break
@@ -133,6 +148,7 @@ function adjustsWithDrag(target: Element, deltaX: number, deltaY: number) {
   let view = target.ownerDocument.defaultView!
 
   if (target instanceof view.HTMLInputElement && target.type === 'range') {
+    if (deltaX === 0 && deltaY === 0) return true
     // Only along the track. A drag across it does not move the thumb and would scroll the page.
     return Math.abs(deltaX) > Math.abs(deltaY) === target.offsetWidth > target.offsetHeight
   }
