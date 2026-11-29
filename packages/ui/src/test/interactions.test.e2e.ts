@@ -50,35 +50,6 @@ async function release(page: Page) {
   await page.mouse.up()
 }
 
-// Presses a control and checks it activated `name` once: on the press when `onPress`, otherwise
-// only once the mouse is released.
-async function expectActivation(
-  page: Page,
-  section: Locator,
-  target: Locator,
-  name: string,
-  onPress: boolean,
-) {
-  let before = await activations(section)
-  await pressDown(page, target)
-  if (onPress)
-    await section
-      .getByLabel('Activations')
-      .filter({ hasText: `${name}:1` })
-      .waitFor()
-  let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
-  expect(pressed.filter((entry) => entry.startsWith(`${name}:`))).toEqual(
-    onPress ? [`${name}:1`] : [],
-  )
-  await release(page)
-  await section
-    .getByLabel('Activations')
-    .filter({ hasText: `${name}:1` })
-    .waitFor()
-  let released = (await activations(section)).filter((entry) => entry.startsWith(`${name}:`))
-  expect(released).toEqual([`${name}:1`])
-}
-
 // The visible popup surface; closed surfaces in the other section stay in the DOM, hidden.
 function openPopup(page: Page) {
   return page.locator('[data-popover][data-open]').last()
@@ -105,7 +76,20 @@ describe('interactions demo', () => {
     let section = page.locator('#default')
 
     for (let [target, name] of controls(section)) {
-      await expectActivation(page, section, target, name, false)
+      {
+        let activationTarget = target
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith(name + ':'))).toEqual([])
+        await release(page)
+        await section
+          .getByLabel('Activations')
+          .filter({ hasText: name + ':1' })
+          .waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith(name + ':'))
+        expect(released).toEqual([name + ':1'])
+      }
     }
   })
 
@@ -114,7 +98,24 @@ describe('interactions demo', () => {
     let section = page.locator('#pressed')
 
     for (let [target, name] of controls(section)) {
-      await expectActivation(page, section, target, name, true)
+      {
+        let activationTarget = target
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        await section
+          .getByLabel('Activations')
+          .filter({ hasText: name + ':1' })
+          .waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith(name + ':'))).toEqual([name + ':1'])
+        await release(page)
+        await section
+          .getByLabel('Activations')
+          .filter({ hasText: name + ':1' })
+          .waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith(name + ':'))
+        expect(released).toEqual([name + ':1'])
+      }
     }
   })
 
@@ -123,8 +124,8 @@ describe('interactions demo', () => {
 
     for (let id of ['default', 'pressed']) {
       let section = page.locator(`#${id}`)
-      let target = section.getByRole('button', { name: 'Feedback only' })
-      await pressDown(page, target)
+      let activationTarget = section.getByRole('button', { name: 'Feedback only' })
+      await pressDown(page, activationTarget)
       expect(await section.getByRole('button', { name: 'Pressed' }).count()).toBe(1)
       expect(await activations(section)).toEqual([])
       await release(page)
@@ -143,7 +144,21 @@ describe('interactions demo', () => {
       let option = section.getByRole('listbox', { name: 'Listbox' }).getByRole('option', {
         name: 'Remix',
       })
-      await expectActivation(page, section, option, 'listbox', onPress)
+      {
+        let activationTarget = option
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'listbox:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('listbox:'))).toEqual(
+          onPress ? ['listbox:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'listbox:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('listbox:'))
+        expect(released).toEqual(['listbox:1'])
+      }
     }
   })
 
@@ -167,13 +182,21 @@ describe('interactions demo', () => {
       ).toBe(true)
       expect(await activations(section)).toEqual([])
 
-      await expectActivation(
-        page,
-        section,
-        openPopup(page).getByRole('option', { name: 'React', exact: true }),
-        'select',
-        onPress,
-      )
+      {
+        let activationTarget = openPopup(page).getByRole('option', { name: 'React', exact: true })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'select:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('select:'))).toEqual(
+          onPress ? ['select:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'select:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('select:'))
+        expect(released).toEqual(['select:1'])
+      }
     }
   })
 
@@ -196,13 +219,23 @@ describe('interactions demo', () => {
         await openPopup(page).getByRole('menuitemcheckbox', { name: 'Word wrap' }).isVisible(),
       ).toBe(true)
 
-      await expectActivation(
-        page,
-        section,
-        openPopup(page).getByRole('menuitemcheckbox', { name: 'Word wrap' }),
-        'menu-wrap',
-        onPress,
-      )
+      {
+        let activationTarget = openPopup(page).getByRole('menuitemcheckbox', { name: 'Word wrap' })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'menu-wrap:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('menu-wrap:'))).toEqual(
+          onPress ? ['menu-wrap:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'menu-wrap:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) =>
+          entry.startsWith('menu-wrap:'),
+        )
+        expect(released).toEqual(['menu-wrap:1'])
+      }
     }
   })
 
@@ -250,13 +283,21 @@ describe('interactions demo', () => {
       let section = page.locator(`#${id}`)
       await section.getByRole('combobox', { name: 'Framework' }).fill('rea')
 
-      await expectActivation(
-        page,
-        section,
-        openPopup(page).getByRole('option', { name: 'React', exact: true }),
-        'combobox',
-        onPress,
-      )
+      {
+        let activationTarget = openPopup(page).getByRole('option', { name: 'React', exact: true })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'combobox:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('combobox:'))).toEqual(
+          onPress ? ['combobox:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'combobox:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('combobox:'))
+        expect(released).toEqual(['combobox:1'])
+      }
     }
   })
 
@@ -268,32 +309,56 @@ describe('interactions demo', () => {
       ['pressed', true],
     ] as const) {
       let section = page.locator(`#${id}`)
-      await expectActivation(
-        page,
-        section,
-        section.getByRole('button', { name: 'Popover' }),
-        'popover',
-        onPress,
-      )
+      {
+        let activationTarget = section.getByRole('button', { name: 'Popover' })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'popover:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('popover:'))).toEqual(
+          onPress ? ['popover:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'popover:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('popover:'))
+        expect(released).toEqual(['popover:1'])
+      }
       expect(await openPopup(page).getByRole('button', { name: 'Close popover' }).isVisible()).toBe(
         true,
       )
       await page.keyboard.press('Escape')
 
-      await expectActivation(
-        page,
-        section,
-        section.getByRole('button', { name: 'Dialog' }),
-        'dialog',
-        onPress,
-      )
-      await expectActivation(
-        page,
-        section,
-        page.getByRole('button', { name: 'Discard' }),
-        'confirm',
-        onPress,
-      )
+      {
+        let activationTarget = section.getByRole('button', { name: 'Dialog' })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'dialog:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('dialog:'))).toEqual(
+          onPress ? ['dialog:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'dialog:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('dialog:'))
+        expect(released).toEqual(['dialog:1'])
+      }
+      {
+        let activationTarget = page.getByRole('button', { name: 'Discard' })
+        let before = await activations(section)
+        await pressDown(page, activationTarget)
+        if (onPress)
+          await section.getByLabel('Activations').filter({ hasText: 'confirm:1' }).waitFor()
+        let pressed = (await activations(section)).filter((entry) => !before.includes(entry))
+        expect(pressed.filter((entry) => entry.startsWith('confirm:'))).toEqual(
+          onPress ? ['confirm:1'] : [],
+        )
+        await release(page)
+        await section.getByLabel('Activations').filter({ hasText: 'confirm:1' }).waitFor()
+        let released = (await activations(section)).filter((entry) => entry.startsWith('confirm:'))
+        expect(released).toEqual(['confirm:1'])
+      }
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')
     }
