@@ -1,4 +1,4 @@
-import { expect } from '@remix-run/assert'
+import { expect, ok } from '@remix-run/assert'
 import { afterEach, describe, it, mock } from '@remix-run/test'
 
 import { createRoot, type Handle, type RemixNode } from '@remix-run/component'
@@ -297,6 +297,29 @@ describe('listbox', () => {
         value: 'preact',
       }),
     )
+  })
+
+  it('selects synchronously through the ref and accepts another selection immediately', async () => {
+    let listboxRef: ListboxRef | undefined
+    let selections: SelectionCall[] = []
+    let { root } = renderControlledListbox({
+      initialActiveValue: 'react',
+      ref(ref) {
+        listboxRef = ref
+      },
+      onSelect(value, option) {
+        selections.push({ value, option })
+      },
+    })
+    await settle(root)
+    ok(listboxRef)
+
+    expect(listboxRef.selectActive()).toBe(undefined)
+    expect(selections.map((selection) => selection.value)).toEqual(['react'])
+    expect(listboxRef.select('preact')).toBe(undefined)
+    expect(selections.map((selection) => selection.value)).toEqual(['react', 'preact'])
+    expect(listboxRef.select('react-router')).toBe(undefined)
+    expect(selections.map((selection) => selection.value)).toEqual(['react', 'preact'])
   })
 
   it('returns undefined ref values when the current values do not match an option', async () => {
