@@ -66,20 +66,25 @@ function HoldToDelete(handle: Handle<{ onDelete(): void }>) {
   return () => (
     <button
       type="button"
-      mix={press({
-        longPressDuration: 2000,
-        onPressStart() {
-          holding = true
-          handle.update()
-        },
-        onPressEnd() {
-          holding = false
-          handle.update()
-        },
-        onLongPress() {
-          handle.props.onDelete()
-        },
-      })}
+      mix={[
+        on('click', () => {
+          if (window.confirm('Delete this item?')) handle.props.onDelete()
+        }),
+        press({
+          longPressDuration: 2000,
+          onPressStart() {
+            holding = true
+            handle.update()
+          },
+          onPressEnd() {
+            holding = false
+            handle.update()
+          },
+          onLongPress() {
+            handle.props.onDelete()
+          },
+        }),
+      ]}
     >
       {holding ? 'Keep holding…' : 'Hold to delete'}
     </button>

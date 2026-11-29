@@ -75,6 +75,9 @@ function HoldButton(handle: Handle<{ onConfirm: () => void }>) {
             handle.props.onConfirm()
           },
         }),
+        on('click', () => {
+          if (window.confirm('Delete this item?')) handle.props.onConfirm()
+        }),
         css({
           position: 'relative',
           overflow: 'hidden',

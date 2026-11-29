@@ -70,6 +70,12 @@ export default function ExampleHoldToDelete(handle: Handle) {
                 handle.update()
               },
             }),
+            on('click', () => {
+              if (window.confirm('Delete this item?')) {
+                deleted = true
+                handle.update()
+              }
+            }),
             css({
               position: 'relative',
               overflow: 'hidden',

@@ -204,6 +204,10 @@ export default function PressPage(handle: Handle<PageProps>) {
         <CodeBlock html={feedbackCode} />
         <Example id="hold" example={hold} />
         <p>
+          Hold to delete directly, or click to confirm deletion in the browser's confirmation
+          dialog.
+        </p>
+        <p>
           <code>onLongPress</code> fires once the press has been held for{' '}
           <code>longPressDuration</code> (500ms by default) and consumes it: the release ends with{' '}
           <code>cancelled: true</code> and nothing is activated. Because an early activation could
