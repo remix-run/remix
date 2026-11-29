@@ -1325,6 +1325,86 @@ describe('dialog', () => {
     expect(document.activeElement?.id).toBe('parent-trigger')
   })
 
+  it('shares touch locks with a portaled popup and releases both when the parent closes', async (t) => {
+    let api: dialog.DialogRef | undefined
+    let open = true
+    function NestedTouchPopup(handle: Handle) {
+      return () => (
+        <dialog.Context
+          defaultOpen
+          ref={(value) => {
+            api = value
+          }}
+        >
+          <button mix={dialog.trigger()}>Open dialog</button>
+          <dialog.Portal>
+            <dialog.SurfaceContext>
+              <div aria-label="Touch dialog" mix={dialog.surface()}>
+                <popover.Context>
+                  <button mix={popover.anchor({ placement: 'bottom-start' })}>Open popup</button>
+                  <popover.Portal>
+                    <popover.SurfaceContext>
+                      <div
+                        data-touch-popup
+                        mix={popover.surface({
+                          open,
+                          onHide() {
+                            open = false
+                            void handle.update()
+                          },
+                        })}
+                      >
+                        <button>Popup action</button>
+                      </div>
+                    </popover.SurfaceContext>
+                  </popover.Portal>
+                </popover.Context>
+              </div>
+            </dialog.SurfaceContext>
+          </dialog.Portal>
+        </dialog.Context>
+      )
+    }
+    function dragPage() {
+      document.body.dispatchEvent(
+        Object.assign(new Event('touchstart', { bubbles: true }), {
+          touches: [{ clientX: 200, clientY: 200 }],
+        }),
+      )
+      let move = Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+        touches: [{ clientX: 200, clientY: 150 }],
+      })
+      document.body.dispatchEvent(move)
+      document.body.dispatchEvent(
+        Object.assign(new Event('touchend', { bubbles: true }), {
+          touches: [],
+        }),
+      )
+      return move
+    }
+    let { root } = render(<NestedTouchPopup />)
+    await t.waitFor(() =>
+      expect(document.querySelector('[data-touch-popup]')?.matches('[data-open]')).toBe(true),
+    )
+    expect(dragPage().defaultPrevented).toBe(true)
+    api?.close()
+    root.flush()
+    await t.waitFor(() => expect(document.querySelectorAll('[data-open]').length).toBe(0))
+    expect(dragPage().defaultPrevented).toBe(false)
+    api?.show()
+    root.flush()
+    await t.waitFor(() =>
+      expect(document.querySelector('[aria-label="Touch dialog"]')?.matches('[data-open]')).toBe(
+        true,
+      ),
+    )
+    expect(document.querySelector('[data-touch-popup]')?.matches('[data-open]')).toBe(false)
+    expect(dragPage().defaultPrevented).toBe(true)
+    root.render(null)
+    root.flush()
+    expect(dragPage().defaultPrevented).toBe(false)
+  })
+
   it('closes nested popovers and releases their scroll lock when the parent closes', async (t) => {
     let api: dialog.DialogRef | undefined
     let overflow = getComputedStyle(document.documentElement).overflow

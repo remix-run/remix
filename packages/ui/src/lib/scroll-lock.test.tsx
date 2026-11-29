@@ -369,6 +369,21 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
+  it('uses the outer scroller only when it can consume a boundary drag', () => {
+    let outer = appendScroller(document.body, 'overflow-x: hidden')
+    let inner = appendScroller(outer.content, 'overflow-x: hidden')
+    let unlock = lockScroll()
+    try {
+      inner.scroller.scrollTop = 300
+      expect(drag(inner.content, 0, -50).defaultPrevented).toBe(false)
+      outer.scroller.scrollTop = 300
+      expect(drag(inner.content, 0, -50).defaultPrevented).toBe(true)
+      expect(drag(inner.content, 0, 50).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+    }
+  })
+
   it('handles horizontal overflow toward the left in vertical writing modes', () => {
     let { scroller, content } = appendScroller(document.body, 'writing-mode: vertical-rl')
     let unlock = lockScroll()
@@ -409,6 +424,64 @@ describe('lockScroll touch drags', () => {
       expect(drag(reversed.content, 50, 0).defaultPrevented).toBe(false)
     } finally {
       unlock()
+    }
+  })
+
+  it('keeps independent touch locks in separate documents', () => {
+    let frame = document.createElement('iframe')
+    document.body.append(frame)
+    let doc = frame.contentDocument
+    if (!doc) throw new Error('Missing frame document')
+    let target = appendElement(document.body, 'div')
+    let frameTarget = appendElement(doc.body, 'div')
+    let unlock = lockScroll()
+    let unlockFrame = lockScroll(doc)
+    try {
+      expect(drag(target, 0, -50).defaultPrevented).toBe(true)
+      expect(drag(frameTarget, 0, -50).defaultPrevented).toBe(true)
+      unlock()
+      expect(drag(target, 0, -50).defaultPrevented).toBe(false)
+      expect(drag(frameTarget, 0, -50).defaultPrevented).toBe(true)
+      unlockFrame()
+      expect(drag(frameTarget, 0, -50).defaultPrevented).toBe(false)
+    } finally {
+      unlock()
+      unlockFrame()
+      frame.remove()
+    }
+  })
+
+  it('cancels each move once across nested locks and repeated locking', () => {
+    let target = appendElement(document.body, 'div')
+    let unlockFirst = lockScroll()
+    let unlockSecond = lockScroll()
+    try {
+      dispatchTouch('touchstart', target, [200, 200])
+      let move = Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+        touches: [{ clientX: 200, clientY: 150 }],
+      })
+      let preventDefault = move.preventDefault.bind(move)
+      let spy = mock.method(move, 'preventDefault', preventDefault)
+      target.dispatchEvent(move)
+      expect(move.defaultPrevented).toBe(true)
+      expect(spy).toHaveBeenCalledTimes(1)
+      unlockSecond()
+      unlockFirst()
+      unlockFirst()
+      let unlockAgain = lockScroll()
+      try {
+        dispatchTouch('touchstart', target, [200, 200])
+        target.dispatchEvent(move)
+        expect(spy).toHaveBeenCalledTimes(2)
+      } finally {
+        unlockAgain()
+      }
+      target.dispatchEvent(move)
+      expect(spy).toHaveBeenCalledTimes(2)
+      spy.mock.restore!()
+    } finally {
+      unlockFirst()
+      unlockSecond()
     }
   })
 
@@ -594,6 +667,25 @@ describe('lockScroll touch drags', () => {
       range.setAttribute('orient', 'block')
       expect(drag(range, 50, 0).defaultPrevented).toBe(!supportsOrient)
       expect(drag(range, 0, 50).defaultPrevented).toBe(supportsOrient)
+    } finally {
+      unlock()
+    }
+  })
+
+  it('preserves selection handles only in a focused textarea with selected text', () => {
+    let textarea = document.createElement('textarea')
+    textarea.value = 'Selected text'
+    document.body.append(textarea)
+    let unlock = lockScroll()
+    try {
+      textarea.focus()
+      textarea.setSelectionRange(0, 8)
+      expect(drag(textarea, 0, 50).defaultPrevented).toBe(false)
+      textarea.setSelectionRange(8, 8)
+      expect(drag(textarea, 0, 50).defaultPrevented).toBe(true)
+      textarea.setSelectionRange(0, 8)
+      textarea.blur()
+      expect(drag(textarea, 0, 50).defaultPrevented).toBe(true)
     } finally {
       unlock()
     }
