@@ -100,6 +100,44 @@ describe('press', () => {
       }
     }
 
+    it('leaves links and other interactive content inside a pressed label native', () => {
+      let clicks: string[] = []
+      let container = renderApp(
+        <label mix={press()}>
+          <input type="checkbox" />
+          <a
+            href="#terms"
+            mix={on('click', (event) => {
+              event.preventDefault()
+              clicks.push('link')
+            })}
+          >
+            Terms
+          </a>
+          <button
+            type="button"
+            mix={on('click', () => {
+              clicks.push('button')
+            })}
+          >
+            Details
+          </button>
+        </label>,
+      )
+      let checkbox = container.querySelector('input')
+      let link = container.querySelector('a')
+      let button = container.querySelector('button')
+      if (!checkbox || !link || !button) throw new Error('Missing label content')
+      pointer(link, 'pointerdown')
+      expect(checkbox.checked).toBe(false)
+      expect(clicks).toEqual([])
+      pointer(link, 'pointerup')
+      link.click()
+      mouseClick(button)
+      expect(clicks).toEqual(['link', 'button'])
+      expect(checkbox.checked).toBe(false)
+    })
+
     it('toggles the control of a wrapping or for= label once, on press', () => {
       for (let wrapping of [true, false]) {
         let view = renderLabel(wrapping)

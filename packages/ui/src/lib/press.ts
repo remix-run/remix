@@ -99,6 +99,13 @@ function defersEnter(event: KeyboardEvent, host: HTMLElement, options: PressOpti
   )
 }
 
+// Interactive content inside a label keeps its own activation instead of activating the label.
+function isOtherLabelContent(host: HTMLElement, target: EventTarget | null) {
+  if (!(host instanceof HTMLLabelElement) || !(target instanceof Element)) return false
+  let interactive = target.closest(INTERACTIVE)
+  return !!interactive && host.contains(interactive) && interactive !== host.control
+}
+
 // Reports the lifecycle of a press on `host` from `event`, the `pointerdown` or `keydown` that
 // started it, to the callbacks in `options`. It observes activation rather than choosing it, which
 // is `startPress` for the mouse and the browser's own click otherwise, so callbacks fire for touch,
@@ -111,6 +118,7 @@ function trackPress(
   state: PressState,
   lifetime: AbortSignal,
 ) {
+  if (isOtherLabelContent(host, event.target)) return
   let { onPressStart, onPressEnd, onLongPress, longPressDuration = LONG_PRESS_DURATION } = options
   let deferred = 'key' in event && defersEnter(event, host, options)
   // Auto-repeat would click the host again and again, and a press that ended early (Escape) must
@@ -305,7 +313,12 @@ function startPress(
   state: PressState,
   lifetime: AbortSignal,
 ) {
-  if (event.pointerType !== 'mouse' || !isPlainPress(event) || host.matches(DISABLED)) {
+  if (
+    event.pointerType !== 'mouse' ||
+    !isPlainPress(event) ||
+    host.matches(DISABLED) ||
+    isOtherLabelContent(host, event.target)
+  ) {
     return
   }
 
