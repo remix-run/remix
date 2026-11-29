@@ -39,6 +39,23 @@ afterEach(() => {
 })
 
 describe('dialog focus scope', () => {
+  it('reapplies mixed nested shielding without making trap-focus siblings inert', async (t) => {
+    document.body.innerHTML =
+      '<main id="background"></main><div id="parent" tabindex="-1"><button id="sibling">Parent</button><div id="child" tabindex="-1"><input /></div></div>'
+    activate(get('#parent'))
+    let child = activate(get('#child'), { modal: 'trap-focus' })
+    get('#sibling').removeAttribute('aria-hidden')
+    get('#background').removeAttribute('inert')
+    await t.waitFor(() => {
+      expect(get('#background').inert).toBe(true)
+      expect(get('#sibling').getAttribute('aria-hidden')).toBe('true')
+    })
+    expect(get('#sibling').inert).toBe(false)
+    child.dispose()
+    expect(get('#sibling').hasAttribute('aria-hidden')).toBe(false)
+    expect(get('#background').inert).toBe(true)
+  })
+
   it('reapplies shielding removed by an attribute-only update', async (t) => {
     document.body.innerHTML =
       '<main id="background"></main><div id="dialog" tabindex="-1"><input /></div>'
