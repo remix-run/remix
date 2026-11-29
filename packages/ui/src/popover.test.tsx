@@ -516,6 +516,182 @@ describe('popover', () => {
     expect(document.activeElement).toBe(anchor)
   })
 
+  it('preserves focus moved to an outside button before closing', async () => {
+    let { container, root } = renderPopover({
+      withHideFocus: true,
+      withShowFocus: true,
+    })
+    let anchor = getById<HTMLButtonElement>(container, 'anchor')
+    let outside = getById<HTMLButtonElement>(container, 'outside')
+    let surface = getById<HTMLDivElement>(container, 'surface')
+
+    click(anchor)
+    await settle(root)
+    expect(document.activeElement?.id).toBe('show-focus')
+
+    outside.focus()
+    click(outside)
+    await settle(root)
+
+    expect(isPopoverOpen(surface)).toBe(false)
+    expect(document.activeElement?.id).toBe('outside')
+  })
+
+  it('preserves focus moved outside while exit motion is pending', async (t) => {
+    let { container, root } = renderPopover({
+      withHideFocus: true,
+      withShowFocus: true,
+    })
+    let surface = getById<HTMLDivElement>(container, 'surface')
+    let outside = getById<HTMLButtonElement>(container, 'outside')
+
+    click(getById(container, 'anchor'))
+    await settle(root)
+    let animation = surface.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 10000 })
+    animation.pause()
+    click(getById(container, 'inside-close'))
+    await settle(root)
+    expect(surface.getAttribute('data-state')).toBe('closed')
+    expect(isPopoverOpen(surface)).toBe(true)
+
+    outside.focus()
+    animation.finish()
+    await t.waitFor(() => expect(isPopoverOpen(surface)).toBe(false))
+
+    expect(document.activeElement?.id).toBe('outside')
+  })
+
+  it('restores focus to the hide target when focus falls back to the body', async () => {
+    let { container, root } = renderPopover({
+      withHideFocus: true,
+      withShowFocus: true,
+    })
+    let anchor = getById<HTMLButtonElement>(container, 'anchor')
+    let inside = getById<HTMLButtonElement>(container, 'show-focus')
+
+    click(anchor)
+    await settle(root)
+    inside.blur()
+    expect(document.activeElement).toBe(document.body)
+
+    click(getById(container, 'outside'))
+    await settle(root)
+
+    expect(isPopoverOpen(getById(container, 'surface'))).toBe(false)
+    expect(document.activeElement).toBe(anchor)
+  })
+
+  it('restores focus from a control inside the surface shadow tree', async () => {
+    let { container, root } = renderPopover({ withHideFocus: true })
+    let anchor = getById<HTMLButtonElement>(container, 'anchor')
+    let surface = getById<HTMLDivElement>(container, 'surface')
+    let host = document.createElement('div')
+    let shadow = host.attachShadow({ mode: 'open' })
+    let input = document.createElement('input')
+    shadow.append(input)
+    surface.append(host)
+
+    click(anchor)
+    await settle(root)
+    input.focus()
+    expect(shadow.activeElement).toBe(input)
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, composed: true, key: 'Escape' }),
+    )
+    await settle(root)
+
+    expect(isPopoverOpen(surface)).toBe(false)
+    expect(document.activeElement).toBe(anchor)
+  })
+
+  it('restores parent focus when closing from an owned portaled popover', async () => {
+    function Example(handle: Handle) {
+      let parentOpen = false
+      let childOpen = false
+
+      function closeParent() {
+        parentOpen = false
+        void handle.update()
+      }
+
+      return () => (
+        <popover.Context>
+          <button
+            id="parent-anchor"
+            mix={[
+              popover.anchor({}),
+              popover.focusOnHide(),
+              on('click', () => {
+                parentOpen = true
+                void handle.update()
+              }),
+            ]}
+          >
+            Open parent
+          </button>
+          <popover.SurfaceContext>
+            <div
+              id="parent-surface"
+              mix={popover.surface({ open: parentOpen, onHide: closeParent })}
+            >
+              <popover.Context>
+                <button
+                  id="child-anchor"
+                  mix={[
+                    popover.anchor({}),
+                    on('click', () => {
+                      childOpen = true
+                      void handle.update()
+                    }),
+                  ]}
+                >
+                  Open child
+                </button>
+                <popover.Portal>
+                  <popover.SurfaceContext>
+                    <div
+                      id="child-surface"
+                      mix={popover.surface({
+                        open: childOpen,
+                        onHide() {
+                          childOpen = false
+                          void handle.update()
+                        },
+                      })}
+                    >
+                      <button
+                        id="close-parent"
+                        mix={[popover.focusOnShow(), on('click', closeParent)]}
+                      >
+                        Close parent
+                      </button>
+                    </div>
+                  </popover.SurfaceContext>
+                </popover.Portal>
+              </popover.Context>
+            </div>
+          </popover.SurfaceContext>
+        </popover.Context>
+      )
+    }
+
+    let { container, root } = renderApp(<Example />)
+    let anchor = getById<HTMLButtonElement>(container, 'parent-anchor')
+    click(anchor)
+    await settle(root)
+    click(getById(container, 'child-anchor'))
+    await settle(root)
+    let closeParent = getById<HTMLButtonElement>(document.body, 'close-parent')
+    expect(document.activeElement).toBe(closeParent)
+    click(closeParent)
+    await settle(root)
+
+    expect(isPopoverOpen(getById(container, 'parent-surface'))).toBe(false)
+    expect(document.querySelector('#child-surface')?.hasAttribute('data-open')).toBe(false)
+    expect(document.activeElement).toBe(anchor)
+  })
+
   it('can skip restoring focus on hide', async () => {
     let { container, root } = renderPopover({
       restoreFocusOnHide: false,
