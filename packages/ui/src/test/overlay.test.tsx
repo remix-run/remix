@@ -54,12 +54,14 @@ function DialogExample() {
         <button id="trigger" mix={dialog.trigger()}>
           Open dialog
         </button>
-        <dialog.SurfaceContext>
-          <div mix={dialog.surface()}>
-            <h2 mix={dialog.title()}>Profile</h2>
-            <button mix={dialog.close()}>Done</button>
-          </div>
-        </dialog.SurfaceContext>
+        <dialog.Portal>
+          <dialog.SurfaceContext>
+            <div mix={dialog.surface()}>
+              <h2 mix={dialog.title()}>Profile</h2>
+              <button mix={dialog.close()}>Done</button>
+            </div>
+          </dialog.SurfaceContext>
+        </dialog.Portal>
       </dialog.Context>
     </>
   )
@@ -71,22 +73,26 @@ function NestedDialogExample() {
       <button id="trigger" mix={dialog.trigger()}>
         Open dialog
       </button>
-      <dialog.SurfaceContext>
-        <div id="parent" mix={dialog.surface()}>
-          <h2 mix={dialog.title()}>Parent</h2>
-          <dialog.Context>
-            <button id="nested-trigger" mix={dialog.trigger()}>
-              Open nested
-            </button>
-            <dialog.SurfaceContext>
-              <div id="child" mix={dialog.surface()}>
-                <h2 mix={dialog.title()}>Child</h2>
-                <button mix={dialog.close()}>Done</button>
-              </div>
-            </dialog.SurfaceContext>
-          </dialog.Context>
-        </div>
-      </dialog.SurfaceContext>
+      <dialog.Portal>
+        <dialog.SurfaceContext>
+          <div id="parent" mix={dialog.surface()}>
+            <h2 mix={dialog.title()}>Parent</h2>
+            <dialog.Context>
+              <button id="nested-trigger" mix={dialog.trigger()}>
+                Open nested
+              </button>
+              <dialog.Portal>
+                <dialog.SurfaceContext>
+                  <div id="child" mix={dialog.surface()}>
+                    <h2 mix={dialog.title()}>Child</h2>
+                    <button mix={dialog.close()}>Done</button>
+                  </div>
+                </dialog.SurfaceContext>
+              </dialog.Portal>
+            </dialog.Context>
+          </div>
+        </dialog.SurfaceContext>
+      </dialog.Portal>
     </dialog.Context>
   )
 }
@@ -154,57 +160,61 @@ function PopoverExample(handle: Handle) {
       >
         Open popover
       </button>
-      <popover.SurfaceContext>
-        <div
-          id="surface"
-          role="group"
-          aria-label="Popover"
-          mix={popover.surface({
-            open,
-            onHide() {
-              open = false
-              void handle.update()
-            },
-          })}
-        >
-          <button id="inside" mix={popover.focusOnShow()}>
-            Inside
-          </button>
-          <popover.Context>
-            <button
-              id="nested-anchor"
-              mix={[
-                popover.anchor({ placement: 'bottom-start' }),
-                popover.focusOnHide(),
-                on('click', () => {
-                  nestedOpen = true
-                  void handle.update()
-                }),
-              ]}
-            >
-              Open nested
+      <popover.Portal>
+        <popover.SurfaceContext>
+          <div
+            id="surface"
+            role="group"
+            aria-label="Popover"
+            mix={popover.surface({
+              open,
+              onHide() {
+                open = false
+                void handle.update()
+              },
+            })}
+          >
+            <button id="inside" mix={popover.focusOnShow()}>
+              Inside
             </button>
-            <popover.SurfaceContext>
-              <div
-                id="nested-surface"
-                role="group"
-                aria-label="Nested popover"
-                mix={popover.surface({
-                  open: nestedOpen,
-                  onHide() {
-                    nestedOpen = false
+            <popover.Context>
+              <button
+                id="nested-anchor"
+                mix={[
+                  popover.anchor({ placement: 'bottom-start' }),
+                  popover.focusOnHide(),
+                  on('click', () => {
+                    nestedOpen = true
                     void handle.update()
-                  },
-                })}
+                  }),
+                ]}
               >
-                <button id="nested-inside" mix={popover.focusOnShow()}>
-                  Nested inside
-                </button>
-              </div>
-            </popover.SurfaceContext>
-          </popover.Context>
-        </div>
-      </popover.SurfaceContext>
+                Open nested
+              </button>
+              <popover.Portal>
+                <popover.SurfaceContext>
+                  <div
+                    id="nested-surface"
+                    role="group"
+                    aria-label="Nested popover"
+                    mix={popover.surface({
+                      open: nestedOpen,
+                      onHide() {
+                        nestedOpen = false
+                        void handle.update()
+                      },
+                    })}
+                  >
+                    <button id="nested-inside" mix={popover.focusOnShow()}>
+                      Nested inside
+                    </button>
+                  </div>
+                </popover.SurfaceContext>
+              </popover.Portal>
+            </popover.Context>
+          </div>
+        </popover.SurfaceContext>
+      </popover.Portal>
     </popover.Context>
   )
 }
@@ -246,14 +256,16 @@ function MenuExample() {
         <button id="trigger" mix={menu.trigger()}>
           Actions
         </button>
-        <menu.PopoverContext>
-          <div id="surface" mix={menu.popover()}>
-            <div mix={menu.list()}>
-              <div mix={menu.item({ name: 'rename', label: 'Rename' })}>Rename</div>
-              <div mix={menu.item({ name: 'save', label: 'Save' })}>Save</div>
+        <menu.Portal>
+          <menu.PopoverContext>
+            <div id="surface" mix={menu.popover()}>
+              <div mix={menu.list()}>
+                <div mix={menu.item({ name: 'rename', label: 'Rename' })}>Rename</div>
+                <div mix={menu.item({ name: 'save', label: 'Save' })}>Save</div>
+              </div>
             </div>
-          </div>
-        </menu.PopoverContext>
+          </menu.PopoverContext>
+        </menu.Portal>
       </menu.Context>
     </>
   )
@@ -282,14 +294,16 @@ function SelectExample() {
         <button id="trigger" type="button" mix={select.trigger()}>
           Select a framework
         </button>
-        <select.PopoverContext>
-          <div id="surface" mix={select.popover()}>
-            <div aria-label="Framework" mix={select.list()}>
-              <div mix={select.option({ label: 'Remix framework', value: 'remix' })}>Remix</div>
-              <div mix={select.option({ label: 'React framework', value: 'react' })}>React</div>
+        <select.Portal>
+          <select.PopoverContext>
+            <div id="surface" mix={select.popover()}>
+              <div aria-label="Framework" mix={select.list()}>
+                <div mix={select.option({ label: 'Remix framework', value: 'remix' })}>Remix</div>
+                <div mix={select.option({ label: 'React framework', value: 'react' })}>React</div>
+              </div>
             </div>
-          </div>
-        </select.PopoverContext>
+          </select.PopoverContext>
+        </select.Portal>
       </select.Context>
     </>
   )
@@ -317,14 +331,20 @@ function ComboboxExample() {
       <combobox.Context>
         <div>
           <input id="trigger" aria-label="Framework" mix={combobox.input()} />
-          <combobox.PopoverContext>
-            <div id="surface" mix={combobox.popover()}>
-              <div mix={combobox.list()}>
-                <div mix={combobox.option({ label: 'Remix framework', value: 'remix' })}>Remix</div>
-                <div mix={combobox.option({ label: 'React framework', value: 'react' })}>React</div>
+          <combobox.Portal>
+            <combobox.PopoverContext>
+              <div id="surface" mix={combobox.popover()}>
+                <div mix={combobox.list()}>
+                  <div mix={combobox.option({ label: 'Remix framework', value: 'remix' })}>
+                    Remix
+                  </div>
+                  <div mix={combobox.option({ label: 'React framework', value: 'react' })}>
+                    React
+                  </div>
+                </div>
               </div>
-            </div>
-          </combobox.PopoverContext>
+            </combobox.PopoverContext>
+          </combobox.Portal>
         </div>
       </combobox.Context>
     </>
