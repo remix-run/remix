@@ -1026,6 +1026,20 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'cancel'])
   })
 
+  it('leaves modified keyboard presses to the browser without starting a lifecycle', async (t) => {
+    let timers = t.useFakeTimers()
+    let { host, log } = renderLifecycle({ long: true })
+    for (let modifier of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) {
+      expect(key(host, 'keydown', 'Enter', { [modifier]: true }).defaultPrevented).toBe(false)
+      await timers.advanceAsync(500)
+      key(host, 'keyup', 'Enter', { [modifier]: true })
+      expect(key(host, 'keydown', ' ', { [modifier]: true }).defaultPrevented).toBe(false)
+      await timers.advanceAsync(500)
+      key(host, 'keyup', ' ', { [modifier]: true })
+    }
+    expect(log).toEqual([])
+  })
+
   it('cancels keyboard holds when the browser window loses focus', async (t) => {
     let timers = t.useFakeTimers()
     let { host, log } = renderLifecycle({ long: true })

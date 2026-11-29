@@ -128,7 +128,15 @@ function trackPress(
   if (host.matches(DISABLED)) return
 
   if ('key' in event) {
-    if ((event.key !== 'Enter' && event.key !== ' ') || event.repeat || event.target !== host) {
+    if (
+      (event.key !== 'Enter' && event.key !== ' ') ||
+      event.repeat ||
+      event.target !== host ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.metaKey
+    ) {
       return
     }
     if (deferred) event.preventDefault()
