@@ -1,23 +1,13 @@
 import { afterEach, describe, it } from '@remix-run/test'
-import { createRoot, on } from '@remix-run/component'
-import type { Handle, RemixNode } from '@remix-run/component'
+import { createRoot, on, type Handle, type RemixNode } from '@remix-run/component'
 
 import * as combobox from '../combobox.tsx'
 import * as dialog from '../dialog.ts'
 import * as menu from '../menu.tsx'
 import * as popover from '../popover.ts'
 import * as select from '../select.tsx'
-import {
-  expectAccessible,
-  expectEscapeClosesTopmostOnly,
-  expectExitRetainsLayer,
-  expectFocusMovesInAndReturns,
-  expectOutsidePressDismisses,
-  expectOutsideShielded,
-  expectScrollLockAppliedAndRestored,
-} from './conformance.ts'
-
-import type { Overlay } from './conformance.ts'
+import { expect } from '@remix-run/assert'
+import { accessibilityViolations, pressEscape, pressOutside, type Overlay } from './conformance.ts'
 import { settle } from './settle.ts'
 
 let roots: ReturnType<typeof createRoot>[] = []
@@ -67,9 +57,6 @@ function DialogExample() {
         <dialog.SurfaceContext>
           <div mix={dialog.surface()}>
             <h2 mix={dialog.title()}>Profile</h2>
-            <button id="nested-trigger" mix={dialog.trigger()}>
-              Open nested
-            </button>
             <button mix={dialog.close()}>Done</button>
           </div>
         </dialog.SurfaceContext>
@@ -148,7 +135,7 @@ function mountNestedDialogs() {
   }
 }
 
-function PopoverExample(handle: Handle<{ nested?: boolean }>) {
+function PopoverExample(handle: Handle) {
   let open = false
   let nestedOpen = false
   return () => (
@@ -361,125 +348,344 @@ function mountCombobox() {
 }
 
 describe('overlay conformance: dialog', () => {
-  it('has no axe violations while open', async (t) => {
-    await expectAccessible(t, mountDialog())
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountDialog()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
   })
 
   it('moves focus in on open and back to the trigger on close', async (t) => {
-    await expectFocusMovesInAndReturns(t, mountDialog())
+    let overlay = mountDialog()
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
   })
 
   it('closes only the topmost nested dialog on Escape', async (t) => {
     let { parent, child } = mountNestedDialogs()
-    await expectEscapeClosesTopmostOnly(t, parent, child)
+    await parent.open()
+    await child.open()
+    await t.waitFor(() => expect(child.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(parent.root)
+    await t.waitFor(() => expect(child.surface.hasAttribute('data-open')).toBe(false))
+    expect(parent.surface.hasAttribute('data-open')).toBe(true)
+    pressEscape()
+    await settle(parent.root)
+    await t.waitFor(() => expect(parent.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('dismisses on an outside press', async (t) => {
-    await expectOutsidePressDismisses(t, mountDialog())
+    let overlay = mountDialog()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('shields outside content from focus and assistive technology', async (t) => {
-    await expectOutsideShielded(t, mountDialog())
+    let overlay = mountDialog()
+    expect(overlay.outside.closest('[inert], [aria-hidden="true"]')).toBe(null)
+    await overlay.open()
+    await t.waitFor(() => {
+      expect(overlay.outside.closest('[inert]')).not.toBe(null)
+      expect(overlay.outside.closest('[aria-hidden="true"]')).not.toBe(null)
+    })
+    expect(overlay.surface.closest('[inert], [aria-hidden="true"]')).toBe(null)
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(overlay.outside.closest('[inert], [aria-hidden="true"]')).toBe(null)
   })
 
   it('locks page scrolling and restores it on close', async (t) => {
-    await expectScrollLockAppliedAndRestored(t, mountDialog())
+    let overlay = mountDialog()
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
   it('retains data-open through exit motion', async (t) => {
-    await expectExitRetainsLayer(t, mountDialog())
+    let overlay = mountDialog()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 })
 
 describe('overlay conformance: popover', () => {
-  it('has no axe violations while open', async (t) => {
-    await expectAccessible(t, mountPopover().parent)
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountPopover().parent
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
   })
 
-  it('moves focus in on open and back to the anchor on close', async (t) => {
-    await expectFocusMovesInAndReturns(t, mountPopover().parent)
+  it('moves focus in on open and back to the trigger on close', async (t) => {
+    let overlay = mountPopover().parent
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
   })
 
   it('closes only the topmost nested popover on Escape', async (t) => {
     let { parent, child } = mountPopover()
-    await expectEscapeClosesTopmostOnly(t, parent, child)
+    await parent.open()
+    await child.open()
+    await t.waitFor(() => expect(child.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(parent.root)
+    await t.waitFor(() => expect(child.surface.hasAttribute('data-open')).toBe(false))
+    expect(parent.surface.hasAttribute('data-open')).toBe(true)
+    pressEscape()
+    await settle(parent.root)
+    await t.waitFor(() => expect(parent.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('dismisses on an outside press', async (t) => {
-    await expectOutsidePressDismisses(t, mountPopover().parent)
+    let overlay = mountPopover().parent
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('locks page scrolling and restores it on close', async (t) => {
-    await expectScrollLockAppliedAndRestored(t, mountPopover().parent)
+    let overlay = mountPopover().parent
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
   it('retains data-open through exit motion', async (t) => {
-    await expectExitRetainsLayer(t, mountPopover().parent)
+    let overlay = mountPopover().parent
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 })
 
 describe('overlay conformance: menu', () => {
-  it('has no axe violations while open', async (t) => {
-    await expectAccessible(t, mountMenu())
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountMenu()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
   })
 
   it('moves focus in on open and back to the trigger on close', async (t) => {
-    await expectFocusMovesInAndReturns(t, mountMenu())
+    let overlay = mountMenu()
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
   })
 
   it('dismisses on an outside press', async (t) => {
-    await expectOutsidePressDismisses(t, mountMenu())
+    let overlay = mountMenu()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('locks page scrolling and restores it on close', async (t) => {
-    await expectScrollLockAppliedAndRestored(t, mountMenu())
+    let overlay = mountMenu()
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
   it('retains data-open through exit motion', async (t) => {
-    await expectExitRetainsLayer(t, mountMenu())
+    let overlay = mountMenu()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 })
 
 describe('overlay conformance: select', () => {
-  it('has no axe violations while open', async (t) => {
-    await expectAccessible(t, mountSelect())
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountSelect()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
   })
 
   it('moves focus in on open and back to the trigger on close', async (t) => {
-    await expectFocusMovesInAndReturns(t, mountSelect())
+    let overlay = mountSelect()
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
   })
 
   it('dismisses on an outside press', async (t) => {
-    await expectOutsidePressDismisses(t, mountSelect())
+    let overlay = mountSelect()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('locks page scrolling and restores it on close', async (t) => {
-    await expectScrollLockAppliedAndRestored(t, mountSelect())
+    let overlay = mountSelect()
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
   it('retains data-open through exit motion', async (t) => {
-    await expectExitRetainsLayer(t, mountSelect())
+    let overlay = mountSelect()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 })
 
 describe('overlay conformance: combobox', () => {
-  it('has no axe violations while open', async (t) => {
-    await expectAccessible(t, mountCombobox())
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountCombobox()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
   })
 
   it('keeps focus on the input while open and after close', async (t) => {
-    await expectFocusMovesInAndReturns(t, mountCombobox(), { focusStaysOnTrigger: true })
+    let overlay = mountCombobox()
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => expect(document.activeElement).toBe(overlay.trigger))
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
   })
 
   it('dismisses on an outside press', async (t) => {
-    await expectOutsidePressDismisses(t, mountCombobox())
+    let overlay = mountCombobox()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
   it('locks page scrolling and restores it on close', async (t) => {
-    await expectScrollLockAppliedAndRestored(t, mountCombobox())
+    let overlay = mountCombobox()
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
   it('retains data-open through exit motion', async (t) => {
-    await expectExitRetainsLayer(t, mountCombobox())
+    let overlay = mountCombobox()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 })
