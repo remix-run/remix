@@ -22,4 +22,13 @@ BREAKING CHANGE: `select`, `combobox` and `listbox` now commit a selection immed
  >
 ```
 
-`combobox` selects the input text as soon as an option is selected, rather than after the popup closes. `select`'s `defaultLabel` is the initial trigger label and is not derived from `defaultValue`, so pass the label of the `defaultValue` option when both are set.
+`combobox` selects the input text as soon as an option is selected, rather than after the popup closes.
+
+Replace flash selectors for `select`, `combobox` and `listbox` options with the selected-state attribute:
+
+```diff
+ css({
+-  '&[data-select-flash]': { background: 'var(--selected-background)' },
++  '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+ })
+```

@@ -247,19 +247,16 @@ export default function SelectPage(handle: Handle<PageProps>) {
         </p>
         <ApiTable id="context-state" label="Provided member">
           <ApiEntry name="value" type="string | null">
-            Selected value. Updates at the start of selection feedback, before the displayed label
-            and change event.
+            Selected value. Updates with the displayed label when an option is selected.
           </ApiEntry>
           <ApiEntry name="displayedLabel" type="string">
-            Trigger text. Retains the previous label until the close transition and label delay
-            finish.
+            Trigger text. Updates when an option is selected.
           </ApiEntry>
           <ApiEntry name="isOpen" type="boolean">
             Whether the surface is logically open. False during its close transition.
           </ApiEntry>
           <ApiEntry name="isExpanded" type="boolean">
-            True while open or selection is settling, including the close transition and label
-            delay. Drives the trigger’s aria-expanded.
+            True while open or the selected popup is closing. Drives the trigger’s aria-expanded.
           </ApiEntry>
           <ApiEntry name="activeId" type="string | undefined">
             Highlighted option ID.
@@ -277,11 +274,12 @@ export default function SelectPage(handle: Handle<PageProps>) {
             Form field name.
           </ApiEntry>
           <ApiEntry name="open" type="() => void">
-            Opens from the selected value. Ignored when disabled, already open or selection is
-            settling.
+            Opens from the selected value. Ignored when disabled, already open or the selected popup
+            is closing.
           </ApiEntry>
           <ApiEntry name="close" type="() => void">
-            Closes an open surface without changing selection. Ignored while selection is settling.
+            Closes an open surface without changing selection. Ignored while the selected popup is
+            closing.
           </ApiEntry>
         </ApiTable>
         <h3 id="trigger-reference">trigger()</h3>

@@ -355,7 +355,7 @@ export default function ListboxPage(handle: Handle<PageProps>) {
           <ApiEntry name="scrollActiveOptionIntoView" type="() => void">
             Scrolls the highlighted option into view.
           </ApiEntry>
-          <ApiEntry name="select" type="(value: ListboxValue) => Promise<void>">
+          <ApiEntry name="select" type="(value: ListboxValue) => void">
             Requests selection of an enabled visible option. Null and unknown values are ignored.
           </ApiEntry>
           <ApiEntry name="selectActive" type="() => void">
@@ -370,7 +370,7 @@ export default function ListboxPage(handle: Handle<PageProps>) {
           <ApiEntry name="activeValue" type="ListboxValue">
             Current highlighted value.
           </ApiEntry>
-          <ApiEntry name="select" type="(value: ListboxValue) => Promise<void>">
+          <ApiEntry name="select" type="(value: ListboxValue) => void">
             Requests selection of an enabled visible option.
           </ApiEntry>
           <ApiEntry name="highlight" type="(value: ListboxValue) => void">

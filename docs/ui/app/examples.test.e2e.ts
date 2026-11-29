@@ -167,15 +167,15 @@ describe('Live examples in the docs site', () => {
     assert.equal(layout.overflowX, 'auto')
 
     await page.goto('/patterns/listbox/#context-reference')
-    let settled = page.locator('.ui-api-entry').filter({
+    let highlightCallback = page.locator('.ui-api-entry').filter({
       has: page.locator('summary code').getByText('onHighlight', { exact: true }),
     })
-    await settled.locator('summary').click()
+    await highlightCallback.locator('summary').click()
     assert.match(
-      await settled.getByRole('row', { name: /^Type / }).innerText(),
+      await highlightCallback.getByRole('row', { name: /^Type / }).innerText(),
       /option\?: ListboxRegisteredOption.*=> void/,
     )
-    let referenceWidth = await settled.evaluate((el) => ({
+    let referenceWidth = await highlightCallback.evaluate((el) => ({
       width: el.clientWidth,
       fullWidth: el.scrollWidth,
     }))

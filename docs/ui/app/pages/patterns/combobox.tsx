@@ -426,7 +426,7 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         <h3 id="handle-reference">ComboboxHandle</h3>
         <ApiTable id="handle-members" label="Member">
           <ApiEntry name="value" type="string | null">
-            Selected value. Updates before the selection flash finishes and the change event fires.
+            Selected value. Updates when the option is selected, before the popup finishes closing.
           </ApiEntry>
           <ApiEntry name="label" type="string | null">
             Selected option label, which can differ from the typed text after alias matching.
