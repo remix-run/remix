@@ -58,18 +58,48 @@ afterEach(() => {
 })
 
 describe('lockScroll', () => {
-  it('overrides application styles for the document element', () => {
-    let style = document.createElement('style')
-    style.textContent = 'html { overflow: scroll !important }'
-    document.head.append(style)
+  it('applies the scroll lock stylesheet in the target document', () => {
+    let frame = document.createElement('iframe')
+    document.body.append(frame)
+    let doc = frame.contentDocument
+    let view = frame.contentWindow
+    if (!doc || !view) throw new Error('Missing frame document')
+    let originalSheets = [...doc.adoptedStyleSheets]
+    let unlock = lockScroll(doc)
+    try {
+      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('hidden')
+      unlock()
+      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('visible')
+      expect([...doc.adoptedStyleSheets]).toEqual(originalSheets)
+    } finally {
+      unlock()
+      frame.remove()
+    }
+  })
+
+  it('beats application rules and normal inline overflow while preserving unrelated sheets', () => {
+    let application = new CSSStyleSheet()
+    application.replaceSync(
+      '@layer app { html { overflow: scroll } } html { overflow: auto !important }',
+    )
+    let original = [...document.adoptedStyleSheets]
+    document.adoptedStyleSheets = [...original, application]
+    document.documentElement.style.overflow = 'scroll'
     let unlock = lockScroll()
     try {
       expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
+      let later = new CSSStyleSheet()
+      later.replaceSync('html { overflow: scroll !important; color: rgb(1, 2, 3) }')
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, later]
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
       unlock()
       expect(getComputedStyle(document.documentElement).overflow).toBe('scroll')
+      expect(document.adoptedStyleSheets.includes(application)).toBe(true)
+      expect(document.adoptedStyleSheets.includes(later)).toBe(true)
+      expect(getComputedStyle(document.documentElement).color).toBe('rgb(1, 2, 3)')
     } finally {
       unlock()
-      style.remove()
+      document.adoptedStyleSheets = original
     }
   })
 
