@@ -382,6 +382,15 @@ describe('press', () => {
     expect(calls).toBe(2)
   })
 
+  it('releases its trailing-click guard when the browser window loses focus', () => {
+    let calls = 0
+    let button = renderPress(() => calls++)
+    pointer(button, 'pointerdown')
+    window.dispatchEvent(new Event('blur'))
+    button.click()
+    expect(calls).toBe(2)
+  })
+
   it('leaves clicks without a press alone, as keyboard and assistive technology produce', () => {
     let calls = 0
     let button = renderPress(() => calls++)
@@ -916,6 +925,51 @@ describe('press lifecycle', () => {
     pointer(document.body, 'pointerup')
     key(document.body, 'keydown', 'Escape')
     expect(log).toEqual(['start'])
+  })
+
+  it('ignores another pointer releasing or cancelling while the primary touch is held', async (t) => {
+    let timers = t.useFakeTimers()
+    let { host, log } = renderLifecycle({ long: true, longPressDuration: 500 })
+
+    pointer(host, 'pointerdown', { pointerType: 'touch', pointerId: 1 })
+    pointer(host, 'pointerdown', { pointerType: 'touch', pointerId: 2, isPrimary: false })
+    pointer(host, 'pointerup', { pointerType: 'touch', pointerId: 2, isPrimary: false })
+    pointer(host, 'pointercancel', { pointerType: 'touch', pointerId: 2, isPrimary: false })
+    expect(log).toEqual(['start'])
+    await timers.advanceAsync(500)
+    expect(log).toEqual(['start', 'long'])
+    pointer(host, 'pointerup', { pointerType: 'touch', pointerId: 1 })
+    expect(log).toEqual(['start', 'long', 'cancel'])
+  })
+
+  it('cancels a held mouse press when its host loses focus', async (t) => {
+    let timers = t.useFakeTimers()
+    let { host, log } = renderLifecycle({ long: true })
+    host.focus()
+    pointer(host, 'pointerdown')
+    host.blur()
+    expect(log).toEqual(['start', 'cancel'])
+    await timers.advanceAsync(500)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['start', 'cancel'])
+  })
+
+  it('cancels keyboard holds when the browser window loses focus', async (t) => {
+    let timers = t.useFakeTimers()
+    let { host, log } = renderLifecycle({ long: true })
+    host.focus()
+    key(host, 'keydown', 'Enter')
+    window.dispatchEvent(new Event('blur'))
+    expect(log).toEqual(['start', 'cancel'])
+    await timers.advanceAsync(500)
+    key(host, 'keyup', 'Enter')
+    expect(log).toEqual(['start', 'cancel'])
+    key(host, 'keydown', ' ')
+    window.dispatchEvent(new Event('blur'))
+    await timers.advanceAsync(500)
+    key(host, 'keyup', ' ')
+    expect(log).toEqual(['start', 'cancel', 'start', 'cancel'])
   })
 
   it('uses the callbacks of the latest render', () => {

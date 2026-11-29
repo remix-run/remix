@@ -137,6 +137,15 @@ describe('openOnPress', () => {
     expect(isOpen()).toBe(false)
   })
 
+  it('releases an interrupted opening gesture so a later keyboard click can close it', () => {
+    let { log, isOpen, trigger } = renderPopup()
+    pointer(trigger, 'pointerdown')
+    window.dispatchEvent(new Event('blur'))
+    trigger.click()
+    expect(log).toEqual(['open', 'click'])
+    expect(isOpen()).toBe(false)
+  })
+
   it('leaves touch, pen, secondary buttons, modifier presses, and disabled triggers alone', () => {
     let { log, trigger } = renderPopup()
     let disabled = renderPopup({ disabled: true })
@@ -191,6 +200,15 @@ describe('openOnPress', () => {
     }
   })
 
+  it('waits for the pointer that opened the popup before committing a release', () => {
+    let { log, trigger, get } = renderPopup()
+    pointer(trigger, 'pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    pointer(get('inside'), 'pointerup', { pointerId: 2, clientX: 10, clientY: 40 })
+    expect(log).toEqual(['open'])
+    pointer(get('inside'), 'pointerup', { pointerId: 1, clientX: 10, clientY: 40 })
+    expect(log).toEqual(['open', 'inside'])
+  })
+
   it('does not commit a cancelled press', () => {
     let { log, trigger, get } = renderPopup()
 
@@ -241,6 +259,25 @@ describe('commitOnRelease', () => {
     pointer(get('a'), 'pointerdown')
     expect(clicks).toEqual([])
 
+    pointer(get('b'), 'pointerup')
+    expect(clicks).toEqual(['b'])
+  })
+
+  it('ignores another pointer while a drag between items is held', () => {
+    let { clicks, get } = renderList()
+    pointer(get('a'), 'pointerdown', { pointerId: 1 })
+    pointer(get('b'), 'pointercancel', { pointerId: 2 })
+    pointer(get('b'), 'pointerup', { pointerId: 2 })
+    expect(clicks).toEqual([])
+    pointer(get('b'), 'pointerup', { pointerId: 1 })
+    expect(clicks).toEqual(['b'])
+  })
+
+  it('disposes an interrupted drag before tracking the next gesture', () => {
+    let { clicks, get } = renderList()
+    pointer(get('a'), 'pointerdown')
+    window.dispatchEvent(new Event('blur'))
+    pointer(get('a'), 'pointerdown')
     pointer(get('b'), 'pointerup')
     expect(clicks).toEqual(['b'])
   })

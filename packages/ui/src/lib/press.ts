@@ -207,6 +207,15 @@ function trackPress(
     { capture: true, signal },
   )
 
+  doc.defaultView?.addEventListener(
+    'blur',
+    () => {
+      cancel()
+      release(false)
+    },
+    { signal },
+  )
+
   if ('key' in event) {
     let key = event.key
     doc.addEventListener(
@@ -224,13 +233,30 @@ function trackPress(
       { signal },
     )
   } else {
-    host.addEventListener('pointerleave', cancel, { signal })
+    let pointerId = event.pointerId
+    host.addEventListener('blur', cancel, { signal })
+    host.addEventListener(
+      'pointerleave',
+      (leave) => {
+        if (leave.pointerId === pointerId) cancel()
+      },
+      { signal },
+    )
     doc.addEventListener(
       'pointerup',
-      (up) => release(up.target instanceof Node && host.contains(up.target), up),
+      (up) => {
+        if (up.pointerId === pointerId)
+          release(up.target instanceof Node && host.contains(up.target), up)
+      },
       { capture: true, signal },
     )
-    doc.addEventListener('pointercancel', () => release(false), { capture: true, signal })
+    doc.addEventListener(
+      'pointercancel',
+      (cancel) => {
+        if (cancel.pointerId === pointerId) release(false)
+      },
+      { capture: true, signal },
+    )
   }
 }
 
@@ -295,13 +321,22 @@ function startPress(
 
   blockClick(host, AbortSignal.any([lifetime, guard.signal]))
 
-  function end() {
+  function end(up: PointerEvent) {
+    if (up.pointerId !== event.pointerId) return
     release.abort()
     // A click, when there is one, is dispatched in the same task as the pointerup.
     setTimeout(() => guard.abort())
   }
 
   let signal = AbortSignal.any([lifetime, release.signal])
+  doc.defaultView?.addEventListener(
+    'blur',
+    () => {
+      release.abort()
+      guard.abort()
+    },
+    { signal },
+  )
   doc.addEventListener('pointerup', end, { capture: true, signal })
   doc.addEventListener('pointercancel', end, { capture: true, signal })
 }

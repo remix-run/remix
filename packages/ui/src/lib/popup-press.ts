@@ -55,6 +55,7 @@ export const openOnPress = createMixin<HTMLElement, [options: { isOpen(): boolea
         )
 
         function end(up: PointerEvent) {
+          if (up.pointerId !== event.pointerId) return
           released.abort()
           // The click, when there is one, is dispatched in the same task as the pointerup.
           setTimeout(() => blocked.abort())
@@ -74,6 +75,14 @@ export const openOnPress = createMixin<HTMLElement, [options: { isOpen(): boolea
         }
 
         let signal = AbortSignal.any([lifetime, released.signal])
+        doc.defaultView?.addEventListener(
+          'blur',
+          () => {
+            released.abort()
+            blocked.abort()
+          },
+          { signal },
+        )
         doc.addEventListener('pointerup', end, { capture: true, signal })
         doc.addEventListener('pointercancel', end, { capture: true, signal })
 
@@ -101,6 +110,7 @@ export const commitOnRelease = createMixin<HTMLElement, []>((handle) => {
       let released = new AbortController()
 
       function end(up: PointerEvent) {
+        if (up.pointerId !== event.pointerId) return
         released.abort()
 
         let item =
@@ -116,6 +126,7 @@ export const commitOnRelease = createMixin<HTMLElement, []>((handle) => {
       }
 
       let signal = AbortSignal.any([lifetime, released.signal])
+      doc.defaultView?.addEventListener('blur', () => released.abort(), { signal })
       doc.addEventListener('pointerup', end, { capture: true, signal })
       doc.addEventListener('pointercancel', end, { capture: true, signal })
     })
