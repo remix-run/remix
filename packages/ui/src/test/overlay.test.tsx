@@ -397,6 +397,7 @@ describe('overlay conformance: dialog', () => {
     await settle(parent.root)
     await t.waitFor(() => expect(child.surface.hasAttribute('data-open')).toBe(false))
     expect(parent.surface.hasAttribute('data-open')).toBe(true)
+    expect(document.activeElement).toBe(child.trigger)
     pressEscape()
     await settle(parent.root)
     await t.waitFor(() => expect(parent.surface.hasAttribute('data-open')).toBe(false))
@@ -420,6 +421,8 @@ describe('overlay conformance: dialog', () => {
       expect(overlay.outside.closest('[aria-hidden="true"]')).not.toBe(null)
     })
     expect(overlay.surface.closest('[inert], [aria-hidden="true"]')).toBe(null)
+    overlay.outside.focus()
+    expect(overlay.surface.contains(document.activeElement)).toBe(true)
     pressEscape()
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
@@ -450,6 +453,7 @@ describe('overlay conformance: dialog', () => {
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
@@ -462,6 +466,22 @@ describe('overlay conformance: popover', () => {
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
     expect(await accessibilityViolations()).toEqual([])
+  })
+
+  it('redirects focus immediately from portal guards', async (t) => {
+    let overlay = mountPopover().parent
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    let focused = document.activeElement
+    let guards = document.querySelectorAll<HTMLElement>('[data-rmx-focus-guard][tabindex="0"]')
+    expect(guards.length > 0).toBe(true)
+    for (let guard of guards) {
+      if (focused instanceof HTMLElement) focused.focus()
+      guard.focus()
+      expect(document.activeElement).not.toBe(guard)
+      expect(document.activeElement?.hasAttribute('data-rmx-focus-guard')).toBe(false)
+    }
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
   })
 
   it('moves focus in on open and back to the trigger on close', async (t) => {
@@ -486,6 +506,7 @@ describe('overlay conformance: popover', () => {
     await settle(parent.root)
     await t.waitFor(() => expect(child.surface.hasAttribute('data-open')).toBe(false))
     expect(parent.surface.hasAttribute('data-open')).toBe(true)
+    expect(document.activeElement).toBe(child.trigger)
     pressEscape()
     await settle(parent.root)
     await t.waitFor(() => expect(parent.surface.hasAttribute('data-open')).toBe(false))
@@ -524,6 +545,7 @@ describe('overlay conformance: popover', () => {
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
@@ -538,6 +560,22 @@ describe('overlay conformance: menu', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
+  it('redirects focus immediately from portal guards', async (t) => {
+    let overlay = mountMenu()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    let focused = document.activeElement
+    let guards = document.querySelectorAll<HTMLElement>('[data-rmx-focus-guard][tabindex="0"]')
+    expect(guards.length > 0).toBe(true)
+    for (let guard of guards) {
+      if (focused instanceof HTMLElement) focused.focus()
+      guard.focus()
+      expect(document.activeElement).not.toBe(guard)
+      expect(document.activeElement?.hasAttribute('data-rmx-focus-guard')).toBe(false)
+    }
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+  })
+
   it('moves focus in on open and back to the trigger on close', async (t) => {
     let overlay = mountMenu()
     overlay.trigger.focus()
@@ -584,6 +622,7 @@ describe('overlay conformance: menu', () => {
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
@@ -598,6 +637,22 @@ describe('overlay conformance: select', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
+  it('redirects focus immediately from portal guards', async (t) => {
+    let overlay = mountSelect()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
+    let focused = document.activeElement
+    let guards = document.querySelectorAll<HTMLElement>('[data-rmx-focus-guard][tabindex="0"]')
+    expect(guards.length > 0).toBe(true)
+    for (let guard of guards) {
+      if (focused instanceof HTMLElement) focused.focus()
+      guard.focus()
+      expect(document.activeElement).not.toBe(guard)
+      expect(document.activeElement?.hasAttribute('data-rmx-focus-guard')).toBe(false)
+    }
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+  })
+
   it('moves focus in on open and back to the trigger on close', async (t) => {
     let overlay = mountSelect()
     overlay.trigger.focus()
@@ -644,6 +699,7 @@ describe('overlay conformance: select', () => {
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
@@ -662,7 +718,10 @@ describe('overlay conformance: combobox', () => {
     let overlay = mountCombobox()
     overlay.trigger.focus()
     await overlay.open()
-    await t.waitFor(() => expect(document.activeElement).toBe(overlay.trigger))
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
     pressEscape()
     await settle(overlay.root)
     await t.waitFor(() => {
@@ -704,6 +763,7 @@ describe('overlay conformance: combobox', () => {
     await settle(overlay.root)
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))

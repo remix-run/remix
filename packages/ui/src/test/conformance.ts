@@ -33,7 +33,7 @@ export function pressOutside(target: HTMLElement) {
 
 export async function accessibilityViolations() {
   // Fixtures are unstyled fragments, so contrast and document-level rules cannot be judged.
-  // Portal guards immediately redirect focus (covered by portal e2e tests). Axe's
+  // Portal guards immediately redirect focus (covered by the conformance tests). Axe's
   // aria-hidden-focus check cannot detect addEventListener-based focus redirection.
   let results = await window.axe.run(
     { exclude: ['[data-rmx-focus-guard]'] },
