@@ -65,6 +65,7 @@ export const openOnPress = createMixin<HTMLElement, [options: { isOpen(): boolea
             up.type === 'pointerup' && up.target instanceof Element ? up.target.closest(ITEM) : null
           if (
             item instanceof HTMLElement &&
+            !item.matches(DISABLED) &&
             controls &&
             doc.getElementById(controls)?.contains(item) &&
             Math.hypot(up.clientX - event.clientX, up.clientY - event.clientY) >=
@@ -117,9 +118,9 @@ export const commitOnRelease = createMixin<HTMLElement, []>((handle) => {
           up.type === 'pointerup' && up.target instanceof Element ? up.target.closest(ITEM) : null
         if (
           item instanceof HTMLElement &&
+          !item.matches(DISABLED) &&
           item !== pressed &&
-          list?.contains(item) &&
-          item.getAttribute('aria-disabled') !== 'true'
+          list?.contains(item)
         ) {
           item.click()
         }

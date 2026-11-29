@@ -200,6 +200,15 @@ describe('openOnPress', () => {
     }
   })
 
+  it('does not click a disabled option when the trigger drag is released', () => {
+    let { log, trigger, get } = renderPopup()
+    let disabled = get('inside')
+    disabled.setAttribute('aria-disabled', 'true')
+    pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
+    pointer(disabled, 'pointerup', { clientX: 10, clientY: 40 })
+    expect(log).toEqual(['open'])
+  })
+
   it('waits for the pointer that opened the popup before committing a release', () => {
     let { log, trigger, get } = renderPopup()
     pointer(trigger, 'pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
