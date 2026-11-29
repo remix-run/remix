@@ -19,8 +19,10 @@ const hold = await loadExample('press/hold')
 const anatomyCode = await highlightSource(`
   import { press } from '@remix-run/ui/press'
 
-  <button type="submit" mix={press()}>Save</button>
-  <label mix={press()}><input type="checkbox" /> Subscribe</label>
+  <form>
+    <button type="submit" mix={press()}>Save</button>
+    <label mix={press()}><input type="checkbox" /> Subscribe</label>
+  </form>
 `)
 
 const clickCode = await highlightSource(`
@@ -40,12 +42,14 @@ const clickCode = await highlightSource(`
 `)
 
 const compositionCode = await highlightSource(`
+  <>
   <button mix={[tabs.tab({ name: 'account' }), press()]}>Account</button>
   <input type="checkbox" mix={[toggle(), press()]} />
   <div mix={[select.option({ label: 'Remix', value: 'remix' }), press()]}>Remix</div>
   <div mix={[menu.item({ name: 'rename' }), press()]}>Rename</div>
   <button mix={[dialog.trigger(), press()]}>Edit</button>
   <label mix={[form.label(field), press()]}>Name</label>
+  </>
 `)
 
 const feedbackCode = await highlightSource(`
@@ -81,7 +85,7 @@ const lifecycleCode = await highlightSource(`
 `)
 
 const pressType = await highlightSource(`
-  export const press: MixinFactory<HTMLElement, [options?: PressOptions], ElementProps>
+  export declare const press: MixinFactory<HTMLElement, [options?: PressOptions], ElementProps>
 
   type PressInfo = {
     clientX: number
@@ -107,7 +111,7 @@ export default function PressPage(handle: Handle<PageProps>) {
           Every Remix UI control activates on the native <code>click</code>, on release, so a press
           can be cancelled by dragging off. Add <code>press()</code> to a host to activate it on a
           primary mouse button press instead. The press dispatches a click on the host, carrying the
-          press’s position and button, and cancels the click that follows the release. Checkbox and
+          press's position and button, and cancels the click that follows the release. Checkbox and
           radio state, <code>input</code> and <code>change</code> events, label forwarding, form
           submission and reset, links, and your own <code>click</code> listeners all behave natively
           and run once.
@@ -116,7 +120,7 @@ export default function PressPage(handle: Handle<PageProps>) {
       </Section>
       <Section id="when" title="When to use it">
         <p>
-          Early activation can’t be cancelled by dragging off before release, which{' '}
+          Early activation can't be cancelled by dragging off before release, which{' '}
           <a href="https://www.w3.org/WAI/WCAG22/Understanding/pointer-cancellation.html">
             WCAG 2.5.2 Pointer Cancellation
           </a>{' '}
@@ -125,7 +129,7 @@ export default function PressPage(handle: Handle<PageProps>) {
         </p>
         <p>
           The click that <code>press()</code> dispatches is untrusted (<code>isTrusted</code> is{' '}
-          <code>false</code>), so analytics that ignore untrusted clicks won’t see it. The real
+          <code>false</code>), so analytics that ignore untrusted clicks won't see it. The real
           click that follows the release never reaches the host or its descendants, but listeners on
           ancestors, <code>document</code>, or <code>window</code> that capture still see that
           trailing, trusted click, so a capture listener on <code>window</code> sees the activation
@@ -134,7 +138,7 @@ export default function PressPage(handle: Handle<PageProps>) {
       </Section>
       <Section id="composition" title="Composing with Remix UI">
         <p>
-          Put <code>press()</code> next to the primitive’s mixin on the element that should activate
+          Put <code>press()</code> next to the primitive's mixin on the element that should activate
           on press. It works with tabs, toggle, select, menu and combobox options and items, dialog
           triggers and close buttons, popover anchors, and <code>form.label()</code> labels. Dialog
           triggers, close buttons, and popover anchors with a <code>focusOnShow()</code> target keep
@@ -163,7 +167,7 @@ export default function PressPage(handle: Handle<PageProps>) {
         </p>
         <p>
           The host structurally gets <code>cursor: default</code> and <code>user-select: none</code>{' '}
-          in the <code>rmx</code> layer, so double-clicking a pressed label or button doesn’t select
+          in the <code>rmx</code> layer, so double-clicking a pressed label or button doesn't select
           its text. Text-entry controls, on the host or inside it such as the input of a wrapping
           label, keep their native text cursor and selection. App styles can override it.
         </p>
@@ -208,7 +212,7 @@ export default function PressPage(handle: Handle<PageProps>) {
           <code>summary</code> or button-like <code>input</code> when the key is released, by
           clicking the host so a submit button still submits with itself as the submitter and a link
           still navigates. Enter on other hosts, and any host without <code>onLongPress</code>, keep
-          the browser’s own behavior. Space and assistive technology clicks are unchanged.
+          the browser's own behavior. Space and assistive technology clicks are unchanged.
         </p>
         <p>
           Holding a key is not possible for everyone, and assistive technology activates with a
