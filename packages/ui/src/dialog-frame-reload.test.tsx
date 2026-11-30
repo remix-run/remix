@@ -151,8 +151,8 @@ async function expectCloseReleases(
   expect(document.activeElement).toBe(get('#trigger'))
 }
 
-describe('modal dialog across frame reloads', () => {
-  it('leaves the navigation focus reset alone after interaction with Toast', async (t) => {
+describe('modal dialog during frame reloads and client navigation', () => {
+  it('does not move focus back to the dialog after navigating from a toast notification', async (t) => {
     if (!supportsFrameNavigation()) return
     let app = await openModal(t)
     get('#publish').click()
@@ -171,7 +171,7 @@ describe('modal dialog across frame reloads', () => {
     expect(document.activeElement).toBe(get('#field'))
   })
 
-  it('restores focus inside a portaled popup after navigation', async (t) => {
+  it("returns focus to the dialog's popover input after navigation, even when rendered outside the dialog", async (t) => {
     if (!supportsFrameNavigation()) return
     let app = await openModal(t)
     get('#popup-trigger').click()
@@ -197,7 +197,7 @@ describe('modal dialog across frame reloads', () => {
     expect(document.activeElement).toBe(get('#child-field'))
   })
 
-  it('keeps content inside a reloaded named frame inert', async (t) => {
+  it('keeps background content blocked and hidden from screen readers after a named frame reload', async (t) => {
     let app = await openModal(t, { framed: true })
     let shielded = ['#header', '#footer', '#frame-sibling']
     expectModalIntact(shielded)
@@ -212,7 +212,7 @@ describe('modal dialog across frame reloads', () => {
     await expectCloseReleases(t, app, shielded)
   })
 
-  it('keeps the scroll lock, shielding, and focus through a top-frame reload', async (t) => {
+  it('blocks background interaction and scrolling and keeps focus in the dialog after a top-frame reload', async (t) => {
     let app = await openModal(t)
     let shielded = ['#header', '#main', '#footer']
     expectModalIntact(shielded)
@@ -228,7 +228,7 @@ describe('modal dialog across frame reloads', () => {
     await expectCloseReleases(t, app, shielded)
   })
 
-  it('keeps the scroll lock, shielding, and focus through client navigation', async (t) => {
+  it('blocks background interaction and scrolling and keeps focus in the dialog after client navigation', async (t) => {
     if (!supportsFrameNavigation()) return
     let app = await openModal(t)
     let shielded = ['#header', '#main', '#footer']

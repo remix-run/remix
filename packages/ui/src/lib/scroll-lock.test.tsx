@@ -58,7 +58,7 @@ afterEach(() => {
 })
 
 describe('lockScroll', () => {
-  it('applies the scroll lock stylesheet in the target document', () => {
+  it("locks and unlocks scrolling in an iframe's document", () => {
     let frame = document.createElement('iframe')
     document.body.append(frame)
     let doc = frame.contentDocument
@@ -77,7 +77,7 @@ describe('lockScroll', () => {
     }
   })
 
-  it('beats application rules and normal inline overflow while preserving unrelated sheets', () => {
+  it('locks scrolling over stylesheet rules and normal inline styles without removing application stylesheets', () => {
     let application = new CSSStyleSheet()
     application.replaceSync(
       '@layer app { html { overflow: scroll } } html { overflow: auto !important }',
@@ -103,7 +103,7 @@ describe('lockScroll', () => {
     }
   })
 
-  it('keeps locking when html attributes are replaced and releases to the new styles', () => {
+  it('keeps scrolling locked while html styles change and retains the new styles on unlock', () => {
     let unlock = lockScroll()
     try {
       document.documentElement.setAttribute('style', 'overflow: auto; color: red')
