@@ -1325,6 +1325,70 @@ describe('dialog', () => {
     expect(document.activeElement?.id).toBe('parent-trigger')
   })
 
+  it('closes nested popovers and releases their scroll lock when the parent closes', async (t) => {
+    let api: dialog.DialogRef | undefined
+    let overflow = getComputedStyle(document.documentElement).overflow
+    function NestedPopover(handle: Handle) {
+      let open = false
+      return () => (
+        <dialog.Context
+          ref={(value) => {
+            api = value
+          }}
+        >
+          <button id="trigger" mix={dialog.trigger()}>
+            Open dialog
+          </button>
+          <dialog.SurfaceContext>
+            <div mix={dialog.surface()}>
+              <popover.Context>
+                <button
+                  id="popup-trigger"
+                  mix={[
+                    popover.anchor({ placement: 'bottom-start' }),
+                    on('click', () => {
+                      open = true
+                      void handle.update()
+                    }),
+                  ]}
+                >
+                  Open popup
+                </button>
+                <popover.SurfaceContext>
+                  <div
+                    data-popup
+                    mix={popover.surface({
+                      open,
+                      onHide() {
+                        open = false
+                        void handle.update()
+                      },
+                    })}
+                  >
+                    <button>Popup action</button>
+                  </div>
+                </popover.SurfaceContext>
+              </popover.Context>
+            </div>
+          </dialog.SurfaceContext>
+        </dialog.Context>
+      )
+    }
+    let { container, root } = render(<NestedPopover />)
+    get<HTMLButtonElement>(container, '#trigger').click()
+    root.flush()
+    get<HTMLButtonElement>(container, '#popup-trigger').click()
+    root.flush()
+    await t.waitFor(() => expect(get(container, '[data-popup]').matches('[data-open]')).toBe(true))
+    api?.close()
+    root.flush()
+    await t.waitFor(() => expect(container.querySelectorAll('[data-open]').length).toBe(0))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
+    api?.show()
+    root.flush()
+    await t.waitFor(() => expect(get(container, '[data-popup]').matches('[data-open]')).toBe(false))
+  })
+
   it('stops cancelling page touch drags when a dialog closes with an open popup', async (t) => {
     let api: dialog.DialogRef | undefined
     let open = true
@@ -1403,70 +1467,6 @@ describe('dialog', () => {
     root.render(null)
     root.flush()
     expect(dragPage().defaultPrevented).toBe(false)
-  })
-
-  it('closes nested popovers and releases their scroll lock when the parent closes', async (t) => {
-    let api: dialog.DialogRef | undefined
-    let overflow = getComputedStyle(document.documentElement).overflow
-    function NestedPopover(handle: Handle) {
-      let open = false
-      return () => (
-        <dialog.Context
-          ref={(value) => {
-            api = value
-          }}
-        >
-          <button id="trigger" mix={dialog.trigger()}>
-            Open dialog
-          </button>
-          <dialog.SurfaceContext>
-            <div mix={dialog.surface()}>
-              <popover.Context>
-                <button
-                  id="popup-trigger"
-                  mix={[
-                    popover.anchor({ placement: 'bottom-start' }),
-                    on('click', () => {
-                      open = true
-                      void handle.update()
-                    }),
-                  ]}
-                >
-                  Open popup
-                </button>
-                <popover.SurfaceContext>
-                  <div
-                    data-popup
-                    mix={popover.surface({
-                      open,
-                      onHide() {
-                        open = false
-                        void handle.update()
-                      },
-                    })}
-                  >
-                    <button>Popup action</button>
-                  </div>
-                </popover.SurfaceContext>
-              </popover.Context>
-            </div>
-          </dialog.SurfaceContext>
-        </dialog.Context>
-      )
-    }
-    let { container, root } = render(<NestedPopover />)
-    get<HTMLButtonElement>(container, '#trigger').click()
-    root.flush()
-    get<HTMLButtonElement>(container, '#popup-trigger').click()
-    root.flush()
-    await t.waitFor(() => expect(get(container, '[data-popup]').matches('[data-open]')).toBe(true))
-    api?.close()
-    root.flush()
-    await t.waitFor(() => expect(container.querySelectorAll('[data-open]').length).toBe(0))
-    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
-    api?.show()
-    root.flush()
-    await t.waitFor(() => expect(get(container, '[data-popup]').matches('[data-open]')).toBe(false))
   })
 
   it('keeps a detached popup in the dialog focus boundary and closes it with its owner', async (t) => {
