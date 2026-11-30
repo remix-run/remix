@@ -1,11 +1,13 @@
-BREAKING CHANGE: `select`, `combobox` and `listbox` now commit a selection immediately. The `select` trigger label, the `combobox` input text, the hidden input value, and `SelectChangeEvent` / `ComboboxChangeEvent` update as soon as an option is selected, and the popup then closes with its exit transition, so there is no longer a delay before the selected value appears. The popup also starts closing immediately instead of holding open for a selection flash, so the `data-select-flash`, `data-combobox-flash` and `data-listbox-flash` option attributes are no longer set; style the selected option with `aria-selected` instead.
+BREAKING CHANGE: `select` and `combobox` now show the chosen label while the popup starts closing, without waiting for a selection flash or label delay. Their change events fire after the displayed label and hidden form value update, so handlers can read the new value from `FormData` before closing finishes. `combobox` also selects the input text immediately.
 
-`listbox.Context` no longer accepts `flashSelection`, `selectionFlashAttribute` or `onSelectSettled`, and `select.Context` no longer accepts `labelSwapDelayMs`. `onSelect` is the only selection callback and runs synchronously, so move any work from `onSelectSettled` into it. `ListboxRef.select()` and `ListboxRef.selectActive()` now return `void` instead of a promise.
+Remove `labelSwapDelayMs` from `select.Context`:
 
 ```diff
 -<select.Context defaultLabel="Select a type" labelSwapDelayMs={100} name="issueType">
 +<select.Context defaultLabel="Select a type" name="issueType">
 ```
+
+`listbox.Context` no longer accepts `flashSelection`, `selectionFlashAttribute` or `onSelectSettled`. Move work from `onSelectSettled` into `onSelect`, which runs synchronously:
 
 ```diff
  <listbox.Context
@@ -40,11 +42,9 @@ BREAKING CHANGE: `select`, `combobox` and `listbox` now commit a selection immed
  >
 ```
 
-`listbox` does not wait for async callbacks or ignore highlight and selection requests after a selection. If selecting closes your custom popup, mark it as closing before any awaited work and ignore further selection and highlight requests until it reopens.
+`ListboxRef.select()` and `ListboxRef.selectActive()` now return `void` instead of a promise. Listbox continues accepting selection and highlight requests while async callbacks run. If selecting closes your custom popup, mark it as closing before any awaited work and ignore further selection and highlight requests until it reopens.
 
-`combobox` selects the input text as soon as an option is selected, rather than after the popup closes.
-
-Replace flash selectors for `select`, `combobox` and `listbox` options with the selected-state attribute:
+The `data-select-flash`, `data-combobox-flash` and `data-listbox-flash` attributes are no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
 
 ```diff
  css({
