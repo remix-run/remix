@@ -6,7 +6,7 @@ New apps created with `remix new` report HMR port conflicts without starting the
 @@ -1 +1,2 @@
 +import { once } from 'node:events'
  import * as http from 'node:http'
-@@ -12,35 +13,49 @@
+@@ -12,35 +13,47 @@
 
 -const hmrRunner = run('server.ts', {
 -  env: {
@@ -75,9 +75,7 @@ New apps created with `remix new` report HMR port conflicts without starting the
    if (shuttingDown) return
    shuttingDown = true
 -  server.close(() => hmrRunner.close().finally(() => process.exit(0)))
-+  server.close(() => {
-+    Promise.resolve(hmrRunner?.close()).finally(() => process.exit(exitCode))
-+  })
++  server.close(() => Promise.resolve(hmrRunner?.close()).finally(() => process.exit(exitCode)))
    server.closeAllConnections()
  }
 -

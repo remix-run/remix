@@ -54,8 +54,6 @@ try {
 function shutdown(exitCode = 0) {
   if (shuttingDown) return
   shuttingDown = true
-  server.close(() => {
-    Promise.resolve(hmrRunner?.close()).finally(() => process.exit(exitCode))
-  })
+  server.close(() => Promise.resolve(hmrRunner?.close()).finally(() => process.exit(exitCode)))
   server.closeAllConnections()
 }
