@@ -367,7 +367,7 @@ function mountCombobox() {
   } satisfies Overlay
 }
 
-describe('overlay conformance: dialog', () => {
+describe('dialog overlay behavior', () => {
   it('has no axe violations in content and controls while open', async (t) => {
     let overlay = mountDialog()
     await overlay.open()
@@ -375,7 +375,7 @@ describe('overlay conformance: dialog', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
-  it('moves focus in on open and back to the trigger on close', async (t) => {
+  it('moves focus inside on open and back to the trigger on Escape', async (t) => {
     let overlay = mountDialog()
     overlay.trigger.focus()
     await overlay.open()
@@ -412,7 +412,7 @@ describe('overlay conformance: dialog', () => {
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
   })
 
-  it('shields outside content from focus and assistive technology', async (t) => {
+  it('prevents focus on background controls and hides them from screen readers while open', async (t) => {
     let overlay = mountDialog()
     expect(overlay.outside.closest('[inert], [aria-hidden="true"]')).toBe(null)
     await overlay.open()
@@ -442,7 +442,7 @@ describe('overlay conformance: dialog', () => {
     expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
-  it('retains data-open through exit motion', async (t) => {
+  it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountDialog()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
@@ -460,7 +460,7 @@ describe('overlay conformance: dialog', () => {
   })
 })
 
-describe('overlay conformance: popover', () => {
+describe('popover overlay behavior', () => {
   it('has no axe violations in content and controls while open', async (t) => {
     let overlay = mountPopover().parent
     await overlay.open()
@@ -468,7 +468,7 @@ describe('overlay conformance: popover', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
-  it('redirects focus immediately from portal guards', async (t) => {
+  it("redirects focus immediately when a portal's hidden tab stop receives focus", async (t) => {
     let overlay = mountPopover().parent
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
@@ -484,7 +484,7 @@ describe('overlay conformance: popover', () => {
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
   })
 
-  it('moves focus in on open and back to the trigger on close', async (t) => {
+  it('moves focus inside on open and back to the trigger on Escape', async (t) => {
     let overlay = mountPopover().parent
     overlay.trigger.focus()
     await overlay.open()
@@ -534,7 +534,7 @@ describe('overlay conformance: popover', () => {
     expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
-  it('retains data-open through exit motion', async (t) => {
+  it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountPopover().parent
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
@@ -552,7 +552,7 @@ describe('overlay conformance: popover', () => {
   })
 })
 
-describe('overlay conformance: menu', () => {
+describe('menu overlay behavior', () => {
   it('has no axe violations in content and controls while open', async (t) => {
     let overlay = mountMenu()
     await overlay.open()
@@ -560,7 +560,7 @@ describe('overlay conformance: menu', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
-  it('redirects focus immediately from portal guards', async (t) => {
+  it("redirects focus immediately when a portal's hidden tab stop receives focus", async (t) => {
     let overlay = mountMenu()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
@@ -576,7 +576,7 @@ describe('overlay conformance: menu', () => {
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
   })
 
-  it('moves focus in on open and back to the trigger on close', async (t) => {
+  it('moves focus inside on open and back to the trigger on Escape', async (t) => {
     let overlay = mountMenu()
     overlay.trigger.focus()
     await overlay.open()
@@ -611,7 +611,7 @@ describe('overlay conformance: menu', () => {
     expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
-  it('retains data-open through exit motion', async (t) => {
+  it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountMenu()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
@@ -629,7 +629,7 @@ describe('overlay conformance: menu', () => {
   })
 })
 
-describe('overlay conformance: select', () => {
+describe('select overlay behavior', () => {
   it('has no axe violations in content and controls while open', async (t) => {
     let overlay = mountSelect()
     await overlay.open()
@@ -637,7 +637,7 @@ describe('overlay conformance: select', () => {
     expect(await accessibilityViolations()).toEqual([])
   })
 
-  it('redirects focus immediately from portal guards', async (t) => {
+  it("redirects focus immediately when a portal's hidden tab stop receives focus", async (t) => {
     let overlay = mountSelect()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.contains(document.activeElement)).toBe(true))
@@ -653,7 +653,7 @@ describe('overlay conformance: select', () => {
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
   })
 
-  it('moves focus in on open and back to the trigger on close', async (t) => {
+  it('moves focus inside on open and back to the trigger on Escape', async (t) => {
     let overlay = mountSelect()
     overlay.trigger.focus()
     await overlay.open()
@@ -688,7 +688,7 @@ describe('overlay conformance: select', () => {
     expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
-  it('retains data-open through exit motion', async (t) => {
+  it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountSelect()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
@@ -706,7 +706,7 @@ describe('overlay conformance: select', () => {
   })
 })
 
-describe('overlay conformance: combobox', () => {
+describe('combobox overlay behavior', () => {
   it('has no axe violations in content and controls while open', async (t) => {
     let overlay = mountCombobox()
     await overlay.open()
@@ -752,7 +752,7 @@ describe('overlay conformance: combobox', () => {
     expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
   })
 
-  it('retains data-open through exit motion', async (t) => {
+  it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountCombobox()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
