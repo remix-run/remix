@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import * as http from 'node:http'
 import * as net from 'node:net'
 
@@ -7,30 +8,49 @@ import { createRequestListener } from 'remix/node-fetch-server'
 
 // Runs the current site's `server.ts` under node-hmr behind a stable proxy on `PORT`.
 const port = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 44100
-const appPort = await findAvailablePort()
+const server = http.createServer()
 
-const hmrRunner = run('server.ts', {
-  env: { ...process.env, HMR_PROXY_PORT: String(port), PORT: String(appPort) },
-  nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'],
-})
+let shuttingDown = false
+let hmrRunner: ReturnType<typeof run> | undefined
 
-http
-  .createServer(
-    createRequestListener(
-      createHmrReadyFetch(
-        hmrRunner,
-        createFetchProxy(`http://127.0.0.1:${appPort}`, { xForwardedHeaders: true }),
+process.once('SIGINT', () => shutdown())
+process.once('SIGTERM', () => shutdown())
+
+try {
+  server.listen(port)
+  await once(server, 'listening')
+
+  let appPort = await findAvailablePort()
+
+  if (!shuttingDown) {
+    hmrRunner = run('server.ts', {
+      env: { ...process.env, HMR_PROXY_PORT: String(port), PORT: String(appPort) },
+      nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'],
+    })
+
+    server.on(
+      'request',
+      createRequestListener(
+        createHmrReadyFetch(
+          hmrRunner,
+          createFetchProxy(`http://127.0.0.1:${appPort}`, { xForwardedHeaders: true }),
+        ),
       ),
-    ),
-  )
-  .listen(port)
-
-function shutdown() {
-  void hmrRunner.close().then(() => process.exit(0))
+    )
+  }
+} catch (error) {
+  console.error(`Failed to start HMR on http://localhost:${port}:`, error)
+  shutdown(1)
 }
 
-process.once('SIGINT', shutdown)
-process.once('SIGTERM', shutdown)
+function shutdown(exitCode = 0) {
+  if (shuttingDown) return
+  shuttingDown = true
+  server.close(() => {
+    Promise.resolve(hmrRunner?.close()).finally(() => process.exit(exitCode))
+  })
+  server.closeAllConnections()
+}
 
 function findAvailablePort(): Promise<number> {
   return new Promise((resolve, reject) => {
