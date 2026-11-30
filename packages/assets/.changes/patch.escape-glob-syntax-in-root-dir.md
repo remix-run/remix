@@ -1,0 +1,1 @@
+Fix `allowFiles`, `denyFiles`, and style/script rules never matching when the project path contains glob syntax such as parentheses, brackets, or braces. Glob syntax is now escaped in the root directory so only the user-supplied pattern is compiled as a glob.
