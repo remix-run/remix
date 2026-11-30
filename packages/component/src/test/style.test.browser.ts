@@ -131,6 +131,33 @@ describe('processStyleClass', () => {
     expect(result.css).toContain('font-size: 16px')
     expect(result.css).not.toContain('[object Object]')
   })
+
+  it('renders nested rule keys that do not start with &, @, :, [ or . as nested rules', () => {
+    let cache = new Map<string, { selector: string; css: string }>()
+    let result = processStyleClass(
+      {
+        color: 'black',
+        'ul:hover &': { color: 'red' },
+        'ul:has(> li:hover) > li > &': {
+          color: 'blue',
+          'span + &': { fontWeight: 'bold' },
+        },
+        '* > &': { opacity: 0.5 },
+        'ul:disabled &': undefined,
+      },
+      cache,
+    )
+
+    let css = result.css.replace(/\s+/g, ' ')
+
+    expect(css).toContain('ul:hover & { color: red; }')
+    expect(css).toContain(
+      'ul:has(> li:hover) > li > & { color: blue; span + & { font-weight: bold; } }',
+    )
+    expect(css).toContain('* > & { opacity: 0.5; }')
+    expect(css).not.toContain('[object Object]')
+    expect(css).not.toContain('ul:disabled')
+  })
 })
 
 describe('normalizeCssValue', () => {
