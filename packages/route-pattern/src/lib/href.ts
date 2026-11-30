@@ -53,11 +53,15 @@ type Optionalize<record extends Record<string, string | undefined>> =
   & { [key in keyof record as undefined extends record[key] ? never : key]: string | number }
   & { [key in keyof record as undefined extends record[key] ? key : never]?: string | number | null | undefined }
 
+const emptyParams: Record<string, unknown> = {}
+const dotSegmentCandidatePattern = /^[.2e]{1,6}$/i
+
 /**
  * Generate an href from a route pattern and the supplied params.
  *
- * Pathname wildcards reject `.` and `..` segments. Generated pathnames have one leading
- * slash; internal and trailing slashes are preserved.
+ * Pathname variables cannot produce standalone `.` or `..` segments. Pathname wildcard values
+ * cannot contain these segments. Generated pathnames have one leading slash and preserve internal
+ * and trailing slashes.
  *
  * @param pattern The parsed route pattern.
  * @param args Path params and href options.
@@ -73,10 +77,10 @@ export function createHref<source extends string>(
   pattern = typeof pattern === 'string' ? RoutePattern.parse(pattern) : pattern
   let patternParts = pattern._parts
   let [params, options] = args
+  let resolvedParams = params ?? emptyParams
 
   let hasOrigin =
     patternParts.protocol !== null || patternParts.hostname !== null || patternParts.port !== null
-  let result = ''
   let targetOrigin: string | undefined
 
   if (hasOrigin) {
@@ -88,36 +92,63 @@ export function createHref<source extends string>(
     if (patternParts.hostname === null) {
       throw new CreateHrefError({ type: 'missing-hostname', pattern })
     }
-    let hostname = hrefPart(pattern, patternParts.hostname, params ?? {})
+    let hostname = hrefPart(pattern, patternParts.hostname, resolvedParams, false) as string
 
     let port = patternParts.port === null ? '' : `:${patternParts.port}`
     targetOrigin = `${protocol}://${hostname}${port}`
-    result += targetOrigin
   }
 
-  let pathname = hrefPart(pattern, patternParts.pathname, params ?? {})
-  pathname = '/' + pathname.replace(/^\/+/, '')
-  result += pathname
+  let rendered = hrefPart(pattern, patternParts.pathname, resolvedParams, true)
+  let renderedPathname = typeof rendered === 'string' ? rendered : rendered.href
+  let variables = typeof rendered === 'string' ? null : rendered.variables
+  let pathname: string
+  if (renderedPathname.charCodeAt(0) === 47) {
+    let i = 1
+    while (i < renderedPathname.length && renderedPathname.charCodeAt(i) === 47) i += 1
+    pathname = '/' + renderedPathname.slice(i)
+  } else {
+    pathname = '/' + renderedPathname
+  }
 
-  let search = hrefSearch(patternParts.search, options?.searchParams)
+  let search =
+    patternParts.search.size === 0 && options?.searchParams === undefined
+      ? undefined
+      : hrefSearch(patternParts.search, options?.searchParams)
   let searchSuffix = search === undefined ? '' : `?${search}`
-  result += searchSuffix
 
+  let pathnameProtocol = 'https:'
+  let relativePrefixLength = 0
   if (options?.baseURL !== undefined) {
-    let baseURL = new URL(options.baseURL)
+    let baseURL = options.baseURL instanceof URL ? options.baseURL : new URL(options.baseURL)
     let baseOrigin = baseURL.origin
     let targetURLOrigin = targetOrigin === undefined ? baseOrigin : new URL(targetOrigin).origin
     if (targetURLOrigin === baseOrigin) {
       // Absolute URLs such as `mailto:` cannot resolve relative references.
       new URL('/', baseURL)
-      return relativeHref(pathname, searchSuffix, baseURL)
+      let relative = relativeHref(pathname, baseURL)
+      pathname = relative.pathname
+      relativePrefixLength = relative.prefixLength
+      pathnameProtocol = baseURL.protocol
+      targetOrigin = undefined
     }
   }
 
-  return result
+  let href = pathname + searchSuffix
+  if (variables !== null) {
+    // Relative formatting replaces a prefix and preserves the rest of the rendered path.
+    rejectVariableDotSegments(
+      pattern,
+      variables,
+      href,
+      pathname.length - renderedPathname.length,
+      relativePrefixLength,
+      pathnameProtocol,
+    )
+  }
+  return (targetOrigin ?? '') + href
 }
 
-function relativeHref(pathname: string, search: string, baseURL: URL): string {
+function relativeHref(pathname: string, baseURL: URL): { pathname: string; prefixLength: number } {
   let baseSegments = pathnameSegments(baseURL.pathname)
   if (!baseURL.pathname.endsWith('/')) baseSegments.pop()
 
@@ -141,10 +172,14 @@ function relativeHref(pathname: string, search: string, baseURL: URL): string {
   if (targetFile !== undefined) relativeSegments.push(targetFile)
 
   let result = relativeSegments.join('/')
-  if (targetIsDirectory) result = result === '' ? './' : `${result}/`
-  if (result === '') result = './'
-  if (/^[\\/]/.test(result) || /^[^/]*:/.test(result)) result = `./${result}`
-  return result + search
+  if (result === '') return { pathname: './', prefixLength: 2 }
+  if (targetIsDirectory) result += '/'
+  let prefixLength = (baseSegments.length - common) * '../'.length
+  if (/^[\\/]/.test(result) || /^[^/]*:/.test(result)) {
+    result = `./${result}`
+    prefixLength += './'.length
+  }
+  return { pathname: result, prefixLength }
 }
 
 function pathnameSegments(pathname: string): Array<string> {
@@ -153,73 +188,96 @@ function pathnameSegments(pathname: string): Array<string> {
   return segments
 }
 
+type PathnameVariable = { offset: number; name: string; value: string }
+
 function hrefPart(
   pattern: RoutePattern,
   part: PartPattern,
   params: Record<string, unknown>,
-): string {
+  collectVariables: boolean,
+): string | { href: string; variables: Array<PathnameVariable> } {
   let separator = part.type === 'hostname' ? '.' : '/'
-  let missingParams: Array<string> = []
+  let missingParams: Array<string> | null = null
+  let variables: Array<PathnameVariable> | null = null
 
-  let stack: Array<{ begin?: number; href: string }> = [{ href: '' }]
+  let href = ''
+  let stack: Array<{ begin: number; offset: number; variableCount: number }> | null = null
+  let tokens = part.tokens
   let i = 0
-  while (i < part.tokens.length) {
-    let token = part.tokens[i]
+  while (i < tokens.length) {
+    let token = tokens[i]
     if (token.type === 'text') {
-      stack[stack.length - 1].href += token.text
+      href += token.text
       i += 1
       continue
     }
     if (token.type === 'separator') {
-      stack[stack.length - 1].href += separator
+      href += separator
       i += 1
       continue
     }
     if (token.type === '(') {
-      stack.push({ begin: i, href: '' })
+      stack ??= []
+      stack.push({ begin: i, offset: href.length, variableCount: variables?.length ?? 0 })
       i += 1
       continue
     }
     if (token.type === ')') {
-      let frame = stack.pop()!
-      stack[stack.length - 1].href += frame.href
+      stack!.pop()
       i += 1
       continue
     }
     if (token.type === ':' || token.type === '*') {
       let value = params[token.name]
       if (value == null) {
-        if (stack.length <= 1) {
+        let frame = stack?.pop()
+        if (frame === undefined) {
           if (token.name === '*') {
             throw new CreateHrefError({ type: 'nameless-wildcard', pattern })
           }
+          missingParams ??= []
           if (!missingParams.includes(token.name)) missingParams.push(token.name)
           i += 1
           continue
         }
-        let frame = stack.pop()!
-        i = part.optionals.get(frame.begin!)! + 1
+        href = href.slice(0, frame.offset)
+        if (variables !== null) variables.length = frame.variableCount
+        i = part.optionals.get(frame.begin)! + 1
+        let parentOffset = stack!.length > 0 ? stack![stack!.length - 1].offset : 0
         if (
-          stack[stack.length - 1].href.endsWith(separator) &&
-          part.tokens[i]?.type === 'separator'
+          href.length > parentOffset &&
+          href.endsWith(separator) &&
+          tokens[i]?.type === 'separator'
         ) {
           i += 1
         }
         continue
       }
-      // oxfmt-ignore
-      stack[stack.length - 1].href +=
-        part.type === 'pathname' && token.type === ':' ? encodePathnameVariableParam(pattern, token.name, value) :
-        part.type === 'pathname' && token.type === '*' ? encodePathnameWildcard(value) :
-        part.type === 'hostname' && token.type === ':' ? validateHostnameVariable(value) :
-        part.type === 'hostname' && token.type === '*' ? validateHostnameWildcard(value) :
-        unreachable()
+      if (part.type === 'pathname' && token.type === ':') {
+        let serialized = String(value)
+        // The variable may supply part of an encoded dot next to literal pattern text.
+        if (
+          collectVariables &&
+          serialized.length <= 6 &&
+          dotSegmentCandidatePattern.test(serialized)
+        ) {
+          variables ??= []
+          variables.push({ offset: href.length, name: token.name, value: serialized })
+        }
+        href += encodePathnameVariableParam(pattern, token.name, serialized)
+      } else if (part.type === 'pathname') {
+        href += encodePathnameWildcard(value)
+      } else if (token.type === ':') {
+        href += validateHostnameVariable(value)
+      } else {
+        href += validateHostnameWildcard(value)
+      }
       i += 1
       continue
     }
     unreachable(token.type)
   }
-  if (missingParams.length > 0) {
+  if (missingParams !== null) {
     throw new CreateHrefError({
       type: 'missing-params',
       pattern,
@@ -227,8 +285,48 @@ function hrefPart(
       params,
     })
   }
-  if (stack.length !== 1) unreachable()
-  return stack[0].href
+  if (stack !== null && stack.length !== 0) unreachable()
+
+  return variables !== null && variables.length > 0 ? { href, variables } : href
+}
+
+function rejectVariableDotSegments(
+  pattern: RoutePattern,
+  variables: Array<PathnameVariable>,
+  href: string,
+  offset: number,
+  relativePrefixLength: number,
+  protocol: string,
+): void {
+  if (variables.length === 0) return
+
+  // Keep offsets from the rendered href while applying the URL parser's whitespace rules.
+  let end = href.length
+  while (end > 0 && href.charCodeAt(end - 1) <= 0x20) end -= 1
+  let pathname = href.slice(0, end).split(/[?#]/, 1)[0]
+  let segmentPattern = /^(?:file|ftp|https?|wss?):$/.test(protocol) ? /[^/\\]+/g : /[^/]+/g
+  let variableIndex = 0
+  for (let match of pathname.matchAll(segmentPattern)) {
+    let start = match.index
+    if (start < relativePrefixLength) continue
+    while (variableIndex < variables.length && variables[variableIndex].offset + offset < start) {
+      variableIndex += 1
+    }
+    let variable = variables[variableIndex]
+    if (variable === undefined) break
+    if (variable.offset + offset >= start + match[0].length) continue
+
+    let segment = start === 0 ? match[0].replace(/^[\u0000-\u0020]+/, '') : match[0]
+    segment = segment.replace(/[\t\n\r]/g, '')
+    if (/^(?:\.|%2e){1,2}$/i.test(segment)) {
+      throw new CreateHrefError({
+        type: 'invalid-pathname-variable',
+        pattern,
+        paramName: variable.name,
+        value: variable.value,
+      })
+    }
+  }
 }
 
 function hrefSearch(
@@ -257,8 +355,9 @@ function hrefSearch(
       if (urlSearchParams.has(key)) continue
       urlSearchParams.append(key, '')
     } else {
+      let existing = urlSearchParams.getAll(key)
       for (let value of requiredValues) {
-        if (urlSearchParams.getAll(key).includes(value)) continue
+        if (existing.includes(value)) continue
         urlSearchParams.append(key, value)
       }
     }
@@ -333,7 +432,8 @@ export class CreateHrefError extends Error {
     }
 
     if (details.type === 'invalid-pathname-variable') {
-      return `invalid pathname variable param: '${details.paramName}' cannot be empty\n\nPattern: ${details.pattern}\nValue: ${JSON.stringify(details.value)}`
+      let reason = details.value === '' ? 'cannot be empty' : 'cannot produce a dot segment'
+      return `invalid pathname variable param: '${details.paramName}' ${reason}\n\nPattern: ${details.pattern}\nValue: ${JSON.stringify(details.value)}`
     }
 
     if (details.type === 'invalid-pathname-wildcard') {
@@ -344,17 +444,16 @@ export class CreateHrefError extends Error {
   }
 }
 
-function encodePathnameVariableParam(pattern: RoutePattern, paramName: string, value: unknown) {
-  let serialized = String(value)
-  if (serialized.length === 0) {
+function encodePathnameVariableParam(pattern: RoutePattern, paramName: string, value: string) {
+  if (value.length === 0) {
     throw new CreateHrefError({
       type: 'invalid-pathname-variable',
       pattern,
       paramName,
-      value: serialized,
+      value,
     })
   }
-  return encodePathnameVariableSegment(serialized)
+  return encodePathnameVariableSegment(value)
 }
 
 export function encodePathnameVariable(value: unknown) {
@@ -363,16 +462,32 @@ export function encodePathnameVariable(value: unknown) {
 
 export function encodePathnameWildcard(value: unknown) {
   let serialized = String(value)
-  return serialized
-    .split('/')
-    .map((segment) => {
-      // Percent-encoding dots cannot preserve these segments through URL normalization.
-      if (segment === '.' || segment === '..') {
-        throw new CreateHrefError({ type: 'invalid-pathname-wildcard', value: serialized, segment })
-      }
-      return encodePathnameSegment(segment)
-    })
-    .join('/')
+  let slash = serialized.indexOf('/')
+  if (slash === -1) {
+    if (serialized === '.' || serialized === '..') {
+      throw new CreateHrefError({
+        type: 'invalid-pathname-wildcard',
+        value: serialized,
+        segment: serialized,
+      })
+    }
+    return encodePathnameSegment(serialized)
+  }
+
+  let result = ''
+  let pos = 0
+  while (true) {
+    let segment = slash === -1 ? serialized.slice(pos) : serialized.slice(pos, slash)
+    // Percent-encoding dots cannot preserve these segments through URL normalization.
+    if (segment === '.' || segment === '..') {
+      throw new CreateHrefError({ type: 'invalid-pathname-wildcard', value: serialized, segment })
+    }
+    result += encodePathnameSegment(segment)
+    if (slash === -1) return result
+    result += '/'
+    pos = slash + 1
+    slash = serialized.indexOf('/', pos)
+  }
 }
 
 function encodePathnameSegment(value: string): string {
@@ -380,29 +495,19 @@ function encodePathnameSegment(value: string): string {
 }
 
 function encodePathnameVariableSegment(value: string): string {
-  return encodePathnameSegment(value).replaceAll('.', '%2E')
+  let encoded = encodePathnameSegment(value)
+  return encoded.indexOf('.') === -1 ? encoded : encoded.replaceAll('.', '%2E')
 }
-
-/**
- * Keep hostname params from changing URL authority structure when parsed. `@` ends userinfo,
- * `:` starts the port, and `/`, `?`, and `#` start the path, query, and fragment. A backslash
- * also starts the path for special URL schemes such as HTTP and HTTPS. Hostname
- * variables also reject `.` because dots separate host labels; hostname wildcards allow `.` to
- * span labels intentionally.
- *
- * @see https://url.spec.whatwg.org/#authority-state
- * @see https://url.spec.whatwg.org/#host-parsing
- */
-const HOSTNAME_PARAM_STRUCTURAL_CHARS = ['@', ':', '/', '\\', '?', '#', '%']
 
 export function validateHostnameVariable(value: unknown): string {
   let serialized = String(value)
-  for (let char of serialized) {
-    if (char === '.' || isInvalidHostnameParamChar(char)) {
+  for (let i = 0; i < serialized.length; i++) {
+    let code = serialized.charCodeAt(i)
+    if (code === 46 || isInvalidHostnameParamCode(code)) {
       throw new CreateHrefError({
         type: 'invalid-hostname-variable',
         value: serialized,
-        char,
+        char: serialized[i],
       })
     }
   }
@@ -411,19 +516,36 @@ export function validateHostnameVariable(value: unknown): string {
 
 export function validateHostnameWildcard(value: unknown): string {
   let serialized = String(value)
-  for (let char of serialized) {
-    if (isInvalidHostnameParamChar(char)) {
+  for (let i = 0; i < serialized.length; i++) {
+    let code = serialized.charCodeAt(i)
+    if (isInvalidHostnameParamCode(code)) {
       throw new CreateHrefError({
         type: 'invalid-hostname-wildcard',
         value: serialized,
-        char,
+        char: serialized[i],
       })
     }
   }
   return serialized
 }
 
-function isInvalidHostnameParamChar(char: string): boolean {
-  let code = char.charCodeAt(0)
-  return code <= 0x1f || code === 0x7f || HOSTNAME_PARAM_STRUCTURAL_CHARS.includes(char)
+// Keep hostname params from changing URL authority structure when parsed. `@` ends userinfo,
+// `:` starts the port, and `/`, `?`, and `#` start the path, query, and fragment. A backslash
+// also starts the path for special URL schemes such as HTTP and HTTPS. Hostname
+// variables also reject `.` because dots separate host labels; hostname wildcards allow `.` to
+// span labels intentionally.
+// https://url.spec.whatwg.org/#authority-state
+// https://url.spec.whatwg.org/#host-parsing
+function isInvalidHostnameParamCode(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    code === 0x7f ||
+    code === 64 || // '@'
+    code === 58 || // ':'
+    code === 47 || // '/'
+    code === 92 || // '\\'
+    code === 63 || // '?'
+    code === 35 || // '#'
+    code === 37 // '%'
+  )
 }

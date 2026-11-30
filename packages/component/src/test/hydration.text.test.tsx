@@ -2,7 +2,7 @@ import { expect } from '@remix-run/assert'
 import { afterEach, beforeEach, describe, it } from '@remix-run/test'
 import { createRoot } from '../runtime/vdom.ts'
 import { renderToString } from '../server/stream.ts'
-import { invariant } from '../runtime/invariant.ts'
+import { invariant } from '../runtime/vnode.ts'
 
 describe('hydration', () => {
   let container: HTMLDivElement
@@ -244,6 +244,49 @@ describe('hydration', () => {
       expect(existingPre.childNodes.length).toBe(3)
       expect(existingPre.lastChild).toBe(existingSpan)
       expect(existingPre.textContent).toBe(firstText + secondText + 'after')
+    })
+
+    it('hydrates all-primitive interpolated text without splitting the server text node', async (t) => {
+      let amount = '10.50'
+      let view = () => <td>${amount}</td>
+      container.innerHTML = `<table><tbody><tr>${await renderToString(view())}</tr></tbody></table>`
+
+      let tr = container.querySelector('tr')
+      let td = container.querySelector('td')
+      invariant(tr && td)
+      let originalText = td.firstChild
+      invariant(originalText instanceof Text)
+
+      let mutations: MutationRecord[] = []
+      let observer = new MutationObserver((records) => mutations.push(...records))
+      observer.observe(tr, { childList: true, characterData: true, subtree: true })
+      t.after(() => observer.disconnect())
+
+      let root = createRoot(tr)
+      t.after(() => root.dispose())
+      root.render(view())
+      root.flush()
+      mutations.push(...observer.takeRecords())
+
+      expect(td.childNodes.length).toBe(1)
+      expect(td.firstChild).toBe(originalText)
+      expect(mutations.length).toBe(0)
+
+      amount = '21.00'
+      root.render(view())
+      root.flush()
+      expect(td.textContent).toBe('$21.00')
+      expect(td.firstChild).toBe(originalText)
+
+      // Transitioning from all-primitive children to mixed children reconciles cleanly
+      root.render(
+        <td>
+          {'$'}
+          <strong>21.00</strong>
+        </td>,
+      )
+      root.flush()
+      expect(td.innerHTML).toBe('$<strong>21.00</strong>')
     })
   })
 })

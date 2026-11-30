@@ -1,6 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import type { Handle, RemixNode } from '../runtime/component.ts'
+import type { FrameHandle, Handle, RemixNode } from '../runtime/component.ts'
 import { createMixin, createRoot, css, on, unsafeHTML } from '../index.ts'
 import { createElement } from '../runtime/create-element.ts'
 
@@ -8,9 +8,8 @@ import { ImportMap, renderToStream, renderToString } from '../server/stream.ts'
 import { clientEntry } from '../runtime/client-entries.ts'
 import type { SerializableObject } from '../runtime/client-entries.ts'
 import { drain, readChunks, trackUnhandledRejections, withResolvers } from './utils.ts'
-import { Fragment } from '../runtime/component.ts'
+import { Fragment, invariant } from '../runtime/vnode.ts'
 import { Frame } from '../runtime/frame.ts'
-import { invariant } from '../runtime/invariant.ts'
 
 const rmxDataScriptSelector = 'script[type="application/json"]#rmx-data'
 const flushMarkerPattern = /<!--\s*rmx:flush\s+(?:document|fragment)\s*-->/g
@@ -240,29 +239,122 @@ describe('stream', () => {
       expect(html).toBe('<div>Hello, world!</div>')
     })
 
-    it('removes the request abort listener after rendering finishes', async (t) => {
+    it('skips registering a request abort listener for synchronous renders', async (t) => {
+      let controller = new AbortController()
+      let add = t.mock.method(controller.signal, 'addEventListener')
+
+      expect(await drain(renderToStream(<p>Finished</p>, { signal: controller.signal }))).toBe(
+        '<p>Finished</p>',
+      )
+      expect(add).toHaveBeenCalledTimes(0)
+    })
+
+    it('removes the request abort listener after async rendering finishes', async (t) => {
       let controller = new AbortController()
       let add = t.mock.method(controller.signal, 'addEventListener')
       let remove = t.mock.method(controller.signal, 'removeEventListener')
+      let [frame, resolve] = withResolvers<string>()
+      let stream = renderToStream(<Frame src="/blocking" />, {
+        signal: controller.signal,
+        resolveFrame() {
+          return frame
+        },
+      })
+      resolve('<p>Finished</p>')
 
-      await drain(renderToStream(<p>Finished</p>, { signal: controller.signal }))
+      await drain(stream)
 
+      expect(add).toHaveBeenCalledTimes(1)
       expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]?.arguments[1])
     })
 
-    it('removes the request abort listener when rendering fails', async (t) => {
+    it('removes the request abort listener when async rendering fails', async (t) => {
       let controller = new AbortController()
       let add = t.mock.method(controller.signal, 'addEventListener')
       let remove = t.mock.method(controller.signal, 'removeEventListener')
-      function Broken(): never {
-        throw new Error('Render failed')
-      }
+      let [frame, , reject] = withResolvers<string>()
+      let stream = renderToStream(<Frame src="/blocking" />, {
+        signal: controller.signal,
+        onError() {},
+        resolveFrame() {
+          return frame
+        },
+      })
+      reject(new Error('Render failed'))
 
-      await expect(
-        drain(renderToStream(<Broken />, { signal: controller.signal, onError() {} })),
-      ).rejects.toThrow('Render failed')
+      await expect(drain(stream)).rejects.toThrow('Render failed')
 
+      expect(add).toHaveBeenCalledTimes(1)
       expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]?.arguments[1])
+    })
+
+    it('skips abort listener registration for synchronous client entries and emits hydration data', async (t) => {
+      let controller = new AbortController()
+      let add = t.mock.method(controller.signal, 'addEventListener')
+      let Counter = clientEntry('/js/counter.js#Counter', function Counter() {
+        return () => <button type="button">0</button>
+      })
+
+      let html = await drain(
+        renderToStream(<Counter />, {
+          signal: controller.signal,
+          resolveClientEntry(entryId) {
+            return { href: entryId.split('#')[0]!, exportName: 'Counter' }
+          },
+        }),
+      )
+      expect(html).toContain('<button type="button">0</button>')
+      let data = parseRmxDataFromHtml(html)
+      let [, entry] = getSingleEntry(data.h)
+      expect(entry.moduleUrl).toBe('/js/counter.js')
+      expect(entry.exportName).toBe('Counter')
+      expect(add).toHaveBeenCalledTimes(0)
+    })
+
+    it('resolves mixed sync and async client entries once per component and handles sync throws', async () => {
+      let calls = new Map<string, number>()
+      let SyncComp = clientEntry('/js/sync.js#SyncComp', function SyncComp() {
+        return () => <span>sync</span>
+      })
+      let AsyncComp = clientEntry('/js/async.js#AsyncComp', function AsyncComp() {
+        return () => <span>async</span>
+      })
+
+      let html = await drain(
+        renderToStream(
+          <div>
+            <SyncComp />
+            <AsyncComp />
+            <AsyncComp />
+          </div>,
+          {
+            resolveClientEntry(entryId) {
+              calls.set(entryId, (calls.get(entryId) ?? 0) + 1)
+              if (entryId.includes('sync')) {
+                return { href: '/assets/sync.js', exportName: 'SyncComp' }
+              }
+              return Promise.resolve({ href: '/assets/async.js', exportName: 'AsyncComp' })
+            },
+          },
+        ),
+      )
+      expect(calls.get('/js/sync.js#SyncComp')).toBe(1)
+      expect(calls.get('/js/async.js#AsyncComp')).toBe(1)
+      expect(html).toContain('<span>sync</span>')
+      expect(html).toContain('<span>async</span>')
+
+      let errors: unknown[] = []
+      await expect(
+        drain(
+          renderToStream(<SyncComp />, {
+            onError: (error) => errors.push(error),
+            resolveClientEntry() {
+              throw new Error('Sync entry failed')
+            },
+          }),
+        ),
+      ).rejects.toThrow('Sync entry failed')
+      expect(errors.length).toBe(1)
     })
 
     it('removes the request abort listener when the consumer cancels pending rendering', async (t) => {
@@ -769,6 +861,144 @@ describe('stream', () => {
       })
       expect(html).toBe('<div>https://example.com/dashboard</div>')
     })
+
+    it('returns a stable id when read repeatedly on the same component during SSR', async () => {
+      function Field(handle: Handle) {
+        let setupId = handle.id
+        return () => (
+          <div>
+            <label htmlFor={setupId}>Name</label>
+            <input id={handle.id} />
+          </div>
+        )
+      }
+
+      let html = await renderToString(<Field />)
+      let forMatch = html.match(/for="([^"]+)"/)
+      let idMatch = html.match(/id="([^"]+)"/)
+      expect(forMatch?.[1]).toBeTruthy()
+      expect(forMatch?.[1]).toBe(idMatch?.[1])
+    })
+
+    it('warns on handle.update() during SSR setup and throws during SSR render', async (t) => {
+      let warnSpy = t.mock.method(console, 'warn', () => {})
+
+      function SetupUpdate(handle: Handle) {
+        let { update } = handle
+        void update()
+        return () => <span>ok</span>
+      }
+
+      expect(await renderToString(<SetupUpdate />)).toBe('<span>ok</span>')
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      function RenderUpdate(handle: Handle) {
+        let { update } = handle
+        return () => {
+          void update()
+          return <span>bad</span>
+        }
+      }
+
+      await expect(renderToString(<RenderUpdate />)).rejects.toThrow(
+        'Cannot call handle.update() while RenderUpdate is running its render function',
+      )
+    })
+
+    it('isolates handle.props mutations on reused elements across renders', async () => {
+      function MutateProps(handle: Handle<{ label: string; count?: number }>) {
+        handle.props.count = (handle.props.count ?? 0) + 1
+        return () => (
+          <span>
+            {handle.props.label}:{handle.props.count}
+          </span>
+        )
+      }
+
+      let element = <MutateProps label="item" />
+      expect(await renderToString(element)).toBe('<span>item:1</span>')
+      expect(await renderToString(element)).toBe('<span>item:1</span>')
+    })
+
+    it('isolates handle.frame across separate renders and supports destructured context methods', async () => {
+      function Provider(handle: Handle<{ children?: RemixNode }, string>) {
+        let { set } = handle.context
+        set('ok')
+        return () => handle.props.children
+      }
+
+      function Consumer(handle: Handle) {
+        let { get } = handle.context
+        let value = get(Provider)
+        return () => <span>{value}</span>
+      }
+
+      let frames: FrameHandle[] = []
+      function MutateFrame(handle: Handle) {
+        frames.push(handle.frame)
+        handle.frame.src = '/mutated'
+        return () => (
+          <Provider>
+            <Consumer />
+          </Provider>
+        )
+      }
+
+      expect(await renderToString(<MutateFrame />)).toBe('<span>ok</span>')
+      expect(await renderToString(<MutateFrame />)).toBe('<span>ok</span>')
+      expect(frames.length).toBe(2)
+      expect(frames[0]).not.toBe(frames[1])
+
+      let seenSrc: string | undefined
+      function ReadFrame(handle: Handle) {
+        seenSrc = handle.frame.src
+        return () => <span />
+      }
+      await renderToString(<ReadFrame />)
+      expect(seenSrc).toBe('')
+    })
+
+    it('keeps client entry serialized props isolated if the component mutates handle.props during SSR', async () => {
+      let MutatingEntry = clientEntry(
+        '/js/mutating.js#MutatingEntry',
+        function MutatingEntry(handle: Handle<{ label: string; extra?: number }>) {
+          handle.props.extra = 123
+          return () => <span>{handle.props.label}</span>
+        },
+      )
+
+      let html = await renderToString(<MutatingEntry label="hello" />)
+      let data = parseRmxDataFromHtml(html)
+      let [, entry] = getSingleEntry(data.h)
+      expect(entry.props).toEqual({ label: 'hello' })
+    })
+
+    it('rejects non-lazy frames in renderToString even if options carries resolveFrame', async () => {
+      let options = {
+        nonce: 'abc',
+        resolveFrame: () => '<div>should not run</div>',
+      }
+
+      await expect(renderToString(<Frame src="/panel" />, options)).rejects.toThrow(
+        'No resolveFrame provided',
+      )
+    })
+
+    it('renders document body innerHTML with head resources and hydration data', async () => {
+      let html = await renderToString(
+        <html>
+          <head>
+            <title>Doc</title>
+          </head>
+          <body innerHTML={unsafeHTML('<main>raw</main>')} />
+        </html>,
+        { nonce: 'n1' },
+      )
+
+      expect(html).toBe(
+        '<html><head><title>Doc</title><meta name="rmx-nonce" content="" nonce="n1"></head><body><main>raw</main></body></html>',
+      )
+    })
   })
 
   describe('special props', () => {
@@ -882,6 +1112,48 @@ describe('stream', () => {
       expect(html).toBe('<div data-value="ok" aria-label="Example"></div>')
     })
 
+    it('handles null-prototype props, null-prototype style objects, null style, and inherited class', async () => {
+      let nullStyle = Object.assign(Object.create(null), {
+        backgroundColor: '#fff',
+        padding: '8px',
+      })
+      let nullProps = Object.assign(Object.create(null), {
+        className: 'b',
+        class: 'a',
+        style: nullStyle,
+        'data-ok': 'yes',
+      })
+      let inheritedClassProps = Object.assign(Object.create({ class: 'inherited' }), {
+        className: 'own',
+        style: null,
+      })
+
+      let html = await renderToString(
+        <>
+          {createElement('div', nullProps)}
+          {createElement('span', inheritedClassProps)}
+        </>,
+      )
+
+      expect(html).toBe(
+        '<div class="a b" style="background-color: #fff; padding: 8px;" data-ok="yes"></div>' +
+          '<span class="own"></span>',
+      )
+    })
+
+    it('emits standalone class after other attributes and preserves className position', async () => {
+      let html = await renderToString(
+        <>
+          <a class="nav-link" href="/api/" />
+          <div className="panel" data-panel="before" />
+        </>,
+      )
+
+      expect(html).toBe(
+        '<a href="/api/" class="nav-link"></a><div class="panel" data-panel="before"></div>',
+      )
+    })
+
     it('blocks javascript URLs in executable URL attributes', async () => {
       let html = await drain(
         renderToStream(
@@ -890,8 +1162,13 @@ describe('stream', () => {
             <img id="image" alt="" src={'\u0000 \tJ\na\rv\ta\ns\rc\tr\ni\tp\tt:alert(1)'} />
             <form id="form" action="javascript:alert(1)" />
             {createElement('button', { id: 'button', formaction: 'javascript:alert(1)' })}
-            <svg>{createElement('use', { id: 'use', 'xlink:href': 'javascript:alert(1)' })}</svg>
+            <svg>
+              {createElement('use', { id: 'use', 'xlink:href': 'javascript:alert(1)' })}
+              {createElement('use', { id: 'use-mixed', 'xlink:Href': 'javascript:alert(1)' })}
+              {createElement('a', { id: 'svg-link', HREF: 'javascript:alert(1)' })}
+            </svg>
             <object id="object" data="javascript:alert(1)" />
+            {createElement('Object', { id: 'object-mixed', data: 'javascript:alert(1)' })}
           </>,
         ),
       )
@@ -906,10 +1183,17 @@ describe('stream', () => {
       expect(shelf.content.querySelector('#button')?.getAttribute('formaction')).toBe(
         blockedJavaScriptUrl,
       )
-      expect(shelf.content.querySelector('#use')?.getAttribute('xlink:href')).toBe(
+      expect(shelf.content.querySelector('#use')?.getAttribute('href')).toBe(blockedJavaScriptUrl)
+      expect(shelf.content.querySelector('#use-mixed')?.getAttribute('href')).toBe(
+        blockedJavaScriptUrl,
+      )
+      expect(shelf.content.querySelector('#svg-link')?.getAttribute('href')).toBe(
         blockedJavaScriptUrl,
       )
       expect(shelf.content.querySelector('#object')?.getAttribute('data')).toBe(
+        blockedJavaScriptUrl,
+      )
+      expect(shelf.content.querySelector('#object-mixed')?.getAttribute('data')).toBe(
         blockedJavaScriptUrl,
       )
     })
@@ -1028,14 +1312,15 @@ describe('stream', () => {
       )
     })
 
-    it('handles namespaced xlinkHref to xlink:href', async () => {
+    it('normalizes xlinkHref and xlink:href to href', async () => {
       let stream = renderToStream(
         <svg>
           <use xlinkHref="#icon-star" />
+          <use xlink:href="#icon-moon" />
         </svg>,
       )
       let html = await drain(stream)
-      expect(html).toBe('<svg><use xlink:href="#icon-star"></use></svg>')
+      expect(html).toBe('<svg><use href="#icon-star"></use><use href="#icon-moon"></use></svg>')
     })
 
     it("lowercases camelCase attributes that don't need special handling", async () => {
@@ -1123,7 +1408,7 @@ describe('stream', () => {
       expect(html).toBe(
         '<input disabled value="0" title="A &amp; &quot;B&quot;" />' +
           '<div contenteditable="true" draggable="false"></div>' +
-          '<svg preserveAlpha="false" focusable="true"><use xlink:href="#safe"></use></svg>',
+          '<svg preserveAlpha="false" focusable="true"><use href="#safe"></use></svg>',
       )
     })
 
@@ -1463,6 +1748,18 @@ describe('stream', () => {
       )
       let html = await drain(stream)
       expect(html).toBe('<svg><text xml:lang="en" xml:space="preserve">Hi</text></svg>')
+    })
+
+    it('renders camelCase xlink attributes other than href with the xlink prefix', async () => {
+      let stream = renderToStream(
+        <svg>
+          <use href="#one" xlinkTitle="One" xlinkShow="new" xlinkActuate="onRequest" />
+        </svg>,
+      )
+      let html = await drain(stream)
+      expect(html).toBe(
+        '<svg><use href="#one" xlink:title="One" xlink:show="new" xlink:actuate="onRequest"></use></svg>',
+      )
     })
 
     it('renders canonical camelCase unit attributes for SVG filters and gradients', async () => {
