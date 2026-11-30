@@ -9,9 +9,9 @@ import type {
 
 export type LazySchemaNode = BaseSchemaNode<'lazy'> & {
   getter: () => Schema<any, any>
-  // Set the first time the schema is validated or resolved for inspection.
-  resolved: Schema<any, any> | undefined
 }
+
+const resolvedSchemas = new WeakMap<LazySchemaNode, Schema<any, any>>()
 
 /**
  * Create a lazily-evaluated schema.
@@ -26,7 +26,6 @@ export function lazy<schema extends Schema<any, any>>(
 ): Schema<InferInput<schema>, InferOutput<schema>> {
   let node = createSchemaNode<LazySchemaNode>('lazy', runLazy)
   node.getter = getSchema
-  node.resolved = undefined
   return node
 }
 
@@ -38,12 +37,14 @@ export function lazy<schema extends Schema<any, any>>(
  * @returns The resolved schema
  */
 export function resolveLazySchema(node: LazySchemaNode): Schema<any, any> {
-  if (node.resolved === undefined) {
+  let schema = resolvedSchemas.get(node)
+  if (schema === undefined) {
     let getter = node.getter
-    node.resolved = getter()
+    schema = getter()
+    resolvedSchemas.set(node, schema)
   }
 
-  return node.resolved
+  return schema
 }
 
 function runLazy(this: LazySchemaNode, value: unknown, context: ValidationContext) {

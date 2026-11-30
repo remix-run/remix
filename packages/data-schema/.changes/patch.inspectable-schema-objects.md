@@ -1,3 +1,3 @@
-Use about a quarter of the memory per schema and build schemas much faster, by keeping each schema's rules as data on the schema object instead of in validator closures.
+Build schemas faster and use less memory by storing validation rules directly on each schema.
 
-Schema methods and `~standard` are now shared through the schema's prototype, and `~standard` is created the first time it is read. Pass a schema itself rather than a copy made with object spread (`{ ...schema }`), and don't change an `object()` shape after creating the schema; neither use is supported.
+The chain methods and `~standard` are created on first access. Object spread (`{ ...schema }`) omits those properties. Pass the original schema to code that needs them.

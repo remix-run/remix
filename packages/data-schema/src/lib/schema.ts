@@ -283,10 +283,6 @@ export type ArraySchemaNode = BaseSchemaNode<'array'> & {
 export type ObjectSchemaNode = BaseSchemaNode<'object'> & {
   entries: ObjectShape
   unknownKeys: UnknownKeys
-  // Derived from `entries` when the schema is created. Object entries usually mix many schema
-  // kinds, and loading each child's `~run` while validating would make that lookup megamorphic.
-  '~keys': string[]
-  '~runs': Schema<any, any>['~run'][]
 }
 
 export type WrapperSchemaNode = BaseSchemaNode<'nullable' | 'optional'> & {
@@ -367,61 +363,112 @@ type RunFunction<node> = (
   context: InternalValidationContext,
 ) => ValidationResult<any>
 
-// Methods shared by every schema object, so each schema only stores its kind, its `~run`
-// function and its rule data.
-const schemaPrototype = {
-  get '~standard'(): SyncStandardSchemaProps<unknown, unknown> {
-    let schema = this as unknown as SchemaNode
-    let props: SyncStandardSchemaProps<unknown, unknown> = {
-      version: 1,
-      vendor: 'data-schema',
-      validate(value: unknown, options?: ValidationOptions) {
-        let context: InternalValidationContext = {
-          path: [],
-          options,
-          mutablePath: schema.kind !== 'custom',
-        }
-        return schema['~run'](value, context)
-      },
-    }
-    // Caching on the shared prototype would shadow this getter for every schema without its own
-    // copy, and their `validate` would then call the prototype's missing `~run`.
-    if (this === schemaPrototype) {
+// Schemas get their chain methods and Standard Schema props on first access.
+const schemaPrototype = /* @__PURE__ */ Object.defineProperties(
+  {
+    get '~standard'(): SyncStandardSchemaProps<unknown, unknown> {
+      let schema = this as unknown as SchemaNode
+      let props: SyncStandardSchemaProps<unknown, unknown> = {
+        version: 1,
+        vendor: 'data-schema',
+        validate(value: unknown, options?: ValidationOptions) {
+          let context: InternalValidationContext = {
+            path: [],
+            options,
+            mutablePath: schema.kind !== 'custom',
+          }
+          return schema['~run'](value, context)
+        },
+      }
+      // Caching on the shared prototype would shadow this getter for every schema without its own
+      // copy, and their `validate` would then call the prototype's missing `~run`.
+      if (this === schemaPrototype) {
+        return props
+      }
+
+      // Only schemas validated directly need these props, so create them on first access. Unlike
+      // `Object.defineProperty()`, this does not throw for frozen schemas; they skip the cache.
+      Reflect.defineProperty(schema, '~standard', { value: props })
       return props
-    }
+    },
+  },
+  {
+    pipe: /* @__PURE__ */ schemaMethod('pipe', pipe),
+    refine: /* @__PURE__ */ schemaMethod('refine', refine),
+    transform: /* @__PURE__ */ schemaMethod('transform', transform),
+  },
+)
 
-    // Only schemas validated directly need these props, so create them on first access. Unlike
-    // `Object.defineProperty()`, this does not throw for frozen schemas; they skip the cache.
-    Reflect.defineProperty(schema, '~standard', { value: props })
-    return props
-  },
-  pipe(this: Schema<any, any>, ...checks: Check<any>[]): Schema<any, any> {
-    if (checks.length === 0) {
-      return this
-    }
+function schemaMethod<args extends unknown[], result>(
+  key: 'pipe' | 'refine' | 'transform',
+  method: (this: Schema<any, any>, ...args: args) => result,
+): PropertyDescriptor {
+  let cacheKey = Symbol(key)
+  type Receiver = Schema<any, any> & { [cacheKey]?: (...args: args) => result }
+  let frozenMethods = new WeakMap<Receiver, (...args: args) => result>()
+  return {
+    configurable: true,
+    enumerable: true,
+    get(this: Receiver) {
+      let bound = this[cacheKey]
+      if (bound !== undefined) {
+        return bound
+      }
 
-    let schema = createSchemaNode<PipeSchemaNode>('pipe', runPipe)
-    schema.source = this
-    schema.checks = checks
-    return schema
-  },
-  refine(
-    this: Schema<any, any>,
-    predicate: (value: any) => boolean,
-    message?: string,
-  ): Schema<any, any> {
-    let schema = createSchemaNode<RefineSchemaNode>('refine', runRefine)
-    schema.source = this
-    schema.predicate = predicate
-    schema.message = message
-    return schema
-  },
-  transform(this: Schema<any, any>, transformer: (value: any) => unknown): Schema<any, any> {
-    let schema = createSchemaNode<TransformSchemaNode>('transform', runTransform)
-    schema.source = this
-    schema.transformer = transformer
-    return schema
-  },
+      // Keep bindings on ordinary schemas for fast construction. Frozen schemas keep theirs
+      // in the WeakMap so repeated reads still return the same function.
+      if (this !== schemaPrototype && Object.isExtensible(this)) {
+        bound = method.bind(this)
+        this[cacheKey] = bound
+        return bound
+      }
+
+      bound = frozenMethods.get(this)
+      if (bound === undefined) {
+        bound = method.bind(this)
+        frozenMethods.set(this, bound)
+      }
+      return bound
+    },
+    set(this: Schema<any, any>, value: (...args: args) => result) {
+      Object.defineProperty(this, key, {
+        value,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      })
+    },
+  }
+}
+
+function pipe(this: Schema<any, any>, ...checks: Check<any>[]): Schema<any, any> {
+  if (checks.length === 0) {
+    return this
+  }
+
+  let schema = createSchemaNode<PipeSchemaNode>('pipe', runPipe)
+  schema.source = this
+  schema.checks = checks
+  return schema
+}
+
+function refine(
+  this: Schema<any, any>,
+  predicate: (value: any) => boolean,
+  message?: string,
+): Schema<any, any> {
+  let schema = createSchemaNode<RefineSchemaNode>('refine', runRefine)
+  schema.source = this
+  schema.predicate = predicate
+  schema.message = message
+  return schema
+}
+
+function transform(this: Schema<any, any>, transformer: (value: any) => unknown): Schema<any, any> {
+  let schema = createSchemaNode<TransformSchemaNode>('transform', runTransform)
+  schema.source = this
+  schema.transformer = transformer
+  return schema
 }
 
 /**
@@ -550,9 +597,9 @@ function runCustom(this: CustomSchemaNode, value: unknown, context: InternalVali
   return validator(value, context)
 }
 
-// Callers load the child's `~run` function themselves: object schemas when they are created, and
-// other collections once per validation instead of once per element. Loading it here for every
-// kind of child would make the lookup megamorphic.
+// Callers load the child's `~run` function themselves. Collections that reuse the same child
+// load it once per validation. Loading it here for every kind of child would make the lookup
+// megamorphic.
 function runAtPath<output>(
   run: Schema<any, output>['~run'],
   schema: Schema<any, output>,
@@ -1087,11 +1134,8 @@ export function object<shape extends ObjectShape>(
   options?: ObjectOptions,
 ): ObjectSchema<shape> {
   let schema = createSchemaNode<ObjectSchemaNode>('object', runObject)
-  let keys = Object.keys(shape)
   schema.entries = shape
   schema.unknownKeys = options?.unknownKeys ?? 'strip'
-  schema['~keys'] = keys
-  schema['~runs'] = keys.map((key) => shape[key]?.['~run'])
   return schema as unknown as ObjectSchema<shape>
 }
 
@@ -1106,16 +1150,14 @@ function runObject(this: ObjectSchemaNode, value: unknown, context: InternalVali
 
   let entries = this.entries
   let unknownKeys = this.unknownKeys
-  let keys = this['~keys']
-  let runs = this['~runs']
   let abortEarly = shouldAbortEarly(context.options)
   let issues: Issue[] = []
   let outputValues: Record<string, unknown> = {}
   let input = value as Record<string, unknown>
 
-  for (let index = 0; index < keys.length; index++) {
-    let key = keys[index]
-    let result = runAtPath(runs[index], entries[key], input[key], context, key)
+  for (let key of Object.keys(entries)) {
+    let entry = entries[key]
+    let result = runAtPath(entry['~run'], entry, input[key], context, key)
 
     if (result.issues) {
       if (abortEarly) {

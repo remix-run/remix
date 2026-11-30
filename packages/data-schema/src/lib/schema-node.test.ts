@@ -119,6 +119,23 @@ describe('schema nodes', () => {
       assert.ok(address.kind === 'object')
       assert.equal(inspect(address.entries.city).kind, 'string')
     })
+
+    it('validates with the schema returned by a shape getter', () => {
+      let name = string()
+      let schema = object({
+        get name() {
+          return name
+        },
+      })
+
+      name = name.pipe(minLength(2))
+
+      assert.equal(parseSafe(schema, { name: 'A' }).success, false)
+      assert.deepEqual(parseSafe(schema, { name: 'Ada' }), {
+        success: true,
+        value: { name: 'Ada' },
+      })
+    })
   })
 
   describe('wrappers', () => {
@@ -168,7 +185,6 @@ describe('schema nodes', () => {
       )
 
       assert.ok(node.kind === 'lazy')
-      assert.equal(node.resolved, undefined)
       assert.equal(calls, 0)
     })
 
@@ -184,6 +200,20 @@ describe('schema nodes', () => {
         success: true,
         value: { id: 'root', children: [{ id: 'leaf', children: [] }] },
       })
+      assert.equal(calls, 1)
+    })
+
+    it('resolves a frozen lazy schema once', () => {
+      let calls = 0
+      let schema = Object.freeze(
+        lazy(() => {
+          calls++
+          return string()
+        }),
+      )
+
+      assert.deepEqual(parseSafe(schema, 'first'), { success: true, value: 'first' })
+      assert.deepEqual(parseSafe(schema, 'second'), { success: true, value: 'second' })
       assert.equal(calls, 1)
     })
   })
@@ -382,6 +412,31 @@ describe('schema nodes', () => {
       assert.equal(parseSafe(transformThenRefine, 7).success, false)
       assert.deepEqual(parseSafe(refineThenTransform, 123), { success: true, value: 3 })
       assert.equal(parseSafe(refineThenTransform, 7).success, false)
+    })
+
+    it('can call chain methods without a receiver', () => {
+      let schema = Object.freeze(string())
+      let { pipe, refine, transform } = schema
+
+      assert.equal(pipe, schema.pipe)
+      assert.equal(parseSafe(pipe(minLength(2)), 'a').success, false)
+      assert.equal(
+        parseSafe(
+          refine((value) => value.startsWith('a')),
+          'b',
+        ).success,
+        false,
+      )
+      assert.deepEqual(
+        parseSafe(
+          transform((value) => value.length),
+          'abc',
+        ),
+        {
+          success: true,
+          value: 3,
+        },
+      )
     })
   })
 
