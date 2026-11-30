@@ -209,13 +209,6 @@ function createManager(doc: Document) {
     if (pending.length) queueMicrotask(restoreRemovedFocus)
     if (scopes.length > 0) {
       for (let root of roots) {
-        // Diffs can strip `inert` and `aria-hidden` from shielded elements without touching the tree.
-        observer.observe(root, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['inert', 'aria-hidden'],
-        })
         for (let node of root.querySelectorAll('*')) {
           if (node.shadowRoot) roots.push(node.shadowRoot)
         }
@@ -278,8 +271,15 @@ function createManager(doc: Document) {
       else restoreAttribute(node, 'inert', previous.inert)
       node.setAttribute('aria-hidden', 'true')
     }
-    // Discard the records for the attributes written above.
-    observer.takeRecords()
+    // Observe after applying shielding so our own attribute writes cannot trigger another scan.
+    for (let root of scopes.length > 0 ? roots : []) {
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['inert', 'aria-hidden'],
+      })
+    }
   }
 
   function onFocusIn(event: FocusEvent) {
