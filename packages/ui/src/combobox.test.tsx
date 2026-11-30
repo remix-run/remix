@@ -737,6 +737,41 @@ describe('Combobox', () => {
     expectInputSelection(input)
   })
 
+  it('pointer selection commits immediately and keeps focus on the input', async (t) => {
+    holdAnimationFrames(t)
+    let changes: ComboboxChangeEvent[] = []
+    let { container, root } = renderObservedCombobox(changes)
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+    input.focus()
+
+    changeInputValue(input, 'rea')
+    await settle(root)
+
+    let react = getOptionByText(container, 'React')
+    pointer(react, 'pointerdown')
+    pointer(react, 'pointerup')
+    pointer(react, 'click')
+
+    expect(input.value).toBe('React framework')
+
+    await settle(root)
+
+    expect(document.activeElement).toBe(input)
+    expect(hiddenInput.value).toBe('react')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.value).toBe('react')
+    expect(surface.matches('[data-open]')).toBe(false)
+    expectInputSelection(input)
+
+    await finishCloseTransition(surface)
+    await settle(root)
+
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('React framework')
+  })
+
   it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
     let snapshots: Array<{ value: FormDataEntryValue | null; text: string | undefined }> = []
     let { container, root } = renderApp(
@@ -1019,40 +1054,5 @@ describe('Combobox', () => {
     expect(local.hidden).toBe(false)
     expect(getComputedStyle(local).display).not.toBe('none')
     expect(input.getAttribute('aria-activedescendant')).toBe(null)
-  })
-
-  it('pointer selection commits immediately and keeps focus on the input', async (t) => {
-    holdAnimationFrames(t)
-    let changes: ComboboxChangeEvent[] = []
-    let { container, root } = renderObservedCombobox(changes)
-    let input = container.querySelector('input[type="text"]') as HTMLInputElement
-    let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
-    let surface = container.querySelector('[data-popover]') as HTMLElement
-    input.focus()
-
-    changeInputValue(input, 'rea')
-    await settle(root)
-
-    let react = getOptionByText(container, 'React')
-    pointer(react, 'pointerdown')
-    pointer(react, 'pointerup')
-    pointer(react, 'click')
-
-    expect(input.value).toBe('React framework')
-
-    await settle(root)
-
-    expect(document.activeElement).toBe(input)
-    expect(hiddenInput.value).toBe('react')
-    expect(changes).toHaveLength(1)
-    expect(changes[0]?.value).toBe('react')
-    expect(surface.matches('[data-open]')).toBe(false)
-    expectInputSelection(input)
-
-    await finishCloseTransition(surface)
-    await settle(root)
-
-    expect(document.activeElement).toBe(input)
-    expect(input.value).toBe('React framework')
   })
 })

@@ -278,65 +278,6 @@ describe('Select', () => {
     expect(changes).toHaveLength(1)
   })
 
-  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
-    let snapshots: Array<{ value: FormDataEntryValue | null; label: string | null }> = []
-    let { container, root } = renderApp(
-      <form
-        mix={onSelectChange((event) => {
-          snapshots.push({
-            value: new FormData(event.currentTarget).get('framework'),
-            label: event.currentTarget.querySelector('button')?.textContent ?? null,
-          })
-        })}
-      >
-        {renderSelect({ name: 'framework' })}
-      </form>,
-    )
-    await openSelect(container, root)
-    let surface = getSurface(container)
-    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
-    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
-    animation.pause()
-    t.after(() => animation.cancel())
-
-    click(getOptionByText(container, 'React'))
-    await settle(root)
-    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
-
-    expect(snapshots).toEqual([{ value: 'react', label: 'React framework' }])
-    expect(surface.hasAttribute('data-open')).toBe(true)
-    animation.finish()
-    await animation.finished
-    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
-    expect(snapshots).toHaveLength(1)
-  })
-
-  it('does not fire a change event when the selected option is chosen again', async (t) => {
-    holdAnimationFrames(t)
-    let changes: SelectChangeEvent[] = []
-    let { container, root } = renderApp(
-      <div
-        mix={onSelectChange((event) => {
-          changes.push(event)
-        })}
-      >
-        {renderSelect({ defaultValue: 'react' })}
-      </div>,
-    )
-    let trigger = getTrigger(container)
-    let surface = getSurface(container)
-
-    await openSelect(container, root)
-
-    click(getOptionByText(container, 'React'))
-    await settle(root)
-    await finishSelectUpdate(surface, root)
-
-    expect(trigger.textContent).toContain('React framework')
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(changes).toHaveLength(0)
-  })
-
   it('opens on click, syncs min-width, moves focus into the list, and restores focus on escape', async () => {
     let { container, root } = renderApp(renderSelect())
     let trigger = getTrigger(container)
@@ -579,6 +520,65 @@ describe('Select', () => {
     expect(changes[0]?.optionId).toBe(react.id)
     expect(changes[0]?.value).toBe('react')
     expect(changes[0]?.target).toBe(trigger)
+  })
+
+  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
+    let snapshots: Array<{ value: FormDataEntryValue | null; label: string | null }> = []
+    let { container, root } = renderApp(
+      <form
+        mix={onSelectChange((event) => {
+          snapshots.push({
+            value: new FormData(event.currentTarget).get('framework'),
+            label: event.currentTarget.querySelector('button')?.textContent ?? null,
+          })
+        })}
+      >
+        {renderSelect({ name: 'framework' })}
+      </form>,
+    )
+    await openSelect(container, root)
+    let surface = getSurface(container)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
+    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    click(getOptionByText(container, 'React'))
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
+
+    expect(snapshots).toEqual([{ value: 'react', label: 'React framework' }])
+    expect(surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
+    expect(snapshots).toHaveLength(1)
+  })
+
+  it('does not fire a change event when the selected option is chosen again', async (t) => {
+    holdAnimationFrames(t)
+    let changes: SelectChangeEvent[] = []
+    let { container, root } = renderApp(
+      <div
+        mix={onSelectChange((event) => {
+          changes.push(event)
+        })}
+      >
+        {renderSelect({ defaultValue: 'react' })}
+      </div>,
+    )
+    let trigger = getTrigger(container)
+    let surface = getSurface(container)
+
+    await openSelect(container, root)
+
+    click(getOptionByText(container, 'React'))
+    await settle(root)
+    await finishSelectUpdate(surface, root)
+
+    expect(trigger.textContent).toContain('React framework')
+    expect(surface.matches('[data-open]')).toBe(false)
+    expect(changes).toHaveLength(0)
   })
   it.todo('arrow down/up selects first last when there is no selection')
   it.todo('aria-activedescendant is correctly on open')
