@@ -42,7 +42,27 @@ Remove `labelSwapDelayMs` from `select.Context`:
  >
 ```
 
-`ListboxRef.select()` and `ListboxRef.selectActive()` now return `void` instead of a promise. Listbox continues accepting selection and highlight requests while async callbacks run. If selecting closes your custom popup, mark it as closing before any awaited work and ignore further selection and highlight requests until it reopens.
+`ListboxRef.select()` and `ListboxRef.selectActive()` now return `void` instead of a promise. Listbox continues accepting selection and highlight requests while async callbacks run. If selecting closes your custom popup, use its open state to ignore further selection and highlight requests until it reopens. Set `open = false` before any awaited work:
+
+```diff
+ <listbox.Context
+   value={value}
+   activeValue={activeValue}
+   onSelect={(nextValue) => {
++    if (!open) return
++    open = false
+     value = nextValue
+     void handle.update()
+   }}
+   onHighlight={(nextActiveValue) => {
++    if (!open) return
+     activeValue = nextActiveValue
+     void handle.update()
+   }}
+ >
+```
+
+`select` and `combobox` already handle this themselves.
 
 The `data-select-flash`, `data-combobox-flash` and `data-listbox-flash` attributes are no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
 
