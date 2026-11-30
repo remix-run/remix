@@ -224,10 +224,7 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         <Example id="imperative-example" example={imperativeExample} />
       </Section>
       <Section id="feedback" title="Popup and selection feedback">
-        <p>
-          Selecting an option commits it immediately and starts closing the popup. Style the
-          selected option with <code>aria-selected</code>.
-        </p>
+        <p>Selecting an option commits it immediately and starts closing the popup.</p>
         <p>
           Typing opens a hint with <code>data-show-reason="hint"</code>. Dismissing that hint skips
           the close transition. Highlighting or selecting an option switches to{' '}

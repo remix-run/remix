@@ -112,7 +112,7 @@ Mirrors the committed value into a hidden input for forms. Apply it to an `<inpu
 
 - Typing opens the popup in hint mode when there are matches.
 - If typing leaves no matches, the popup closes immediately without the navigation fade-out.
-- Selecting from the list commits immediately: the visible input label, hidden form value, and `ComboboxChangeEvent` update right away, the input text is selected, and the popup then closes with its exit transition. Style the selected option with `aria-selected`.
+- Selecting from the list commits immediately: the visible input label, hidden form value, and `ComboboxChangeEvent` update right away, the input text is selected, and the popup then closes with its exit transition.
 - Typing clears the committed value immediately. The hidden form value becomes empty until the user commits again.
 - Blur commits an exact `label` or `searchValue` match. A non-matching blur clears the draft text and committed value.
 - Escape keeps exact-match draft text but clears non-matching draft text and selection.

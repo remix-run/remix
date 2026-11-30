@@ -11,12 +11,13 @@ BREAKING CHANGE: Removed the selection flash from `select`, `combobox` and `list
 +<select.Context defaultLabel="Select a type" name="issueType">
 ```
 
-The `data-select-flash` and `data-combobox-flash` attributes are no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
+The `data-select-flash` and `data-combobox-flash` attributes are no longer set. Remove their CSS rules; existing selected and highlighted styles continue to apply:
 
 ```diff
  css({
--  '&[data-select-flash]': { background: 'var(--selected-background)' },
-+  '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+   '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+-  '&[data-select-flash]': { background: 'var(--flash-background)' },
+-  '&[data-combobox-flash]': { background: 'var(--flash-background)' },
  })
 ```
 
@@ -79,11 +80,11 @@ The `data-select-flash` and `data-combobox-flash` attributes are no longer set. 
 
 `select` and `combobox` already handle this themselves.
 
-The `data-listbox-flash` attribute is no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
+The `data-listbox-flash` attribute is no longer set. Remove its CSS rule; existing selected and highlighted styles continue to apply:
 
 ```diff
  css({
--  '&[data-listbox-flash]': { background: 'var(--selected-background)' },
-+  '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+   '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+-  '&[data-listbox-flash]': { background: 'var(--flash-background)' },
  })
 ```
