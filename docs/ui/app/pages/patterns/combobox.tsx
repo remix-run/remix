@@ -210,8 +210,8 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
           <code>onComboboxChange()</code> receives committed-value changes from the input or an
           ancestor. Its <code>value</code>, <code>label</code> and <code>optionId</code> become null
           when editing clears a selection. Recommitting an unchanged value does not dispatch another
-          change. Selecting an option and blur matching both commit immediately: the input text,
-          hidden input and change event update before the popup finishes closing.
+          change. When an option is selected, its label and hidden form value are updated before the
+          handler runs.
         </p>
         <CodeBlock html={eventsCode} />
       </Section>
@@ -223,8 +223,7 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         </p>
         <Example id="imperative-example" example={imperativeExample} />
       </Section>
-      <Section id="feedback" title="Popup and selection feedback">
-        <p>Selecting an option commits it immediately and starts closing the popup.</p>
+      <Section id="feedback" title="Popup transitions">
         <p>
           Typing opens a hint with <code>data-show-reason="hint"</code>. Dismissing that hint skips
           the close transition. Highlighting or selecting an option switches to{' '}
@@ -423,7 +422,7 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         <h3 id="handle-reference">ComboboxHandle</h3>
         <ApiTable id="handle-members" label="Member">
           <ApiEntry name="value" type="string | null">
-            Selected value. Updates when the option is selected, before the popup finishes closing.
+            Selected value.
           </ApiEntry>
           <ApiEntry name="label" type="string | null">
             Selected option label, which can differ from the typed text after alias matching.

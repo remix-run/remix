@@ -97,7 +97,6 @@ This component supplies the popup provider, so consumers do not need a separate 
 - Reopening highlights the current selected value.
 - The popup minimum width syncs to the trigger width before opening.
 - Closed-trigger typeahead selects a matching option immediately and supports option `textValue`.
-- Selecting an option commits immediately: the displayed label, hidden input value, and `SelectChangeEvent` update while the popup closes with its exit transition.
 - Selecting the already-selected value updates state but does not dispatch a change event.
 - `SelectChangeEvent` bubbles from the trigger when a trigger exists. It includes `value`, `label`, and `optionId`.
 - Passing `name` to `Context` and applying `hiddenInput()` to an input lets the selected value participate in `FormData`. Disabled selects disable the trigger and hidden input.

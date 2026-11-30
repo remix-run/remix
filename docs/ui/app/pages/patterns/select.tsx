@@ -181,18 +181,11 @@ export default function SelectPage(handle: Handle<PageProps>) {
       <Section id="events" title="Change events">
         <p>
           <code>onSelectChange()</code> listens on the trigger or an ancestor. It receives the
-          committed <code>value</code>, <code>label</code> and <code>optionId</code> as soon as the
-          selection updates, while the popup closes. Closed-trigger typeahead dispatches the same
-          way. Selecting the same value again does not dispatch a change.
+          selected <code>value</code>, <code>label</code> and <code>optionId</code>. The trigger
+          label and hidden input are updated before the handler runs. Selecting the same value again
+          does not dispatch a change.
         </p>
         <CodeBlock html={eventsCode} />
-      </Section>
-      <Section id="feedback" title="Selection and close feedback">
-        <p>
-          Selection commits immediately. The trigger label, hidden input and change event update in
-          the same turn that the popup starts closing with its exit transition. Selecting through
-          typeahead on a closed trigger skips the close.
-        </p>
       </Section>
       <Section id="disabled" title="Disabled state">
         <p>
