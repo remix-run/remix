@@ -107,7 +107,9 @@ describe('modal dialog across frame reloads', () => {
 
     let frame = app.frames.get('content')
     if (!frame) throw new Error('Missing content frame')
+    let field = get('#field')
     await frame.reload()
+    expect(get('#field')).toBe(field)
 
     await t.waitFor(() => expectModalIntact(shielded))
     await expectCloseReleases(t, app, shielded)
@@ -118,9 +120,12 @@ describe('modal dialog across frame reloads', () => {
     let shielded = ['#header', '#main', '#footer']
     expectModalIntact(shielded)
 
+    let field = get('#field')
     app.frames.top.src = '/next'
     await app.frames.top.reload()
 
+    expect(get('#field')).toBe(field)
+    expect(document.activeElement).toBe(get('#field'))
     expect(get('#header').textContent).toBe('Reloaded')
     await t.waitFor(() => expectModalIntact(shielded))
     await expectCloseReleases(t, app, shielded)
@@ -131,8 +136,11 @@ describe('modal dialog across frame reloads', () => {
     let app = await openModal(t)
     let shielded = ['#header', '#main', '#footer']
 
+    let field = get('#field')
     await navigate('/next')
 
+    expect(get('#field')).toBe(field)
+    expect(document.activeElement).toBe(get('#field'))
     expect(get('#header').textContent).toBe('Reloaded')
     await t.waitFor(() => expectModalIntact(shielded))
     await expectCloseReleases(t, app, shielded)
