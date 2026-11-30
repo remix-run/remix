@@ -38,7 +38,12 @@ export function createFileMatcher(
     return (filePath) => filePath === resolvedPatternPath
   }
 
-  let globMatcher = picomatch(resolvedPatternPath, { dot: true })
+  let normalizedRootDir = normalizeFilePath(rootDir)
+  let escapedRootDir = normalizedRootDir.replace(/[*?[\]{}()!+@]/g, '\\$&')
+  let globPattern = resolvedPatternPath.startsWith(normalizedRootDir)
+    ? escapedRootDir + resolvedPatternPath.slice(normalizedRootDir.length)
+    : resolvedPatternPath
+  let globMatcher = picomatch(globPattern, { dot: true })
   return (filePath) => globMatcher(filePath)
 }
 
