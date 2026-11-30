@@ -1,4 +1,8 @@
-BREAKING CHANGE: `select` and `combobox` now show the chosen label while the popup starts closing, without waiting for a selection flash or label delay. Their change events fire after the displayed label and hidden form value update, so handlers can read the new value from `FormData` before closing finishes. `combobox` also selects the input text immediately.
+BREAKING CHANGE: Removed the selection flash from `select`, `combobox` and `listbox`, along with APIs for delaying selection feedback.
+
+#### Select and Combobox
+
+`select` and `combobox` now show the chosen label while the popup starts closing, without waiting for a selection flash or label delay. Their change events fire after the displayed label and hidden form value update, so handlers can read the new value from `FormData` before closing finishes. `combobox` also selects the input text immediately.
 
 `select.Context` no longer accepts `labelSwapDelayMs`, since the selected label now updates immediately. Remove the prop when upgrading:
 
@@ -6,6 +10,17 @@ BREAKING CHANGE: `select` and `combobox` now show the chosen label while the pop
 -<select.Context defaultLabel="Select a type" labelSwapDelayMs={100} name="issueType">
 +<select.Context defaultLabel="Select a type" name="issueType">
 ```
+
+The `data-select-flash` and `data-combobox-flash` attributes are no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
+
+```diff
+ css({
+-  '&[data-select-flash]': { background: 'var(--selected-background)' },
++  '&[aria-selected="true"]': { background: 'var(--selected-background)' },
+ })
+```
+
+#### Custom Listboxes
 
 `listbox.Context` no longer accepts `flashSelection`, `selectionFlashAttribute` or `onSelectSettled`. Move work from `onSelectSettled` into `onSelect`, which runs synchronously:
 
@@ -64,11 +79,11 @@ BREAKING CHANGE: `select` and `combobox` now show the chosen label while the pop
 
 `select` and `combobox` already handle this themselves.
 
-The `data-select-flash`, `data-combobox-flash` and `data-listbox-flash` attributes are no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
+The `data-listbox-flash` attribute is no longer set. Replace flash selectors with `aria-selected="true"` to style the selected option:
 
 ```diff
  css({
--  '&[data-select-flash]': { background: 'var(--selected-background)' },
+-  '&[data-listbox-flash]': { background: 'var(--selected-background)' },
 +  '&[aria-selected="true"]': { background: 'var(--selected-background)' },
  })
 ```
