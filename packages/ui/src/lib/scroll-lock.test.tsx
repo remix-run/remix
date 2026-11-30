@@ -247,7 +247,7 @@ describe('lockScroll touch drags', () => {
     expect(drag(target, 0, -50).defaultPrevented).toBe(false)
   })
 
-  it('cancels drags until the last unlock runs', () => {
+  it('cancels touch drags until all scroll locks are released', () => {
     let target = appendElement(document.body, 'div')
     let unlockFirst = lockScroll()
     let unlockSecond = lockScroll()
@@ -259,7 +259,7 @@ describe('lockScroll touch drags', () => {
     expect(drag(target, 0, -50).defaultPrevented).toBe(false)
   })
 
-  it('leaves drags that scroll an element under the touch', () => {
+  it('does not cancel drags when the touched element can scroll in that direction', () => {
     let { scroller, content } = appendScroller(document.body)
     let unlock = lockScroll()
 
@@ -290,7 +290,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('allows reversing into a scroller after reaching its boundary in one gesture', () => {
+  it('does not cancel a drag back into a list after it reaches the bottom', () => {
     let { scroller, content } = appendScroller(document.body, 'overflow-x: hidden')
     let unlock = lockScroll()
     try {
@@ -308,7 +308,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('allows reversing after a cancelled drag at the start boundary', () => {
+  it('does not cancel an upward drag after cancelling a downward drag at the top', () => {
     let { content } = appendScroller(document.body, 'overflow-x: hidden')
     let unlock = lockScroll()
     try {
@@ -320,7 +320,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('ignores stationary moves after a cancelled drag', () => {
+  it('does not cancel a stationary touchmove after cancelling a drag', () => {
     let target = appendElement(document.body, 'div')
     let unlock = lockScroll()
     try {
@@ -341,7 +341,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('leaves drags toward the start of right-to-left and reversed scroll containers', () => {
+  it('allows drags toward hidden content in RTL and column-reverse scroll containers', () => {
     let rtl = appendScroller(document.body, 'direction: rtl')
     let reversed = appendScroller(document.body, 'display: flex; flex-direction: column-reverse')
     let unlock = lockScroll()
@@ -358,7 +358,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('finds scrollable elements across shadow roots', () => {
+  it('does not cancel drags that can scroll content inside an open shadow root', () => {
     let host = appendElement(document.body, 'div')
     let { content } = appendScroller(host.attachShadow({ mode: 'open' }))
     let unlock = lockScroll()
@@ -369,7 +369,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('uses the outer scroller only when it can consume a boundary drag', () => {
+  it('does not cancel a drag past an inner list when its parent can still scroll', () => {
     let outer = appendScroller(document.body, 'overflow-x: hidden')
     let inner = appendScroller(outer.content, 'overflow-x: hidden')
     let unlock = lockScroll()
@@ -384,7 +384,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('handles horizontal overflow toward the left in vertical writing modes', () => {
+  it('does not cancel rightward drags when vertical-rl content extends to the left', () => {
     let { scroller, content } = appendScroller(document.body, 'writing-mode: vertical-rl')
     let unlock = lockScroll()
     try {
@@ -403,7 +403,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('maps RTL and reversed flex axes in vertical writing modes', () => {
+  it('allows drags toward hidden content in vertical writing modes with RTL or column-reverse', () => {
     let rtl = appendScroller(document.body, 'writing-mode: vertical-lr; direction: rtl')
     let reversed = appendScroller(
       document.body,
@@ -427,7 +427,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('keeps independent touch locks in separate documents', () => {
+  it('keeps iframe touch scrolling locked when the main document is unlocked', () => {
     let frame = document.createElement('iframe')
     document.body.append(frame)
     let doc = frame.contentDocument
@@ -451,7 +451,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('cancels each move once across nested locks and repeated locking', () => {
+  it('cancels each touchmove only once when locks overlap or are acquired again', () => {
     let target = appendElement(document.body, 'div')
     let unlockFirst = lockScroll()
     let unlockSecond = lockScroll()
@@ -485,7 +485,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('measures a remaining finger from its position after touch cancellation', () => {
+  it('does not cancel an upward drag by the remaining finger after touchcancel', () => {
     let { content } = appendScroller(document.body)
     let unlock = lockScroll()
     try {
@@ -500,7 +500,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('tracks noncancelable moves without cancelling them', () => {
+  it('does not cancel a reversed drag after a noncancelable touchmove', () => {
     let { scroller, content } = appendScroller(document.body, 'overflow-x: hidden')
     let unlock = lockScroll()
     try {
@@ -517,7 +517,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('ignores empty touch moves and resets the next gesture', () => {
+  it('ignores touchmove events with no touches', () => {
     let target = appendElement(document.body, 'div')
     let unlock = lockScroll()
     let errors: ErrorEvent[] = []
@@ -551,7 +551,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('measures a drag from where the remaining finger is after a pinch', () => {
+  it('does not cancel an upward drag by the remaining finger after a pinch', () => {
     let { content } = appendScroller(document.body)
     let unlock = lockScroll()
 
@@ -577,7 +577,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('leaves drags along the track of a range input', () => {
+  it("does not cancel drags along a range input's track", () => {
     let range = appendElement(document.body, 'input', 'width: 200px; height: 20px')
     range.setAttribute('type', 'range')
     let unlock = lockScroll()
@@ -588,7 +588,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('leaves a horizontal range drag alone through perpendicular jitter and reversal', () => {
+  it('does not cancel a horizontal range input drag when the finger shifts vertically', () => {
     let range = appendElement(document.body, 'input', 'width: 200px; height: 20px')
     range.setAttribute('type', 'range')
     let unlock = lockScroll()
@@ -607,7 +607,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('leaves a vertical range drag alone through perpendicular jitter and reversal', () => {
+  it('does not cancel a vertical range input drag when the finger shifts horizontally', () => {
     let range = appendElement(
       document.body,
       'input',
@@ -630,7 +630,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('uses the native range axis rather than the shape of its element', () => {
+  it('does not cancel range drags along the track when width and height suggest another orientation', () => {
     let horizontal = appendElement(document.body, 'input', 'width: 100px; height: 300px')
     horizontal.setAttribute('type', 'range')
     let vertical = appendElement(
@@ -650,7 +650,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('preserves Firefox legacy range orientations without applying them to other engines', () => {
+  it("uses a range input's orient attribute to choose allowed drag directions only in Firefox", () => {
     let range = document.createElement('input')
     range.type = 'range'
     document.body.append(range)
@@ -672,7 +672,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('preserves selection handles only in a focused textarea with selected text', () => {
+  it('does not cancel a textarea drag when it is focused and has selected text', () => {
     let textarea = document.createElement('textarea')
     textarea.value = 'Selected text'
     document.body.append(textarea)
@@ -691,7 +691,7 @@ describe('lockScroll touch drags', () => {
     }
   })
 
-  it('leaves drags on selected text', () => {
+  it('does not cancel drags that start on selected text', () => {
     let selected = appendElement(document.body, 'p')
     selected.textContent = 'Selected text'
     let other = appendElement(document.body, 'p')
@@ -706,7 +706,7 @@ describe('lockScroll touch drags', () => {
     unlock()
   })
 
-  it('leaves drags on a focused text control with a selection', () => {
+  it('does not cancel an input drag when it is focused and has selected text', () => {
     let input = appendElement(document.body, 'input') as HTMLInputElement
     input.value = 'Selected text'
     let unlock = lockScroll()

@@ -1325,7 +1325,7 @@ describe('dialog', () => {
     expect(document.activeElement?.id).toBe('parent-trigger')
   })
 
-  it('shares touch locks with a portaled popup and releases both when the parent closes', async (t) => {
+  it('stops cancelling page touch drags when a dialog closes with an open popup', async (t) => {
     let api: dialog.DialogRef | undefined
     let open = true
     function NestedTouchPopup(handle: Handle) {
