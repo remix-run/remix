@@ -111,6 +111,15 @@ describe('press lifecycle browser interactions', () => {
     expect((await log(page)).sort()).toEqual(['click', 'click', 'end', 'end', 'start', 'start'])
   })
 
+  it('keeps native Enter activation on keydown for a host without a long press', async (t) => {
+    let page = await openFixture(t)
+    await page.locator('#plain').focus()
+    await page.keyboard.down('Enter')
+    expect(await log(page)).toContain('click')
+    await page.keyboard.up('Enter')
+    expect((await log(page)).filter((entry) => entry === 'click')).toEqual(['click'])
+  })
+
   it('cancels a Space press on Escape without activating', async (t) => {
     let page = await openFixture(t)
     await page.locator('#long').focus()
@@ -127,6 +136,19 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['start'])
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'end', 'click'])
+  })
+
+  it('retains browser user activation for Enter release clicks with onLongPress', async (t) => {
+    let page = await openFixture(t)
+    await page.clock.install()
+    await page.clock.pauseAt(new Date())
+    await page.locator('#gated').focus()
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await page.keyboard.down('Enter')
+    await page.clock.runFor(1900)
+    await page.keyboard.up('Enter')
+    expect(await log(page)).toEqual(['start', 'end', 'active:true', 'start', 'end', 'active:true'])
   })
 
   it('calls onLongPress for a held Enter key without clicking on release', async (t) => {
@@ -164,15 +186,6 @@ describe('press lifecycle browser interactions', () => {
     await page.locator('#plain').focus()
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'cancel'])
-  })
-
-  it('keeps native Enter activation on keydown for a host without a long press', async (t) => {
-    let page = await openFixture(t)
-    await page.locator('#plain').focus()
-    await page.keyboard.down('Enter')
-    expect(await log(page)).toContain('click')
-    await page.keyboard.up('Enter')
-    expect((await log(page)).filter((entry) => entry === 'click')).toEqual(['click'])
   })
 
   it('submits the form once, from the pressed submit button, when Enter is released', async (t) => {
@@ -227,18 +240,5 @@ describe('press lifecycle browser interactions', () => {
     let page = await openFixture(t)
     await page.locator('#long').evaluate((button: HTMLButtonElement) => button.click())
     expect(await log(page)).toEqual(['click'])
-  })
-
-  it('retains browser user activation for Enter release clicks with onLongPress', async (t) => {
-    let page = await openFixture(t)
-    await page.clock.install()
-    await page.clock.pauseAt(new Date())
-    await page.locator('#gated').focus()
-    await page.keyboard.down('Enter')
-    await page.keyboard.up('Enter')
-    await page.keyboard.down('Enter')
-    await page.clock.runFor(1900)
-    await page.keyboard.up('Enter')
-    expect(await log(page)).toEqual(['start', 'end', 'active:true', 'start', 'end', 'active:true'])
   })
 })

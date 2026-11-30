@@ -489,6 +489,44 @@ describe('menu', () => {
       expect(rootSurface.matches('[data-open]')).toBe(false)
     })
 
+    it('highlights items under a held mouse button, as in a press-and-drag selection', async () => {
+      let { container, root } = renderMenu()
+      let trigger = getButtonByText(container, 'View')
+      let wordWrap = getMenuItemByText(container, 'Word wrap')
+
+      click(trigger)
+      await settle(root)
+
+      wordWrap.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 1 }),
+      )
+      await settle(root)
+
+      expect(wordWrap.getAttribute('data-highlighted')).toBe('true')
+      await settleUntil(root, () => document.activeElement === wordWrap)
+      expect(document.activeElement).toBe(wordWrap)
+    })
+
+    it('keeps the menu open without a selection when the opening press is released without a drag', async () => {
+      let selections: MenuSelectEvent[] = []
+      let { container, root } = renderMenu((event) => {
+        selections.push(event)
+      })
+      let trigger = getButtonByText(container, 'View')
+      let [rootSurface] = getSurfaces(container)
+
+      pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
+      await settle(root)
+
+      pointer(getMenuItemByText(container, 'Word wrap'), 'pointerup', { clientX: 12, clientY: 11 })
+      pointer(getMenuItemByText(container, 'Minimap'), 'pointerup', { clientX: 10, clientY: 60 })
+      click(container)
+      await settle(root)
+
+      expect(selections).toEqual([])
+      expect(rootSurface.matches('[data-open]')).toBe(true)
+    })
+
     it('activates an item on release, not on press, once', async (t) => {
       let selections: MenuSelectEvent[] = []
       let { container, root } = renderMenu((event) => {
@@ -560,24 +598,6 @@ describe('menu', () => {
       expect(selections).toEqual([])
     })
 
-    it('opens a submenu on click of its trigger, not on press', async () => {
-      let { container, root } = renderMenu()
-      let trigger = getButtonByText(container, 'View')
-      let zoom = getMenuItemsByText(container, 'Zoom')[0]
-      let [, childSurface] = getSurfaces(container)
-      key(trigger, 'ArrowDown')
-      await settle(root)
-
-      pointer(zoom, 'pointerdown')
-      await settle(root)
-      expect(childSurface.matches('[data-open]')).toBe(false)
-
-      pointer(zoom, 'pointerup')
-      click(zoom)
-      await settle(root)
-      expect(childSurface.matches('[data-open]')).toBe(true)
-    })
-
     it('does not activate a disabled item on a mouse click', async () => {
       let selections: MenuSelectEvent[] = []
       let { container, root } = renderMenu((event) => {
@@ -591,26 +611,22 @@ describe('menu', () => {
 
       expect(selections).toEqual([])
     })
+  })
 
-    it('keeps the menu open without a selection when the opening press is released without a drag', async () => {
-      let selections: MenuSelectEvent[] = []
-      let { container, root } = renderMenu((event) => {
-        selections.push(event)
-      })
-      let trigger = getButtonByText(container, 'View')
-      let [rootSurface] = getSurfaces(container)
+  it('keeps text unselectable with a default cursor on every item role, disabled included', () => {
+    let { container } = renderMenu()
+    let items = [
+      getMenuItemByText(container, 'Word wrap'),
+      getMenuItemByText(container, 'Minimap'),
+      getMenuItemsByText(container, 'Zoom')[0],
+      getMenuItemByText(container, 'Zoom in'),
+    ]
 
-      pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
-      await settle(root)
-
-      pointer(getMenuItemByText(container, 'Word wrap'), 'pointerup', { clientX: 12, clientY: 11 })
-      pointer(getMenuItemByText(container, 'Minimap'), 'pointerup', { clientX: 10, clientY: 60 })
-      click(container)
-      await settle(root)
-
-      expect(selections).toEqual([])
-      expect(rootSurface.matches('[data-open]')).toBe(true)
-    })
+    for (let item of items) {
+      let style = getComputedStyle(item)
+      expect(style.cursor).toBe('default')
+      expect(style.userSelect).toBe('none')
+    }
   })
 
   it('opens from contextmenu at the pointer coordinates', async () => {
@@ -845,6 +861,24 @@ describe('menu', () => {
     expect(childSurface.style.left).toBe('140px')
     expect(childSurface.style.top).toBe('36px')
     expect(childSurface.getAttribute('data-anchor-placement')).toBe('right-start')
+  })
+
+  it('opens a submenu on click of its trigger, not on press', async () => {
+    let { container, root } = renderMenu()
+    let trigger = getButtonByText(container, 'View')
+    let zoom = getMenuItemsByText(container, 'Zoom')[0]
+    let [, childSurface] = getSurfaces(container)
+    key(trigger, 'ArrowDown')
+    await settle(root)
+
+    pointer(zoom, 'pointerdown')
+    await settle(root)
+    expect(childSurface.matches('[data-open]')).toBe(false)
+
+    pointer(zoom, 'pointerup')
+    click(zoom)
+    await settle(root)
+    expect(childSurface.matches('[data-open]')).toBe(true)
   })
 
   it('opens a submenu immediately when its trigger is clicked without moving focus', async () => {
@@ -1152,40 +1186,6 @@ describe('menu', () => {
 
     expect(zoom.getAttribute('data-highlighted')).toBe('true')
     expect(childSurface.matches('[data-open]')).toBe(true)
-  })
-
-  it('highlights items under a held mouse button, as in a press-and-drag selection', async () => {
-    let { container, root } = renderMenu()
-    let trigger = getButtonByText(container, 'View')
-    let wordWrap = getMenuItemByText(container, 'Word wrap')
-
-    click(trigger)
-    await settle(root)
-
-    wordWrap.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 1 }),
-    )
-    await settle(root)
-
-    expect(wordWrap.getAttribute('data-highlighted')).toBe('true')
-    await settleUntil(root, () => document.activeElement === wordWrap)
-    expect(document.activeElement).toBe(wordWrap)
-  })
-
-  it('keeps text unselectable with a default cursor on every item role, disabled included', () => {
-    let { container } = renderMenu()
-    let items = [
-      getMenuItemByText(container, 'Word wrap'),
-      getMenuItemByText(container, 'Minimap'),
-      getMenuItemsByText(container, 'Zoom')[0],
-      getMenuItemByText(container, 'Zoom in'),
-    ]
-
-    for (let item of items) {
-      let style = getComputedStyle(item)
-      expect(style.cursor).toBe('default')
-      expect(style.userSelect).toBe('none')
-    }
   })
 
   it('unhighlights items when pointer leaves them for a separator', async () => {

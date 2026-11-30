@@ -337,20 +337,6 @@ describe('Select', () => {
       expect(surface.matches('[data-open]')).toBe(true)
     })
 
-    it('does not dismiss when the popup opened under the cursor and the click lands outside it', async () => {
-      let { container, root } = renderApp(renderSelect())
-      let surface = getSurface(container)
-
-      pointer(getTrigger(container), 'pointerdown')
-      await settle(root)
-
-      pointer(getOptionByText(container, 'Remix'), 'pointerup')
-      click(container)
-      await settle(root)
-
-      expect(surface.matches('[data-open]')).toBe(true)
-    })
-
     it('closes on the next mouse click of the trigger', async (t) => {
       let pressTimers = t.useFakeTimers()
       let { container, root } = renderApp(renderSelect())
@@ -410,6 +396,105 @@ describe('Select', () => {
       await settle(root)
 
       expect(getSurface(container).matches('[data-open]')).toBe(false)
+    })
+
+    it('selects the option the mouse is released over after pressing the trigger and dragging', async () => {
+      let changes: SelectChangeEvent[] = []
+      let { container, root } = renderApp(
+        <div
+          mix={onSelectChange((event) => {
+            changes.push(event)
+          })}
+        >
+          {renderSelect()}
+        </div>,
+      )
+      let surface = getSurface(container)
+
+      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
+      await settle(root)
+
+      pointer(getOptionByText(container, 'React'), 'pointerup', { clientX: 10, clientY: 60 })
+      await settle(root)
+      await finishSelectUpdate(surface, root)
+
+      expect(changes.map((change) => change.value)).toEqual(['react'])
+      expect(surface.matches('[data-open]')).toBe(false)
+    })
+
+    it('highlights the option under the mouse while the trigger press is still held', async () => {
+      let { container, root } = renderApp(renderSelect())
+      let react = getOptionByText(container, 'React')
+
+      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
+      await settle(root)
+
+      react.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 1 }),
+      )
+      await settle(root)
+
+      expect(react.getAttribute('data-highlighted')).toBe('true')
+    })
+
+    it('keeps the popup open without selecting when the trigger press is released without a drag', async () => {
+      let changes: SelectChangeEvent[] = []
+      let { container, root } = renderApp(
+        <div
+          mix={onSelectChange((event) => {
+            changes.push(event)
+          })}
+        >
+          {renderSelect()}
+        </div>,
+      )
+      let surface = getSurface(container)
+
+      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
+      await settle(root)
+
+      pointer(getOptionByText(container, 'Remix'), 'pointerup', { clientX: 12, clientY: 11 })
+      click(container)
+      await settle(root)
+
+      expect(changes).toEqual([])
+      expect(surface.matches('[data-open]')).toBe(true)
+    })
+
+    it('does not dismiss when the popup opened under the cursor and the click lands outside it', async () => {
+      let { container, root } = renderApp(renderSelect())
+      let surface = getSurface(container)
+
+      pointer(getTrigger(container), 'pointerdown')
+      await settle(root)
+
+      pointer(getOptionByText(container, 'Remix'), 'pointerup')
+      click(container)
+      await settle(root)
+
+      expect(surface.matches('[data-open]')).toBe(true)
+    })
+
+    it('does not select a disabled option on release', async () => {
+      let changes: SelectChangeEvent[] = []
+      let { container, root } = renderApp(
+        <div
+          mix={onSelectChange((event) => {
+            changes.push(event)
+          })}
+        >
+          {renderSelect()}
+        </div>,
+      )
+
+      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
+      await settle(root)
+
+      pointer(getOptionByText(container, 'React Router'), 'pointerup', { clientX: 10, clientY: 60 })
+      await settle(root)
+
+      expect(changes).toEqual([])
+      expect(getSurface(container).matches('[data-open]')).toBe(true)
     })
 
     it('selects an option on release, not on press, once', async () => {
@@ -523,91 +608,6 @@ describe('Select', () => {
       click(react)
       await settle(root)
       expect(changes.map((change) => change.value)).toEqual(['react'])
-    })
-
-    it('selects the option the mouse is released over after pressing the trigger and dragging', async () => {
-      let changes: SelectChangeEvent[] = []
-      let { container, root } = renderApp(
-        <div
-          mix={onSelectChange((event) => {
-            changes.push(event)
-          })}
-        >
-          {renderSelect()}
-        </div>,
-      )
-      let surface = getSurface(container)
-
-      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
-      await settle(root)
-
-      pointer(getOptionByText(container, 'React'), 'pointerup', { clientX: 10, clientY: 60 })
-      await settle(root)
-      await finishSelectUpdate(surface, root)
-
-      expect(changes.map((change) => change.value)).toEqual(['react'])
-      expect(surface.matches('[data-open]')).toBe(false)
-    })
-
-    it('highlights the option under the mouse while the trigger press is still held', async () => {
-      let { container, root } = renderApp(renderSelect())
-      let react = getOptionByText(container, 'React')
-
-      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
-      await settle(root)
-
-      react.dispatchEvent(
-        new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', buttons: 1 }),
-      )
-      await settle(root)
-
-      expect(react.getAttribute('data-highlighted')).toBe('true')
-    })
-
-    it('keeps the popup open without selecting when the trigger press is released without a drag', async () => {
-      let changes: SelectChangeEvent[] = []
-      let { container, root } = renderApp(
-        <div
-          mix={onSelectChange((event) => {
-            changes.push(event)
-          })}
-        >
-          {renderSelect()}
-        </div>,
-      )
-      let surface = getSurface(container)
-
-      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
-      await settle(root)
-
-      pointer(getOptionByText(container, 'Remix'), 'pointerup', { clientX: 12, clientY: 11 })
-      click(container)
-      await settle(root)
-
-      expect(changes).toEqual([])
-      expect(surface.matches('[data-open]')).toBe(true)
-    })
-
-    it('does not select a disabled option on release', async () => {
-      let changes: SelectChangeEvent[] = []
-      let { container, root } = renderApp(
-        <div
-          mix={onSelectChange((event) => {
-            changes.push(event)
-          })}
-        >
-          {renderSelect()}
-        </div>,
-      )
-
-      pointer(getTrigger(container), 'pointerdown', { clientX: 10, clientY: 10 })
-      await settle(root)
-
-      pointer(getOptionByText(container, 'React Router'), 'pointerup', { clientX: 10, clientY: 60 })
-      await settle(root)
-
-      expect(changes).toEqual([])
-      expect(getSurface(container).matches('[data-open]')).toBe(true)
     })
   })
 

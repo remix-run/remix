@@ -385,6 +385,24 @@ describe('popover', () => {
     expect(document.activeElement).toBe(showFocus)
   })
 
+  it('keeps a mouse press on the anchor from taking focus when the surface has an initial target', async () => {
+    let { container, root } = renderPopover({ withShowFocus: true })
+    await settle(root)
+    let anchor = getById<HTMLButtonElement>(container, 'anchor')
+
+    expect(pointer(anchor, 'pointerdown').defaultPrevented).toBe(true)
+    expect(pointer(anchor, 'pointerdown', { button: 2 }).defaultPrevented).toBe(false)
+    expect(pointer(anchor, 'pointerdown', { pointerType: 'touch' }).defaultPrevented).toBe(false)
+    expect(pointer(anchor, 'pointerdown', { pointerType: 'pen' }).defaultPrevented).toBe(false)
+  })
+
+  it('does not prevent mouse down on the anchor when no initial focus target is set', async () => {
+    let { container, root } = renderPopover()
+    await settle(root)
+
+    expect(pointer(getById(container, 'anchor'), 'pointerdown').defaultPrevented).toBe(false)
+  })
+
   it('calls onHide on Escape and focuses the registered hide target after closing', async () => {
     let onHide = mock.fn<(request?: PopoverHideRequest) => void>()
     let { container, root } = renderPopover({
@@ -507,24 +525,6 @@ describe('popover', () => {
     await settle(root)
 
     expect(onHide).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps a mouse press on the anchor from taking focus when the surface has an initial target', async () => {
-    let { container, root } = renderPopover({ withShowFocus: true })
-    await settle(root)
-    let anchor = getById<HTMLButtonElement>(container, 'anchor')
-
-    expect(pointer(anchor, 'pointerdown').defaultPrevented).toBe(true)
-    expect(pointer(anchor, 'pointerdown', { button: 2 }).defaultPrevented).toBe(false)
-    expect(pointer(anchor, 'pointerdown', { pointerType: 'touch' }).defaultPrevented).toBe(false)
-    expect(pointer(anchor, 'pointerdown', { pointerType: 'pen' }).defaultPrevented).toBe(false)
-  })
-
-  it('does not prevent mouse down on the anchor when no initial focus target is set', async () => {
-    let { container, root } = renderPopover()
-    await settle(root)
-
-    expect(pointer(getById(container, 'anchor'), 'pointerdown').defaultPrevented).toBe(false)
   })
 
   it('can ignore anchor clicks while open when closeOnAnchorClick is false', async () => {

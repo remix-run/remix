@@ -109,17 +109,6 @@ describe('opening a popup on mouse press', () => {
     expect(click.defaultPrevented).toBe(true)
   })
 
-  it('opens once when press() is composed on the same host', () => {
-    let { log, isOpen, trigger } = renderPopup({ withPress: true })
-
-    pointer(trigger, 'pointerdown')
-    pointer(trigger, 'pointerup')
-    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-
-    expect(log).toEqual(['open'])
-    expect(isOpen()).toBe(true)
-  })
-
   it('closes an open popup when its trigger is clicked again', async (t) => {
     let timers = t.useFakeTimers()
     let { log, isOpen, trigger } = renderPopup()
@@ -137,13 +126,15 @@ describe('opening a popup on mouse press', () => {
     expect(isOpen()).toBe(false)
   })
 
-  it('allows a later click to close the popup after the browser window loses focus', () => {
-    let { log, isOpen, trigger } = renderPopup()
+  it('opens once when press() is composed on the same host', () => {
+    let { log, isOpen, trigger } = renderPopup({ withPress: true })
+
     pointer(trigger, 'pointerdown')
-    window.dispatchEvent(new Event('blur'))
-    trigger.click()
-    expect(log).toEqual(['open', 'click'])
-    expect(isOpen()).toBe(false)
+    pointer(trigger, 'pointerup')
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+
+    expect(log).toEqual(['open'])
+    expect(isOpen()).toBe(true)
   })
 
   it('does not open on touch, pen, modified or secondary-button presses, or disabled triggers', () => {
@@ -226,6 +217,15 @@ describe('opening a popup on mouse press', () => {
 
     expect(log).toEqual(['open'])
   })
+
+  it('allows a later click to close the popup after the browser window loses focus', () => {
+    let { log, isOpen, trigger } = renderPopup()
+    pointer(trigger, 'pointerdown')
+    window.dispatchEvent(new Event('blur'))
+    trigger.click()
+    expect(log).toEqual(['open', 'click'])
+    expect(isOpen()).toBe(false)
+  })
 })
 
 describe('dragging between popup items', () => {
@@ -272,25 +272,6 @@ describe('dragging between popup items', () => {
     expect(clicks).toEqual(['b'])
   })
 
-  it('ignores another pointer while a drag between items is held', () => {
-    let { clicks, get } = renderList()
-    pointer(get('a'), 'pointerdown', { pointerId: 1 })
-    pointer(get('b'), 'pointercancel', { pointerId: 2 })
-    pointer(get('b'), 'pointerup', { pointerId: 2 })
-    expect(clicks).toEqual([])
-    pointer(get('b'), 'pointerup', { pointerId: 1 })
-    expect(clicks).toEqual(['b'])
-  })
-
-  it('clicks the destination item once after window blur interrupts an earlier drag', () => {
-    let { clicks, get } = renderList()
-    pointer(get('a'), 'pointerdown')
-    window.dispatchEvent(new Event('blur'))
-    pointer(get('a'), 'pointerdown')
-    pointer(get('b'), 'pointerup')
-    expect(clicks).toEqual(['b'])
-  })
-
   it('does not dispatch an extra click when the mouse is released over the starting item', () => {
     let { clicks, get } = renderList()
 
@@ -314,6 +295,25 @@ describe('dragging between popup items', () => {
     }
 
     expect(clicks).toEqual([])
+  })
+
+  it('ignores another pointer while a drag between items is held', () => {
+    let { clicks, get } = renderList()
+    pointer(get('a'), 'pointerdown', { pointerId: 1 })
+    pointer(get('b'), 'pointercancel', { pointerId: 2 })
+    pointer(get('b'), 'pointerup', { pointerId: 2 })
+    expect(clicks).toEqual([])
+    pointer(get('b'), 'pointerup', { pointerId: 1 })
+    expect(clicks).toEqual(['b'])
+  })
+
+  it('clicks the destination item once after window blur interrupts an earlier drag', () => {
+    let { clicks, get } = renderList()
+    pointer(get('a'), 'pointerdown')
+    window.dispatchEvent(new Event('blur'))
+    pointer(get('a'), 'pointerdown')
+    pointer(get('b'), 'pointerup')
+    expect(clicks).toEqual(['b'])
   })
 
   it('does not select an item after touch, secondary-button or modified presses', () => {

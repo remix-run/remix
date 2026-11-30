@@ -393,48 +393,6 @@ describe('dialog', () => {
     expect(surface.matches('[data-open]')).toBe(false)
   })
 
-  it('opens a nested dialog on press with press() without dismissing its parent', async () => {
-    let { container, root } = render(
-      <dialog.Context defaultOpen>
-        <dialog.SurfaceContext>
-          <div id="parent" mix={dialog.surface()}>
-            <dialog.Context>
-              <button id="child-trigger" mix={[dialog.trigger(), press()]}>
-                Child
-              </button>
-              <dialog.SurfaceContext>
-                <div id="child" mix={dialog.surface()}>
-                  <button id="child-close" mix={[dialog.close(), press()]}>
-                    Close child
-                  </button>
-                </div>
-              </dialog.SurfaceContext>
-            </dialog.Context>
-          </div>
-        </dialog.SurfaceContext>
-      </dialog.Context>,
-    )
-    await settle(root)
-    let parent = get<HTMLElement>(container, '#parent')
-    let child = get<HTMLElement>(container, '#child')
-
-    pointer(get(container, '#child-trigger'), 'pointerdown')
-    await settle(root)
-    expect(child.matches('[data-open]')).toBe(true)
-
-    pointer(document.body, 'pointerup')
-    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await settle(root)
-    expect(child.matches('[data-open]')).toBe(true)
-    expect(parent.matches('[data-open]')).toBe(true)
-
-    pointer(get(container, '#child-close'), 'pointerdown')
-    await settle(root)
-    expect(child.matches('[data-open]')).toBe(false)
-    expect(parent.matches('[data-open]')).toBe(true)
-    expect(document.activeElement?.id).toBe('child-trigger')
-  })
-
   it('waits for the click when press() buttons are pressed by touch', async () => {
     let { container, root } = render(<PressExample />)
     let surface = get<HTMLElement>(container, '[role="dialog"]')
@@ -752,6 +710,48 @@ describe('dialog', () => {
     )
     expect(get<HTMLElement>(container, '[data-child]').matches('[data-open]')).toBe(false)
     expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
+    expect(document.activeElement?.id).toBe('child-trigger')
+  })
+
+  it('opens a nested dialog on press with press() without dismissing its parent', async () => {
+    let { container, root } = render(
+      <dialog.Context defaultOpen>
+        <dialog.SurfaceContext>
+          <div id="parent" mix={dialog.surface()}>
+            <dialog.Context>
+              <button id="child-trigger" mix={[dialog.trigger(), press()]}>
+                Child
+              </button>
+              <dialog.SurfaceContext>
+                <div id="child" mix={dialog.surface()}>
+                  <button id="child-close" mix={[dialog.close(), press()]}>
+                    Close child
+                  </button>
+                </div>
+              </dialog.SurfaceContext>
+            </dialog.Context>
+          </div>
+        </dialog.SurfaceContext>
+      </dialog.Context>,
+    )
+    await settle(root)
+    let parent = get<HTMLElement>(container, '#parent')
+    let child = get<HTMLElement>(container, '#child')
+
+    pointer(get(container, '#child-trigger'), 'pointerdown')
+    await settle(root)
+    expect(child.matches('[data-open]')).toBe(true)
+
+    pointer(document.body, 'pointerup')
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await settle(root)
+    expect(child.matches('[data-open]')).toBe(true)
+    expect(parent.matches('[data-open]')).toBe(true)
+
+    pointer(get(container, '#child-close'), 'pointerdown')
+    await settle(root)
+    expect(child.matches('[data-open]')).toBe(false)
+    expect(parent.matches('[data-open]')).toBe(true)
     expect(document.activeElement?.id).toBe('child-trigger')
   })
 

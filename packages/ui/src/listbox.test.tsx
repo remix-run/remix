@@ -192,6 +192,16 @@ describe('listbox', () => {
     expect(reactRouter.getAttribute('aria-disabled')).toBe('true')
   })
 
+  it('keeps text unselectable with a default cursor on enabled and disabled options', () => {
+    let { container } = renderControlledListbox({})
+
+    for (let text of ['React', 'React Router']) {
+      let style = getComputedStyle(getOptionByText(container, text))
+      expect(style.cursor).toBe('default')
+      expect(style.userSelect).toBe('none')
+    }
+  })
+
   it('calls onHighlight without changing DOM until the parent rerenders', async () => {
     let highlights: SelectionCall[] = []
     let { container, root } = renderApp(
@@ -687,16 +697,6 @@ describe('listbox', () => {
     )
     await settle(root)
     expect(react.dataset.highlighted).toBe('true')
-  })
-
-  it('keeps text unselectable with a default cursor on enabled and disabled options', () => {
-    let { container } = renderControlledListbox({})
-
-    for (let text of ['React', 'React Router']) {
-      let style = getComputedStyle(getOptionByText(container, text))
-      expect(style.cursor).toBe('default')
-      expect(style.userSelect).toBe('none')
-    }
   })
 
   it('ignores pointermove and click interactions on disabled options', async () => {
