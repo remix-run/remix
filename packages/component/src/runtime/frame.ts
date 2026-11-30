@@ -1188,23 +1188,29 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let failure: ReloadFailure | undefined
     try {
       let { element: _, submitter: __, form: ___, ...resolveOptions } = options ?? {}
-      let resolution = await init.resolveFrame(frame.src, {
+      let src = frame.src
+      let resolution = await init.resolveFrame(src, {
         ...resolveOptions,
         signal: controller.signal,
         target: frameName,
       })
       if (
-        !isStale() &&
+        options?.[navigationRequest] &&
         isDocumentNode(container.root) &&
         (options?.method ?? 'get').toLowerCase() === 'get' &&
         isFileResponse(resolution)
       ) {
-        // The browser committed the destination before the response arrived, so rendering a file
-        // would show its bytes as text. Discard the body and let the browser load the destination
-        // as its own document. A POST keeps rendering because a document load cannot replay its
-        // body.
-        await resolution.body?.cancel()
-        reloadDocument(container.doc, resolution.url || frame.src)
+        // A cloned stream may wait for the other branch to finish canceling.
+        void resolution.body?.cancel().catch(() => {})
+        if (isStale()) return { signal: controller.signal }
+        // Replay the original URL so the browser applies fragments from the link and redirects.
+        if (src === container.doc.location.href && src.includes('#')) {
+          // Navigating to the current URL with a fragment would just scroll the old document.
+          reloadCurrentDocument(container.doc)
+        } else {
+          // WebKit can fail when navigation.navigate() ends in a download.
+          container.doc.location.replace(src)
+        }
         return { signal: controller.signal }
       }
       return await renderResolution(

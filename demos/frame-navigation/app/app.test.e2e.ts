@@ -61,6 +61,34 @@ describe('frame navigation', () => {
     await assertDocumentPreserved(page, documentMarker)
   })
 
+  it('opens a redirected file link with its fragment', async (t) => {
+    let server = await createTestServer((request) => {
+      let url = new URL(request.url)
+      if (url.pathname === '/artwork') {
+        return Response.redirect(new URL('/artwork.svg', url))
+      }
+      if (url.pathname === '/artwork.svg') {
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg"><g id="detail"/></svg>', {
+          headers: { 'Content-Type': 'image/svg+xml' },
+        })
+      }
+      return router.fetch(request)
+    })
+    let page = await t.serve(server)
+    await page.goto(routes.auth.login.index.href())
+    await waitForNavigationRuntime(page)
+    await page.evaluate(() => {
+      let link = document.createElement('a')
+      link.href = '/artwork#detail'
+      link.textContent = 'Open artwork'
+      document.body.append(link)
+    })
+
+    await page.getByRole('link', { name: 'Open artwork' }).click()
+    await page.waitForFunction(() => document.contentType === 'image/svg+xml')
+    assert.equal(new URL(page.url()).hash, '#detail')
+  })
+
   it('prevents scroll anchoring while navigation layout settles', async (t) => {
     let server = await createTestServer(router.fetch)
     let page = await t.serve(server)

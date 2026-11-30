@@ -2938,7 +2938,7 @@ describe('frames', () => {
   it('loads a non-HTML document navigation as its own document', async (t) => {
     document.documentElement.innerHTML =
       '<head><title>Initial</title></head><body><main>Initial</main></body>'
-    let navigate = mockDocumentNavigation(t)
+    let navigate = captureFileNavigation(t)
     let src = new URL('/screenshot.webp', document.location.href).href
     let response = new Response('RIFF....WEBP', { headers: { 'Content-Type': 'image/webp' } })
     let frame = createTestFrame(document, { src, resolveFrame: () => response })
@@ -2948,27 +2948,71 @@ describe('frames', () => {
     await reloadFrameForNavigation(frame.handle).finished
 
     expect(navigate).toHaveBeenCalledTimes(1)
-    expect(navigate.mock.calls[0]?.arguments[0]).toBe(src)
-    expect(navigate.mock.calls[0]?.arguments[1]).toEqual({
-      history: 'replace',
-      info: 'remix-document-reload',
-    })
+    let event = navigate.mock.calls[0]?.arguments[0]
+    expect(event?.destination.url).toBe(src)
+    expect(event?.navigationType).toBe('replace')
     expect(response.bodyUsed).toBe(true)
     expect(document.title).toBe('Initial')
     expect(document.querySelector('main')?.textContent).toBe('Initial')
   })
 
-  it('loads the redirected destination when a redirect ends at a non-HTML response', async (t) => {
+  it('keeps an explicit top-frame reload in the current document', async (t) => {
+    let navigate = captureFileNavigation(t)
+    let frame = createTestFrame(document, {
+      resolveFrame: () =>
+        new Response(markerlessDocument, { headers: { 'Content-Type': 'application/pdf' } }),
+    })
+    t.after(() => frame.dispose())
+
+    await frame.ready()
+    await frame.handle.reload({ src: '/report' })
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(document.querySelector('main')?.textContent).toBe('Next')
+  })
+
+  it('hands a file navigation off without waiting for body cleanup', async (t) => {
+    let navigate = captureFileNavigation(t)
+    let [canceled, signalCancellation] = withResolvers<void>()
+    let [cleanup, finishCleanup] = withResolvers<void>()
+    let response = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          signalCancellation()
+          return cleanup
+        },
+      }),
+      { headers: { 'Content-Type': 'application/pdf' } },
+    )
+    let frame = createTestFrame(document, {
+      src: new URL('/report.pdf', document.location.href).href,
+      resolveFrame: () => response,
+    })
+    t.after(() => frame.dispose())
+
+    await frame.ready()
+    let { finished } = reloadFrameForNavigation(frame.handle)
+    try {
+      await canceled
+      expect(navigate).toHaveBeenCalledTimes(1)
+    } finally {
+      finishCleanup()
+      await finished
+    }
+  })
+
+  it('lets the browser follow redirects to a non-HTML response', async (t) => {
     document.documentElement.innerHTML = '<head></head><body><main>Initial</main></body>'
-    let navigate = mockDocumentNavigation(t)
+    let navigate = captureFileNavigation(t)
     let destination = new URL('/invoices/3.pdf', document.location.href).href
+    let src = new URL('/export?id=3', document.location.href).href
     let response = new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf' } })
     Object.defineProperties(response, {
       redirected: { value: true },
       url: { value: destination },
     })
     let frame = createTestFrame(document, {
-      src: new URL('/export?id=3', document.location.href).href,
+      src,
       resolveFrame: () => response,
     })
     t.after(() => frame.dispose())
@@ -2977,13 +3021,13 @@ describe('frames', () => {
     await reloadFrameForNavigation(frame.handle).finished
 
     expect(navigate).toHaveBeenCalledTimes(1)
-    expect(navigate.mock.calls[0]?.arguments[0]).toBe(destination)
+    expect(navigate.mock.calls[0]?.arguments[0].destination.url).toBe(src)
     expect(document.querySelector('main')?.textContent).toBe('Initial')
   })
 
   it('renders document responses a resolver labeled text/plain', async (t) => {
     document.documentElement.innerHTML = '<head></head><body><main>Initial</main></body>'
-    let navigate = mockDocumentNavigation(t)
+    let navigate = captureFileNavigation(t)
     let frame = createTestFrame(document, {
       // The Response constructor applies `text/plain` to every string body, so a resolver that
       // builds its own response from HTML must keep rendering into the page.
@@ -2999,7 +3043,7 @@ describe('frames', () => {
   })
 
   it('renders non-HTML responses resolved for a named frame', async (t) => {
-    let navigate = mockDocumentNavigation(t)
+    let navigate = captureFileNavigation(t)
     let root = document.createElement('div')
     root.innerHTML = '<p>Initial</p>'
     document.body.append(root)
@@ -3012,7 +3056,7 @@ describe('frames', () => {
     t.after(() => frame.dispose())
 
     await frame.ready()
-    await frame.handle.reload()
+    await reloadFrameForNavigation(frame.handle).finished
 
     expect(navigate).not.toHaveBeenCalled()
     expect(root.textContent).toBe('Report')
@@ -3020,7 +3064,7 @@ describe('frames', () => {
 
   it('renders a non-HTML response to a document form submission', async (t) => {
     document.documentElement.innerHTML = '<head></head><body><main>Initial</main></body>'
-    let navigate = mockDocumentNavigation(t)
+    let navigate = captureFileNavigation(t)
     let frame = createTestFrame(document, {
       resolveFrame: () =>
         new Response(
@@ -3038,6 +3082,12 @@ describe('frames', () => {
     expect(document.querySelector('main')?.textContent).toBe('Submitted')
   })
 })
+
+function captureFileNavigation(t: TestContext) {
+  let navigate = t.mock.fn((event: NavigateEvent) => event.preventDefault())
+  window.navigation.addEventListener('navigate', navigate, { signal: t.signal })
+  return navigate
+}
 
 function mockDocumentNavigation(t: TestContext) {
   let entry = window.navigation.currentEntry
