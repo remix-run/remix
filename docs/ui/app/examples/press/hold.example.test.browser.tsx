@@ -16,7 +16,7 @@ function pointer(target: HTMLElement, type: 'pointerdown' | 'pointerup') {
 }
 
 describe('Press hold example', () => {
-  it('deletes after the hold and restores on undo', async (t) => {
+  it('deletes the item after holding the button and restores it with Undo', async (t) => {
     let result = await mount(t, <Example />)
 
     await result.act(() => pointer(button(result.container, 'Hold to delete'), 'pointerdown'))
@@ -26,7 +26,7 @@ describe('Press hold example', () => {
     assert.ok(button(result.container, 'Hold to delete'))
   })
 
-  it('does not delete a hold that is released early', async (t) => {
+  it('keeps the item when the delete button is released before the hold completes', async (t) => {
     let timers = t.useFakeTimers()
     let result = await mount(t, <Example />)
     let hold = button(result.container, 'Hold to delete')
@@ -36,7 +36,7 @@ describe('Press hold example', () => {
     await timers.advanceAsync(900)
     assert.equal(element(result.container, 'button').textContent?.trim(), 'Hold to delete')
   })
-  it('offers native click confirmation for people who cannot hold a pointer or key', async (t) => {
+  it('deletes on a click only after the user confirms', async (t) => {
     let result = await mount(t, <Example />)
     let confirm = t.mock.method(window, 'confirm', () => false)
     await result.act(() => button(result.container, 'Hold to delete').click())

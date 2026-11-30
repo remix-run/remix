@@ -43,7 +43,7 @@ describe('Press example', () => {
     assert.equal(weekly.checked, false)
   })
 
-  it('still works from the keyboard and assistive technology clicks', async (t) => {
+  it('toggles the checkbox when clicked without a preceding pointer press', async (t) => {
     let result = await mount(t, <Example />)
     let digest = input(result.container, 'input[name="digest"]')
 

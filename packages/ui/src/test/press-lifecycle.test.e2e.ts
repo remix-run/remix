@@ -53,7 +53,7 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['start', 'click', 'end'])
   })
 
-  it('consumes a held mouse press with a long press and cancels its click', async (t) => {
+  it('calls onLongPress after holding the mouse button and prevents the release click', async (t) => {
     let page = await openFixture(t)
     await moveTo(page, '#long')
     await page.mouse.down()
@@ -68,7 +68,7 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['start', 'long', 'cancel', 'start', 'end', 'click'])
   })
 
-  it('does not long press a press released in time', async (t) => {
+  it('activates on click without calling onLongPress when the mouse is released early', async (t) => {
     let page = await openFixture(t)
     await page.clock.install()
     await page.clock.pauseAt(new Date())
@@ -79,7 +79,7 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['start', 'end', 'click'])
   })
 
-  it('cancels when the pointer leaves, before the release, and does not long press', async (t) => {
+  it('cancels the hold when the mouse leaves the button before release', async (t) => {
     let page = await openFixture(t)
     await page.clock.install()
     await page.clock.pauseAt(new Date())
@@ -129,7 +129,7 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['start', 'end', 'click'])
   })
 
-  it('consumes a held Enter press with a long press and activates nothing', async (t) => {
+  it('calls onLongPress for a held Enter key without clicking on release', async (t) => {
     let page = await openFixture(t)
     await page.locator('#long').focus()
     await page.keyboard.down('Enter')
@@ -216,7 +216,7 @@ describe('press lifecycle browser interactions', () => {
     expect(page.url()).not.toContain('#')
   })
 
-  it('does not scroll or activate a link on Space, as before', async (t) => {
+  it('reports a Space press on a link without clicking it', async (t) => {
     let page = await openFixture(t)
     await page.locator('#link').focus()
     await page.keyboard.press(' ')
@@ -229,7 +229,7 @@ describe('press lifecycle browser interactions', () => {
     expect(await log(page)).toEqual(['click'])
   })
 
-  it('keeps native keydown user activation when a deferred Enter press is released', async (t) => {
+  it('retains browser user activation for Enter release clicks with onLongPress', async (t) => {
     let page = await openFixture(t)
     await page.clock.install()
     await page.clock.pauseAt(new Date())

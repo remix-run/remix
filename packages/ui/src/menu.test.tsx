@@ -408,7 +408,7 @@ describe('menu', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  describe('press', () => {
+  describe('mouse press and drag selection', () => {
     it('opens on mouse pointerdown and stays open through the release and its click', async () => {
       let { container, root } = renderMenu()
       let trigger = getButtonByText(container, 'View')
@@ -518,7 +518,7 @@ describe('menu', () => {
       expect(item.getAttribute('aria-checked')).toBe('false')
     })
 
-    it('activates the item a press that started on another item is released over', async (t) => {
+    it('activates the item under the mouse when a drag from another item is released', async (t) => {
       let selections: MenuSelectEvent[] = []
       let { container, root } = renderMenu((event) => {
         selections.push(event)
@@ -544,7 +544,7 @@ describe('menu', () => {
       expect(selections.map((event) => event.item.name)).toEqual(['wordWrap'])
     })
 
-    it('activates nothing when a press that started on an item is released outside the menu', async () => {
+    it('does not activate an item when a drag from it is released outside the menu', async () => {
       let selections: MenuSelectEvent[] = []
       let { container, root } = renderMenu((event) => {
         selections.push(event)
@@ -592,7 +592,7 @@ describe('menu', () => {
       expect(selections).toEqual([])
     })
 
-    it('does not commit a release at the press position or over a disabled item', async () => {
+    it('keeps the menu open without a selection when the opening press is released without a drag', async () => {
       let selections: MenuSelectEvent[] = []
       let { container, root } = renderMenu((event) => {
         selections.push(event)

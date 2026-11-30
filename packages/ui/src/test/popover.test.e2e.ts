@@ -46,7 +46,7 @@ function isOpen(page: Awaited<ReturnType<typeof openFixture>>) {
 }
 
 describe('popover browser interactions', () => {
-  it('opens on mouse press with focus on its initial target, held and after release', async (t) => {
+  it('keeps focus in the input after opening the popover on mouse down and releasing', async (t) => {
     let page = await openFixture(t)
     await pressDown(page, '#trigger')
     await page.locator('[data-testid="popover"][data-open]').waitFor()
@@ -69,7 +69,7 @@ describe('popover browser interactions', () => {
     expect(await isActive(page, '#trigger')).toBe(true)
   })
 
-  it('is dismissed by a press outside, and by Escape with focus back on the trigger', async (t) => {
+  it('closes on an outside click or Escape and returns focus to the trigger after Escape', async (t) => {
     let page = await openFixture(t)
     await pressDown(page, '#trigger')
     await page.locator('[data-testid="popover"][data-open]').waitFor()

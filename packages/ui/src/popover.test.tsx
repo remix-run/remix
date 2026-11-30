@@ -520,7 +520,7 @@ describe('popover', () => {
     expect(pointer(anchor, 'pointerdown', { pointerType: 'pen' }).defaultPrevented).toBe(false)
   })
 
-  it('leaves the anchor press alone when the surface has no initial focus target', async () => {
+  it('does not prevent mouse down on the anchor when no initial focus target is set', async () => {
     let { container, root } = renderPopover()
     await settle(root)
 

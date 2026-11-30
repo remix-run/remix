@@ -159,7 +159,7 @@ describe('press (public)', () => {
     expect(input.checked).toBe(true)
   })
 
-  it('keeps keyboard activation native', () => {
+  it('calls the click handler when clicked without a preceding pointer press', () => {
     let calls = 0
     let container = renderApp(
       <button
@@ -255,7 +255,7 @@ describe('press composed with primitives', () => {
     expect(selections).toEqual(['react'])
   })
 
-  it('checks a control through a plain label of a press() control', () => {
+  it('checks the checkbox once when both it and its label use press()', () => {
     let container = renderApp(
       <div>
         <label for="composed" mix={press()}>

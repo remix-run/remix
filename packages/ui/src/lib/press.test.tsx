@@ -39,7 +39,7 @@ afterEach(() => {
 })
 
 describe('press', () => {
-  it('keeps pressed hosts unselectable with a default cursor', () => {
+  it('disables text selection and uses a default cursor on a button with press()', () => {
     let container = renderApp(<button type="button" mix={press()} />)
     let style = getComputedStyle(container.querySelector('button') as HTMLElement)
     expect(style.cursor).toBe('default')
@@ -100,7 +100,7 @@ describe('press', () => {
       }
     }
 
-    it('leaves links and other interactive content inside a pressed label native', () => {
+    it('lets links and buttons inside a label with press() activate without toggling its checkbox', () => {
       let clicks: string[] = []
       let container = renderApp(
         <label mix={press()}>
@@ -216,7 +216,7 @@ describe('press', () => {
       }
     })
 
-    it('does not activate from a label that uses press itself twice', () => {
+    it('toggles the checkbox once when both it and its label use press()', () => {
       let container = renderApp(
         <label mix={press()}>
           <span>Subscribe</span>
@@ -229,7 +229,7 @@ describe('press', () => {
       expect(checkbox.checked).toBe(true)
     })
 
-    it('leaves interactive content in a plain label, disabled controls and plain controls alone', () => {
+    it('does not toggle checkboxes from label presses on links or labels for disabled or unenhanced controls', () => {
       let container = renderApp(
         <div>
           <label>
@@ -420,7 +420,7 @@ describe('press', () => {
     expect(calls).toBe(2)
   })
 
-  it('releases its trailing-click guard when the browser window loses focus', () => {
+  it('allows the next click after the browser window loses focus during a mouse press', () => {
     let calls = 0
     let button = renderPress(() => calls++)
     pointer(button, 'pointerdown')
@@ -429,7 +429,7 @@ describe('press', () => {
     expect(calls).toBe(2)
   })
 
-  it('leaves clicks without a press alone, as keyboard and assistive technology produce', () => {
+  it('calls the click handler when clicked without a preceding pointer press', () => {
     let calls = 0
     let button = renderPress(() => calls++)
 
@@ -519,7 +519,7 @@ function renderLifecycle(
   return { host: container.firstElementChild as HTMLElement, log, starts, ends }
 }
 
-describe('press lifecycle', () => {
+describe('press lifecycle callbacks', () => {
   it('reports pointer presses with their coordinates and type', () => {
     let { host, log, starts, ends } = renderLifecycle()
 
@@ -547,7 +547,7 @@ describe('press lifecycle', () => {
     }
   })
 
-  it('keeps keyboard activation native', () => {
+  it('does not dispatch a click for synthetic Enter key events', () => {
     let { host, log } = renderLifecycle()
     // Dispatched events have no default action, so activation is the browser's, not the mixin's.
     key(host, 'keydown', 'Enter')
@@ -566,7 +566,7 @@ describe('press lifecycle', () => {
     expect(key(button.host, 'keydown', ' ').defaultPrevented).toBe(false)
   })
 
-  it('ignores other keys, repeats, duplicate keydowns, key events of descendants, and stray keyups', () => {
+  it('reports one start and end for an Enter press despite unrelated or repeated key events', () => {
     let { host, log } = renderLifecycle()
     let child = host.appendChild(document.createElement('span'))
 
@@ -709,7 +709,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'cancel'])
   })
 
-  it('calls onLongPress after the duration and consumes the press', async (t) => {
+  it('calls onLongPress after longPressDuration and prevents activation on release', async (t) => {
     let timers = t.useFakeTimers()
     let { host, log, ends } = renderLifecycle({ long: true, longPressDuration: 20 })
 
@@ -730,7 +730,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'long', 'cancel', 'click'])
   })
 
-  it('lets a released press that was not long activate on click', async (t) => {
+  it('activates on click when released before longPressDuration', async (t) => {
     let timers = t.useFakeTimers()
     let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
 
@@ -753,7 +753,7 @@ describe('press lifecycle', () => {
     pointer(host, 'pointerup')
   })
 
-  it('consumes a held Enter or Space press as well', async (t) => {
+  it('calls onLongPress for a held Space key and prevents the release click', async (t) => {
     let timers = t.useFakeTimers()
     let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
 
@@ -764,7 +764,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'long', 'cancel'])
   })
 
-  it('defers Enter on a native host with a long press to its release', () => {
+  it('waits for Enter release to click a button with onLongPress', () => {
     let { host, log } = renderLifecycle({ long: true })
 
     expect(key(host, 'keydown', 'Enter').defaultPrevented).toBe(true)
@@ -776,7 +776,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'end', 'click'])
   })
 
-  it('clicks like a keyboard activation when Enter is released', () => {
+  it('dispatches an untrusted click with keyboard coordinates when Enter is released', () => {
     let { host } = renderLifecycle({ long: true })
     let clicks: MouseEvent[] = []
     host.addEventListener('click', (event) => clicks.push(event))
@@ -855,7 +855,7 @@ describe('press lifecycle', () => {
     expect(submitters.map((submitter) => submitter?.id)).toEqual(['second', 'third'])
   })
 
-  it('leaves Enter native without a long press, with a modifier, and where it is not a click', () => {
+  it('does not prevent Enter without onLongPress, with modifiers, or on controls Enter does not click', () => {
     let plain = renderLifecycle()
     expect(key(plain.host, 'keydown', 'Enter').defaultPrevented).toBe(false)
 
@@ -899,7 +899,7 @@ describe('press lifecycle', () => {
     }
   })
 
-  it('keeps Space and assistive technology activation as they were', () => {
+  it('does not prevent Space or suppress clicks without a preceding key press', () => {
     let { host, log } = renderLifecycle({ long: true })
 
     expect(key(host, 'keydown', ' ').defaultPrevented).toBe(false)
@@ -936,7 +936,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'end', 'start', 'cancel'])
   })
 
-  it('cancels when the host is removed and stops its long press', async (t) => {
+  it('calls onPressEnd and prevents onLongPress when the button is removed', async (t) => {
     let timers = t.useFakeTimers()
     let log: string[] = []
     let container = document.createElement('div')
@@ -980,7 +980,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'long', 'cancel'])
   })
 
-  it('ends an active press as cancelled when the host is unmounted', async (t) => {
+  it('calls onPressEnd with cancelled: true when the button is removed during a press', async (t) => {
     let timers = t.useFakeTimers()
     let log: string[] = []
     let container = document.createElement('div')
@@ -1026,7 +1026,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'cancel'])
   })
 
-  it('leaves modified keyboard presses to the browser without starting a lifecycle', async (t) => {
+  it('does not call press callbacks for Enter or Space held with modifier keys', async (t) => {
     let timers = t.useFakeTimers()
     let { host, log } = renderLifecycle({ long: true })
     for (let modifier of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) {
@@ -1057,7 +1057,7 @@ describe('press lifecycle', () => {
     expect(log).toEqual(['start', 'cancel', 'start', 'cancel'])
   })
 
-  it('uses the callbacks of the latest render', () => {
+  it('calls the updated onPressStart callback after rendering again', () => {
     let log: string[] = []
     let container = document.createElement('div')
     document.body.append(container)
@@ -1074,7 +1074,7 @@ describe('press lifecycle', () => {
     roots.push(root)
   })
 
-  it('works with any subset of the callbacks and none', () => {
+  it('activates with only onPressEnd or with no press callbacks', () => {
     let log: string[] = []
     let ended = renderLifecycle({ onPressStart: undefined })
     pointer(ended.host, 'pointerdown')

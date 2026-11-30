@@ -133,7 +133,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('lists a listbox option on release by default and on press with press()', async (t) => {
+  it('selects a listbox option on release by default and on mouse down with press()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -162,7 +162,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens select on press, then commits an option on release or on press', async (t) => {
+  it('opens select on mouse down and selects options early only when they use press()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -200,7 +200,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens menu on press, then commits an item on release or on press', async (t) => {
+  it('opens the menu on mouse down and activates items early only when they use press()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -278,7 +278,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('commits a combobox option on release or on press', async (t) => {
+  it('selects combobox options on release by default and on mouse down with press()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [

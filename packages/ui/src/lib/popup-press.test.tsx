@@ -29,7 +29,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('openOnPress', () => {
+describe('opening a popup on mouse press', () => {
   // A trigger that toggles on click and opens on press, the way select and menu triggers do.
   function renderPopup({ withPress = false, disabled = false } = {}) {
     let log: string[] = []
@@ -87,7 +87,7 @@ describe('openOnPress', () => {
     }
   }
 
-  it('opens on primary mouse pointerdown without a click, and keeps focus where it is', () => {
+  it('opens on primary mouse down without dispatching a click', () => {
     let { log, trigger } = renderPopup()
 
     let event = pointer(trigger, 'pointerdown')
@@ -120,7 +120,7 @@ describe('openOnPress', () => {
     expect(isOpen()).toBe(true)
   })
 
-  it('leaves a press on an open popup, and the click after it, to the click handler', async (t) => {
+  it('closes an open popup when its trigger is clicked again', async (t) => {
     let timers = t.useFakeTimers()
     let { log, isOpen, trigger } = renderPopup()
 
@@ -137,7 +137,7 @@ describe('openOnPress', () => {
     expect(isOpen()).toBe(false)
   })
 
-  it('releases an interrupted opening gesture so a later keyboard click can close it', () => {
+  it('allows a later click to close the popup after the browser window loses focus', () => {
     let { log, isOpen, trigger } = renderPopup()
     pointer(trigger, 'pointerdown')
     window.dispatchEvent(new Event('blur'))
@@ -146,7 +146,7 @@ describe('openOnPress', () => {
     expect(isOpen()).toBe(false)
   })
 
-  it('leaves touch, pen, secondary buttons, modifier presses, and disabled triggers alone', () => {
+  it('does not open on touch, pen, modified or secondary-button presses, or disabled triggers', () => {
     let { log, trigger } = renderPopup()
     let disabled = renderPopup({ disabled: true })
 
@@ -160,7 +160,7 @@ describe('openOnPress', () => {
     expect(disabled.log).toEqual([])
   })
 
-  it('clicks the option or menu item the held mouse is released over', () => {
+  it('clicks the option under the mouse when a drag from the trigger is released', () => {
     let { log, trigger, get } = renderPopup()
 
     pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
@@ -168,7 +168,7 @@ describe('openOnPress', () => {
     expect(log).toEqual(['open', 'inside'])
   })
 
-  it('clicks a menu item the same way', () => {
+  it('clicks the menu item under the mouse when a drag from the trigger is released', () => {
     let { log, trigger, get } = renderPopup()
 
     pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
@@ -176,7 +176,7 @@ describe('openOnPress', () => {
     expect(log).toEqual(['open', 'menu-item'])
   })
 
-  it('does not commit a release that barely left the press position', () => {
+  it('does not select an option when the mouse moves less than 10px from the trigger press', () => {
     let { log, trigger, get } = renderPopup()
 
     pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
@@ -185,7 +185,7 @@ describe('openOnPress', () => {
     expect(log).toEqual(['open'])
   })
 
-  it('does not commit releases on the trigger, popup padding, or items outside aria-controls', async (t) => {
+  it('does not select an item when the mouse is released outside the controlled popup items', async (t) => {
     let timers = t.useFakeTimers()
     let { log, isOpen, trigger, get } = renderPopup()
 
@@ -209,7 +209,7 @@ describe('openOnPress', () => {
     expect(log).toEqual(['open'])
   })
 
-  it('waits for the pointer that opened the popup before committing a release', () => {
+  it('selects an option only when the pointer that opened the popup is released', () => {
     let { log, trigger, get } = renderPopup()
     pointer(trigger, 'pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
     pointer(get('inside'), 'pointerup', { pointerId: 2, clientX: 10, clientY: 40 })
@@ -218,7 +218,7 @@ describe('openOnPress', () => {
     expect(log).toEqual(['open', 'inside'])
   })
 
-  it('does not commit a cancelled press', () => {
+  it('does not select an option when the opening pointer press is cancelled', () => {
     let { log, trigger, get } = renderPopup()
 
     pointer(trigger, 'pointerdown', { clientX: 10, clientY: 10 })
@@ -228,7 +228,7 @@ describe('openOnPress', () => {
   })
 })
 
-describe('commitOnRelease', () => {
+describe('dragging between popup items', () => {
   function renderList() {
     let clicks: string[] = []
     let container = renderApp(
@@ -262,7 +262,7 @@ describe('commitOnRelease', () => {
     }
   }
 
-  it('commits on release, not on press, the item a press that started on another item ends over', () => {
+  it('clicks the item under the mouse on release after dragging from another item', () => {
     let { clicks, get } = renderList()
 
     pointer(get('a'), 'pointerdown')
@@ -282,7 +282,7 @@ describe('commitOnRelease', () => {
     expect(clicks).toEqual(['b'])
   })
 
-  it('disposes an interrupted drag before tracking the next gesture', () => {
+  it('clicks the destination item once after window blur interrupts an earlier drag', () => {
     let { clicks, get } = renderList()
     pointer(get('a'), 'pointerdown')
     window.dispatchEvent(new Event('blur'))
@@ -291,7 +291,7 @@ describe('commitOnRelease', () => {
     expect(clicks).toEqual(['b'])
   })
 
-  it('leaves a release over the pressed item to its own click', () => {
+  it('does not dispatch an extra click when the mouse is released over the starting item', () => {
     let { clicks, get } = renderList()
 
     pointer(get('a'), 'pointerdown')
@@ -300,7 +300,7 @@ describe('commitOnRelease', () => {
     expect(clicks).toEqual([])
   })
 
-  it('commits nothing when released outside the list, over a disabled item, or after a cancel', () => {
+  it('does not click an item after cancellation or release outside enabled list items', () => {
     let { clicks, get } = renderList()
 
     for (let [type, target] of [
@@ -316,7 +316,7 @@ describe('commitOnRelease', () => {
     expect(clicks).toEqual([])
   })
 
-  it('ignores touch, pen, secondary buttons, and modifier presses', () => {
+  it('does not select an item after touch, secondary-button or modified presses', () => {
     let { clicks, get } = renderList()
 
     pointer(get('a'), 'pointerdown', { pointerType: 'touch' })

@@ -661,7 +661,7 @@ describe('listbox', () => {
     expect(react.dataset.highlighted).toBe('false')
   })
 
-  it('highlights on pointermove from a mouse or pen, not touch', async () => {
+  it('highlights on pen movement and ignores touch movement and leaving', async () => {
     let { container, root } = renderControlledListbox({})
     let react = getOptionByText(container, 'React')
 

@@ -59,7 +59,7 @@ describe('form.Context', () => {
     expect(getComputedStyle(input(view.container)).userSelect).not.toBe('none')
   })
 
-  it('toggles the control of a form.label() on mouse press, once', (t) => {
+  it('toggles the checkbox once per click on its form.label()', (t) => {
     let schema = fd.object({ agree: fd.checkbox() })
     let view = renderForm(schema, ({ fields }) => (
       <form mix={form.root()}>

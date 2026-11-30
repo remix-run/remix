@@ -317,7 +317,7 @@ describe('Select', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  describe('press', () => {
+  describe('mouse press and drag selection', () => {
     it('opens on mouse pointerdown and stays open through the release and its click', async () => {
       let { container, root } = renderApp(renderSelect())
       let trigger = getTrigger(container)
@@ -440,7 +440,7 @@ describe('Select', () => {
       expect(surface.matches('[data-open]')).toBe(false)
     })
 
-    it('selects the option a press that started on another option is released over', async () => {
+    it('selects the option under the mouse when a drag from another option is released', async () => {
       let changes: SelectChangeEvent[] = []
       let { container, root } = renderApp(
         <div
@@ -461,7 +461,7 @@ describe('Select', () => {
       expect(changes.map((change) => change.value)).toEqual(['react'])
     })
 
-    it('selects nothing when a press that started on an option is released outside the list', async () => {
+    it('does not select an option when a drag from it is released outside the list', async () => {
       let changes: SelectChangeEvent[] = []
       let { container, root } = renderApp(
         <div
@@ -564,7 +564,7 @@ describe('Select', () => {
       expect(react.getAttribute('data-highlighted')).toBe('true')
     })
 
-    it('does not select on a release at the press position', async () => {
+    it('keeps the popup open without selecting when the trigger press is released without a drag', async () => {
       let changes: SelectChangeEvent[] = []
       let { container, root } = renderApp(
         <div
