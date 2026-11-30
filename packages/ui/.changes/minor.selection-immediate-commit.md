@@ -1,6 +1,6 @@
 BREAKING CHANGE: `select` and `combobox` now show the chosen label while the popup starts closing, without waiting for a selection flash or label delay. Their change events fire after the displayed label and hidden form value update, so handlers can read the new value from `FormData` before closing finishes. `combobox` also selects the input text immediately.
 
-Remove `labelSwapDelayMs` from `select.Context`:
+`select.Context` no longer accepts `labelSwapDelayMs`, since the selected label now updates immediately. Remove the prop when upgrading:
 
 ```diff
 -<select.Context defaultLabel="Select a type" labelSwapDelayMs={100} name="issueType">
