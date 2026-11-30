@@ -720,7 +720,7 @@ describe('listbox', () => {
     expect(preact.getAttribute('aria-selected')).toBe('true')
   })
 
-  it('selects immediately and keeps highlighting enabled afterwards', async () => {
+  it('highlights another option when the pointer moves after selection', async () => {
     let highlights: SelectionCall[] = []
     let selections: SelectionCall[] = []
     let { container, root } = renderControlledListbox({

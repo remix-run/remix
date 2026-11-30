@@ -184,7 +184,7 @@ describe('Select', () => {
     expect(react.getAttribute('aria-selected')).toBe('true')
   })
 
-  it('supports nested option components and commits the label on selection', async (t) => {
+  it('shows the chosen label when options are rendered by a nested component', async (t) => {
     holdAnimationFrames(t)
     function SelectValue(handle: Handle) {
       let context = handle.context.get(select.Context)
@@ -233,7 +233,7 @@ describe('Select', () => {
     expect(trigger.textContent).toContain('Feature')
   })
 
-  it('commits the label, hidden input and change event on selection while the popup closes', async (t) => {
+  it('shows the chosen label before the popup finishes closing', async (t) => {
     holdAnimationFrames(t)
     let changes: SelectChangeEvent[] = []
     let { container, root } = renderApp(
@@ -278,7 +278,7 @@ describe('Select', () => {
     expect(changes).toHaveLength(1)
   })
 
-  it('exposes the new form value to change handlers before exit motion finishes', async (t) => {
+  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
     let snapshots: Array<{ value: FormDataEntryValue | null; label: string | null }> = []
     let { container, root } = renderApp(
       <form
@@ -311,7 +311,7 @@ describe('Select', () => {
     expect(snapshots).toHaveLength(1)
   })
 
-  it('does not dispatch when the already-selected value is selected again', async (t) => {
+  it('does not fire a change event when the selected option is chosen again', async (t) => {
     holdAnimationFrames(t)
     let changes: SelectChangeEvent[] = []
     let { container, root } = renderApp(

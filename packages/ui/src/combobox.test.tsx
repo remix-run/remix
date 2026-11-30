@@ -669,7 +669,7 @@ describe('Combobox', () => {
     expect(hiddenInput.value).toBe('')
   })
 
-  it('Enter commits the input value, hidden value, and change event before the popover finishes closing', async (t) => {
+  it('updates the input text when Enter selects an option, before the popup finishes closing', async (t) => {
     holdAnimationFrames(t)
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
@@ -711,7 +711,7 @@ describe('Combobox', () => {
     expect(changes).toHaveLength(1)
   })
 
-  it('selecting from an untouched input commits immediately', async () => {
+  it('shows the chosen label immediately when selecting from an empty input', async () => {
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
@@ -737,7 +737,7 @@ describe('Combobox', () => {
     expectInputSelection(input)
   })
 
-  it('exposes the new form value to change handlers before exit motion finishes', async (t) => {
+  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
     let snapshots: Array<{ value: FormDataEntryValue | null; text: string | undefined }> = []
     let { container, root } = renderApp(
       <form
@@ -777,7 +777,7 @@ describe('Combobox', () => {
     expect(snapshots).toHaveLength(1)
   })
 
-  it('does not dispatch a change when the selected option is already committed', async (t) => {
+  it('does not fire a change event when the selected option is chosen again', async (t) => {
     holdAnimationFrames(t)
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes, { defaultValue: 'remix' })
@@ -795,7 +795,7 @@ describe('Combobox', () => {
     expect(changes).toHaveLength(0)
   })
 
-  it('does not clobber typing or a reopened popover during the exit transition', async (t) => {
+  it('keeps new text and the reopened popup when typing during close', async (t) => {
     holdAnimationFrames(t)
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
@@ -851,7 +851,7 @@ describe('Combobox', () => {
     expect(changes).toHaveLength(0)
   })
 
-  it('selects the input text after selection even when the label is already visible', async (t) => {
+  it('selects all input text when choosing an option whose label is already typed', async (t) => {
     holdAnimationFrames(t)
     let { container, root } = renderApp(renderCombobox())
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
