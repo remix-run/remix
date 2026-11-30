@@ -51,120 +51,6 @@ afterEach(() => {
 })
 
 describe('dialog focus scope', () => {
-  it('keeps parent controls clickable when restoring screen reader hiding for a child that only traps focus', async (t) => {
-    document.body.innerHTML =
-      '<main id="background"></main><div id="parent" tabindex="-1"><button id="sibling">Parent</button><div id="child" tabindex="-1"><input /></div></div>'
-    activate(get('#parent'))
-    let child = activate(get('#child'), { modal: 'trap-focus' })
-    get('#sibling').removeAttribute('aria-hidden')
-    get('#background').removeAttribute('inert')
-    await t.waitFor(() => {
-      expect(get('#background').inert).toBe(true)
-      expect(get('#sibling').getAttribute('aria-hidden')).toBe('true')
-    })
-    expect(get('#sibling').inert).toBe(false)
-    child.dispose()
-    expect(get('#sibling').hasAttribute('aria-hidden')).toBe(false)
-    expect(get('#background').inert).toBe(true)
-  })
-
-  it('keeps focus inside the dialog when the browser lacks the Navigation API', () => {
-    mockNavigation(undefined)
-    document.body.innerHTML =
-      '<button id="outside">Outside</button><div id="dialog" tabindex="-1"><input id="inside" /></div>'
-    let scope = activate(get('#dialog'))
-    get('#outside').focus()
-    expect(document.activeElement).toBe(get('#inside'))
-    scope.dispose({ restoreFocus: false })
-    get('#outside').focus()
-    expect(document.activeElement).toBe(get('#outside'))
-  })
-
-  it('returns focus to the last focused dialog control after navigation resets it', () => {
-    let navigation = new EventTarget()
-    mockNavigation(navigation)
-    document.body.innerHTML =
-      '<div id="dialog" tabindex="-1"><input /><button id="last">Last</button></div>'
-    activate(get('#dialog'))
-    get('#last').focus()
-    get('#last').blur()
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(get('#last'))
-  })
-
-  it('restores focus after navigation in the child dialog and later in the parent after the child closes', () => {
-    let navigation = new EventTarget()
-    mockNavigation(navigation)
-    document.body.innerHTML =
-      '<div id="parent" tabindex="-1"><button>Parent</button><div id="child" tabindex="-1"><input id="inside" /></div></div>'
-    activate(get('#parent'))
-    let child = activate(get('#child'), { modal: 'trap-focus' })
-    get('#inside').blur()
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(get('#inside'))
-    child.dispose()
-    get('#parent').focus()
-    get('#parent').blur()
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(get('#parent'))
-  })
-
-  it('does not move focus back into a non-modal dialog after navigation', () => {
-    let navigation = new EventTarget()
-    mockNavigation(navigation)
-    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input id="inside" /></div>'
-    activate(get('#dialog'), { modal: false })
-    get('#inside').blur()
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(document.body)
-  })
-
-  it('respects initialFocus: false after navigation until a dialog control has been focused', () => {
-    let navigation = new EventTarget()
-    mockNavigation(navigation)
-    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input /></div>'
-    activate(get('#dialog'), { modal: true, initialFocus: false })
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(document.body)
-
-    let field = get('input')
-    field.focus()
-    field.blur()
-    navigation.dispatchEvent(new Event('navigatesuccess'))
-    expect(document.activeElement).toBe(field)
-  })
-
-  it("does not take focus from a notification's Undo button after navigation", () => {
-    let navigation = new EventTarget()
-    mockNavigation(navigation)
-    document.body.innerHTML =
-      '<div id="dialog" tabindex="-1"><input /></div><section id="notifications"><button id="action">Undo</button></section>'
-    let unregister = registerModalExemptRegion({ node: get('#notifications') })
-    try {
-      activate(get('#dialog'))
-      get('#action').focus()
-      navigation.dispatchEvent(new Event('navigatesuccess'))
-      expect(document.activeElement).toBe(get('#action'))
-    } finally {
-      unregister()
-    }
-  })
-
-  it('keeps background content non-interactive and hidden from screen readers after its attributes change', async (t) => {
-    document.body.innerHTML =
-      '<main id="background"></main><div id="dialog" tabindex="-1"><input /></div>'
-    let scope = activate(get('#dialog'))
-    get('#background').removeAttribute('inert')
-    get('#background').setAttribute('aria-hidden', 'false')
-    await t.waitFor(() => {
-      expect(get('#background').inert).toBe(true)
-      expect(get('#background').getAttribute('aria-hidden')).toBe('true')
-    })
-    scope.dispose()
-    expect(get('#background').hasAttribute('inert')).toBe(false)
-    expect(get('#background').hasAttribute('aria-hidden')).toBe(false)
-  })
-
   it('focuses the first tabbable control and restores the opener', () => {
     document.body.innerHTML = `
       <button id="opener">Open</button>
@@ -178,6 +64,18 @@ describe('dialog focus scope', () => {
     expect(tab(get('#last')).defaultPrevented).toBe(false)
     scope.dispose()
     expect(document.activeElement).toBe(get('#opener'))
+  })
+
+  it('keeps focus inside the dialog when the browser lacks the Navigation API', () => {
+    mockNavigation(undefined)
+    document.body.innerHTML =
+      '<button id="outside">Outside</button><div id="dialog" tabindex="-1"><input id="inside" /></div>'
+    let scope = activate(get('#dialog'))
+    get('#outside').focus()
+    expect(document.activeElement).toBe(get('#inside'))
+    scope.dispose({ restoreFocus: false })
+    get('#outside').focus()
+    expect(document.activeElement).toBe(get('#outside'))
   })
 
   it('keeps focus on an empty dialog through forward and reverse Tab', () => {
@@ -269,6 +167,21 @@ describe('dialog focus scope', () => {
     scope.dispose()
     expect(background.inert).toBe(false)
     expect(background.hasAttribute('aria-hidden')).toBe(false)
+  })
+
+  it('keeps background content non-interactive and hidden from screen readers after its attributes change', async (t) => {
+    document.body.innerHTML =
+      '<main id="background"></main><div id="dialog" tabindex="-1"><input /></div>'
+    let scope = activate(get('#dialog'))
+    get('#background').removeAttribute('inert')
+    get('#background').setAttribute('aria-hidden', 'false')
+    await t.waitFor(() => {
+      expect(get('#background').inert).toBe(true)
+      expect(get('#background').getAttribute('aria-hidden')).toBe('true')
+    })
+    scope.dispose()
+    expect(get('#background').hasAttribute('inert')).toBe(false)
+    expect(get('#background').hasAttribute('aria-hidden')).toBe(false)
   })
 
   it('rescans the document only for changes outside the dialog, live regions and modal-exempt regions', async () => {
@@ -546,6 +459,23 @@ describe('dialog focus scope', () => {
     expect(background.inert).toBe(false)
   })
 
+  it('keeps parent controls clickable when restoring screen reader hiding for a child that only traps focus', async (t) => {
+    document.body.innerHTML =
+      '<main id="background"></main><div id="parent" tabindex="-1"><button id="sibling">Parent</button><div id="child" tabindex="-1"><input /></div></div>'
+    activate(get('#parent'))
+    let child = activate(get('#child'), { modal: 'trap-focus' })
+    get('#sibling').removeAttribute('aria-hidden')
+    get('#background').removeAttribute('inert')
+    await t.waitFor(() => {
+      expect(get('#background').inert).toBe(true)
+      expect(get('#sibling').getAttribute('aria-hidden')).toBe('true')
+    })
+    expect(get('#sibling').inert).toBe(false)
+    child.dispose()
+    expect(get('#sibling').hasAttribute('aria-hidden')).toBe(false)
+    expect(get('#background').inert).toBe(true)
+  })
+
   it('retains a parent focus trap when its nonmodal child is open', () => {
     document.body.innerHTML = `
       <button id="outside">Outside</button>
@@ -799,6 +729,76 @@ describe('dialog focus scope', () => {
     get('#inside').remove()
     await Promise.resolve()
     expect(document.activeElement).toBe(get('#outside'))
+  })
+
+  it('returns focus to the last focused dialog control after navigation resets it', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="dialog" tabindex="-1"><input /><button id="last">Last</button></div>'
+    activate(get('#dialog'))
+    get('#last').focus()
+    get('#last').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#last'))
+  })
+
+  it('restores focus after navigation in the child dialog and later in the parent after the child closes', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="parent" tabindex="-1"><button>Parent</button><div id="child" tabindex="-1"><input id="inside" /></div></div>'
+    activate(get('#parent'))
+    let child = activate(get('#child'), { modal: 'trap-focus' })
+    get('#inside').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#inside'))
+    child.dispose()
+    get('#parent').focus()
+    get('#parent').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(get('#parent'))
+  })
+
+  it('does not move focus back into a non-modal dialog after navigation', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input id="inside" /></div>'
+    activate(get('#dialog'), { modal: false })
+    get('#inside').blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('respects initialFocus: false after navigation until a dialog control has been focused', () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML = '<div id="dialog" tabindex="-1"><input /></div>'
+    activate(get('#dialog'), { modal: true, initialFocus: false })
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(document.body)
+
+    let field = get('input')
+    field.focus()
+    field.blur()
+    navigation.dispatchEvent(new Event('navigatesuccess'))
+    expect(document.activeElement).toBe(field)
+  })
+
+  it("does not take focus from a notification's Undo button after navigation", () => {
+    let navigation = new EventTarget()
+    mockNavigation(navigation)
+    document.body.innerHTML =
+      '<div id="dialog" tabindex="-1"><input /></div><section id="notifications"><button id="action">Undo</button></section>'
+    let unregister = registerModalExemptRegion({ node: get('#notifications') })
+    try {
+      activate(get('#dialog'))
+      get('#action').focus()
+      navigation.dispatchEvent(new Event('navigatesuccess'))
+      expect(document.activeElement).toBe(get('#action'))
+    } finally {
+      unregister()
+    }
   })
 
   it('includes shadow-root controls in autofocus and leaves Tab to the browser', () => {

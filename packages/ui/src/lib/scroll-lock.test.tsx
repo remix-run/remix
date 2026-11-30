@@ -58,23 +58,43 @@ afterEach(() => {
 })
 
 describe('lockScroll', () => {
-  it("locks and unlocks scrolling in an iframe's document", () => {
-    let frame = document.createElement('iframe')
-    document.body.append(frame)
-    let doc = frame.contentDocument
-    let view = frame.contentWindow
-    if (!doc || !view) throw new Error('Missing frame document')
-    let originalSheets = [...doc.adoptedStyleSheets]
-    let unlock = lockScroll(doc)
-    try {
-      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('hidden')
-      unlock()
-      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('visible')
-      expect([...doc.adoptedStyleSheets]).toEqual(originalSheets)
-    } finally {
-      unlock()
-      frame.remove()
-    }
+  it('locks document scrolling without changing authored inline styles', () => {
+    document.documentElement.style.overflow = 'auto'
+    document.documentElement.style.scrollbarGutter = 'stable both-edges'
+    document.body.style.overflow = 'clip'
+    document.body.style.position = 'relative'
+    document.body.style.top = '1px'
+    document.body.style.left = '2px'
+    document.body.style.right = '3px'
+    document.body.style.width = '80%'
+    document.body.style.paddingRight = '4px'
+
+    let unlock = lockScroll()
+
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
+    expect(getComputedStyle(document.documentElement).scrollbarGutter).toBe('stable both-edges')
+    expect(document.documentElement.style.overflow).toBe('auto')
+    expect(document.documentElement.style.scrollbarGutter).toBe('stable both-edges')
+    expect(document.body.style.overflow).toBe('clip')
+    expect(document.body.style.position).toBe('relative')
+    expect(document.body.style.top).toBe('1px')
+    expect(document.body.style.left).toBe('2px')
+    expect(document.body.style.right).toBe('3px')
+    expect(document.body.style.width).toBe('80%')
+    expect(document.body.style.paddingRight).toBe('4px')
+
+    unlock()
+
+    expect(getComputedStyle(document.documentElement).overflow).toBe('auto')
+    expect(getComputedStyle(document.documentElement).scrollbarGutter).toBe('stable both-edges')
+    expect(document.body.style.overflow).toBe('clip')
+    expect(document.body.style.position).toBe('relative')
+    expect(document.body.style.top).toBe('1px')
+    expect(document.body.style.left).toBe('2px')
+    expect(document.body.style.right).toBe('3px')
+    expect(document.body.style.width).toBe('80%')
+    expect(document.body.style.paddingRight).toBe('4px')
+    expect(window.scrollTo).toHaveBeenCalledWith(24, 120)
   })
 
   it('locks scrolling over stylesheet rules and normal inline styles without removing application stylesheets', () => {
@@ -115,45 +135,6 @@ describe('lockScroll', () => {
     expect(document.documentElement.style.color).toBe('red')
   })
 
-  it('locks document scrolling without changing authored inline styles', () => {
-    document.documentElement.style.overflow = 'auto'
-    document.documentElement.style.scrollbarGutter = 'stable both-edges'
-    document.body.style.overflow = 'clip'
-    document.body.style.position = 'relative'
-    document.body.style.top = '1px'
-    document.body.style.left = '2px'
-    document.body.style.right = '3px'
-    document.body.style.width = '80%'
-    document.body.style.paddingRight = '4px'
-
-    let unlock = lockScroll()
-
-    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
-    expect(getComputedStyle(document.documentElement).scrollbarGutter).toBe('stable both-edges')
-    expect(document.documentElement.style.overflow).toBe('auto')
-    expect(document.documentElement.style.scrollbarGutter).toBe('stable both-edges')
-    expect(document.body.style.overflow).toBe('clip')
-    expect(document.body.style.position).toBe('relative')
-    expect(document.body.style.top).toBe('1px')
-    expect(document.body.style.left).toBe('2px')
-    expect(document.body.style.right).toBe('3px')
-    expect(document.body.style.width).toBe('80%')
-    expect(document.body.style.paddingRight).toBe('4px')
-
-    unlock()
-
-    expect(getComputedStyle(document.documentElement).overflow).toBe('auto')
-    expect(getComputedStyle(document.documentElement).scrollbarGutter).toBe('stable both-edges')
-    expect(document.body.style.overflow).toBe('clip')
-    expect(document.body.style.position).toBe('relative')
-    expect(document.body.style.top).toBe('1px')
-    expect(document.body.style.left).toBe('2px')
-    expect(document.body.style.right).toBe('3px')
-    expect(document.body.style.width).toBe('80%')
-    expect(document.body.style.paddingRight).toBe('4px')
-    expect(window.scrollTo).toHaveBeenCalledWith(24, 120)
-  })
-
   it('reserves the scrollbar gutter while locked', () => {
     let unlock = lockScroll()
 
@@ -180,5 +161,24 @@ describe('lockScroll', () => {
 
     expect(getComputedStyle(document.documentElement).overflow).toBe('visible')
     expect(window.scrollTo).toHaveBeenCalledTimes(1)
+  })
+
+  it("locks and unlocks scrolling in an iframe's document", () => {
+    let frame = document.createElement('iframe')
+    document.body.append(frame)
+    let doc = frame.contentDocument
+    let view = frame.contentWindow
+    if (!doc || !view) throw new Error('Missing frame document')
+    let originalSheets = [...doc.adoptedStyleSheets]
+    let unlock = lockScroll(doc)
+    try {
+      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('hidden')
+      unlock()
+      expect(view.getComputedStyle(doc.documentElement).overflow).toBe('visible')
+      expect([...doc.adoptedStyleSheets]).toEqual(originalSheets)
+    } finally {
+      unlock()
+      frame.remove()
+    }
   })
 })

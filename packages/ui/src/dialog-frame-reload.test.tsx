@@ -152,49 +152,20 @@ async function expectCloseReleases(
 }
 
 describe('modal dialog during frame reloads and client navigation', () => {
-  it('does not move focus back to the dialog after navigating from a toast notification', async (t) => {
-    if (!supportsFrameNavigation()) return
+  it('blocks background interaction and scrolling and keeps focus in the dialog after a top-frame reload', async (t) => {
     let app = await openModal(t)
-    get('#publish').click()
-    app.flush()
-    get('#dismiss').focus()
-    expect(document.activeElement).toBe(get('#dismiss'))
+    let shielded = ['#header', '#main', '#footer']
+    expectModalIntact(shielded)
 
-    await navigate('/next?toast-reset')
+    let field = get('#field')
+    app.frames.top.src = '/next'
+    await app.frames.top.reload()
 
-    expect(document.activeElement).toBe(document.body)
-    expect(get('[role="dialog"]').hasAttribute('data-open')).toBe(true)
-    expect(get('#notifications').closest('[inert], [aria-hidden="true"]')).toBe(null)
-
-    get('#field').focus()
-    await navigate('/next?modal-again')
+    expect(get('#field')).toBe(field)
     expect(document.activeElement).toBe(get('#field'))
-  })
-
-  it("returns focus to the dialog's popover input after navigation, even when rendered outside the dialog", async (t) => {
-    if (!supportsFrameNavigation()) return
-    let app = await openModal(t)
-    get('#popup-trigger').click()
-    app.flush()
-    await t.waitFor(() => expect(document.activeElement).toBe(get('#popup-field')))
-    let field = get('#popup-field')
-
-    await navigate('/next?popup')
-
-    expect(document.activeElement).toBe(field)
-    expect(field.closest('[inert], [aria-hidden="true"]')).toBe(null)
-  })
-
-  it('restores focus to the innermost modal after navigation', async (t) => {
-    if (!supportsFrameNavigation()) return
-    let app = await openModal(t)
-    get('#child-trigger').click()
-    app.flush()
-    await t.waitFor(() => expect(document.activeElement).toBe(get('#child-field')))
-
-    await navigate('/next?nested')
-
-    expect(document.activeElement).toBe(get('#child-field'))
+    expect(get('#header').textContent).toBe('Reloaded')
+    await t.waitFor(() => expectModalIntact(shielded))
+    await expectCloseReleases(t, app, shielded)
   })
 
   it('keeps background content blocked and hidden from screen readers after a named frame reload', async (t) => {
@@ -212,22 +183,6 @@ describe('modal dialog during frame reloads and client navigation', () => {
     await expectCloseReleases(t, app, shielded)
   })
 
-  it('blocks background interaction and scrolling and keeps focus in the dialog after a top-frame reload', async (t) => {
-    let app = await openModal(t)
-    let shielded = ['#header', '#main', '#footer']
-    expectModalIntact(shielded)
-
-    let field = get('#field')
-    app.frames.top.src = '/next'
-    await app.frames.top.reload()
-
-    expect(get('#field')).toBe(field)
-    expect(document.activeElement).toBe(get('#field'))
-    expect(get('#header').textContent).toBe('Reloaded')
-    await t.waitFor(() => expectModalIntact(shielded))
-    await expectCloseReleases(t, app, shielded)
-  })
-
   it('blocks background interaction and scrolling and keeps focus in the dialog after client navigation', async (t) => {
     if (!supportsFrameNavigation()) return
     let app = await openModal(t)
@@ -241,6 +196,51 @@ describe('modal dialog during frame reloads and client navigation', () => {
     expect(get('#header').textContent).toBe('Reloaded')
     await t.waitFor(() => expectModalIntact(shielded))
     await expectCloseReleases(t, app, shielded)
+  })
+
+  it('restores focus to the innermost modal after navigation', async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#child-trigger').click()
+    app.flush()
+    await t.waitFor(() => expect(document.activeElement).toBe(get('#child-field')))
+
+    await navigate('/next?nested')
+
+    expect(document.activeElement).toBe(get('#child-field'))
+  })
+
+  it("returns focus to the dialog's popover input after navigation, even when rendered outside the dialog", async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#popup-trigger').click()
+    app.flush()
+    await t.waitFor(() => expect(document.activeElement).toBe(get('#popup-field')))
+    let field = get('#popup-field')
+
+    await navigate('/next?popup')
+
+    expect(document.activeElement).toBe(field)
+    expect(field.closest('[inert], [aria-hidden="true"]')).toBe(null)
+  })
+
+  it('does not move focus back to the dialog after navigating from a toast notification', async (t) => {
+    if (!supportsFrameNavigation()) return
+    let app = await openModal(t)
+    get('#publish').click()
+    app.flush()
+    get('#dismiss').focus()
+    expect(document.activeElement).toBe(get('#dismiss'))
+
+    await navigate('/next?toast-reset')
+
+    expect(document.activeElement).toBe(document.body)
+    expect(get('[role="dialog"]').hasAttribute('data-open')).toBe(true)
+    expect(get('#notifications').closest('[inert], [aria-hidden="true"]')).toBe(null)
+
+    get('#field').focus()
+    await navigate('/next?modal-again')
+    expect(document.activeElement).toBe(get('#field'))
   })
 })
 
