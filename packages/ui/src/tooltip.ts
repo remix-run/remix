@@ -25,6 +25,8 @@ const DEFAULT_CLOSE_DELAY = 0
 const DEFAULT_GROUP_TIMEOUT = 400
 const DEFAULT_ARROW_PADDING = 5
 
+const flushExitByContext = new WeakMap<TooltipContextValue, () => void>()
+
 export type TooltipOpenChangeReason =
   | 'trigger-hover'
   | 'trigger-focus'
@@ -79,6 +81,7 @@ function TooltipGroupProvider(
   handle: Handle<TooltipGroupContextProps, TooltipGroupContextValue>,
 ): () => RemixNode {
   let current: TooltipGroupMember | null = null
+  let closing: TooltipGroupMember | null = null
   let cooling = false
   let coolingTimer: ReturnType<typeof setTimeout> | undefined
   handle.signal.addEventListener('abort', () => clearTimeout(coolingTimer))
@@ -95,20 +98,26 @@ function TooltipGroupProvider(
     },
     opened(member) {
       let previous = current
+      let pendingClose = closing
       current = member
+      closing = null
       if (previous && previous !== member) {
         previous.close('group')
+      }
+      if (pendingClose && pendingClose !== member && pendingClose !== previous) {
+        pendingClose.close('group')
       }
     },
     closed(member) {
       if (current === member) {
         current = null
+        closing = member
         cooling = true
         clearTimeout(coolingTimer)
-        coolingTimer = setTimeout(
-          () => (cooling = false),
-          handle.props.timeout ?? DEFAULT_GROUP_TIMEOUT,
-        )
+        coolingTimer = setTimeout(() => {
+          cooling = false
+          closing = null
+        }, handle.props.timeout ?? DEFAULT_GROUP_TIMEOUT)
       }
     },
   })
@@ -170,7 +179,18 @@ function TooltipProvider(
   let triggerNode: HTMLElement | null = null
   let popupNode: HTMLElement | null = null
   let arrowRef: TooltipArrowRef | null = null
-  let member: TooltipGroupMember = { close: (reason) => setOpen(false, reason, true) }
+  let member: TooltipGroupMember = {
+    close(reason) {
+      if (isOpen()) {
+        setOpen(false, reason, true)
+      } else {
+        // If this tooltip already started closing (e.g. pointerleave right before a neighbor's
+        // pointerenter), skip or finish its exit animation so two group tooltips don't overlap.
+        instant = true
+        flushExitByContext.get(contextValue)?.()
+      }
+    },
+  }
   let inGroup = false
 
   handle.signal.addEventListener('abort', () => {
@@ -244,7 +264,7 @@ function TooltipProvider(
     return handle.props.closeDelay ?? group?.closeDelay ?? DEFAULT_CLOSE_DELAY
   }
 
-  handle.context.set({
+  let contextValue: TooltipContextValue = {
     get arrow() {
       return arrowRef
     },
@@ -373,7 +393,8 @@ function TooltipProvider(
     registerTrigger(node) {
       triggerNode = node
     },
-  })
+  }
+  handle.context.set(contextValue)
 
   // Disabling an open tooltip hides it on this render and reports the close once rendering is done.
   // The report happens once per disable, even if a controlled owner keeps `open` true.
@@ -493,6 +514,13 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
     // popup.
     let transition = 0
     let cleanupOpen = () => {}
+    let finishExit: (() => void) | null = null
+
+    let flushExit = () => finishExit?.()
+    flushExitByContext.set(context, flushExit)
+    handle.signal.addEventListener('abort', () => {
+      if (flushExitByContext.get(context) === flushExit) flushExitByContext.delete(context)
+    })
 
     function show(popup: HTMLElement, trigger: HTMLElement, anchorOptions: AnchorOptions) {
       popup.setAttribute('data-open', '')
@@ -582,12 +610,17 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
           }
           let finishClose = () => {
             if (signal.aborted || current !== transition) return
+            finishExit = null
             node.removeAttribute('data-open')
             cleanupOpen()
           }
-          let finished = finishAnimations([node])
-          if (finished) void finished.then(finishClose)
-          else finishClose()
+          let finished = context.instant ? undefined : finishAnimations([node])
+          if (finished) {
+            finishExit = finishClose
+            void finished.then(finishClose)
+          } else {
+            finishClose()
+          }
         })
       }
 
