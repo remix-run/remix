@@ -34,7 +34,7 @@ Refer to `./.agents/skills/remix/SKILL.md` for the full Remix mental model and h
 - `app/actions/document.tsx` renders the shared HTML shell (`<ImportMap>`, preloads, browser entry script) — keep and reuse across pages
 - `app/actions/public/entry.ts` boots the browser hydration runtime — keep it; put browser-hydrated components under `app/**/public/`
 - `app/actions/public/prompt-button.tsx` is a small starter `clientEntry` example (safe to delete once you replace the welcome page)
-- `app/actions/home-page.tsx` and `public/welcome-icons.svg` are the decorative welcome page — safe to replace or delete without reading
+- `app/actions/home-page.tsx`, `public/remix-wordmark.svg`, and `public/welcome-icons.svg` are the decorative welcome page — safe to replace or delete without reading
 - `app/assets.ts` owns the server-side asset pipeline used by the asset route and render middleware
 - Root `public/` contains static files served unchanged from the app root
 

@@ -39,11 +39,19 @@ export function HomePage() {
     <Document
       head={
         <>
+          <link
+            rel="preload"
+            href="/remix-wordmark.svg"
+            as="image"
+            type="image/svg+xml"
+            fetchPriority="high"
+          />
           <link rel="preconnect" href="https://fonts.googleapis.com" />
           <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
           <link
             rel="stylesheet"
             href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap"
+            fetchPriority="high"
           />
         </>
       }
@@ -97,14 +105,14 @@ export function HomePage() {
             >
               Welcome to
             </p>
-            <svg
-              role="img"
-              aria-label="Remix"
-              viewBox="0 0 820 73"
+            <img
+              src="/remix-wordmark.svg"
+              alt="Remix"
+              width={820}
+              height={73}
+              fetchPriority="high"
               mix={css({ width: '100%', height: 'auto', display: 'block' })}
-            >
-              <use href="/welcome-icons.svg#wordmark-hero" />
-            </svg>
+            />
           </section>
 
           <section
