@@ -1,7 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { afterEach, describe, it } from '@remix-run/test'
 
-import { createRoot, on, Portal, type Handle, type RemixNode } from '@remix-run/component'
+import { createRoot, on, type Handle, type RemixNode } from '@remix-run/component'
 
 import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
@@ -270,11 +270,11 @@ describe('tooltip', () => {
               <button type="button" id="bold-trigger" mix={tooltip.trigger()}>
                 Bold
               </button>
-              <Portal>
+              <tooltip.Portal>
                 <div id="bold-popup" mix={tooltip.popup()}>
                   Bold tip
                 </div>
-              </Portal>
+              </tooltip.Portal>
             </tooltip.Context>
           </div>
         </dialog.SurfaceContext>

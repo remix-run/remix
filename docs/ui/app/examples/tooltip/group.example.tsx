@@ -1,5 +1,5 @@
 import * as tooltip from '@remix-run/ui/tooltip'
-import { css, Portal } from 'remix/component'
+import { css } from 'remix/component'
 
 const actions = [
   {
@@ -82,7 +82,7 @@ export default function ExampleTooltipGroup() {
                   <path d={action.icon} />
                 </svg>
               </button>
-              <Portal>
+              <tooltip.Portal>
                 <div
                   mix={[
                     tooltip.popup({ placement: 'bottom', offset: 8 }),
@@ -113,7 +113,7 @@ export default function ExampleTooltipGroup() {
                   {action.label}
                   <kbd mix={css({ font: 'inherit', opacity: 0.6 })}>{action.shortcut}</kbd>
                 </div>
-              </Portal>
+              </tooltip.Portal>
             </tooltip.Context>
           ))}
         </div>
