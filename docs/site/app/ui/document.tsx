@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import type { ScriptEntry } from 'remix/assets'
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
-import { PagefindElements, shouldLoadPagefind } from 'remix-docs-shared/search'
+import { shouldLoadPagefind } from 'remix-docs-shared/search'
 import { CodeBlockCopyButtons } from 'remix-docs-shared/ui/code-block-copy'
 import { DocsFooter } from 'remix-docs-shared/ui/docs-footer'
 import { createDocsNavigationLinks, DocsHeader } from 'remix-docs-shared/ui/docs-header'
@@ -166,21 +166,24 @@ export function DocsDocument(
             {handle.props.children}
           </DocsShell>
           {searchEnabled ? (
-            <PagefindElements
-              baseUrl={routes.home.href()}
-              bundlePath={routes.assets.href({ asset: 'pagefind/' })}
-            >
-              <pagefind-modal-header>
-                <pagefind-input></pagefind-input>
-              </pagefind-modal-header>
-              <pagefind-modal-body>
-                <pagefind-summary></pagefind-summary>
-                <div data-docs-search-results />
-              </pagefind-modal-body>
-              <pagefind-modal-footer>
-                <pagefind-keyboard-hints></pagefind-keyboard-hints>
-              </pagefind-modal-footer>
-            </PagefindElements>
+            <>
+              <pagefind-config
+                base-url={routes.home.href()}
+                bundle-path={routes.assets.href({ asset: 'pagefind/' })}
+              ></pagefind-config>
+              <pagefind-modal data-rmx-key="pagefind-modal" data-rmx-preserve-dom reset-on-close>
+                <pagefind-modal-header>
+                  <pagefind-input></pagefind-input>
+                </pagefind-modal-header>
+                <pagefind-modal-body>
+                  <pagefind-summary></pagefind-summary>
+                  <div data-docs-search-results />
+                </pagefind-modal-body>
+                <pagefind-modal-footer>
+                  <pagefind-keyboard-hints></pagefind-keyboard-hints>
+                </pagefind-modal-footer>
+              </pagefind-modal>
+            </>
           ) : null}
         </body>
       </html>
