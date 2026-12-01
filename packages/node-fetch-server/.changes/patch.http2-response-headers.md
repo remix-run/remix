@@ -1,0 +1,1 @@
+HTTP/2 responses now omit connection-specific headers, including fields named by `Connection`. If the request listener cannot send an error response, it logs the write failure and closes the affected response.
