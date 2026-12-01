@@ -59,7 +59,12 @@ export function getRemixIndexEntries(): RemixIndexEntry[] {
 export function createRemixIndex(): string {
   let guideRows = getRemixGuideCopies().map((guide) => {
     let guidePath = toPosixPath(path.relative(remixDir, guide.remixGuidePath))
-    return `| [${escapeTableCell(guide.title)}](${guidePath}) | ${escapeTableCell(guide.description)} |`
+    let sections = readGuideSections(guide.remixGuidePath)
+      .map(
+        (section) => `${escapeTableCell(section.title)} (L${section.startLine}-${section.endLine})`,
+      )
+      .join('<br>')
+    return `| [${escapeTableCell(guide.title)}](${guidePath}) | ${escapeTableCell(guide.description)} | ${sections} |`
   })
   let apiRows = getRemixIndexEntries().map((entry) => {
     let exportNames = entry.exportNames.map((exportName) => `\`${exportName}\``).join('<br>')
@@ -73,8 +78,8 @@ export function createRemixIndex(): string {
     '',
     '## Guides',
     '',
-    '| Guide | Description |',
-    '| --- | --- |',
+    '| Guide | Description | Sections |',
+    '| --- | --- | --- |',
     ...guideRows,
     '',
     '## Package APIs',
@@ -90,6 +95,45 @@ export function createRemixIndex(): string {
 
 export async function syncRemixIndex(): Promise<void> {
   await fsp.writeFile(remixIndexPath, createRemixIndex())
+}
+
+interface GuideSection {
+  title: string
+  startLine: number
+  endLine: number
+}
+
+function readGuideSections(guidePath: string): GuideSection[] {
+  if (!fs.existsSync(guidePath)) return []
+
+  let lines = fs.readFileSync(guidePath, 'utf-8').split(/\r?\n/)
+  let headings: Array<{ title: string; startLine: number }> = []
+  let inFence = false
+
+  for (let index = 0; index < lines.length; index++) {
+    let line = lines[index] ?? ''
+    if (/^```/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+
+    let match = /^##\s+(.+?)\s*$/.exec(line)
+    if (!match) continue
+
+    let title = match[1].replace(/\s*\{#[^}]+\}\s*$/, '').trim()
+    if (title) {
+      headings.push({ title, startLine: index + 1 })
+    }
+  }
+
+  let totalLines =
+    lines.length > 0 && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length
+  return headings.map((heading, index) => ({
+    title: heading.title,
+    startLine: heading.startLine,
+    endLine: index + 1 < headings.length ? headings[index + 1].startLine - 1 : totalLines,
+  }))
 }
 
 function readPackageDescriptions(): Map<string, string> {
