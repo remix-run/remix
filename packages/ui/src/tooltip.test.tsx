@@ -261,6 +261,56 @@ describe('tooltip', () => {
     expect(hides).toEqual(['outside-click'])
   })
 
+  it('preserves outside focus when an outside click closes both the tooltip and its owning popover', async () => {
+    let open = true
+    let outside = document.createElement('button')
+    outside.textContent = 'Outside'
+    document.body.append(outside)
+
+    function PopoverWithTip(handle: Handle) {
+      return () => (
+        <popover.Context>
+          <button
+            type="button"
+            id="popover-trigger"
+            mix={[popover.anchor({ placement: 'bottom' }), popover.focusOnHide()]}
+          >
+            Format
+          </button>
+          <popover.SurfaceContext>
+            <div
+              mix={popover.surface({
+                open,
+                onHide() {
+                  open = false
+                  handle.update()
+                },
+              })}
+            >
+              <Tip label="bold" />
+            </div>
+          </popover.SurfaceContext>
+        </popover.Context>
+      )
+    }
+
+    let { container, root } = renderApp(<PopoverWithTip />)
+    let { trigger, popup } = get(container, 'bold')
+
+    trigger.focus()
+    await settle(root)
+    expect(isOpen(popup)).toBe(true)
+
+    outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+    outside.focus()
+    outside.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }))
+    outside.click()
+    await settle(root)
+    expect(isOpen(popup)).toBe(false)
+    expect(open).toBe(false)
+    expect(document.activeElement).toBe(outside)
+  })
+
   it('keeps a portaled tooltip inside a modal dialog and paints it above the dialog', async () => {
     let { container, root } = renderApp(
       <dialog.Context defaultOpen>
