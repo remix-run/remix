@@ -688,6 +688,38 @@ describe('tooltip', () => {
     expect(isOpen(bold.popup)).toBe(true)
   })
 
+  it('finishes a closing group member immediately when a neighbor opens', async (t) => {
+    let timers = t.useFakeTimers()
+    let { container, root } = renderApp(
+      <tooltip.GroupContext delay={500} timeout={300}>
+        <Tip label="bold" />
+        <Tip label="italic" />
+      </tooltip.GroupContext>,
+    )
+    let bold = get(container, 'bold')
+    let italic = get(container, 'italic')
+
+    pointer(bold.trigger, 'pointerenter')
+    timers.advance(500)
+    await settle(root)
+    expect(isOpen(bold.popup)).toBe(true)
+
+    let animation = bold.popup.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    pointer(bold.trigger, 'pointerleave')
+    await settle(root)
+    expect(bold.popup.getAttribute('data-state')).toBe('closed')
+    expect(isOpen(bold.popup)).toBe(true)
+
+    pointer(italic.trigger, 'pointerenter')
+    await settle(root)
+    expect(isOpen(italic.popup)).toBe(true)
+    expect(italic.popup.hasAttribute('data-instant')).toBe(true)
+    expect(isOpen(bold.popup)).toBe(false)
+  })
+
   it('does not warm the group when a controlled owner declines to open', async (t) => {
     let timers = t.useFakeTimers()
     let { container, root } = renderApp(
