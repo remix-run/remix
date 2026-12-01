@@ -13,8 +13,9 @@ import {
   type RemixNode,
 } from '@remix-run/component'
 import { anchor, type AnchorOptions } from './anchor.ts'
-import { registerDismissableLayer } from './lib/dismissable-layer.ts'
+import { containsIncludingShadowRoots, registerDismissableLayer } from './lib/dismissable-layer.ts'
 import { finishAnimations } from './lib/finish-animations.ts'
+import { getActiveElement } from './lib/focus-boundary.tsx'
 import { createHoverAim } from './lib/hover-aim.ts'
 
 const TOOLTIP_OPEN_CHANGE_EVENT = 'rmx:tooltip-open-change' as const
@@ -270,7 +271,11 @@ function TooltipProvider(
     },
     dismiss(reason) {
       // Only suppress while the user is still on the trigger; otherwise nothing would clear it.
-      if (hovering || (triggerNode && triggerNode.contains(document.activeElement))) {
+      if (
+        hovering ||
+        (triggerNode &&
+          containsIncludingShadowRoots(triggerNode, getActiveElement(triggerNode.ownerDocument)))
+      ) {
         suppressed = true
       }
       setOpen(false, reason)
@@ -280,8 +285,14 @@ function TooltipProvider(
     },
     focusEnd(related) {
       // Focus may move into the popup (it is focusable with tabIndex -1), which keeps it open.
-      if (related instanceof Node && popupNode?.contains(related)) return
-      if (related instanceof Node && triggerNode?.contains(related)) return
+      if (related instanceof Node && popupNode && containsIncludingShadowRoots(popupNode, related))
+        return
+      if (
+        related instanceof Node &&
+        triggerNode &&
+        containsIncludingShadowRoots(triggerNode, related)
+      )
+        return
       suppressed = false
       setOpen(false, 'trigger-focus')
     },
@@ -326,8 +337,12 @@ function TooltipProvider(
           (moveEvent) => {
             if (!hoverAim.accepts(moveEvent)) return
             controller.abort()
-            let target = moveEvent.target as Node | null
-            if (!target || (!popup.contains(target) && !trigger.contains(target))) {
+            let target = (moveEvent.composedPath()[0] ?? moveEvent.target) as Node | null
+            if (
+              !target ||
+              (!containsIncludingShadowRoots(popup, target) &&
+                !containsIncludingShadowRoots(trigger, target))
+            ) {
               schedule(false, 'trigger-hover', getCloseDelay())
             }
           },
@@ -340,7 +355,12 @@ function TooltipProvider(
     },
     popupHoverEnd(event) {
       let related = event.relatedTarget
-      if (related instanceof Node && triggerNode?.contains(related)) return
+      if (
+        related instanceof Node &&
+        triggerNode &&
+        containsIncludingShadowRoots(triggerNode, related)
+      )
+        return
       suppressed = false
       schedule(false, 'trigger-hover', getCloseDelay())
     },
@@ -391,7 +411,8 @@ const triggerMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
         node.ownerDocument.defaultView?.addEventListener(
           'blur',
           () => {
-            if (node.ownerDocument.activeElement === node && !context.open) returningToWindow = true
+            if (getActiveElement(node.ownerDocument) === node && !context.open)
+              returningToWindow = true
           },
           { signal },
         )
@@ -502,7 +523,7 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
           teardown()
           if (context.open) {
             context.hide(
-              trigger.contains(trigger.ownerDocument.activeElement)
+              containsIncludingShadowRoots(trigger, getActiveElement(trigger.ownerDocument))
                 ? 'trigger-focus'
                 : 'trigger-hover',
             )
@@ -515,8 +536,12 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
       popup.ownerDocument.addEventListener(
         'pointerdown',
         (event) => {
-          let target = event.target
-          if (target instanceof Node && (popup.contains(target) || trigger.contains(target))) {
+          let target = event.composedPath()[0] ?? event.target
+          if (
+            target instanceof Node &&
+            (containsIncludingShadowRoots(popup, target) ||
+              containsIncludingShadowRoots(trigger, target))
+          ) {
             return
           }
           context.hide('outside-press')
@@ -595,7 +620,8 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
         }),
         on('focusout', (event) => {
           let related = event.relatedTarget
-          if (related instanceof Node && event.currentTarget.contains(related)) return
+          if (related instanceof Node && containsIncludingShadowRoots(event.currentTarget, related))
+            return
           context.focusEnd(related)
         }),
       ]
