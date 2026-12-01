@@ -592,7 +592,12 @@ function PageHeader(handle: Handle<{ page: PageDefinition; sourceUrl?: string }>
     if (!page.eyebrow && !showTitle && !page.description) return null
 
     return (
-      <header class="docs-page-header api-page-header">
+      <header
+        class="docs-page-header api-page-header"
+        data-pagefind-filter={
+          page.docFile?.kind === 'package' ? 'kind:Package Overview' : undefined
+        }
+      >
         {page.eyebrow || sourceUrl ? (
           <div class="api-page-meta">
             {page.eyebrow ? <p class="docs-page-eyebrow">{page.eyebrow}</p> : <span />}

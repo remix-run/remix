@@ -15,6 +15,11 @@ interface PagefindResult {
   data(): Promise<PagefindResultData>
 }
 
+interface SearchResultIds {
+  guides: ReadonlySet<string>
+  packageOverviews: ReadonlySet<string>
+}
+
 interface PagefindInstance {
   on(
     event: 'results',
@@ -55,7 +60,7 @@ export async function startGroupedSearch(): Promise<void> {
         search(
           term: null,
           options: {
-            filters: { section: string }
+            filters: Record<string, string>
           },
         ): Promise<{ results: { id: string }[] }>
         destroy(): Promise<void>
@@ -65,8 +70,14 @@ export async function startGroupedSearch(): Promise<void> {
 
     try {
       // Pagefind result IDs are available before the excerpts are fetched.
-      let { results } = await search.search(null, { filters: { section: 'Guides' } })
-      return new Set(results.map((result) => result.id))
+      let [guides, packageOverviews] = await Promise.all([
+        search.search(null, { filters: { section: 'Guides' } }),
+        search.search(null, { filters: { kind: 'Package Overview' } }),
+      ])
+      return {
+        guides: new Set(guides.results.map((result) => result.id)),
+        packageOverviews: new Set(packageOverviews.results.map((result) => result.id)),
+      }
     } finally {
       await search.destroy()
     }
@@ -76,10 +87,10 @@ export async function startGroupedSearch(): Promise<void> {
 function connectGroupedResults(
   root: HTMLElement,
   instance: PagefindInstance,
-  getGuideIds: () => Promise<ReadonlySet<string>>,
+  getResultIds: () => Promise<SearchResultIds>,
 ): void {
   let generation = 0
-  let guideIds: Promise<ReadonlySet<string>> | undefined
+  let resultIds: Promise<SearchResultIds | undefined> | undefined
   let loads = new Map<Element, () => Promise<void>>()
   let observer = new IntersectionObserver(
     (entries) => {
@@ -108,22 +119,28 @@ function connectGroupedResults(
       if (!results.length) return
 
       let current = generation
-      guideIds ??= getGuideIds().catch(() => {
-        guideIds = undefined
-        return new Set<string>()
+      resultIds ??= getResultIds().catch(() => {
+        resultIds = undefined
+        return undefined
       })
-      let guides = await guideIds
+      let ids = await resultIds
       if (current !== generation || !root.isConnected) return
 
-      if (guides.size) {
-        renderGroup(
-          'Guides',
-          results.filter((result) => guides.has(result.id)),
-        )
-        renderGroup(
-          'API Reference',
-          results.filter((result) => !guides.has(result.id)),
-        )
+      if (ids?.guides.size) {
+        let guides: PagefindResult[] = []
+        let packageOverviews: PagefindResult[] = []
+        let api: PagefindResult[] = []
+        for (let result of results) {
+          if (ids.guides.has(result.id)) {
+            guides.push(result)
+          } else if (ids.packageOverviews.has(result.id)) {
+            packageOverviews.push(result)
+          } else {
+            api.push(result)
+          }
+        }
+        renderGroup('Guides', guides)
+        renderGroup('API Reference', [...packageOverviews, ...api])
       } else {
         // Development can serve an index built before section tags were added.
         renderGroup('', results)

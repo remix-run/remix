@@ -116,7 +116,9 @@ describe('createDocsRouter()', () => {
 
     let reference = await router.fetch(new Request('http://localhost/api/data-table/'))
     assert.equal(reference.status, 200)
-    assert.match(await reference.text(), /API reference for remix\/data-table/)
+    let referenceHtml = await reference.text()
+    assert.match(referenceHtml, /API reference for remix\/data-table/)
+    assert.ok(referenceHtml.includes('data-pagefind-filter="kind:Package Overview"'))
 
     let rootPackage = await router.fetch(new Request('http://localhost/data-table/'))
     assert.equal(rootPackage.status, 404)
