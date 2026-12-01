@@ -56,8 +56,9 @@ describe('press lifecycle browser interactions', () => {
 
   it('clicks once on a short press after its start handler removes itself', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install()
-    await page.clock.pauseAt(new Date())
+    // Pause after the installed time so setup doesn't race the machine's clock.
+    await page.clock.install({ time: '2026-01-01' })
+    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#changing')
     await page.mouse.down()
     await page.locator('#changing[data-updated]').waitFor()
@@ -102,8 +103,8 @@ describe('press lifecycle browser interactions', () => {
 
   it('activates on click without calling onLongPress when the mouse is released early', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install()
-    await page.clock.pauseAt(new Date())
+    await page.clock.install({ time: '2026-01-01' })
+    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#long')
     await page.mouse.down()
     await page.mouse.up()
@@ -113,8 +114,8 @@ describe('press lifecycle browser interactions', () => {
 
   it('cancels the hold when the mouse leaves the button before release', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install()
-    await page.clock.pauseAt(new Date())
+    await page.clock.install({ time: '2026-01-01' })
+    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#long')
     await page.mouse.down()
     await page.mouse.move(400, 400)
@@ -172,8 +173,8 @@ describe('press lifecycle browser interactions', () => {
 
   it('retains browser user activation for Enter release clicks with onLongPress', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install()
-    await page.clock.pauseAt(new Date())
+    await page.clock.install({ time: '2026-01-01' })
+    await page.clock.pauseAt('2026-01-02')
     await page.locator('#gated').focus()
     await page.keyboard.down('Enter')
     await page.keyboard.up('Enter')

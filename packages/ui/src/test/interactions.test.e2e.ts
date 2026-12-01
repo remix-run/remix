@@ -255,8 +255,9 @@ describe('interactions demo', () => {
 
       // Hovering a submenu trigger opens it after a delay, which would pass for press activation.
       // Freezing the page clock keeps that timer from firing, so only a press or click can open it.
-      await page.clock.install()
-      await page.clock.pauseAt(Date.now() + 1000)
+      // Pause after the installed time so setup doesn't race the machine's clock.
+      await page.clock.install({ time: '2026-01-01' })
+      await page.clock.pauseAt('2026-01-02')
       let trigger = page.getByRole('menuitem', { name: 'Zoom', exact: true })
       let submenuItem = page.getByRole('menuitem', { name: 'Zoom in' })
 
