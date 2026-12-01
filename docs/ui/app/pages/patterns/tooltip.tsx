@@ -20,43 +20,45 @@ const anatomyCode = await highlightSource(`
   import * as tooltip from '@remix-run/ui/tooltip'
   import { css } from 'remix/component'
 
-  <tooltip.Context>
-    <button
-      type="button"
-      aria-label="Copy link"
-      mix={[
-        tooltip.trigger(),
-        css({
-          '&[data-state="open"]': {},
-          '&:focus-visible': {},
-        }),
-      ]}
-    >
-      <LinkIcon />
-    </button>
-    <tooltip.Portal>
-      <div
+  <tooltip.GroupContext>
+    <tooltip.Context>
+      <button
+        type="button"
+        aria-label="Copy link"
         mix={[
-          tooltip.popup({ placement: 'top', offset: 8 }),
+          tooltip.trigger(),
           css({
             '&[data-state="open"]': {},
-            '&[data-anchor-placement^="bottom"]': {},
-            '&[data-instant]': {},
+            '&:focus-visible': {},
           }),
         ]}
       >
-        Copy link
-        <span
+        <LinkIcon />
+      </button>
+      <tooltip.Portal>
+        <div
           mix={[
-            tooltip.arrow(),
+            tooltip.popup({ placement: 'top', offset: 8 }),
             css({
-              '&[data-side="top"]': {},
+              '&[data-state="open"]': {},
+              '&[data-anchor-placement^="bottom"]': {},
+              '&[data-instant]': {},
             }),
           ]}
-        />
-      </div>
-    </tooltip.Portal>
-  </tooltip.Context>
+        >
+          Copy link
+          <span
+            mix={[
+              tooltip.arrow(),
+              css({
+                '&[data-side="top"]': {},
+              }),
+            ]}
+          />
+        </div>
+      </tooltip.Portal>
+    </tooltip.Context>
+  </tooltip.GroupContext>
 `)
 
 const delayCode = await highlightSource(`
@@ -164,13 +166,14 @@ export default function TooltipPage(handle: Handle<PageProps>) {
       <Example id="basic" example={basic} hero />
       <Section id="anatomy" title="Anatomy">
         <p>
-          Render a trigger, a popup and an optional arrow inside one <code>Context</code>. Wrap the
-          popup in <code>tooltip.Portal</code>, as with popovers, so ancestors cannot clip it, and apply
-          theme variables and typography to the popup itself. The popup joins the shared overlay
-          stack: it paints above the dialog or popover that contains its trigger and stays inside a
-          modal dialog's focus boundary. Outside clicks still reach that owner, so one click closes
-          both. Use <code>data-state</code> for motion; the popup keeps <code>data-open</code> while
-          finite exit animations finish.
+          Render a trigger, a popup and an optional arrow inside one <code>Context</code>, and
+          optionally wrap related tooltips in <code>GroupContext</code> to share delays and instant
+          transitions. Wrap the popup in <code>tooltip.Portal</code>, as with popovers, so ancestors
+          cannot clip it, and apply theme variables and typography to the popup itself. The popup
+          joins the shared overlay stack: it paints above the dialog or popover that contains its
+          trigger and stays inside a modal dialog's focus boundary. Outside clicks still reach that
+          owner, so one click closes both. Use <code>data-state</code> for motion; the popup keeps{' '}
+          <code>data-open</code> while finite exit animations finish.
         </p>
         <CodeBlock html={anatomyCode} />
       </Section>
