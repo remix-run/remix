@@ -1,4 +1,4 @@
-import { press } from '@remix-run/ui/press'
+import { press, onPressStart, onPressEnd, onLongPress } from '@remix-run/ui/press'
 import { css, on, type Handle } from 'remix/component'
 
 export default function ExampleHoldToDelete(handle: Handle) {
@@ -54,22 +54,21 @@ export default function ExampleHoldToDelete(handle: Handle) {
         <button
           type="button"
           mix={[
-            press({
-              longPressDuration: 800,
-              onPressStart() {
-                holding = true
-                handle.update()
-              },
-              // Called once for every start, whether released, cancelled or consumed.
-              onPressEnd() {
-                holding = false
-                handle.update()
-              },
-              onLongPress() {
+            onPressStart(() => {
+              holding = true
+              handle.update()
+            }),
+            onPressEnd(() => {
+              holding = false
+              handle.update()
+            }),
+            onLongPress(
+              () => {
                 deleted = true
                 handle.update()
               },
-            }),
+              { duration: 800 },
+            ),
             on('click', () => {
               if (window.confirm('Delete this item?')) {
                 deleted = true

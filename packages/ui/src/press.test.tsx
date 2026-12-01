@@ -1,10 +1,10 @@
 import { expect } from '@remix-run/assert'
 import { afterEach, describe, it } from '@remix-run/test'
 
-import { createRoot, on, type Props, type RemixNode } from '@remix-run/component'
+import { createRoot, on, type Handle, type Props, type RemixNode } from '@remix-run/component'
 
 import * as listbox from './listbox.ts'
-import { press, type PressOptions } from './press.ts'
+import { press, onPressStart, onLongPress, onPressEnd } from './press.ts'
 import * as tabs from './tabs.ts'
 import { toggle } from './toggle.ts'
 import { mouseClick, pointer } from './test/pointer.ts'
@@ -296,7 +296,7 @@ describe('press', () => {
     expect([get('box').checked, get('a').checked, get('b').checked]).toEqual([true, true, false])
   })
 
-  it('leaves the activation to the click with activate: false', () => {
+  it('feedback mixins leave control and label activation on the click', () => {
     let clicks = 0
     let container = renderApp(
       <div>
@@ -304,7 +304,7 @@ describe('press', () => {
           id="host"
           type="button"
           mix={[
-            press({ activate: false }),
+            onPressStart(() => {}),
             on('click', () => {
               clicks++
             }),
@@ -313,7 +313,7 @@ describe('press', () => {
         <label id="label" for="box">
           Label
         </label>
-        <input id="box" type="checkbox" mix={press({ activate: false })} />
+        <input id="box" type="checkbox" mix={onPressStart(() => {})} />
       </div>,
     )
 
@@ -654,7 +654,12 @@ function key(
 
 // Renders a host that records its lifecycle and its clicks into one ordered list.
 function renderLifecycle(
-  { long, ...options }: PressOptions & { long?: boolean } = {},
+  {
+    long = false,
+    duration = 500,
+    early = true,
+    start = true,
+  }: { long?: boolean; duration?: number; early?: boolean; start?: boolean } = {},
   { tag = 'button', ...props }: Props<'button'> & { tag?: 'button' | 'div' } = {},
 ) {
   let log: string[] = []
@@ -666,18 +671,17 @@ function renderLifecycle(
     <Host
       type="button"
       mix={[
-        press({
-          onPressStart(info) {
+        early && press(),
+        start &&
+          onPressStart((info) => {
             log.push('start')
             starts.push(info)
-          },
-          onPressEnd(info) {
-            log.push(info.cancelled ? 'cancel' : 'end')
-            ends.push(info)
-          },
-          onLongPress: long ? () => log.push('long') : undefined,
-          ...options,
+          }),
+        onPressEnd((info) => {
+          log.push(info.cancelled ? 'cancel' : 'end')
+          ends.push(info)
         }),
+        long && onLongPress(() => log.push('long'), { duration }),
         on<HTMLElement, 'click'>('click', () => {
           log.push('click')
         }),
@@ -741,8 +745,8 @@ describe('press lifecycle callbacks', () => {
     }
   })
 
-  it('reports presses with activate: false, which leaves the activation to the click', () => {
-    let { host, log } = renderLifecycle({ activate: false })
+  it('reports presses without press() while leaving activation on the click', () => {
+    let { host, log } = renderLifecycle({ early: false })
 
     pointer(host, 'pointerdown')
     expect(log).toEqual(['start'])
@@ -763,7 +767,7 @@ describe('press lifecycle callbacks', () => {
 
   it('activates with only onPressEnd or with no press callbacks', () => {
     let log: string[] = []
-    let ended = renderLifecycle({ onPressStart: undefined })
+    let ended = renderLifecycle({ start: false })
     pointer(ended.host, 'pointerdown')
     pointer(ended.host, 'pointerup')
     expect(ended.log).toEqual(['click', 'end'])
@@ -783,7 +787,7 @@ describe('press lifecycle callbacks', () => {
     document.body.append(container)
     let root = createRoot(container)
     let render = (name: string) => {
-      root.render(<button type="button" mix={press({ onPressStart: () => log.push(name) })} />)
+      root.render(<button type="button" mix={[press(), onPressStart(() => log.push(name))]} />)
       root.flush()
     }
 
@@ -957,9 +961,9 @@ describe('press lifecycle callbacks', () => {
     expect(log).toEqual(['start', 'cancel', 'start', 'cancel'])
   })
 
-  it('calls onLongPress after longPressDuration and prevents activation on release', async (t) => {
+  it('calls onLongPress after the configured duration and prevents activation on release', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log, ends } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log, ends } = renderLifecycle({ long: true, duration: 20 })
 
     pointer(host, 'pointerdown')
     // A host that can be long pressed activates on release, so the press can still be consumed.
@@ -978,9 +982,9 @@ describe('press lifecycle callbacks', () => {
     expect(log).toEqual(['start', 'long', 'cancel', 'click'])
   })
 
-  it('activates on click when released before longPressDuration', async (t) => {
+  it('activates on click when released before the configured duration', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log } = renderLifecycle({ long: true, duration: 20 })
 
     mouseClick(host)
     expect(log).toEqual(['start', 'end', 'click'])
@@ -1003,7 +1007,7 @@ describe('press lifecycle callbacks', () => {
 
   it('calls onLongPress for a held Space key and prevents the release click', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log } = renderLifecycle({ long: true, duration: 20 })
 
     key(host, 'keydown', ' ')
     await timers.advanceAsync(60)
@@ -1040,7 +1044,7 @@ describe('press lifecycle callbacks', () => {
 
   it('does not activate a long Enter press', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log } = renderLifecycle({ long: true, duration: 20 })
 
     key(host, 'keydown', 'Enter')
     await timers.advanceAsync(60)
@@ -1085,10 +1089,10 @@ describe('press lifecycle callbacks', () => {
         <button type="submit" id="first">
           First
         </button>
-        <button type="submit" id="second" mix={press({ onLongPress() {} })}>
+        <button type="submit" id="second" mix={onLongPress(() => {})}>
           Second
         </button>
-        <input type="submit" id="third" mix={press({ onLongPress() {} })} />
+        <input type="submit" id="third" mix={onLongPress(() => {})} />
       </form>,
     )
     let second = container.querySelector('#second') as HTMLElement
@@ -1118,9 +1122,9 @@ describe('press lifecycle callbacks', () => {
 
     let container = renderApp(
       <div>
-        <input type="checkbox" id="check" mix={press({ onLongPress() {} })} />
-        <div tabIndex={0} id="div" mix={press({ onLongPress() {} })} />
-        <input type="text" id="text" mix={press({ onLongPress() {} })} />
+        <input type="checkbox" id="check" mix={onLongPress(() => {})} />
+        <div tabIndex={0} id="div" mix={onLongPress(() => {})} />
+        <input type="text" id="text" mix={onLongPress(() => {})} />
       </div>,
     )
     for (let id of ['check', 'div', 'text']) {
@@ -1134,10 +1138,10 @@ describe('press lifecycle callbacks', () => {
   it('does not defer Enter from inside the host or for disabled hosts', () => {
     let nested = renderApp(
       <div>
-        <button type="button" mix={press({ onLongPress() {} })}>
+        <button type="button" mix={onLongPress(() => {})}>
           <input type="text" id="inner" />
         </button>
-        <button type="button" id="off" disabled mix={press({ onLongPress() {} })} />
+        <button type="button" id="off" disabled mix={onLongPress(() => {})} />
       </div>,
     )
     for (let id of ['inner', 'off']) {
@@ -1160,7 +1164,7 @@ describe('press lifecycle callbacks', () => {
 
   it('cancels the press, and its long press, when the pointer leaves the host', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log } = renderLifecycle({ long: true, duration: 20 })
 
     pointer(host, 'pointerdown')
     host.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
@@ -1173,7 +1177,7 @@ describe('press lifecycle callbacks', () => {
 
   it('stops the long press timer when the press ends or is cancelled', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 20 })
+    let { host, log } = renderLifecycle({ long: true, duration: 20 })
 
     pointer(host, 'pointerdown')
     pointer(host, 'pointerup')
@@ -1186,7 +1190,7 @@ describe('press lifecycle callbacks', () => {
 
   it('ignores another pointer releasing or cancelling while the primary touch is held', async (t) => {
     let timers = t.useFakeTimers()
-    let { host, log } = renderLifecycle({ long: true, longPressDuration: 500 })
+    let { host, log } = renderLifecycle({ long: true, duration: 500 })
 
     pointer(host, 'pointerdown', { pointerType: 'touch', pointerId: 1 })
     pointer(host, 'pointerdown', { pointerType: 'touch', pointerId: 2, isPrimary: false })
@@ -1208,12 +1212,11 @@ describe('press lifecycle callbacks', () => {
     root.render(
       <button
         type="button"
-        mix={press({
-          longPressDuration: 20,
-          onPressStart: () => log.push('start'),
-          onPressEnd: () => log.push('end'),
-          onLongPress: () => log.push('long'),
-        })}
+        mix={[
+          onPressStart(() => log.push('start')),
+          onPressEnd(() => log.push('end')),
+          onLongPress(() => log.push('long'), { duration: 20 }),
+        ]}
       />,
     )
     root.flush()
@@ -1236,17 +1239,17 @@ describe('press lifecycle callbacks', () => {
     let root = createRoot(container)
     root.render(
       <button
-        mix={press({
-          onPressStart() {
+        mix={[
+          onPressStart(() => {
             log.push('start')
-          },
-          onPressEnd({ cancelled }) {
+          }),
+          onPressEnd(({ cancelled }) => {
             log.push(cancelled ? 'cancel' : 'end')
-          },
-          onLongPress() {
+          }),
+          onLongPress(() => {
             log.push('long')
-          },
-        })}
+          }),
+        ]}
       />,
     )
     root.flush()
@@ -1258,6 +1261,498 @@ describe('press lifecycle callbacks', () => {
     expect(log).toEqual(['start', 'cancel'])
     await timers.advanceAsync(500)
     pointer(document.body, 'pointerup')
+    expect(log).toEqual(['start', 'cancel'])
+  })
+})
+
+describe('independent press mixins', () => {
+  it('finishes a hold when its start handler removes itself before the other mixins', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let updated: Promise<AbortSignal> | undefined
+    function Button(handle: Handle) {
+      let includeStart = true
+      return () => (
+        <button
+          mix={[
+            includeStart &&
+              onPressStart(() => {
+                log.push('start')
+                includeStart = false
+                updated = handle.update()
+              }),
+            onLongPress(() => log.push('long'), { duration: 20 }),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            on('click', () => {
+              log.push('click')
+            }),
+          ]}
+        />
+      )
+    }
+    let container = renderApp(<Button />)
+    let host = container.querySelector('button') as HTMLButtonElement
+
+    pointer(host, 'pointerdown')
+    await updated
+    expect(log).toEqual(['start'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['start', 'long', 'cancel'])
+
+    pointer(host, 'pointerdown')
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['start', 'long', 'cancel', 'long', 'cancel'])
+  })
+
+  it('keeps the original hold deadline and callback when preceding mixins change', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(start: boolean, name: string, duration: number) {
+      root.render(
+        <button
+          mix={[
+            start && onPressStart(() => log.push('start')),
+            onLongPress(() => log.push(name), { duration }),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true, 'original', 40)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    await timers.advanceAsync(20)
+    render(false, 'updated', 100)
+    await timers.advanceAsync(20)
+    expect(log).toEqual(['start', 'original'])
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start', 'original', 'cancel'])
+
+    pointer(host, 'pointerdown')
+    await timers.advanceAsync(100)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start', 'original', 'cancel', 'updated', 'cancel'])
+  })
+
+  it('cancels a removed end handler while a following long press continues', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(end: boolean) {
+      root.render(
+        <button
+          mix={[
+            end && onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            onLongPress(() => log.push('long'), { duration: 20 }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    expect(log).toEqual(['cancel'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['cancel', 'long'])
+  })
+
+  it('does not give a newly added end handler the end of an earlier press', () => {
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(end: boolean) {
+      root.render(
+        <button
+          mix={[onPressStart(() => log.push('start')), end && onPressEnd(() => log.push('end'))]}
+        />,
+      )
+      root.flush()
+    }
+    render(false)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(true)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start'])
+    pointer(host, 'pointerdown')
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start', 'start', 'end'])
+  })
+
+  it('keeps an Enter hold running when a preceding mixin is removed', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(start: boolean) {
+      root.render(
+        <button
+          mix={[
+            start && onPressStart(() => log.push('start')),
+            onLongPress(() => log.push('long'), { duration: 20 }),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            on('click', () => {
+              log.push('click')
+            }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    host.focus()
+    expect(key(host, 'keydown', 'Enter').defaultPrevented).toBe(true)
+    render(false)
+    await timers.advanceAsync(20)
+    key(host, 'keyup', 'Enter')
+    expect(log).toEqual(['start', 'long', 'cancel'])
+  })
+
+  it('still blocks the trailing click after the early-click mixin moves', () => {
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(start: boolean) {
+      root.render(
+        <button
+          mix={[
+            start && onPressStart(() => log.push('start')),
+            press(),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            on('click', () => {
+              log.push('click')
+            }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['start', 'click', 'end'])
+    mouseClick(host)
+    expect(log).toEqual(['start', 'click', 'end', 'click', 'end'])
+  })
+
+  it('preserves two hold deadlines when an unrelated preceding mixin is removed', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(extra: boolean) {
+      root.render(
+        <button
+          mix={[
+            extra && on('pointermove', () => {}),
+            onLongPress(() => log.push('first'), { duration: 20 }),
+            onLongPress(() => log.push('second'), { duration: 40 }),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    await timers.advanceAsync(20)
+    expect(log).toEqual(['first'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['first', 'second', 'cancel'])
+  })
+
+  it('keeps the remaining hold after another hold is removed and the mixins move again', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(start: boolean, second: boolean) {
+      root.render(
+        <button
+          mix={[
+            start && onPressStart(() => log.push('start')),
+            onLongPress(() => log.push('first'), { duration: 40 }),
+            second && onLongPress(() => log.push('second'), { duration: 60 }),
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true, true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(true, false)
+    render(false, false)
+    await timers.advanceAsync(60)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start', 'first', 'cancel'])
+  })
+
+  it('keeps the first captured hold callback when two long-press mixins become one', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(first: boolean) {
+      root.render(
+        <button
+          mix={[
+            first && onLongPress(() => log.push('first'), { duration: 20 }),
+            onLongPress(() => log.push('second'), { duration: 40 }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    await timers.advanceAsync(40)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['first'])
+    pointer(host, 'pointerdown')
+    await timers.advanceAsync(40)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['first', 'second'])
+  })
+
+  it('cancels once when all press mixins are removed and starts fresh when they return', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(enabled: boolean) {
+      root.render(
+        <button
+          mix={[
+            enabled && onLongPress(() => log.push('long'), { duration: 20 }),
+            enabled && onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            on('click', () => {
+              log.push('click')
+            }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    expect(log).toEqual(['cancel'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['cancel', 'click'])
+    render(true)
+    pointer(host, 'pointerdown')
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['cancel', 'click', 'long', 'cancel'])
+  })
+
+  it('reports start before the early click when press() follows the feedback mixins', () => {
+    let log: string[] = []
+    let container = renderApp(
+      <button
+        mix={[
+          onPressEnd(() => log.push('end')),
+          onPressStart(() => log.push('start')),
+          press(),
+          on('click', () => {
+            log.push('click')
+          }),
+        ]}
+      />,
+    )
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start', 'click', 'end'])
+  })
+
+  it('reports an end without a start mixin and leaves clicks on release', () => {
+    let log: string[] = []
+    let container = renderApp(
+      <button
+        mix={[
+          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          on('click', () => {
+            log.push('click')
+          }),
+        ]}
+      />,
+    )
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    expect(log).toEqual([])
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['end', 'click'])
+  })
+
+  it('notifies multiple start and end mixins once each', () => {
+    let log: string[] = []
+    let container = renderApp(
+      <button
+        mix={[
+          onPressStart(() => log.push('start one')),
+          onPressStart(() => log.push('start two')),
+          onPressEnd(() => log.push('end one')),
+          onPressEnd(() => log.push('end two')),
+        ]}
+      />,
+    )
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['start one', 'start two', 'end one', 'end two'])
+  })
+
+  it('cancels feedback once when its end mixin is removed during a hold', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(feedback: boolean) {
+      root.render(
+        <button
+          mix={[
+            onLongPress(() => log.push('long'), { duration: 20 }),
+            feedback && onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    expect(log).toEqual(['cancel'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['cancel', 'long'])
+  })
+
+  it('stops a removed long-press handler from consuming the release', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(hold: boolean) {
+      root.render(
+        <button
+          mix={[
+            onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+            hold && onLongPress(() => log.push('long'), { duration: 20 }),
+            on('click', () => {
+              log.push('click')
+            }),
+          ]}
+        />,
+      )
+      root.flush()
+    }
+    render(true)
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render(false)
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['end', 'click'])
+  })
+
+  it('keeps the end callback that observed the start until the next press', () => {
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    function render(name: string) {
+      root.render(<button mix={onPressEnd(() => log.push(name))} />)
+      root.flush()
+    }
+    render('first')
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    render('second')
+    pointer(host, 'pointerup')
+    pointer(host, 'pointerdown')
+    pointer(host, 'pointerup')
+    expect(log).toEqual(['first', 'second'])
+  })
+
+  it('allows two long-press handlers to use different durations', async (t) => {
+    let timers = t.useFakeTimers()
+    let log: string[] = []
+    let container = renderApp(
+      <button
+        mix={[
+          onLongPress(() => log.push('first'), { duration: 20 }),
+          onLongPress(() => log.push('second'), { duration: 40 }),
+          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          press(),
+          on('click', () => {
+            log.push('click')
+          }),
+        ]}
+      />,
+    )
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
+    expect(log).toEqual([])
+    await timers.advanceAsync(20)
+    expect(log).toEqual(['first'])
+    await timers.advanceAsync(20)
+    pointer(host, 'pointerup')
+    host.click()
+    expect(log).toEqual(['first', 'second', 'cancel'])
+  })
+
+  it('does not click a host removed by its start handler', () => {
+    let log: string[] = []
+    let container = renderApp(<div />)
+    let root = roots[0]
+    root.render(
+      <button
+        mix={[
+          press(),
+          onPressStart(() => {
+            log.push('start')
+            root.render(null)
+            root.flush()
+          }),
+          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          on('click', () => {
+            log.push('click')
+          }),
+        ]}
+      />,
+    )
+    root.flush()
+    let host = container.querySelector('button') as HTMLButtonElement
+    pointer(host, 'pointerdown')
     expect(log).toEqual(['start', 'cancel'])
   })
 })

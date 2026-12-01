@@ -44,6 +44,38 @@ async function moveTo(page: Page, selector: string) {
 }
 
 describe('press lifecycle browser interactions', () => {
+  it('completes a mouse hold after its start handler removes itself', async (t) => {
+    let page = await openFixture(t)
+    await moveTo(page, '#changing')
+    await page.mouse.down()
+    await page.locator('#changing[data-updated]').waitFor()
+    await page.waitForFunction(() => window.log.includes('long'))
+    await page.mouse.up()
+    expect(await log(page)).toEqual(['start', 'long', 'cancel'])
+  })
+
+  it('clicks once on a short press after its start handler removes itself', async (t) => {
+    let page = await openFixture(t)
+    await page.clock.install()
+    await page.clock.pauseAt(new Date())
+    await moveTo(page, '#changing')
+    await page.mouse.down()
+    await page.locator('#changing[data-updated]').waitFor()
+    await page.mouse.up()
+    await page.clock.runFor(450)
+    expect(await log(page)).toEqual(['start', 'end', 'click'])
+  })
+
+  it('completes an Enter hold after its start handler removes itself', async (t) => {
+    let page = await openFixture(t)
+    await page.locator('#changing').focus()
+    await page.keyboard.down('Enter')
+    await page.locator('#changing[data-updated]').waitFor()
+    await page.waitForFunction(() => window.log.includes('long'))
+    await page.keyboard.up('Enter')
+    expect(await log(page)).toEqual(['start', 'long', 'cancel'])
+  })
+
   it('reports a mouse press as it activates, then ends it on release', async (t) => {
     let page = await openFixture(t)
     await moveTo(page, '#plain')

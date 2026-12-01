@@ -9,12 +9,13 @@ export const meta = {
   title: 'Press',
   slug: 'press',
   category: 'patterns',
-  description: 'Opt controls into activating on mouse press, and follow the press lifecycle.',
+  description: 'Activate on mouse press, show pressed feedback, or respond to a long hold.',
   importPath: '@remix-run/ui/press',
 } satisfies PageMeta
 
 const basic = await loadExample('press/basic')
 const hold = await loadExample('press/hold')
+const feedback = await loadExample('press/feedback')
 
 const anatomyCode = await highlightSource(`
   import { press } from '@remix-run/ui/press'
@@ -53,52 +54,42 @@ const compositionCode = await highlightSource(`
 `)
 
 const feedbackCode = await highlightSource(`
+  import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
+
   <button
-    mix={press({
-      activate: false,
-      onPressStart() {
+    mix={[
+      // Add press() here to also run the click on mouse-down.
+      onPressStart(() => {
         pressed = true
         handle.update()
-      },
-      onPressEnd() {
+      }),
+      onPressEnd(({ cancelled }) => {
         pressed = false
         handle.update()
-      },
-    })}
-  />
+      }),
+    ]}
+  >
+    Save
+  </button>
 `)
 
-const lifecycleCode = await highlightSource(`
-  <div
-    tabIndex={0}
-    mix={press({
-      onPressStart({ clientX, clientY }) {
-        pressed = true
-        handle.update()
-      },
-      onPressEnd({ cancelled }) {
-        pressed = false
-        handle.update()
-      },
-    })}
-  />
+const longPressCode = await highlightSource(`
+  import { onLongPress } from '@remix-run/ui/press'
+
+  <button mix={onLongPress(showDetails, { duration: 1000 })}>
+    Hold for details
+  </button>
 `)
 
 const pressType = await highlightSource(`
-  export declare const press: MixinFactory<HTMLElement, [options?: PressOptions], ElementProps>
-
-  type PressInfo = {
+  interface PressInfo {
     clientX: number
     clientY: number
     pointerType: string
   }
 
-  type PressOptions = {
-    onPressStart?(press: PressInfo): void
-    onPressEnd?(press: PressInfo & { cancelled: boolean }): void
-    onLongPress?(press: PressInfo): void
-    longPressDuration?: number
-    activate?: boolean
+  interface LongPressOptions {
+    duration?: number
   }
 `)
 
@@ -108,7 +99,7 @@ export default function PressPage(handle: Handle<PageProps>) {
       <Example id="basic" example={basic} hero />
       <Section id="anatomy" title="Anatomy">
         <p>
-          Every Remix UI control activates on the native <code>click</code>, on release, so a press
+          Ordinary controls activate on the native <code>click</code>, on mouse release, so a press
           can be cancelled by dragging off. Add <code>press()</code> to a host to activate it on a
           primary mouse button press instead. The press dispatches a click on the host, carrying the
           press's position and button, and cancels the click that follows the release. Checkbox and
@@ -124,8 +115,8 @@ export default function PressPage(handle: Handle<PageProps>) {
           <a href="https://www.w3.org/WAI/WCAG22/Understanding/pointer-cancellation.html">
             WCAG 2.5.2 Pointer Cancellation
           </a>{' '}
-          (Level A) asks for. Use <code>press()</code> only where acting on press is essential or
-          easily reversible, and keep destructive actions on the click.
+          (Level A) asks for. Use <code>press()</code> where acting on press is essential or an
+          appropriate cancellation alternative is available. Keep destructive actions on the click.
         </p>
         <p>
           The click that <code>press()</code> dispatches is untrusted (<code>isTrusted</code> is{' '}
@@ -163,7 +154,7 @@ export default function PressPage(handle: Handle<PageProps>) {
           Touch and pen keep the native click so scrolling still works. Keyboard and assistive
           technology clicks are untouched. Secondary buttons, modifier presses and disabled hosts
           are left to the browser. Style the pressed state with <code>:active</code>, or follow it
-          with the lifecycle callbacks below to include keyboard presses.
+          with the start and end mixins below to include keyboard presses.
         </p>
         <p>
           The host structurally gets <code>cursor: default</code> and <code>user-select: none</code>{' '}
@@ -178,89 +169,110 @@ export default function PressPage(handle: Handle<PageProps>) {
           <code>toggle()</code> input) activates it on press too, without any markup change.
         </p>
       </Section>
-      <Section id="lifecycle" title="Press lifecycle">
+      <Section id="lifecycle" title="Pressed feedback">
         <p>
-          Pass callbacks to follow a press without changing what it activates, except that{' '}
-          <code>onLongPress</code> defers activation to release: <code>onPressStart</code> and{' '}
-          <code>onPressEnd</code> for a pressed visual state, and <code>onLongPress</code> for a
-          hold. They fire for primary-button mouse, touch, and pen presses and for Enter and Space
-          on the focused host, so a pressed state works from the keyboard and on touch where{' '}
-          <code>:active</code> does not. A host that never activates, such as a focusable{' '}
-          <code>div</code>, can still be pressed.
+          Use <code>onPressStart(handler)</code> and <code>onPressEnd(handler)</code> to show a
+          pressed state for mouse, touch, pen, Enter and Space. They work on their own. You do not
+          need <code>press()</code>, and adding them does not make clicks happen earlier.
         </p>
+        <Example id="feedback" example={feedback} />
         <p>
-          <code>onPressEnd</code> follows every <code>onPressStart</code> exactly once.{' '}
-          <code>cancelled</code> is <code>true</code> when the pointer left the host, the browser
-          cancelled the pointer (a scroll), the host lost focus, Escape was pressed, or a long press
-          consumed the press. Both callbacks receive the pointer coordinates, or the center of the
-          host for keyboard presses, such as to place a ripple.
-        </p>
-        <CodeBlock html={lifecycleCode} />
-        <p>
-          Pass <code>activate: false</code> when the callbacks are only feedback, such as a pressed
-          style or a ripple: the host then keeps the native click for every pointer, so nothing
-          activates early.
+          Hold either button to see the same pressed feedback. The native button counts its click on
+          release. The button with <code>press()</code> counts it on mouse-down. Dragging away
+          clears the feedback on both, but the early click has already happened.
         </p>
         <CodeBlock html={feedbackCode} />
+        <p>
+          <code>onPressStart</code> runs before an early click, regardless of where the mixins
+          appear in the array. <code>onPressEnd</code> runs on release or cancellation. Its
+          <code>cancelled</code> field is true if the pointer left, scrolling cancelled the touch,
+          focus was lost, Escape was pressed, the host was removed, or a long hold consumed the
+          click. An early click that removes the host can therefore end feedback immediately.
+        </p>
+        <p>
+          Both handlers receive <code>clientX</code>, <code>clientY</code> and
+          <code>pointerType</code>. Keyboard presses report the center of the host. Disabled hosts,
+          secondary buttons and presses with modifier keys are ignored.
+        </p>
+        <p>
+          Removing a start mixin while the button is held leaves its end and long-press handlers
+          running. Handlers and hold durations are captured at the start, so updates apply to the
+          next press. If several mixins of the same kind become one during a press, the first
+          captured handler remains active.
+        </p>
+      </Section>
+      <Section id="long-press" title="Long press">
+        <p>
+          Add <code>onLongPress(handler, options?)</code> to run a handler after holding for
+          <code>duration</code> milliseconds. The default is 500ms. No other mixin is required.
+        </p>
+        <CodeBlock html={longPressCode} />
         <Example id="hold" example={hold} />
         <p>
           Hold to delete directly, or click to confirm deletion in the browser's confirmation
-          dialog.
+          dialog. A completed hold consumes the click, so releasing does not also open the dialog.
+          Start and end handlers can show progress while the button is held.
         </p>
         <p>
-          <code>onLongPress</code> fires once the press has been held for{' '}
-          <code>longPressDuration</code> (500ms by default) and consumes it: the release ends with{' '}
-          <code>cancelled: true</code> and nothing is activated. Because an early activation could
-          not be taken back, a host with <code>onLongPress</code> activates on release for every
-          input: the mouse on click, and Enter on a native <code>button</code>, link,{' '}
-          <code>summary</code> or button-like <code>input</code> when the key is released, by
-          clicking the host so a submit button still submits with itself as the submitter and a link
-          still navigates. Enter on other hosts, and any host without <code>onLongPress</code>, keep
-          the browser's own behavior. Space and assistive technology clicks are unchanged.
+          Adding <code>onLongPress</code> keeps mouse activation on release, even if the host also
+          uses <code>press()</code>. Otherwise the click would run before the hold could be
+          recognized. On native buttons, links, <code>summary</code> and button-like inputs, Enter
+          also waits for release. A short Enter press clicks the host and a completed hold consumes
+          it. Space and assistive technology clicks keep their normal behavior.
         </p>
         <p>
-          Holding a key is not possible for everyone, and assistive technology activates with a
-          click and no press at all. Offer an alternative to a long-press-only action: a plain click
-          must still do something useful, or a separate control must.
-        </p>
-        <p>
-          The click from an Enter release is untrusted (<code>isTrusted</code> is <code>false</code>
-          ), with <code>detail</code> <code>0</code> and no pointer position like a keyboard click.
-          It relies on the transient user activation of the key press, which Chromium, Firefox and
-          WebKit keep for about five seconds, so keep <code>longPressDuration</code> under that if
-          the click opens a popup, picker or other API that needs a user gesture.
+          Provide a useful click action or a separate control for people who cannot hold a pointer
+          or key. The Enter release click is untrusted and relies on the browser still considering
+          the earlier key press a user gesture. Avoid long durations when the click needs to open a
+          popup or picker.
         </p>
       </Section>
       <Section id="api-reference" title="API reference">
         <h3 id="press-reference">press()</h3>
-        <ApiTable id="press-options" label="Option" defaults>
-          <ApiEntry name="onPressStart" type="(press: PressInfo) => void">
-            Called when a press starts, before any activation. <code>press</code> has{' '}
-            <code>clientX</code>, <code>clientY</code>, and <code>pointerType</code> (
-            <code>'mouse'</code>, <code>'pen'</code>, <code>'touch'</code> or{' '}
-            <code>'keyboard'</code>).
+        <p>
+          Takes no options. Runs existing click behavior on a primary mouse press. Does not require
+          or replace your click handler.
+        </p>
+        <h3 id="on-press-start-reference">onPressStart(handler)</h3>
+        <ApiTable id="press-start-parameters" label="Parameter">
+          <ApiEntry name="handler" type="(press: PressInfo) => void" required>
+            Called when a pointer or Enter/Space press starts, before any early click.
           </ApiEntry>
-          <ApiEntry name="onPressEnd" type="(press: PressInfo & { cancelled: boolean }) => void">
-            Called once for every <code>onPressStart</code>. <code>cancelled</code> is{' '}
-            <code>false</code> for a release over the host.
+        </ApiTable>
+        <h3 id="on-press-end-reference">onPressEnd(handler)</h3>
+        <ApiTable id="press-end-parameters" label="Parameter">
+          <ApiEntry
+            name="handler"
+            type="(press: PressInfo & { cancelled: boolean }) => void"
+            required
+          >
+            Called when a tracked press ends. A release over the host has
+            <code>cancelled: false</code>. Cancellation or a consumed hold has
+            <code>cancelled: true</code>.
           </ApiEntry>
-          <ApiEntry name="onLongPress" type="(press: PressInfo) => void">
-            Called when a press is held for <code>longPressDuration</code>. Consumes the press and
-            defers activation to release, for the mouse and for Enter on a native button or link.
+        </ApiTable>
+        <h3 id="on-long-press-reference">onLongPress(handler, options?)</h3>
+        <ApiTable id="long-press-parameters" label="Parameter">
+          <ApiEntry name="handler" type="(press: PressInfo) => void" required>
+            Called once when the hold reaches its duration. Consumes the release click.
           </ApiEntry>
-          <ApiEntry name="longPressDuration" type="number" defaultValue="500">
-            Milliseconds a press is held before <code>onLongPress</code>.
-          </ApiEntry>
-          <ApiEntry name="activate" type="boolean" defaultValue="true">
-            Whether a primary mouse press activates the host on press. <code>false</code> keeps the
-            native click and only reports the lifecycle.
+        </ApiTable>
+        <ApiTable id="long-press-options" label="Option" defaults>
+          <ApiEntry name="duration" type="number" defaultValue="500">
+            Milliseconds to hold before the handler runs.
           </ApiEntry>
         </ApiTable>
         <h3 id="types-reference">Exported types</h3>
-        <ApiTable id="types-types">
-          <ApiEntry id="type-press" name="press" type="mixin">
-            <p>A mixin factory for any HTMLElement host. The options are optional.</p>
+        <ApiTable id="press-types">
+          <ApiEntry id="type-press-info" name="PressInfo" type="interface">
+            <p>Pointer coordinates and input type passed to press handlers.</p>
             <CodeBlock html={pressType} />
+          </ApiEntry>
+          <ApiEntry id="type-long-press-options" name="LongPressOptions" type="interface">
+            <p>
+              Options accepted by <code>onLongPress</code>. Set <code>duration</code> in
+              milliseconds.
+            </p>
           </ApiEntry>
         </ApiTable>
       </Section>

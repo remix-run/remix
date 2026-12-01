@@ -7,7 +7,7 @@ import * as form from '@remix-run/ui/form'
 import * as listbox from '@remix-run/ui/listbox'
 import * as menu from '@remix-run/ui/menu'
 import * as popover from '@remix-run/ui/popover'
-import { press } from '@remix-run/ui/press'
+import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
 import * as select from '@remix-run/ui/select'
 import * as tabs from '@remix-run/ui/tabs'
 import { toggle } from '@remix-run/ui/toggle'
@@ -456,21 +456,18 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
           </dialog.Portal>
         </dialog.Context>
 
-        {/* Feedback only: activate: false leaves activation on the native click. */}
+        {/* Feedback mixins leave activation on the native click. */}
         <button
           type="button"
           data-pressed={feedbackPressed}
           mix={[
-            press({
-              activate: false,
-              onPressStart() {
-                feedbackPressed = true
-                void handle.update()
-              },
-              onPressEnd() {
-                feedbackPressed = false
-                void handle.update()
-              },
+            onPressStart(() => {
+              feedbackPressed = true
+              void handle.update()
+            }),
+            onPressEnd(() => {
+              feedbackPressed = false
+              void handle.update()
             }),
             on('click', () => hit('feedback')),
             buttonCss,

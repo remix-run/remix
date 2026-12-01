@@ -1,5 +1,5 @@
 import { createMixin, css, on } from '@remix-run/component'
-import type { CSSMixinDescriptor } from '@remix-run/component'
+import type { CSSMixinDescriptor, ElementProps, MixinHandle } from '@remix-run/component'
 
 const LONG_PRESS_DURATION = 500
 
@@ -13,42 +13,26 @@ const TEXT_ENTRY =
 /**
  * Where a press happened. Keyboard presses report the center of the host.
  */
-export type PressInfo = {
+export interface PressInfo {
+  /** Horizontal viewport coordinate in CSS pixels. */
   clientX: number
+  /** Vertical viewport coordinate in CSS pixels. */
   clientY: number
   /** `'mouse'`, `'pen'`, `'touch'`, or `'keyboard'`. */
   pointerType: string
 }
 
-/**
- * Press lifecycle callbacks for `press()`.
- */
-export type PressOptions = {
-  /**
-   * Called when a primary-button pointer press or an Enter or Space key press starts on the host,
-   * for every pointer type, before any activation.
-   */
+/** Options for recognizing a long press. */
+export interface LongPressOptions {
+  /** Time in milliseconds before the handler runs. Defaults to `500`. */
+  duration?: number
+}
+
+type LongPress = { handler: (press: PressInfo) => void; duration: number; isActive?(): boolean }
+type PressCallbacks = {
   onPressStart?(press: PressInfo): void
-  /**
-   * Called once for every `onPressStart`. `cancelled` is `false` when the press was released over
-   * the host, and `true` when the pointer left the host or was interrupted by `pointercancel`
-   * (such as a scroll), the host lost focus, Escape was pressed, the host was removed, or a long press consumed it.
-   */
   onPressEnd?(press: PressInfo & { cancelled: boolean }): void
-  /**
-   * Called when a press has been held for `longPressDuration`. A long press consumes the press:
-   * releasing it ends with `cancelled: true` and nothing is activated. A host with `onLongPress`
-   * activates on release, even for the mouse and for Enter on a native button or link, since an
-   * early activation could not be taken back.
-   */
-  onLongPress?(press: PressInfo): void
-  /** How long a press is held before `onLongPress`, in milliseconds. Defaults to `500`. */
-  longPressDuration?: number
-  /**
-   * Whether a primary-button mouse press activates the host on press instead of on release.
-   * Defaults to `true`. `false` keeps the native click and only reports the lifecycle.
-   */
-  activate?: boolean
+  longPresses: LongPress[]
 }
 
 type PressState = { trailingClick?: AbortController; tracking?: boolean }
@@ -83,11 +67,11 @@ function blockClick(host: HTMLElement, signal: AbortSignal) {
 // only a long press can't be taken back; only elements that the browser clicks on Enter have
 // anything to defer (not checkboxes, radios or text fields, whose Enter submits the form
 // implicitly); and Enter with a modifier key (Ctrl-Enter on a link) belongs to the browser.
-function defersEnter(event: KeyboardEvent, host: HTMLElement, options: PressOptions) {
+function defersEnter(event: KeyboardEvent, host: HTMLElement, options: PressCallbacks) {
   return (
     event.key === 'Enter' &&
     event.target === host &&
-    !!options.onLongPress &&
+    options.longPresses.length > 0 &&
     !event.ctrlKey &&
     !event.shiftKey &&
     !event.altKey &&
@@ -109,22 +93,22 @@ function isOtherLabelContent(host: HTMLElement, target: EventTarget | null) {
 // Reports the lifecycle of a press on `host` from `event`, the `pointerdown` or `keydown` that
 // started it, to the callbacks in `options`. It observes activation rather than choosing it, which
 // is `startPress` for the mouse and the browser's own click otherwise, so callbacks fire for touch,
-// pen and keyboard presses and with `activate: false`. The one activation it takes over is Enter
+// pen and keyboard presses without requiring `press()`. The one activation it takes over is Enter
 // on a native host with `onLongPress` (see `defersEnter`), which it clicks on release.
 function trackPress(
   event: PointerEvent | KeyboardEvent,
   host: HTMLElement,
-  options: PressOptions,
+  options: PressCallbacks,
   state: PressState,
   lifetime: AbortSignal,
 ) {
   if (isOtherLabelContent(host, event.target)) return
-  let { onPressStart, onPressEnd, onLongPress, longPressDuration = LONG_PRESS_DURATION } = options
+  let { onPressStart, onPressEnd, longPresses } = options
   let deferred = 'key' in event && defersEnter(event, host, options)
   // Auto-repeat would click the host again and again, and a press that ended early (Escape) must
   // still not activate natively while the key is held.
   if ('key' in event && deferred && event.repeat) event.preventDefault()
-  if (state.tracking || (!onPressStart && !onPressEnd && !onLongPress)) return
+  if (state.tracking || (!onPressStart && !onPressEnd && !longPresses.length)) return
   if (host.matches(DISABLED)) return
 
   if ('key' in event) {
@@ -169,14 +153,14 @@ function trackPress(
   let signal = AbortSignal.any([lifetime, session.signal])
   let ended = false
   let consumed = false
-  let timer = 0
+  let timers: number[] = []
 
   // A press ends once, but its release can still follow: the click that trails a consumed or
   // cancelled press is cancelled when it does.
   function finish(cancelled: boolean, at: { clientX: number; clientY: number } = press) {
     if (ended) return
     ended = true
-    clearTimeout(timer)
+    timers.forEach(clearTimeout)
     onPressEnd?.({ ...press, ...at, cancelled })
   }
 
@@ -194,7 +178,7 @@ function trackPress(
     // A click from keyup is untrusted, but the browser still runs the host's activation behavior
     // (submit, navigate) with the keyboard click's shape: `detail` 0 and no pointer position. It
     // relies on the transient user activation of the keydown, which browsers keep for about 5
-    // seconds, so a `longPressDuration` beyond that can lose it on a release just before the
+    // seconds, so a hold duration beyond that can lose it on a release just before the
     // long press.
     if (activates && !host.matches(DISABLED)) host.click()
   }
@@ -205,7 +189,7 @@ function trackPress(
   }
 
   state.tracking = true
-  signal.addEventListener('abort', () => clearTimeout(timer))
+  signal.addEventListener('abort', () => timers.forEach(clearTimeout))
   lifetime.addEventListener(
     'abort',
     () => {
@@ -217,11 +201,14 @@ function trackPress(
   onPressStart?.(press)
   if (signal.aborted) return
 
-  if (onLongPress) {
-    timer = window.setTimeout(() => {
-      consumed = true
-      onLongPress(press)
-    }, longPressDuration)
+  for (let { handler, duration, isActive } of longPresses) {
+    timers.push(
+      window.setTimeout(() => {
+        if (isActive && !isActive()) return
+        consumed = true
+        handler(press)
+      }, duration),
+    )
   }
 
   doc.addEventListener(
@@ -442,38 +429,217 @@ export function pressableCss(): CSSMixinDescriptor {
   })
 }
 
-// Activates the host on primary-button mouse `pointerdown` by dispatching a click on it, so
-// checkbox and radio state, `input` and `change` events, label forwarding, form submission and
-// the host's own `click` listeners all behave as they do for a release. The real `click` that
-// trails the press is cancelled so the host never activates twice.
-//
-// Touch and pen keep the native click so scrolling and tap cancellation still work, and keyboard
-// and assistive technology clicks are untouched. Presses with a modifier key, on secondary
-// buttons, and on disabled hosts are left to the browser. `activate: false` and `onLongPress`
-// (an early activation can't be taken back) leave activation to the native click too.
-//
-// The optional lifecycle callbacks (see `trackPress`) report the press without changing it.
-export const press = createMixin<HTMLElement, [options?: PressOptions]>((handle) => {
-  let lifetime = handle.signal
-  let state: PressState = {}
-  let latest: PressOptions = {}
+type Registration = {
+  early?: boolean
+  start?: (press: PressInfo) => void
+  end?: (press: PressInfo & { cancelled: boolean }) => void
+  long?: LongPress
+}
 
-  function activates() {
-    return latest.activate !== false && !latest.onLongPress
+type PressRole = 'early' | 'start' | 'end' | 'long'
+
+type Subscriber = {
+  role: PressRole
+  read(): Registration
+}
+
+type PressParticipant = {
+  subscriber: Subscriber
+  registration: Registration
+  active: boolean
+  info?: PressInfo
+}
+
+type PressHost = {
+  subscribers: Set<Subscriber>
+  current: Subscriber[]
+  pending?: Subscriber[]
+  participants?: PressParticipant[]
+  node?: HTMLElement
+  controller: AbortController
+  state: PressState
+  event?: Event
+  activationEvent?: Event
+}
+
+const pressHosts = new WeakMap<HTMLElement, PressHost>()
+// The host's element function is shared by its mixin slots, whose abort signals are independent.
+const pressOwners = new WeakMap<MixinHandle<HTMLElement>['element'], PressHost>()
+
+// Like separate DOM listeners, one handler throwing must not stop the remaining handlers.
+function notify(callback: () => void) {
+  try {
+    callback()
+  } catch (error) {
+    reportError(error)
   }
+}
 
-  handle.queueTask((node) => trackHost(node, activates, lifetime))
+function endParticipant(participant: PressParticipant, info: PressInfo & { cancelled: boolean }) {
+  if (!participant.active) return
+  participant.active = false
+  notify(() => participant.registration.end?.(info))
+}
 
-  return (options = {}) => {
-    latest = options
+function commitHost(host: PressHost) {
+  if (!host.pending) return
+  let previous = host.current
+  host.current = host.pending.filter((subscriber) => host.subscribers.has(subscriber))
+  host.pending = undefined
+  let participants = host.participants
+  if (!participants) return
 
-    return [
-      pressableCss(),
-      on('pointerdown', (event) => {
-        trackPress(event, event.currentTarget, latest, state, lifetime)
-        if (activates()) startPress(event, event.currentTarget, state, lifetime)
-      }),
-      on('keydown', (event) => trackPress(event, event.currentTarget, latest, state, lifetime)),
-    ]
+  // Mixin slots can be recreated or reused for a different callback when earlier descriptors
+  // disappear. Match each role by its own order rather than its absolute mixin slot. Captured
+  // callbacks and deadlines survive; newly added handlers wait for the next press.
+  for (let participant of participants) {
+    if (!participant.active) continue
+    let role = participant.subscriber.role
+    let index = previous
+      .filter((subscriber) => subscriber.role === role)
+      .indexOf(participant.subscriber)
+    let replacement = host.current.filter((subscriber) => subscriber.role === role)[index]
+    if (replacement) {
+      participant.subscriber = replacement
+    } else if (participant.info) {
+      endParticipant(participant, { ...participant.info, cancelled: true })
+    }
   }
-})
+}
+
+function callbacksFor(host: PressHost): PressCallbacks {
+  let participants: PressParticipant[] = host.current
+    .filter((subscriber) => host.subscribers.has(subscriber) && subscriber.role !== 'early')
+    .map((subscriber) => ({ subscriber, registration: subscriber.read(), active: false }))
+  if (!participants.length) return { longPresses: [] }
+  return {
+    onPressStart(info) {
+      host.participants = participants
+      // Capture all end handlers before a start handler can remove another mixin.
+      for (let participant of participants) {
+        participant.active = true
+        participant.info = info
+      }
+      for (let participant of participants) {
+        if (participant.active) notify(() => participant.registration.start?.(info))
+      }
+    },
+    onPressEnd(info) {
+      if (host.participants === participants) host.participants = undefined
+      for (let participant of participants) endParticipant(participant, info)
+    },
+    longPresses: participants.flatMap((participant) => {
+      let long = participant.registration.long
+      return long
+        ? [
+            {
+              duration: long.duration,
+              isActive: () => participant.active,
+              handler(info: PressInfo) {
+                if (participant.active) notify(() => long.handler(info))
+              },
+            },
+          ]
+        : []
+    }),
+  }
+}
+
+function activates(host: PressHost) {
+  let registrations = host.current
+    .filter((subscriber) => host.subscribers.has(subscriber))
+    .map((subscriber) => subscriber.read())
+  return (
+    registrations.some((registration) => registration.early) &&
+    !registrations.some((registration) => registration.long)
+  )
+}
+
+function begin(event: PointerEvent | KeyboardEvent, host: HTMLElement) {
+  let entry = pressHosts.get(host)
+  if (entry && entry.event !== event) {
+    entry.event = event
+    trackPress(event, host, callbacksFor(entry), entry.state, entry.controller.signal)
+  }
+  return entry
+}
+
+// Each role keeps its own DOM listener position relative to other mixins. Start all registered
+// feedback together before an early click, even if press() is the first mixin in the array.
+function subscription<args extends unknown[]>(
+  role: PressRole,
+  read: (...args: [...args, ElementProps]) => Registration,
+) {
+  return createMixin<HTMLElement, args, ElementProps>((handle) => {
+    let latest: Registration = {}
+    let owner = pressOwners.get(handle.element)
+    if (!owner) {
+      owner = {
+        subscribers: new Set(),
+        current: [],
+        controller: new AbortController(),
+        state: {},
+      }
+      pressOwners.set(handle.element, owner)
+    }
+    let entry = owner
+    let subscriber: Subscriber = { role, read: () => latest }
+    entry.subscribers.add(subscriber)
+    handle.signal.addEventListener('abort', () => {
+      entry.subscribers.delete(subscriber)
+      if (!entry.subscribers.size) {
+        entry.controller.abort()
+        pressOwners.delete(handle.element)
+        if (entry.node && pressHosts.get(entry.node) === entry) pressHosts.delete(entry.node)
+      }
+    })
+    handle.addEventListener('insert', ({ node }) => {
+      if (!entry.node) {
+        entry.node = node
+        pressHosts.set(node, entry)
+        trackHost(node, () => activates(entry), entry.controller.signal)
+      }
+      commitHost(entry)
+    })
+    handle.addEventListener('commit', () => commitHost(entry))
+    return (...args) => {
+      latest = read(...args)
+      // All roles render before commit, including slots that have not been inserted yet.
+      if (!entry.pending || entry.pending.includes(subscriber)) entry.pending = []
+      entry.pending.push(subscriber)
+      return [
+        pressableCss(),
+        on('pointerdown', (event) => {
+          let entry = begin(event, event.currentTarget)
+          if (
+            latest.early &&
+            entry &&
+            entry.activationEvent !== event &&
+            activates(entry) &&
+            !entry.controller.signal.aborted
+          ) {
+            entry.activationEvent = event
+            startPress(event, event.currentTarget, entry.state, entry.controller.signal)
+          }
+        }),
+        on('keydown', (event) => {
+          begin(event, event.currentTarget)
+        }),
+      ]
+    }
+  })
+}
+
+export const press = subscription<[]>('early', () => ({ early: true }))
+export const onPressStart = subscription<[handler: (press: PressInfo) => void]>(
+  'start',
+  (handler) => ({ start: handler }),
+)
+export const onPressEnd = subscription<
+  [handler: (press: PressInfo & { cancelled: boolean }) => void]
+>('end', (handler) => ({ end: handler }))
+export const onLongPress = subscription<
+  [handler: (press: PressInfo) => void, options?: LongPressOptions]
+>('long', (handler, options = {}) => ({
+  long: { handler, duration: options.duration ?? LONG_PRESS_DURATION },
+}))

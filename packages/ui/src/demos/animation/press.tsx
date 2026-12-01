@@ -1,6 +1,6 @@
 import { css, type Handle } from '@remix-run/component'
 import { spring } from '@remix-run/ui/animation'
-import { press } from '@remix-run/ui/press'
+import { onPressStart, onPressEnd } from '@remix-run/ui/press'
 
 export function Press(handle: Handle) {
   let pressed = false
@@ -15,14 +15,11 @@ export function Press(handle: Handle) {
     <div
       tabIndex={0}
       mix={[
-        press({
-          activate: false,
-          onPressStart() {
-            setPressed(true)
-          },
-          onPressEnd() {
-            setPressed(false)
-          },
+        onPressStart(() => {
+          setPressed(true)
+        }),
+        onPressEnd(() => {
+          setPressed(false)
         }),
         css({
           width: 100,

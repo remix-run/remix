@@ -1,5 +1,5 @@
-import { createRoot, on } from '@remix-run/component'
-import { press } from '../press.ts'
+import { createRoot, on, type Handle } from '@remix-run/component'
+import { press, onPressStart, onPressEnd, onLongPress } from '../press.ts'
 
 declare global {
   interface Window {
@@ -16,16 +16,39 @@ function record(name: string) {
   }
 }
 
+function ChangingPress(handle: Handle) {
+  let includeStart = true
+  return () => (
+    <button
+      id="changing"
+      data-updated={includeStart ? undefined : ''}
+      mix={[
+        includeStart &&
+          onPressStart(() => {
+            record('start')()
+            includeStart = false
+            handle.update()
+          }),
+        onLongPress(record('long'), { duration: 300 }),
+        onPressEnd((end) => record(end.cancelled ? 'cancel' : 'end')()),
+        on('click', record('click')),
+      ]}
+    >
+      Remove start handler while held
+    </button>
+  )
+}
+
 function PressLifecycleFixture() {
   return () => (
     <div>
+      <ChangingPress />
       <button
         id="plain"
         mix={[
-          press({
-            onPressStart: record('start'),
-            onPressEnd: (end) => record(end.cancelled ? 'cancel' : 'end')(),
-          }),
+          press(),
+          onPressStart(record('start')),
+          onPressEnd((end) => record(end.cancelled ? 'cancel' : 'end')()),
           on('click', record('click')),
         ]}
       >
@@ -34,12 +57,9 @@ function PressLifecycleFixture() {
       <button
         id="long"
         mix={[
-          press({
-            longPressDuration: 300,
-            onPressStart: record('start'),
-            onPressEnd: (end) => record(end.cancelled ? 'cancel' : 'end')(),
-            onLongPress: record('long'),
-          }),
+          onPressStart(record('start')),
+          onPressEnd((end) => record(end.cancelled ? 'cancel' : 'end')()),
+          onLongPress(record('long'), { duration: 300 }),
           on('click', record('click')),
         ]}
       >
@@ -56,7 +76,7 @@ function PressLifecycleFixture() {
           id="submit"
           type="submit"
           value="save"
-          mix={press({ longPressDuration: 300, onLongPress: record('long') })}
+          mix={onLongPress(record('long'), { duration: 300 })}
         >
           Save
         </button>
@@ -68,12 +88,9 @@ function PressLifecycleFixture() {
         id="link"
         href="#linked"
         mix={[
-          press({
-            longPressDuration: 300,
-            onPressStart: record('start'),
-            onPressEnd: (end) => record(end.cancelled ? 'cancel' : 'end')(),
-            onLongPress: record('long'),
-          }),
+          onPressStart(record('start')),
+          onPressEnd((end) => record(end.cancelled ? 'cancel' : 'end')()),
+          onLongPress(record('long'), { duration: 300 }),
           on('click', record('click')),
         ]}
       >
@@ -82,12 +99,9 @@ function PressLifecycleFixture() {
       <button
         id="gated"
         mix={[
-          press({
-            longPressDuration: 2000,
-            onPressStart: record('start'),
-            onPressEnd: (end) => record(end.cancelled ? 'cancel' : 'end')(),
-            onLongPress: record('long'),
-          }),
+          onPressStart(record('start')),
+          onPressEnd((end) => record(end.cancelled ? 'cancel' : 'end')()),
+          onLongPress(record('long'), { duration: 2000 }),
           on('click', () => {
             window.log.push(`active:${navigator.userActivation.isActive}`)
           }),
