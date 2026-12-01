@@ -239,9 +239,6 @@ const styles = {
       opacity: 0.4,
       cursor: 'not-allowed',
     },
-    '&[data-combobox-flash]': {
-      background: 'light-dark(#d6d6e0, #4b4b56)',
-    },
   }),
   highlight: css({
     background: 'none',
