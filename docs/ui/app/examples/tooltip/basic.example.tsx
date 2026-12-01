@@ -1,5 +1,5 @@
 import * as tooltip from '@remix-run/ui/tooltip'
-import { css, Portal } from 'remix/component'
+import { css } from 'remix/component'
 import type { Handle } from 'remix/component'
 
 export default function ExampleTooltip(
@@ -55,7 +55,7 @@ export default function ExampleTooltip(
             <path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" />
           </svg>
         </button>
-        <Portal>
+        <tooltip.Portal>
           <div
             mix={[
               tooltip.popup({ placement: handle.props.placement, offset: 8 }),
@@ -102,7 +102,7 @@ export default function ExampleTooltip(
               ]}
             />
           </div>
-        </Portal>
+        </tooltip.Portal>
       </tooltip.Context>
     </div>
   )
