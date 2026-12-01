@@ -1,3 +1,5 @@
+import { SurfacePortalOwner } from './lib/focus-boundary.tsx'
+import { FocusPortal } from './lib/focus-portal.tsx'
 import {
   attrs,
   createMixin,
@@ -15,10 +17,8 @@ import * as listbox from './listbox.ts'
 import * as popover from './popover.ts'
 import { type SearchValue } from './lib/typeahead.ts'
 import { waitForCssTransition } from './lib/wait-for-css-transition.ts'
-import { wait } from './lib/wait.ts'
 
 const COMBOBOX_CHANGE_EVENT = 'rmx:combobox-change' as const
-const INPUT_COMMIT_DELAY_MS = 50
 
 type ComboboxChangeHandler<target extends HTMLElement> = (
   event: Dispatched<ComboboxChangeEvent, target>,
@@ -83,6 +83,7 @@ export interface ComboboxOptionOptions {
 }
 
 interface ComboboxContextValue {
+  readonly inputNode: HTMLInputElement | undefined
   readonly activeId: string | undefined
   readonly disabled: boolean
   readonly filterText: string
@@ -106,16 +107,10 @@ interface ComboboxContextValue {
   registerSurface: (node: HTMLElement) => void
   setInputText: (text: string) => Promise<void>
   syncPopoverMinWidth: () => void
-  selectActive: () => Promise<void>
+  selectActive: () => void
   unregisterInput: (node: HTMLInputElement) => void
   unregisterSurface: (node: HTMLElement) => void
 }
-
-type PendingChange = {
-  label: string
-  optionId: string
-  value: string
-} | null
 
 function getSearchValues(value: SearchValue) {
   return Array.isArray(value) ? value : [value]
@@ -169,9 +164,6 @@ function ComboboxProvider(
   let open = false
   let surfaceVisible = false
   let showReason: ShowReason = 'nav'
-  let pendingInputValue: string | null = null
-  let pendingChange: PendingChange = null
-  let selectInputAfterClose = false
   let closeSequenceId = 0
 
   let listId = `${handle.id}-combobox-list`
@@ -325,10 +317,6 @@ function ComboboxProvider(
 
   function clearInputAndSelection() {
     closeSequenceId++
-    pendingInputValue = null
-    pendingChange = null
-    selectInputAfterClose = false
-
     inputText = ''
     activeValue = null
     activeId = undefined
@@ -380,32 +368,7 @@ function ComboboxProvider(
     activeValue = null
     activeId = undefined
 
-    signal = await handle.update()
-    if (signal.aborted || closeId !== closeSequenceId || open) {
-      return
-    }
-
-    if (pendingInputValue !== null) {
-      let nextValue = pendingInputValue
-      await wait(INPUT_COMMIT_DELAY_MS)
-      if (
-        signal.aborted ||
-        closeId !== closeSequenceId ||
-        open ||
-        pendingInputValue !== nextValue
-      ) {
-        return
-      }
-
-      setInputValue(nextValue)
-      pendingInputValue = null
-    }
-
-    if (selectInputAfterClose && inputRef?.isConnected && document.activeElement === inputRef) {
-      inputRef.select()
-    }
-
-    selectInputAfterClose = false
+    await handle.update()
   }
 
   async function openPopover(
@@ -416,13 +379,7 @@ function ComboboxProvider(
       return
     }
 
-    if (pendingInputValue !== null) {
-      setInputValue(pendingInputValue)
-      pendingInputValue = null
-    }
-
     closeSequenceId++
-    selectInputAfterClose = false
 
     let nextFilterText = getOpenFilterText()
     let matchingOptions = getMatchingOptions(nextFilterText)
@@ -447,11 +404,11 @@ function ComboboxProvider(
     listboxRef?.scrollActiveOptionIntoView()
   }
 
-  function beginSelection(
+  function selectOption(
     nextValue: listbox.ListboxValue,
     option: listbox.ListboxRegisteredOption | undefined,
   ) {
-    if (!option) {
+    if (!option || !open) {
       return
     }
 
@@ -463,34 +420,22 @@ function ComboboxProvider(
     activeId = option.id
     inputText = option.label
     showReason = 'nav'
-    pendingInputValue = inputRef?.value === option.label ? null : option.label
-    pendingChange = selectionChanged
-      ? {
-          label: option.label,
-          optionId: option.id,
-          value: option.value,
-        }
-      : null
-    selectInputAfterClose = true
-    void handle.update()
-  }
-
-  async function finishSelection() {
-    let change = pendingChange
-    pendingChange = null
-
-    if (change) {
-      dispatchChange(change)
+    setInputValue(option.label)
+    if (inputRef && document.activeElement === inputRef) {
+      inputRef.select()
     }
 
-    await closePopover()
+    // The hidden input renders from `value`, so dispatch after the update flushes.
+    void handle.update().then(() => {
+      if (selectionChanged && !handle.signal.aborted) {
+        dispatchChange({ label: option.label, optionId: option.id, value: option.value })
+      }
+    })
+    void closePopover()
   }
 
   async function setInputText(nextText: string) {
     closeSequenceId++
-    pendingInputValue = null
-    pendingChange = null
-    selectInputAfterClose = false
 
     let selectionChanged = clearCommittedSelection()
 
@@ -580,7 +525,7 @@ function ComboboxProvider(
   }
 
   function selectActive() {
-    return listboxRef?.selectActive() ?? Promise.resolve()
+    listboxRef?.selectActive()
   }
 
   function registerInput(node: HTMLInputElement) {
@@ -632,6 +577,9 @@ function ComboboxProvider(
   }
 
   handle.context.set({
+    get inputNode() {
+      return inputRef
+    },
     get activeId() {
       return activeId
     },
@@ -713,7 +661,6 @@ function ComboboxProvider(
       <popover.Context>
         <listbox.Context
           activeValue={activeValue}
-          flashSelection
           onHighlight={(nextActiveValue, option) => {
             if (!open) {
               return
@@ -726,12 +673,10 @@ function ComboboxProvider(
             }
             void handle.update()
           }}
-          onSelect={beginSelection}
-          onSelectSettled={finishSelection}
+          onSelect={selectOption}
           ref={(ref) => {
             listboxRef = ref
           }}
-          selectionFlashAttribute="data-combobox-flash"
           value={value}
         >
           {handle.props.children}
@@ -811,7 +756,7 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
           }
 
           event.preventDefault()
-          void context.selectActive()
+          context.selectActive()
           return
         case 'Escape':
           if (!context.isOpen && context.inputText === '') {
@@ -835,28 +780,29 @@ const popoverMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
   ElementProps
 >((handle) => {
   let context = getComboboxContext(handle)
+  let scoped = handle.context.get(PopoverContext)
+  if (!context || scoped?.owner !== context)
+    throw new Error('combobox.popover() requires a matching combobox.PopoverContext ancestor')
 
-  return () => [
-    attrs({ 'data-show-reason': context.showReason }),
-    ref((node: HTMLElement, signal) => {
-      context.registerSurface(node)
-      signal.addEventListener('abort', () => {
-        context.unregisterSurface(node)
-      })
-    }),
-    popover.surface({
-      open: context.isOpen,
-      onHide() {
-        context.close()
-      },
-      closeOnAnchorClick: false,
-    }),
-    on('beforetoggle', (event) => {
-      if (event.newState === 'open') {
-        context.syncPopoverMinWidth()
-      }
-    }),
-  ]
+  return () => {
+    handle.queueTask(() => context.syncPopoverMinWidth())
+    return [
+      attrs({ 'data-show-reason': context.showReason }),
+      ref((node: HTMLElement, signal) => {
+        context.registerSurface(node)
+        signal.addEventListener('abort', () => {
+          context.unregisterSurface(node)
+        })
+      }),
+      popover.surface({
+        open: context.isOpen,
+        onHide() {
+          context.close()
+        },
+        closeOnAnchorClick: false,
+      }),
+    ]
+  }
 })
 
 const listMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
@@ -908,6 +854,32 @@ const optionMixin: MixinFactory<HTMLElement, [options: ComboboxOptionOptions], E
   })
 
 export const Context = ComboboxProvider
+
+/** Content and focus boundaries for one combobox popup. */
+export interface ComboboxPopoverContextProps {
+  /** One element with `combobox.popover()` and its content. */
+  children?: RemixNode
+}
+
+/**
+ * Renders focus guards beside a combobox popup at its DOM destination.
+ * Required around `combobox.popover()` within the same `combobox.Context` instance.
+ * Place it inside `combobox.Portal` when the popup is portaled.
+ * @param handle Popup content and the owning combobox context.
+ * @returns The popup content with declarative focus boundaries.
+ */
+export function PopoverContext(
+  handle: Handle<ComboboxPopoverContextProps, { owner: ComboboxContextValue }>,
+): () => RemixNode {
+  let owner = handle.context.get(ComboboxProvider)
+  if (!owner) throw new Error('combobox.PopoverContext requires a combobox.Context ancestor')
+  handle.context.set({ owner })
+  return () => (
+    <SurfacePortalOwner owner={owner} surfaceOwner={handle.context.get(popover.Context)}>
+      <popover.SurfaceContext>{handle.props.children}</popover.SurfaceContext>
+    </SurfacePortalOwner>
+  )
+}
 export const hiddenInput = hiddenInputMixin
 export const input = inputMixin
 export const list = listMixin
@@ -919,4 +891,36 @@ export function onComboboxChange<target extends HTMLElement>(
   captureBoolean?: boolean,
 ): ReturnType<typeof on<target, typeof COMBOBOX_CHANGE_EVENT>> {
   return on(COMBOBOX_CHANGE_EVENT, handler, captureBoolean)
+}
+
+/** Options for rendering the combobox surface outside its authored DOM ancestors. */
+export interface ComboboxPortalProps {
+  /** Surface content rendered at the destination. */
+  children?: RemixNode
+  /** Destination in the same document. Defaults to its body. Changing it remounts the content. */
+  container?: HTMLElement | null
+}
+
+/**
+ * Portals one combobox surface while coordinating its focus navigation.
+ * Keep its matching surface context inside this component. Omit it for inline rendering.
+ * The origin and container must be in the document light DOM.
+ * @param handle Surface content, destination, and the owning combobox context.
+ * @returns The transported content with its origin focus boundaries.
+ */
+export function Portal(handle: Handle<ComboboxPortalProps>): () => RemixNode {
+  let owner = handle.context.get(ComboboxProvider)
+  if (!owner) throw new Error('combobox.Portal requires a combobox.Context ancestor')
+  return () => (
+    <FocusPortal
+      componentName="combobox.Portal"
+      owner={owner}
+      open={() => owner.isOpen}
+      reference={() => owner.inputNode}
+      mode={'virtual'}
+      container={handle.props.container}
+    >
+      {handle.props.children}
+    </FocusPortal>
+  )
 }

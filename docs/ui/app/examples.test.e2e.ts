@@ -82,8 +82,10 @@ describe('Live examples in the docs site', () => {
     let popover = page.locator('#basic .docs-demo-preview')
     let trigger = popover.getByRole('button', { name: 'Filter pull requests' })
     await trigger.click()
-    let dialog = popover.getByRole('dialog', { name: 'Filter pull requests' })
+    let dialog = page.getByRole('dialog', { name: 'Filter pull requests' })
     await dialog.waitFor()
+    assert.equal(await popover.getByRole('dialog').count(), 0)
+    assert.equal(await dialog.evaluate((node) => node.hasAttribute('popover')), false)
     let open = dialog.getByRole('checkbox', { name: 'Open', exact: true })
     await dialog.locator('input[value="open"]:focus').waitFor()
     await open.press('Escape')
@@ -165,15 +167,15 @@ describe('Live examples in the docs site', () => {
     assert.equal(layout.overflowX, 'auto')
 
     await page.goto('/patterns/listbox/#context-reference')
-    let settled = page.locator('.ui-api-entry').filter({
-      has: page.locator('summary code').getByText('onSelectSettled', { exact: true }),
+    let highlightCallback = page.locator('.ui-api-entry').filter({
+      has: page.locator('summary code').getByText('onHighlight', { exact: true }),
     })
-    await settled.locator('summary').click()
+    await highlightCallback.locator('summary').click()
     assert.match(
-      await settled.getByRole('row', { name: /^Type / }).innerText(),
-      /option\?: ListboxRegisteredOption.*void \| Promise<void>/,
+      await highlightCallback.getByRole('row', { name: /^Type / }).innerText(),
+      /option\?: ListboxRegisteredOption.*=> void/,
     )
-    let referenceWidth = await settled.evaluate((el) => ({
+    let referenceWidth = await highlightCallback.evaluate((el) => ({
       width: el.clientWidth,
       fullWidth: el.scrollWidth,
     }))
@@ -250,9 +252,9 @@ describe('Live examples in the docs site', () => {
       state: 'attached',
     })
 
-    await page.goto('/patterns/listbox/#context-options-onSelectSettled')
+    await page.goto('/patterns/listbox/#context-options-onHighlight')
     await waitForHydration(page)
-    let callback = page.locator('#context-options-onSelectSettled')
+    let callback = page.locator('#context-options-onHighlight')
     await callback.waitFor({ state: 'visible' })
     summary = await callback.locator('..').locator('summary').boundingBox()
     assert.ok(summary)

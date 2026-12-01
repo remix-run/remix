@@ -57,6 +57,12 @@ describe('bootstrapProject', () => {
     assert.match(output, /server\.ts ran with NODE_ENV=development/)
   })
 
+  it('runs server.ts with the generated hmr script', { timeout: 30_000 }, async (t) => {
+    let output = await runGeneratedScript(t, 'hmr')
+
+    assert.match(output, /server\.ts ran with NODE_ENV=development/)
+  })
+
   it('runs server.ts with the generated start script', { timeout: 30_000 }, async (t) => {
     let output = await runGeneratedScript(t, 'start')
 
@@ -135,7 +141,12 @@ async function runGeneratedScript(t: TestContext, script: string): Promise<strin
     'console.log(`server.ts ran with NODE_ENV=${process.env.NODE_ENV}`)\n',
   )
 
-  let env: NodeJS.ProcessEnv = { ...process.env }
+  let env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PORT: '0',
+    HMR_PORT: '0',
+    APP_PORT: '0',
+  }
   let pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
   env[pathKey] = [path.join(ROOT_DIR, 'packages/cli/node_modules/.bin'), env[pathKey]].join(
     path.delimiter,

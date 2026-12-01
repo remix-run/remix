@@ -19,6 +19,7 @@ import {
   waitForStylesheetResponse,
   waitForText,
   write,
+  writeFileAtomically,
 } from './hmr-fixture.tsx'
 import type { NodeHmrTestServer } from './hmr-fixture.tsx'
 
@@ -43,11 +44,109 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
     let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
     let counterSource = await fs.readFile(counterPath, 'utf-8')
-    await fs.writeFile(counterPath, counterSource.replace('Increment', 'Increment via HMR'))
+    await writeFileAtomically(counterPath, counterSource.replace('Increment', 'Increment via HMR'))
 
     await waitForText(page, '[data-testid="increment"]', 'Increment via HMR')
     await assertCount(page, 'Count: 3')
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello')
+  })
+
+  it('keeps working children mountable after a throwing edit and recovers after reload', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+    let source = `import { on } from '@remix-run/component'
+export function Child() {
+  let label = 'working'
+  return () => <output>{label}</output>
+}
+export function Counter(handle) {
+  let visible = false
+  let toggle = () => {
+    visible = !visible
+    handle.update()
+  }
+  return () => <main>
+    <input data-testid="field" />
+    <button mix={on('click', toggle)}>Toggle child</button>
+    {visible ? <Child /> : null}
+  </main>
+}`
+    await write(fixture.rootDir, 'app/Counter.tsx', source)
+    let page = await t.serve(await createHmrTestServer(fixture))
+    await openHmrPage(page)
+    await page.locator('[data-testid="field"]').fill('retained')
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'working')
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await page.waitForFunction(() => document.querySelector('output') === null)
+
+    let failed = waitForConsoleMessage(page, '[remix] HMR update failed')
+    await write(
+      fixture.rootDir,
+      'app/Counter.tsx',
+      `${source.replace('working', 'rejected')}\nthrow new Error('rejected edit')`,
+    )
+    await failed
+    // This callback and its Child reference were captured by the original setup.
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'working')
+    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'retained')
+
+    // The assets host drops its accept handler after an evaluation failure and reloads on recovery.
+    let recovered = waitForNavigation(page)
+    await write(fixture.rootDir, 'app/Counter.tsx', source.replace('working', 'recovered'))
+    await recovered
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'recovered')
+  })
+
+  it('keeps working children mountable after an awaited rejection and recovers after reload', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+    let source = `import { on } from '@remix-run/component'
+export function Child() {
+  let label = 'working'
+  return () => <output>{label}</output>
+}
+export function Counter(handle) {
+  let visible = false
+  let toggle = () => {
+    visible = !visible
+    handle.update()
+  }
+  return () => <main>
+    <input data-testid="field" />
+    <button mix={on('click', toggle)}>Toggle child</button>
+    {visible ? <Child /> : null}
+  </main>
+}`
+    await write(fixture.rootDir, 'app/Counter.tsx', source)
+    let page = await t.serve(await createHmrTestServer(fixture))
+    await openHmrPage(page)
+    await page.locator('[data-testid="field"]').fill('retained')
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'working')
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await page.waitForFunction(() => document.querySelector('output') === null)
+
+    let failed = waitForConsoleMessage(page, '[remix] HMR update failed')
+    await write(
+      fixture.rootDir,
+      'app/Counter.tsx',
+      `${source.replace('working', 'rejected')}\nawait Promise.reject(new Error('rejected edit'))`,
+    )
+    await failed
+    // This callback and its Child reference were captured by the original setup.
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'working')
+    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'retained')
+
+    // The assets host drops its accept handler after an evaluation failure and reloads on recovery.
+    let recovered = waitForNavigation(page)
+    await write(fixture.rootDir, 'app/Counter.tsx', source.replace('working', 'recovered'))
+    await recovered
+    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await waitForText(page, 'output', 'recovered')
   })
 
   it('updates a component when an optimized barrel import is retargeted', async (t) => {
@@ -302,7 +401,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
     let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
     let counterSource = await fs.readFile(counterPath, 'utf-8')
-    await fs.writeFile(
+    await writeFileAtomically(
       counterPath,
       counterSource.replace('let count = globalThis.__counterInitialValue', 'let count = 100'),
     )
@@ -365,7 +464,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
     let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
     let counterSource = await fs.readFile(counterPath, 'utf-8')
-    await fs.writeFile(
+    await writeFileAtomically(
       counterPath,
       counterSource
         .replace(
@@ -392,7 +491,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
     let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
     let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
-    await fs.writeFile(
+    await writeFileAtomically(
       clientFieldPath,
       clientFieldSource.replace('Run callback before HMR', 'Run callback after HMR'),
     )
@@ -414,10 +513,13 @@ describe('component-hmr e2e', { skip: isBun }, () => {
     let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
 
     let failedUpdate = waitForConsoleMessage(page, '[remix] HMR update failed')
-    await fs.writeFile(clientFieldPath, clientFieldSource.replace("'Client: before'", "'Client:"))
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace("'Client: before'", "'Client:"),
+    )
     await failedUpdate
 
-    await fs.writeFile(
+    await writeFileAtomically(
       clientFieldPath,
       clientFieldSource.replace('Client: before', 'Client: after!!!!!'),
     )
@@ -438,14 +540,17 @@ describe('component-hmr e2e', { skip: isBun }, () => {
     let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
 
     let failedUpdate = waitForConsoleMessage(page, '[remix] HMR update failed')
-    await fs.writeFile(clientFieldPath, clientFieldSource.replace("'Client: before'", "'Client:"))
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace("'Client: before'", "'Client:"),
+    )
     await failedUpdate
 
     let lostConnection = waitForConsoleMessage(page, '[remix] HMR connection lost')
     await server.restartAssets()
     await lostConnection
 
-    await fs.writeFile(
+    await writeFileAtomically(
       clientFieldPath,
       clientFieldSource.replace('Client: before', 'Client: after reconnect!!!!!'),
     )
@@ -471,14 +576,14 @@ describe('component-hmr e2e', { skip: isBun }, () => {
       let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
 
       let failedUpdate = waitForConsoleMessage(page, '[remix] HMR update failed')
-      await fs.writeFile(
+      await writeFileAtomically(
         clientFieldPath,
         clientFieldSource.replace('<ClientMessage />', '<ClientMessage'),
       )
       await failedUpdate
       assert.equal(server.readyCount, 1)
 
-      await fs.writeFile(
+      await writeFileAtomically(
         clientFieldPath,
         clientFieldSource.replace('<ClientMessage />', 'Client: after server update!!!!!'),
       )
@@ -522,7 +627,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
       let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
       let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
-      await fs.writeFile(
+      await writeFileAtomically(
         clientFieldPath,
         clientFieldSource.replace('<ClientMessage />', 'Client: component update'),
       )
@@ -569,7 +674,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
       let entryPath = path.join(fixture.rootDir, 'app/entry.tsx')
       let entrySource = await fs.readFile(entryPath, 'utf-8')
       let reloaded = waitForReloadedApp(page)
-      await fs.writeFile(
+      await writeFileAtomically(
         entryPath,
         entrySource.replace('Frame adoption failed:', 'Updated frame adoption failed:'),
       )

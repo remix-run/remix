@@ -557,13 +557,14 @@ export async function editClientField(
   text: string,
   clientEntry: boolean,
 ): Promise<void> {
-  let filePath = path.join(fixture.rootDir, 'app/ClientField.tsx')
-  let temporaryPath = `${filePath}.tmp`
   // node-hmr logs the change after marking itself not ready, and the proxy holds requests until
   // the runner is ready again, so responses after this log reflect the edit.
   let observed = server.waitForOutput(/(hmr update|restart) .*app\/ClientField\.tsx/)
-  await fs.writeFile(temporaryPath, getClientFieldSource({ child: text, clientEntry }))
-  await fs.rename(temporaryPath, filePath)
+  await write(
+    fixture.rootDir,
+    'app/ClientField.tsx',
+    getClientFieldSource({ child: text, clientEntry }),
+  )
   await observed
 
   await assertFreshClientFieldResponses(server, text, clientEntry)
@@ -621,6 +622,8 @@ function getNodeHmrProxyDevSource(): string {
     '    // The child writes this file before it reports ready, and createHmrReadyFetch only calls',
     '    // this after the runner is ready.',
     '    url.port = await readFile(process.env.CHILD_PORT_FILE, "utf8")',
+    '    // Shows when held document requests are released after a restart.',
+    '    if (!url.pathname.startsWith("/assets/")) console.log(`proxy forward ${url.pathname}`)',
     '    return await fetch(url, init)',
     '  },',
     '})',
@@ -1115,13 +1118,26 @@ export async function startNodeHmrFixtureServer(
   let closePromise: Promise<void> | undefined
   let stateWaiters = new Set<() => void>()
 
+  let startedAt = performance.now()
+  let outputAtLineStart = true
+
   function notifyStateWaiters() {
     for (let waiter of stateWaiters) waiter()
   }
 
+  // Elapsed times show which phase stalled when a fixture times out.
+  function appendOutput(chunk: string) {
+    let elapsed = `[+${Math.round(performance.now() - startedAt)}ms] `
+    for (let part of chunk.split(/(?<=\n)/)) {
+      if (outputAtLineStart) processOutput += elapsed
+      processOutput += part
+      outputAtLineStart = part.endsWith('\n')
+    }
+  }
+
   child.stdout?.setEncoding('utf-8')
   child.stdout?.on('data', (chunk: string) => {
-    processOutput += chunk
+    appendOutput(chunk)
     lineBuffer += chunk
 
     let lines = lineBuffer.split('\n')
@@ -1137,7 +1153,7 @@ export async function startNodeHmrFixtureServer(
 
   child.stderr?.setEncoding('utf-8')
   child.stderr?.on('data', (chunk: string) => {
-    processOutput += chunk
+    appendOutput(chunk)
     notifyStateWaiters()
   })
 
@@ -1670,5 +1686,13 @@ async function stopProcess(child: ChildProcess, closed: Promise<void>): Promise<
 export async function write(rootDir: string, rel: string, content: string): Promise<void> {
   let filePath = path.join(rootDir, rel)
   await fs.mkdir(path.dirname(filePath), { recursive: true })
-  await fs.writeFile(filePath, content)
+  await writeFileAtomically(filePath, content)
+}
+
+// Under load, a watcher poll between writeFile's truncate and its data reports an empty module,
+// which turns an HMR update into a full reload. Renaming a complete file avoids that state.
+export async function writeFileAtomically(filePath: string, content: string): Promise<void> {
+  let temporaryPath = `${filePath}.tmp`
+  await fs.writeFile(temporaryPath, content)
+  await fs.rename(temporaryPath, filePath)
 }
