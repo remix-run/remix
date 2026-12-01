@@ -1,2 +1,13 @@
 @import '../../../../shared/styles/public/docs.css';
 @import './api.css';
+
+[data-docs-search-results] > section + section {
+  margin-top: var(--rmx-space-lg);
+}
+
+.docs-search-group-heading {
+  margin: 0 var(--rmx-space-xs) var(--rmx-space-sm);
+  color: var(--rmx-color-text-secondary);
+  font-size: var(--docs-font-size-label);
+  font-weight: var(--rmx-font-weight-semibold);
+}

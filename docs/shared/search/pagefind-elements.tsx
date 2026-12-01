@@ -1,10 +1,11 @@
 /// <reference path="./pagefind.d.ts" />
 
-import type { Handle } from 'remix/component'
+import type { Handle, RemixNode } from 'remix/component'
 
 export interface PagefindElementsProps {
   baseUrl: string
   bundlePath: string
+  children?: RemixNode
 }
 
 /**
@@ -19,11 +20,9 @@ export function PagefindElements(handle: Handle<PagefindElementsProps>) {
         base-url={handle.props.baseUrl}
         bundle-path={handle.props.bundlePath}
       ></pagefind-config>
-      <pagefind-modal
-        data-rmx-key="pagefind-modal"
-        data-rmx-preserve-dom
-        reset-on-close
-      ></pagefind-modal>
+      <pagefind-modal data-rmx-key="pagefind-modal" data-rmx-preserve-dom reset-on-close>
+        {handle.props.children}
+      </pagefind-modal>
     </>
   )
 }

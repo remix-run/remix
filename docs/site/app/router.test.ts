@@ -85,6 +85,7 @@ describe('createDocsRouter()', () => {
     let html = await response.text()
 
     assert.match(html, /<title[^>]*>API Reference \| Remix Docs<\/title>/)
+    assert.ok(html.includes('data-pagefind-filter="section:API Reference"'))
     assert.match(html, /href="\/api\/" aria-current="page"[^>]*>API Reference<\/a>/)
     assert.match(html, /data-api-nav-back[^>]*>.*Docs<\/a>/s)
     assert.match(html, />Packages<\/h2>/)

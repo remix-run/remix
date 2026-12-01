@@ -83,6 +83,7 @@ export function ReferenceDocument(
           ) : null
         }
         nofollow={shouldNofollow}
+        searchSection={page.id === HOME_PAGE_ID ? 'Guides' : 'API Reference'}
         brandLabel="Remix Docs"
         compactSearch
         navigation={<DocsNavigation registry={registry} page={page} />}
@@ -111,6 +112,7 @@ export function DocsDocument(
     path: string
     head?: RemixNode
     nofollow?: boolean
+    searchSection: 'Guides' | 'API Reference'
     brandLabel: string
     compactSearch?: boolean
     navigation: RemixNode
@@ -144,7 +146,7 @@ export function DocsDocument(
           stylesheetPreloads={stylesheetPreloads}
           searchEnabled={searchEnabled}
         />
-        <body>
+        <body data-pagefind-filter={`section:${handle.props.searchSection}`}>
           <DocsShell
             header={
               <DocsHeader
@@ -167,7 +169,18 @@ export function DocsDocument(
             <PagefindElements
               baseUrl={routes.home.href()}
               bundlePath={routes.assets.href({ asset: 'pagefind/' })}
-            />
+            >
+              <pagefind-modal-header>
+                <pagefind-input></pagefind-input>
+              </pagefind-modal-header>
+              <pagefind-modal-body>
+                <pagefind-summary></pagefind-summary>
+                <div data-docs-search-results />
+              </pagefind-modal-body>
+              <pagefind-modal-footer>
+                <pagefind-keyboard-hints></pagefind-keyboard-hints>
+              </pagefind-modal-footer>
+            </PagefindElements>
           ) : null}
         </body>
       </html>

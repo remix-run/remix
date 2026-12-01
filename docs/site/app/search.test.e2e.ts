@@ -1,0 +1,84 @@
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
+
+import * as pagefind from 'pagefind'
+import * as assert from 'remix/assert'
+import { createTestServer } from 'remix/node-fetch-server/test'
+import { describe, it } from 'remix/test'
+
+import { createAssetServer } from './assets.ts'
+import { createDocsRouter } from './router.ts'
+
+describe('Docs search', () => {
+  it('shows guide matches before API reference matches and navigates across both groups', async (t) => {
+    let pagefindAssetsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-docs-search-'))
+    t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
+    let assetServer = createAssetServer()
+    t.after(() => assetServer.close())
+    let router = createDocsRouter({ assetServer, pagefindAssetsDir })
+
+    let { index, errors } = await pagefind.createIndex()
+    t.after(() => pagefind.close())
+    assert.ok(index, errors.join('\n'))
+    let guide = await router.fetch(new Request('http://localhost/interactivity/'))
+    assert.equal(guide.status, 200)
+    assert.deepEqual(
+      (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
+      [],
+    )
+    assert.deepEqual(
+      (
+        await index.addHTMLFile({
+          url: '/api/component/function/prefetch/',
+          content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
+            <h1>prefetch</h1><p>Call prefetch when there is spare bandwidth.</p>
+          </main></body></html>`,
+        })
+      ).errors,
+      [],
+    )
+    assert.deepEqual((await index.writeFiles({ outputPath: pagefindAssetsDir })).errors, [])
+
+    let page = await t.serve(await createTestServer(router.fetch))
+    await page.goto('/')
+    let trigger = page.locator('#docs-search-button')
+    await trigger.click()
+    let modal = page.getByRole('dialog', { name: 'search' })
+    let input = modal.getByRole('searchbox')
+    await input.fill('prefetch')
+
+    let guideResult = modal.getByRole('link', { name: 'Interactivity', exact: true })
+    let apiResult = modal.getByRole('link', { name: 'prefetch', exact: true })
+    await guideResult.waitFor()
+    await apiResult.waitFor()
+    assert.deepEqual(await modal.getByRole('heading').allTextContents(), [
+      'Guides',
+      'API Reference',
+    ])
+    let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
+    assert.equal(
+      new URL((await section.getAttribute('href')) ?? '').hash,
+      '#prefetch-links-before-navigation',
+    )
+
+    await input.press('ArrowDown')
+    await guideResult.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await section.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
+    await apiResult.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowUp')
+    await section.and(page.locator(':focus')).waitFor()
+
+    await input.fill('bandwidth')
+    await modal.locator('mark').filter({ hasText: 'bandwidth' }).waitFor()
+    assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['API Reference'])
+
+    await page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'hidden' })
+    await trigger.and(page.locator(':focus[aria-expanded="false"]')).waitFor()
+    await trigger.click()
+    assert.equal(await input.inputValue(), '')
+  })
+})
