@@ -78,11 +78,11 @@ export function PressStateDemo(handle: Handle) {
       tabIndex={0}
       mix={[
         onPressStart(() => {
-            setPressed(true);
-          }),
-onPressEnd(() => {
-            setPressed(false);
-          }),
+          setPressed(true);
+        }),
+        onPressEnd(() => {
+          setPressed(false);
+        }),
         css({
           display: "grid",
           width: 120,
