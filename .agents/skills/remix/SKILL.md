@@ -108,7 +108,7 @@ Event handlers run only when the component is mounted or hydrated in the browser
 
 ## Modern Browser UI
 
-When adapting web-platform examples to Remix or implementing native dialogs, popovers, motion, theme behavior, or layout-sensitive UI, read [modern browser UI](references/modern-web.md). It maps vanilla browser patterns to installed Remix APIs.
+For modern web platform best practices (native dialogs, popovers, CSS layout, motion, accessibility, performance), we recommend pairing this skill with Google Chrome's [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) skill (`npx modern-web-guidance@latest install`). When using it — or adapting any vanilla web-platform example to Remix — read [modern browser UI](references/modern-web.md) to map those patterns to installed Remix APIs.
 
 ## Verify the Behavior
 

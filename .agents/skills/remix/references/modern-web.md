@@ -1,6 +1,6 @@
 # Modern Browser UI in Remix
 
-Use this reference when adapting vanilla web-platform examples (for example from MDN, Chrome docs, or the `modern-web-guidance` skill) to Remix, or when working with native overlays, motion, theme preferences, or layout stability. Check the installed Remix guides and API READMEs through `node_modules/remix/INDEX.md` first — they define the contract for the app's version.
+Remix recommends Google Chrome's [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) skill (`npx modern-web-guidance@latest install`) as the companion reference for modern web platform best practices. Rather than vendoring that corpus into Remix or making web fetches on every task, use it directly when installed — and use this reference to translate its vanilla HTML/CSS/JS patterns (or any MDN/Chrome docs example) into idiomatic Remix. Check the installed Remix guides and API READMEs through `node_modules/remix/INDEX.md` first — they define the contract for the app's version.
 
 Check feature support against the app's supported browser versions rather than assuming a Baseline label covers older clients, and keep a working fallback when a native feature is an enhancement. Prefer existing Remix primitives when they already cover the behavior.
 
