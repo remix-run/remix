@@ -30,6 +30,10 @@ async function openFixture(t: TestContext) {
   )
   await page.goto('/')
   await page.locator('#plain').waitFor()
+  // Keep short presses short even if the runner stalls between browser commands.
+  // Pause after the installed time so setup doesn't race the machine's clock.
+  await page.clock.install({ time: '2026-01-01' })
+  await page.clock.pauseAt('2026-01-02')
   return page
 }
 
@@ -49,16 +53,13 @@ describe('press lifecycle browser interactions', () => {
     await moveTo(page, '#changing')
     await page.mouse.down()
     await page.locator('#changing[data-updated]').waitFor()
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.mouse.up()
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
   })
 
   it('clicks once on a short press after its start handler removes itself', async (t) => {
     let page = await openFixture(t)
-    // Pause after the installed time so setup doesn't race the machine's clock.
-    await page.clock.install({ time: '2026-01-01' })
-    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#changing')
     await page.mouse.down()
     await page.locator('#changing[data-updated]').waitFor()
@@ -72,7 +73,7 @@ describe('press lifecycle browser interactions', () => {
     await page.locator('#changing').focus()
     await page.keyboard.down('Enter')
     await page.locator('#changing[data-updated]').waitFor()
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
   })
@@ -91,7 +92,7 @@ describe('press lifecycle browser interactions', () => {
     await moveTo(page, '#long')
     await page.mouse.down()
     expect(await log(page)).toEqual(['start'])
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.mouse.up()
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
 
@@ -103,8 +104,6 @@ describe('press lifecycle browser interactions', () => {
 
   it('activates on click without calling onLongPress when the mouse is released early', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install({ time: '2026-01-01' })
-    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#long')
     await page.mouse.down()
     await page.mouse.up()
@@ -114,8 +113,6 @@ describe('press lifecycle browser interactions', () => {
 
   it('cancels the hold when the mouse leaves the button before release', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install({ time: '2026-01-01' })
-    await page.clock.pauseAt('2026-01-02')
     await moveTo(page, '#long')
     await page.mouse.down()
     await page.mouse.move(400, 400)
@@ -173,8 +170,6 @@ describe('press lifecycle browser interactions', () => {
 
   it('retains browser user activation for Enter release clicks with onLongPress', async (t) => {
     let page = await openFixture(t)
-    await page.clock.install({ time: '2026-01-01' })
-    await page.clock.pauseAt('2026-01-02')
     await page.locator('#gated').focus()
     await page.keyboard.down('Enter')
     await page.keyboard.up('Enter')
@@ -188,7 +183,7 @@ describe('press lifecycle browser interactions', () => {
     let page = await openFixture(t)
     await page.locator('#long').focus()
     await page.keyboard.down('Enter')
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
   })
@@ -197,7 +192,7 @@ describe('press lifecycle browser interactions', () => {
     let page = await openFixture(t)
     await page.locator('#long').focus()
     for (let i = 0; i < 4; i++) await page.keyboard.down('Enter')
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
   })
@@ -235,7 +230,7 @@ describe('press lifecycle browser interactions', () => {
     let page = await openFixture(t)
     await page.locator('#submit').focus()
     await page.keyboard.down('Enter')
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['long'])
   })
@@ -247,6 +242,7 @@ describe('press lifecycle browser interactions', () => {
     await page.keyboard.down('Enter')
     expect(await log(page)).toEqual(['start'])
     await page.keyboard.up('Enter')
+    await page.clock.resume()
     await page.waitForFunction(() => window.log.includes('hash'))
     expect((await log(page)).sort()).toEqual(['click', 'end', 'hash', 'start'])
     expect(page.url()).toMatch(/#linked$/)
@@ -256,7 +252,7 @@ describe('press lifecycle browser interactions', () => {
     let page = await openFixture(t)
     await page.locator('#link').focus()
     await page.keyboard.down('Enter')
-    await page.waitForFunction(() => window.log.includes('long'))
+    await page.clock.runFor(300)
     await page.keyboard.up('Enter')
     expect(await log(page)).toEqual(['start', 'long', 'cancel'])
     expect(page.url()).not.toContain('#')
