@@ -118,7 +118,7 @@ When it fails, return to scenario selection and compare alternatives. Shortening
 
 ## Verify the result
 
-For changed motion, theme behavior, layout stability or modal interactions, use the matching [browser check](../remix/references/browser-checks.md). Consult [modern browser UI](../remix/references/modern-web.md) when translating a web-platform example into Remix.
+Consult [modern browser UI](../remix/references/modern-web.md) when translating a web-platform example into Remix or verifying motion, theme behavior, layout stability, or modal interactions.
 
 Review complete interaction sequences, not only isolated actions. Selection should still be valid after closing, blurring and submitting. Check that aliases or custom labels remain compatible with later validation, and distinguish internal state, visible text and submitted values. Verify native behaviors such as form reset instead of assuming that using a native input integrates the primitive with them.
 

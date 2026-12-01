@@ -1,1 +1,1 @@
-New apps created with `remix new` include focused agent guidance for adapting modern browser UI to Remix, with checks for layout stability, reduced motion, theme preferences and modal interactions.
+New apps created with `remix new` include focused agent guidance in `.agents/skills/remix/references/modern-web.md` for translating modern browser UI and web-platform patterns into idiomatic Remix.
