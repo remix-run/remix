@@ -15,6 +15,7 @@ export const meta = {
 
 const basic = await loadExample('tooltip/basic')
 const group = await loadExample('tooltip/group')
+const disabled = await loadExample('tooltip/disabled')
 
 const anatomyCode = await highlightSource(`
   import * as tooltip from '@remix-run/ui/tooltip'
@@ -40,6 +41,7 @@ const anatomyCode = await highlightSource(`
           mix={[
             tooltip.popup({ placement: 'top', offset: 8 }),
             css({
+              '&[data-open]': {},
               '&[data-state="open"]': {},
               '&[data-anchor-placement^="bottom"]': {},
               '&[data-instant]': {},
@@ -52,6 +54,7 @@ const anatomyCode = await highlightSource(`
               tooltip.arrow(),
               css({
                 '&[data-side="top"]': {},
+                '&[data-uncentered]': {},
               }),
             ]}
           />
@@ -223,6 +226,13 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           seam between the shapes.
         </p>
         <CodeBlock html={arrowCode} />
+      </Section>
+      <Section id="disabled" title="Disabled">
+        <p>
+          Pass <code>disabled</code> to <code>Context</code> to prevent a tooltip from opening and
+          close it immediately if it is already open.
+        </p>
+        <Example id="disabled-example" example={disabled} />
       </Section>
       <Section id="accessibility" title="Accessibility">
         <p>
