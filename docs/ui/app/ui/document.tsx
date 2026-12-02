@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
-import { PagefindElements, shouldLoadPagefind } from 'remix-docs-shared/search'
+import { shouldLoadPagefind } from 'remix-docs-shared/search'
 import { CodeBlockCopyButtons } from 'remix-docs-shared/ui/code-block-copy'
 import { DocsFooter } from 'remix-docs-shared/ui/docs-footer'
 import { createDocsNavigationLinks, DocsHeader } from 'remix-docs-shared/ui/docs-header'
@@ -105,7 +105,16 @@ export function UiDocument(handle: Handle<UiDocumentProps>) {
             </div>
           </DocsShell>
           {handle.props.outlet}
-          {searchEnabled ? <PagefindElements baseUrl="/" bundlePath="/assets/pagefind/" /> : null}
+          {searchEnabled ? (
+            <>
+              <pagefind-config base-url="/" bundle-path="/assets/pagefind/"></pagefind-config>
+              <pagefind-modal
+                data-rmx-key="pagefind-modal"
+                data-rmx-preserve-dom
+                reset-on-close
+              ></pagefind-modal>
+            </>
+          ) : null}
         </body>
       </html>
     )
