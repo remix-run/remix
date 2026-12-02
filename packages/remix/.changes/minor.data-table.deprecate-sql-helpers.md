@@ -1,0 +1,1 @@
+Deprecated the `/sql-helpers` import path and moved helpers to a new `/internal` path. These helpers are not intended for public consumption and are exported to share implementation code across the built-in database adapters. Exports remain available and deprecated through the `/sql-helpers` import path and will be removed in the next major release of Data Table.

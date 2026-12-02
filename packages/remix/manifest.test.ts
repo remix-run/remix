@@ -158,7 +158,7 @@ describe('manifest', () => {
     }
   })
 
-  it('all exports of every referenced package are covered', () => {
+  it('maps non-internal exports of every referenced package', () => {
     for (let pkgName of referencedPackages) {
       let short = shortName(pkgName)
       let pkgJsonPath = path.join(packagesDir, short, 'package.json')
@@ -171,10 +171,14 @@ describe('manifest', () => {
 
         let specifier = exportSpecifier(pkgName, exportPath)
 
-        // Every export of a package that appears anywhere in the manifest must
-        // itself appear as a value in the manifest. There is no mechanical
-        // fallback: once a package is referenced by a canonical remix path,
-        // all its exports must be explicitly mapped.
+        if (exportPath.startsWith('./internal/')) {
+          assert.ok(
+            !specifierToRemixPaths.has(specifier),
+            `Internal export "${specifier}" is mapped`,
+          )
+          continue
+        }
+
         assert.ok(
           specifierToRemixPaths.has(specifier),
           `Export "${exportPath}" of ${pkgName} (specifier "${specifier}") is not covered by ` +
@@ -423,22 +427,22 @@ describe('manifest', () => {
     }
   })
 
-  it('groups package index exports by README', () => {
-    let manifestExports = Object.keys(manifest)
-      .filter((exportName) => !exportName.startsWith('_'))
+  it('groups public package index exports by README', () => {
+    let publicExports = Object.keys(manifest)
+      .filter((exportName) => exportName !== 'remix/data-table/sql-helpers')
       .sort()
     let indexExports = remixIndexEntries.flatMap((entry) => entry.exportNames).sort()
     let markdownRows = createRemixIndex()
       .split('\n')
       .filter((line) => line.startsWith('| `remix/'))
 
-    assert.deepEqual(indexExports, manifestExports)
+    assert.deepEqual(indexExports, publicExports)
     assert.equal(markdownRows.length, remixIndexEntries.length)
     assert.equal(
       new Set(remixIndexEntries.map((entry) => entry.docsPath)).size,
       remixIndexEntries.length,
     )
-    assert.ok(remixIndexEntries.length < manifestExports.length)
+    assert.ok(remixIndexEntries.length < publicExports.length)
   })
 
   it('generates package index links to README mirrors', () => {
