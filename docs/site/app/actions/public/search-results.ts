@@ -139,7 +139,7 @@ function connectGroupedResults(
             api.push(result)
           }
         }
-        renderGroup('Guides', guides, 5)
+        renderGroup('Guides', guides, 3)
         renderGroup('Packages', packageOverviews, 3)
         renderGroup('APIs', api, 0)
       } else {
