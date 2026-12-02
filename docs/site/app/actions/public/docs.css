@@ -20,10 +20,6 @@
   margin-inline: 0;
 }
 
-:is(*, #\#):is(*, #\#):is(*, #\#) [data-docs-search-results] .pf-heading-chips {
-  padding-inline: 0;
-}
-
 :is(*, #\#):is(*, #\#):is(*, #\#)
   pagefind-modal
   .pf-modal-body
