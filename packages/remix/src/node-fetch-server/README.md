@@ -220,7 +220,7 @@ server.listen(443, () => {
 })
 ```
 
-When sending HTTP/2 responses, `createRequestListener()` and `sendResponse()` omit connection-specific headers, including fields named by `Connection`.
+When sending HTTP/2 responses, `createRequestListener()` and `sendResponse()` omit connection-specific headers. A `Connection` value in the Fetch response applies to that response's headers. A `Connection` value queued by Node middleware applies to the headers queued by Node middleware.
 
 ## Advanced Usage
 

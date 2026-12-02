@@ -87,6 +87,7 @@ describe('createRequestListener', () => {
             ['X-Hop', 'a'],
             ['X-Other-Hop', 'b'],
             ['X-End-To-End', 'retained'],
+            ['X-Middleware-Hop', 'fetch'],
             ['Set-Cookie', 'a=1'],
             ['Set-Cookie', 'b=2'],
           ],
@@ -95,9 +96,9 @@ describe('createRequestListener', () => {
     let req = createMockRequest()
     req.httpVersionMajor = 2
     let queuedHeaders = new Map([
-      ['connection', 'trailers'],
+      ['connection', 'x-middleware-hop'],
       ['keep-alive', 'timeout=5'],
-      ['trailers', 'node-only'],
+      ['x-middleware-hop', 'node-only'],
       ['x-hop', 'middleware'],
     ])
     let res = Object.assign(createMockResponse({ req }), {
@@ -114,7 +115,7 @@ describe('createRequestListener', () => {
 
     assert.deepEqual(writeHead.mock.calls[0].arguments, [
       201,
-      { 'set-cookie': ['a=1', 'b=2'], 'x-end-to-end': 'retained' },
+      { 'set-cookie': ['a=1', 'b=2'], 'x-end-to-end': 'retained', 'x-middleware-hop': 'fetch' },
     ])
     assert.deepEqual(Object.fromEntries(queuedHeaders), { 'x-hop': 'middleware' })
   })
@@ -1980,6 +1981,7 @@ function markMockRequestAborted(req: http.IncomingMessage): void {
 }
 
 function createPendingMockRequest(): http.IncomingMessage {
+  let rawHeaders = ['Transfer-Encoding', 'chunked']
   return Object.assign(
     new stream.Readable({
       read() {
@@ -1990,9 +1992,10 @@ function createPendingMockRequest(): http.IncomingMessage {
       url: '/',
       method: 'POST',
       httpVersionMajor: 1,
-      rawHeaders: ['Transfer-Encoding', 'chunked'],
+      rawHeaders,
       socket: {},
-      headers: { 'transfer-encoding': 'chunked' },
+      // Node exposes the original casing in rawHeaders and lowercase keys in headers.
+      headers: { [rawHeaders[0].toLowerCase()]: rawHeaders[1] },
     },
   ) as http.IncomingMessage
 }
