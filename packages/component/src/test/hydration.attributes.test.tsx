@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from '@remix-run/test'
 import { link } from '../index.ts'
 import { createRoot } from '../runtime/vdom.ts'
 import { renderToString } from '../server/stream.ts'
-import { invariant } from '../runtime/invariant.ts'
+import { invariant } from '../runtime/vnode.ts'
 
 describe('hydration', () => {
   let container: HTMLDivElement
@@ -238,7 +238,7 @@ describe('hydration', () => {
       expect(getComputedStyle(existingMath).getPropertyValue('math-style')).toBe('compact')
     })
 
-    it('hydrates SVG xlinkHref as xlink:href', async () => {
+    it('hydrates SVG xlinkHref as href', async () => {
       let html = await renderToString(
         <svg>
           <use xlinkHref="#icon-star" />
@@ -258,7 +258,39 @@ describe('hydration', () => {
       root.flush()
 
       expect(container.querySelector('use')).toBe(existingUse)
-      expect(existingUse.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe('#icon-star')
+      expect(existingUse.getAttribute('href')).toBe('#icon-star')
+    })
+
+    it('hydrates and updates SVG xlinkTitle in the XLink namespace', async () => {
+      let XLINK_NS = 'http://www.w3.org/1999/xlink'
+      let html = await renderToString(
+        <svg>
+          <use href="#one" xlinkTitle="One" />
+        </svg>,
+      )
+      container.innerHTML = html
+
+      let existingUse = container.querySelector('use')
+      invariant(existingUse)
+      expect(existingUse.getAttributeNS(XLINK_NS, 'title')).toBe('One')
+
+      let root = createRoot(container)
+      root.render(
+        <svg>
+          <use href="#one" xlinkTitle="One" />
+        </svg>,
+      )
+      root.flush()
+      expect(container.querySelector('use')).toBe(existingUse)
+
+      root.render(
+        <svg>
+          <use href="#one" xlinkTitle="Two" />
+        </svg>,
+      )
+      root.flush()
+      expect(existingUse.getAttributeNS(XLINK_NS, 'title')).toBe('Two')
+      expect(existingUse.attributes.length).toBe(2)
     })
 
     it('hydrates SVG viewBox with preserved case', async () => {
@@ -318,6 +350,128 @@ describe('hydration', () => {
       expect(existingFilter.getAttribute('filterUnits')).toBe('userSpaceOnUse')
       expect(existingFilter.getAttribute('filter-units')).toBe(null)
       expect(existingFilter.filterUnits.baseVal).toBe(1)
+    })
+
+    it('skips redundant DOM attribute and style mutations when hydrated props match SSR output', async (t) => {
+      let tree = (
+        <div
+          id="card"
+          class="metric-card"
+          tabIndex={0}
+          data-kind="summary"
+          aria-expanded={false}
+          style={{ backgroundColor: '#fff', padding: '12px', marginTop: 8 }}
+        >
+          <a href="/details" title="View details">
+            Open
+          </a>
+          <button disabled>Locked</button>
+        </div>
+      )
+
+      container.innerHTML = await renderToString(tree)
+      let mutations: MutationRecord[] = []
+      let observer = new MutationObserver((records) => mutations.push(...records))
+      observer.observe(container, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      })
+      t.after(() => observer.disconnect())
+
+      let root = createRoot(container)
+      t.after(() => root.dispose())
+      root.render(tree)
+      root.flush()
+      mutations.push(...observer.takeRecords())
+
+      expect(mutations.length).toBe(0)
+    })
+
+    it('applies non-reflected input indeterminate property and patches mismatched boolean/style props during hydration', async (t) => {
+      container.innerHTML = await renderToString(
+        <div>
+          <input type="checkbox" indeterminate />
+          <button disabled>Action</button>
+          <span style="color: red">Label</span>
+        </div>,
+      )
+      let root = createRoot(container)
+      t.after(() => root.dispose())
+      root.render(
+        <div>
+          <input type="checkbox" indeterminate />
+          <button disabled={false}>Action</button>
+          <span style="color: green">Label</span>
+        </div>,
+      )
+      root.flush()
+
+      let input = container.querySelector('input')
+      let button = container.querySelector('button')
+      let span = container.querySelector('span')
+      invariant(input && button && span)
+      expect(input.indeterminate).toBe(true)
+      expect(button.disabled).toBe(false)
+      expect(button.hasAttribute('disabled')).toBe(false)
+      expect(span.getAttribute('style')).toBe('color: green')
+    })
+
+    it('hydrates namespaced SVG attributes without redundant DOM writes', async (t) => {
+      let tree = (
+        <svg>
+          <use href="#icon" xlinkTitle="Star" />
+        </svg>
+      )
+      container.innerHTML = await renderToString(tree)
+
+      let mutations: MutationRecord[] = []
+      let observer = new MutationObserver((records) => mutations.push(...records))
+      observer.observe(container, { attributes: true, subtree: true })
+      t.after(() => observer.disconnect())
+
+      let root = createRoot(container)
+      t.after(() => root.dispose())
+      root.render(tree)
+      root.flush()
+      mutations.push(...observer.takeRecords())
+
+      expect(mutations.length).toBe(0)
+
+      // Mismatched namespaced attribute is still patched during hydration
+      let container2 = document.createElement('div')
+      container2.innerHTML = await renderToString(
+        <svg>
+          <use href="#icon" xlinkTitle="Server" />
+        </svg>,
+      )
+      let root2 = createRoot(container2)
+      t.after(() => root2.dispose())
+      root2.render(
+        <svg>
+          <use href="#icon" xlinkTitle="Client" />
+        </svg>,
+      )
+      root2.flush()
+      let use = container2.querySelector('use')
+      invariant(use)
+      expect(use.getAttributeNS('http://www.w3.org/1999/xlink', 'title')).toBe('Client')
+    })
+
+    it('applies media element DOM-only properties during hydration', async (t) => {
+      let node = <video playbackRate={2} volume={0.5} />
+      container.innerHTML = await renderToString(node)
+
+      let root = createRoot(container)
+      t.after(() => root.dispose())
+      root.render(node)
+      root.flush()
+
+      let video = container.querySelector('video')
+      invariant(video instanceof HTMLVideoElement)
+      expect(video.playbackRate).toBe(2)
+      expect(video.volume).toBe(0.5)
     })
   })
 })

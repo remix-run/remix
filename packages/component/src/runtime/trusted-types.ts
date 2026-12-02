@@ -1,6 +1,6 @@
 /// <reference types="trusted-types" preserve="true" />
 
-import { invariant } from './invariant.ts'
+import { invariant, isTrustedHTML } from './vnode.ts'
 
 /** The operation for which Remix requests a native trusted value. */
 export type TrustedTypesPurpose = 'raw-html' | 'frame' | 'prefetch' | 'import-map' | 'script'
@@ -15,11 +15,7 @@ export interface TrustedTypesPolicy {
   createScriptURL?(value: string, purpose: TrustedTypesPurpose): TrustedScriptURL
 }
 
-export function isTrustedHTML(value: unknown): value is TrustedHTML {
-  return typeof window !== 'undefined' && window.trustedTypes?.isHTML(value) === true
-}
-
-function trustedHTML(
+export function trustedHTML(
   value: string | TrustedHTML,
   purpose: TrustedTypesPurpose,
   policy?: TrustedTypesPolicy,

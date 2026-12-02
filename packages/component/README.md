@@ -437,12 +437,7 @@ A scalar controlled value selects the first matching option; arrays on multiple 
 
 ## Keys
 
-Give list items a `key` when a list can be reordered, filtered, or added to. Elements and components with matching keys are moved instead of recreated, so they keep:
-
-- their DOM nodes
-- component state in setup scope
-- focus and text selection
-- input values the user has typed
+Give each list item a stable `key` so Remix can reuse its DOM nodes and component state when the list changes. Here, `key={item.id}` keeps the text you type in each input with its item when you reverse the list.
 
 ```tsx
 import { on } from 'remix/component'
@@ -476,9 +471,13 @@ function ReorderableList(handle: Handle) {
 }
 ```
 
-Keys can be strings, numbers, or bigints, and must be unique among siblings. Use stable IDs from your data. An array index works only if the list never reorders, and a value created during render, such as `Math.random()`, makes every render look like a new item.
+Keys can be strings, numbers, or bigints and must be unique among siblings. An array index identifies a position, so it can refer to a different item after an insertion, removal, or reorder. A key generated with `Math.random()` makes Remix recreate the item on every render.
 
 `key` exists only in the component tree and isn't rendered to HTML. To keep server-rendered siblings matched to the same live elements when a frame reloads, add a `data-rmx-key` attribute. See [Preserving Client-Owned DOM](#preserving-client-owned-dom).
+
+When keyed rendering or a frame reload moves a single matched element within its parent, Remix uses [`moveBefore()`](https://developer.mozilla.org/en-US/docs/Web/API/Element/moveBefore) where available. A focused input keeps focus and its selection, iframes keep their documents, CSS animations continue, and modal dialogs and popovers stay open. Remix reinserts multi-node fragments, frames, and hydration boundaries. It also uses insertion in browsers without `moveBefore()`. Reinsertion can reset browser state.
+
+A custom element can define [`connectedMoveCallback()`](https://html.spec.whatwg.org/multipage/custom-elements.html#preserving-custom-element-state-when-moved) to skip its usual disconnect and connect callbacks during a native move. Keep DOM edits in that callback within the element. Remix manages the surrounding siblings and boundary markers.
 
 ## Events
 
@@ -1615,6 +1614,7 @@ function AccountPage() {
 ```
 
 - Every `data-rmx-src` override must resolve to the document origin, using `document.baseURI` for relative URLs.
+- Links with an explicit `referrerpolicy`, and links or forms with `rel="noreferrer"`, use document navigation so the browser applies their referrer restrictions.
 - Browsers ignore `data-rmx-history` without the client runtime and use their normal history behavior.
 - Scroll and focus controls accept the Navigation API values `"after-transition"` (the default) and `"manual"`. The equivalent options for `navigate()` and `link()` are `resetScroll: 'manual'` and `resetFocus: 'manual'`. Boolean options and `"true"`/`"false"` attribute values are still supported, where `true` means `"after-transition"` and `false` means `"manual"`.
 
@@ -1701,7 +1701,7 @@ Add `data-rmx-prefetch` to a link to load its destination before navigation:
 
 For application triggers, import `prefetch` from `remix/component` and call `prefetch(src, { target, signal })` or `prefetch(anchor, { signal })`. Anchor calls use the link's navigation source and frame target; they require no prefetch marker and accept no destination overrides. `prefetch()` returns `void`.
 
-Remix skips document-navigation links, downloads, targets other than `_self`, and named-frame links whose frame isn't mounted. Automatic triggers also honor Save-Data and `slow-2g` or `2g` connections; imperative calls bypass that network check.
+Remix skips document-navigation links, downloads, links with an explicit `referrerpolicy` or `rel="noreferrer"`, targets other than `_self`, and named-frame links whose frame isn't mounted. Automatic triggers also honor Save-Data and `slow-2g` or `2g` connections; imperative calls bypass that network check.
 
 HTML requests are same-origin `GET`s with low priority, frame navigation headers, and `X-Remix-Prefetch: true`. Remix skips unsuccessful or non-HTML responses and waits for browser idle time before parsing, with a one-second timeout and a timer fallback.
 
@@ -1895,6 +1895,55 @@ for (let anchor of document.querySelectorAll<HTMLAnchorElement>('a[data-prefetch
 ## Single-Page Applications
 
 When every route runs in the browser and returns a component tree instead of an HTTP response, use `render()` and `run()` from [`remix/spa`](https://github.com/remix-run/remix/blob/main/packages/spa/README.md). Routes keep the router's standard `Request` to `Response` contract, and the runtime reuses frame navigation for links, forms, history traversal, redirects, cancellation, and `data-rmx-target`.
+
+## Portals
+
+`Portal` renders children into `document.body`, letting content escape an ancestor's clipping or stacking context. Import it from `remix/component`:
+
+```tsx
+import { Portal } from 'remix/component'
+
+function SaveStatus() {
+  return () => (
+    <Portal>
+      <p role="status" class="save-status">
+        All changes saved
+      </p>
+    </Portal>
+  )
+}
+```
+
+Pass an `HTMLElement` as `container` to choose another destination in the same document. Use `ref()` to capture the destination and wait until it is available before rendering the Portal:
+
+```tsx
+import { clientEntry, Portal, ref } from 'remix/component'
+import type { Handle } from 'remix/component'
+
+export const Preview = clientEntry(import.meta.url, function Preview(handle: Handle) {
+  let container: HTMLElement | undefined
+
+  return () => (
+    <>
+      <div
+        mix={ref((node) => {
+          container = node
+          handle.update()
+        })}
+      />
+      {container && (
+        <Portal container={container}>
+          <input aria-label="Draft title" defaultValue="Untitled" />
+        </Portal>
+      )}
+    </>
+  )
+})
+```
+
+DOM events bubble through the destination's ancestors. Inherited styles, form ownership, and keyboard navigation also follow the destination DOM. `Portal` only changes placement. Apply positioning and any interaction behaviour to its content.
+
+`Portal` renders nothing on the server and does not render its child components. Inside a [client entry](#client-entries), portal children render in the browser during hydration and subsequent updates. Without a client entry, its content stays absent.
 
 ## Related Packages
 

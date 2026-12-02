@@ -1,9 +1,9 @@
 import { expect } from '@remix-run/assert'
 import { describe, it, type TestContext } from '@remix-run/test'
 
-import { invariant } from '../runtime/invariant.ts'
+import { invariant } from '../runtime/vnode.ts'
 import { clientEntry } from '../runtime/client-entries.ts'
-import { jsx } from '../runtime/core/vnode.ts'
+import { jsx } from '../runtime/vnode.ts'
 import { Frame } from '../runtime/frame.ts'
 import { renderToStream } from '../server/stream.ts'
 
@@ -210,6 +210,7 @@ describe('Trusted Types enforcement', () => {
                   children: jsx('script', {
                     children: 'document.documentElement.dataset.svgExecuted="yes"',
                     xlinkHref: '/assets/inert-svg.js',
+                    xlinkTitle: 'Inert SVG',
                   }),
                 }),
                 jsx(Island, {}),
@@ -263,7 +264,8 @@ describe('Trusted Types enforcement', () => {
       document.documentElement.dataset.color = getComputedStyle(styled).color
       document.documentElement.dataset.island = document.querySelector('#island')?.textContent
       document.documentElement.dataset.calls = JSON.stringify(calls)
-      document.documentElement.dataset.svgHref = document.querySelector('svg script')?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+      document.documentElement.dataset.svgHref = document.querySelector('svg script')?.getAttribute('href')
+      document.documentElement.dataset.svgTitle = document.querySelector('svg script')?.getAttributeNS('http://www.w3.org/1999/xlink', 'title')
       document.documentElement.dataset.scriptNonce = document.querySelector('section > script').nonce
       app.dispose()
     `,
@@ -276,6 +278,7 @@ describe('Trusted Types enforcement', () => {
     expect(doc.documentElement.dataset.executed).toBeUndefined()
     expect(doc.documentElement.dataset.svgExecuted).toBeUndefined()
     expect(doc.documentElement.dataset.svgHref).toBe('/assets/inert-svg.js')
+    expect(doc.documentElement.dataset.svgTitle).toBe('Inert SVG')
     expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('frame')
     expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('import-map')
     expect(doc.querySelector<HTMLScriptElement>('script[data-rmx-import-map]')?.nonce).toBe(
@@ -512,6 +515,53 @@ describe('Trusted Types enforcement', () => {
     expect(JSON.parse(doc.documentElement.dataset.results ?? '[]')).toEqual(['A'])
   })
 
+  it('approves raw HTML updates while keeping portal content connected', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(value, purpose) { calls.push(purpose); return value },
+      })
+      let container = document.createElement('div')
+      document.body.append(container)
+      let root = createRoot(container, { trustedTypesPolicy: policy })
+      let portalRoot = createRoot(document.createElement('div'), { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      portalRoot.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Initial</p>') }))
+      let target = container.querySelector('article')
+      portalRoot.render(jsx(Portal, {
+        container: target,
+        children: jsx('p', { id: 'portal', innerHTML: unsafeHTML('<em>Portal</em>') }),
+      }))
+      let portal = target.querySelector('#portal')
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Updated</p>') }))
+      document.documentElement.dataset.updated = target.textContent
+      root.render(jsx('article', { innerHTML: policy.createHTML('<p>Native</p>', 'raw-html') }))
+      document.documentElement.dataset.native = target.textContent
+      root.render(jsx('article', { children: 'Final' }))
+      document.documentElement.dataset.final = target.textContent
+      document.documentElement.dataset.connected = String(portal.isConnected && target.querySelector('#portal') === portal)
+      document.documentElement.dataset.calls = JSON.stringify(calls)
+      if (errors.length) throw new Error(errors.join('; '))
+      portalRoot.dispose()
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.updated).toBe('UpdatedPortal')
+    expect(doc.documentElement.dataset.native).toBe('NativePortal')
+    expect(doc.documentElement.dataset.final).toBe('PortalFinal')
+    expect(doc.documentElement.dataset.connected).toBe('true')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toEqual([
+      'raw-html',
+      'raw-html',
+      'raw-html',
+      'raw-html',
+    ])
+  })
+
   it('retains legacy behavior when the browser has no Trusted Types API', async (t) => {
     let doc = await renderTrustedTypesDocument(
       t,
@@ -535,7 +585,7 @@ async function renderTrustedTypesDocument(
   options: { body?: string; enforce?: boolean } = {},
 ): Promise<Document> {
   let entry = new URL('../index.ts', import.meta.url).href
-  let vnode = new URL('../runtime/core/vnode.ts', import.meta.url).href
+  let vnode = new URL('../runtime/vnode.ts', import.meta.url).href
   let server = new URL('../server/stream.ts', import.meta.url).href
   let message = crypto.randomUUID()
   let html = `<!doctype html><html><head>
@@ -543,7 +593,7 @@ async function renderTrustedTypesDocument(
     <base href="${location.origin}/">
     <meta name="rmx-nonce" nonce="document-nonce">
     <script type="module" nonce="document-nonce">
-      import { run, createRoot, createRangeRoot, createMixin, Frame, unsafeHTML, defaultPrefetch } from ${JSON.stringify(entry)}
+      import { run, createRoot, createRangeRoot, createMixin, Frame, Portal, unsafeHTML, defaultPrefetch } from ${JSON.stringify(entry)}
       import { jsx } from ${JSON.stringify(vnode)}
       import { renderToString } from ${JSON.stringify(server)}
       try { ${script.replaceAll('</script', '<\\/script')} }

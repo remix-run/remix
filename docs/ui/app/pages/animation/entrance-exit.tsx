@@ -74,6 +74,21 @@ const identityCode = await highlightSource(`
   )}
 `)
 
+const dynamicExitCode = await highlightSource(`
+  <div
+    key={activeTab}
+    mix={animateExit((node) => {
+      if (!shouldAnimate) return false
+      return {
+        opacity: 0,
+        translate: \`\${direction * node.offsetWidth}px 0\`,
+        duration: 200,
+        easing: 'ease-in',
+      }
+    })}
+  />
+`)
+
 const initialEntranceCode = await highlightSource(
   `
     animateEntrance({ opacity: 0, ...spring('snappy'), initial: false })
@@ -106,6 +121,15 @@ export default function EntranceExitPage(handle: Handle<PageProps>) {
           individual properties.
         </p>
         <CodeBlock html={propertyTimingCode} />
+      </Section>
+      <Section id="dynamic-exit" title="Dynamic exit configuration">
+        <p>
+          Pass a function to <code>animateExit()</code> to compute the exit configuration when
+          removal begins instead of during the element’s last render. The callback receives the
+          exiting element and can read updated parent state or return <code>false</code>,{' '}
+          <code>null</code>, or <code>undefined</code> to skip the exit animation.
+        </p>
+        <CodeBlock html={dynamicExitCode} />
       </Section>
       <Section id="identity" title="Keys and interrupted animations">
         <p>
@@ -202,6 +226,14 @@ export default function EntranceExitPage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="false or null" type="false | null">
             Removes the element without an exit animation.
+          </ApiEntry>
+          <ApiEntry
+            name="Callback"
+            type="(node: Element) => boolean | null | undefined | { duration: number, easing?: string, delay?: number, composite?: CompositeOperation, initial?: boolean, transition?: Record<string, { duration?: number, easing?: string, delay?: number, composite?: CompositeOperation } | undefined>, [property: string]: unknown }"
+          >
+            Evaluated lazily when removal begins with the exiting element. Returns any accepted exit
+            configuration value, including <code>false</code>, <code>null</code>, or{' '}
+            <code>undefined</code> to skip the exit animation.
           </ApiEntry>
         </ApiTable>
         <p>

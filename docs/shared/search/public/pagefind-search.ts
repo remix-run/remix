@@ -61,13 +61,14 @@ async function openPagefindSearch(trigger: HTMLElement): Promise<void> {
   document.getElementById(FULL_TRIGGER_ID)?.setAttribute('aria-expanded', 'false')
   if (dialog?.id) trigger.setAttribute('aria-controls', dialog.id)
   trigger.setAttribute('aria-expanded', 'true')
+  // Pagefind skips resetting its input while the input still has focus.
   dialog?.addEventListener(
     'close',
     () => {
       trigger.setAttribute('aria-expanded', 'false')
       if (trigger.isConnected) trigger.focus()
     },
-    { once: true },
+    { capture: true, once: true },
   )
   open.call(modal)
 }

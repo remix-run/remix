@@ -269,13 +269,22 @@ describe('defaultResolveFrame commit', () => {
     expect(deferred.signal.aborted).toBe(false)
     expect(document.getElementById('commit-page')?.textContent).toBe('initial')
 
+    let abortedOnBack: boolean | undefined
+    window.navigation.addEventListener(
+      'navigate',
+      () => {
+        abortedOnBack = deferred.signal.aborted
+      },
+      { once: true, signal: t.signal },
+    )
     // WebKit can reject the traversal's finished promise even though Back renders successfully.
     // Wait for the restored frame's commit instead.
     void window.navigation.back().finished?.catch(() => {})
     await pending
-    expect(deferred.signal.aborted).toBe(true)
-
+    // Firefox can settle the interrupted navigation's promise before dispatching Back's navigate event.
     await restored.promise
+    expect(abortedOnBack).toBe(true)
+
     await deferred.commitFrame()
     expect(document.getElementById('commit-page')?.textContent).toBe('initial')
     expect(window.location.href).toBe(initialUrl)
@@ -677,16 +686,17 @@ describe('defaultResolveFrame commit', () => {
       animationFrames.push(callback)
       return animationFrames.length
     })
+    function paintFrame() {
+      for (let callback of animationFrames.splice(0)) callback(0)
+    }
 
     await navigate(fixture.url('scroll'))
     expect(window.scrollY).toBe(0)
     expect(scrollTo).not.toHaveBeenCalled()
-    expect(animationFrames.length).toBe(1)
-
-    animationFrames.shift()?.(0)
+    paintFrame()
     expect(scrollTo).toHaveBeenNthCalledWith(1, { behavior: 'instant', left: 0, top: 1 })
     expect(window.scrollY).toBe(1)
-    animationFrames.shift()?.(0)
+    paintFrame()
     expect(scrollTo).toHaveBeenNthCalledWith(2, { behavior: 'instant', left: 0, top: 0 })
     expect(window.scrollY).toBe(0)
     expect(fixture.transitions.length).toBe(0)

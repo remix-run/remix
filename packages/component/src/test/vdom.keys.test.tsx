@@ -2,12 +2,43 @@ import * as assert from '@remix-run/assert'
 import { expect } from '@remix-run/assert'
 import { describe, it, type TestContext } from '@remix-run/test'
 import { createRoot } from '../runtime/vdom.ts'
-import { invariant } from '../runtime/invariant.ts'
+import { Fragment, invariant } from '../runtime/vnode.ts'
 import { createElement } from '../runtime/create-element.ts'
-import { Fragment, type Handle, type RemixNode } from '../runtime/component.ts'
+import type { Handle, RemixNode } from '../runtime/component.ts'
 
 describe('vnode rendering (keys)', () => {
   describe('keyed list with non-keyed sibling', () => {
+    it('keeps unkeyed matches in order after missing a child type', () => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      root.render(
+        <>
+          <b key="kept" />
+          <span />
+          <i />
+          <span />
+        </>,
+      )
+      let [keyed, skipped, italic, span] = Array.from(container.children)
+
+      root.render(
+        <>
+          <b key="kept" />
+          <em />
+          <i />
+          <span />
+          <span />
+        </>,
+      )
+      let children = container.children
+      expect(children[0]).toBe(keyed)
+      expect(children[1].localName).toBe('em')
+      expect(children[2]).toBe(italic)
+      expect(children[3]).toBe(span)
+      expect(children[4].localName).toBe('span')
+      expect(skipped.parentNode).toBe(null)
+    })
+
     it('appends keyed component before non-keyed sibling', () => {
       let container = document.createElement('div')
       let root = createRoot(container)
@@ -761,9 +792,62 @@ describe('vnode rendering (keys)', () => {
     })
   })
 
+  describe('state-preserving keyed moves', () => {
+    it(
+      'preserves focus and custom element lifecycles when a keyed component moves',
+      { skip: typeof Element.prototype.moveBefore !== 'function' },
+      (t) => {
+        let { render, container } = createConnectedRoot(t)
+        class Widget extends HTMLElement {
+          events: string[] = []
+          connectedCallback() {
+            this.events.push('connected')
+          }
+          disconnectedCallback() {
+            this.events.push('disconnected')
+          }
+        }
+        customElements.define('rmx-keyed-legacy-move', Widget)
+        customElements.define(
+          'rmx-keyed-native-move',
+          class extends Widget {
+            connectedMoveCallback() {
+              this.events.push('moved')
+            }
+          },
+        )
+        function Card(handle: Handle<{ children: RemixNode }>) {
+          return () => <section>{handle.props.children}</section>
+        }
+        let card = (
+          <Card key="a">
+            {createElement('rmx-keyed-native-move', { tabIndex: 0 })}
+            {createElement('rmx-keyed-legacy-move', {})}
+          </Card>
+        )
+        let b = <span key="b">B</span>
+        let c = <span key="c">C</span>
+        render([b, c, card])
+        let native = container.querySelector('rmx-keyed-native-move')
+        let legacy = container.querySelector('rmx-keyed-legacy-move')
+        invariant(native instanceof Widget && legacy instanceof Widget)
+        native.focus()
+        native.addEventListener('blur', () => native.events.push('blurred'), { signal: t.signal })
+
+        render([card, b, c])
+
+        expect(container.firstElementChild).toBe(native.parentNode)
+        expect(document.activeElement).toBe(native)
+        expect(native.events).toEqual(['connected', 'moved'])
+        expect(legacy.events).toEqual(['connected', 'disconnected', 'connected'])
+      },
+    )
+  })
+
   describe('focus and selection across keyed moves', () => {
-    it('keeps focus and selection on a text input that a keyed reorder moves', (t) => {
+    it('restores focus and selection on a moved input when native moves are unavailable', (t) => {
       let { render, container } = createConnectedRoot(t)
+      Object.defineProperty(container, 'moveBefore', { value: undefined })
       let item = (key: string) => <input key={key} id={key} type="text" />
       render(['a', 'b', 'c'].map(item))
       let input = getInput(container, 'a')
@@ -776,6 +860,29 @@ describe('vnode rendering (keys)', () => {
       expect(document.activeElement).toBe(input)
       expect(input.selectionStart).toBe(6)
       expect(input.selectionEnd).toBe(11)
+    })
+
+    it('restores ancestor scroll after focus handlers run during a keyed move', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      Object.defineProperty(container, 'moveBefore', { value: undefined })
+      container.style.cssText = 'height: 40px; overflow: auto; overflow-anchor: none'
+      let item = (key: string) => (
+        <input key={key} id={key} style={{ display: 'block', height: '60px' }} />
+      )
+      render(['a', 'b', 'c'].map(item))
+      let input = getInput(container, 'a')
+      input.focus()
+      container.scrollTop = 10
+      let restored = false
+      input.addEventListener('focus', () => {
+        restored = true
+        container.scrollTop = 50
+      })
+
+      expectToMove(input, () => render(['b', 'c', 'a'].map(item)))
+
+      expect(restored).toBe(true)
+      expect(container.scrollTop).toBe(10)
     })
 
     it('keeps focus and selection on a textarea that a keyed reorder moves', (t) => {
@@ -850,6 +957,130 @@ describe('vnode rendering (keys)', () => {
         expect(document.activeElement).toBe(element)
         render([])
       }
+    })
+
+    it('keeps focus and selection when a keyed multi-node fragment moves', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      let item = (key: string) => (
+        <Fragment key={key}>
+          <label>{key}</label>
+          <input id={key} type="text" />
+        </Fragment>
+      )
+      render(['a', 'b', 'c'].map(item))
+      let input = getInput(container, 'a')
+      input.value = 'Hello World'
+      input.focus()
+      input.setSelectionRange(2, 7)
+
+      expectToMove(input, () => render(['b', 'c', 'a'].map(item)))
+
+      expect(document.activeElement).toBe(input)
+      expect(input.selectionStart).toBe(2)
+      expect(input.selectionEnd).toBe(7)
+    })
+
+    it('restores focus and selection when a keyed multi-node fragment falls back to insertBefore', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      Object.defineProperty(container, 'moveBefore', { value: undefined })
+      let insertSpy = t.mock.method(container, 'insertBefore')
+      let item = (key: string) => (
+        <Fragment key={key}>
+          <label>{key}</label>
+          <input id={key} type="text" />
+        </Fragment>
+      )
+      render(['a', 'b', 'c'].map(item))
+      insertSpy.mock.resetCalls()
+      let input = getInput(container, 'a')
+      input.value = 'Hello World'
+      input.focus()
+      input.setSelectionRange(2, 7, 'backward')
+
+      expectToMove(input, () => render(['b', 'c', 'a'].map(item)))
+
+      expect(insertSpy.mock.callCount()).toBeGreaterThan(0)
+      expect(document.activeElement).toBe(input)
+      expect(input.selectionStart).toBe(2)
+      expect(input.selectionEnd).toBe(7)
+      expect(input.selectionDirection).toBe('backward')
+    })
+
+    it('restores focus on a descendant input and ancestor scroll when a moved container falls back', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      Object.defineProperty(container, 'moveBefore', { value: undefined })
+      let item = (key: string) => (
+        <div key={key} id={`box-${key}`} style={{ height: '40px', overflow: 'auto' }}>
+          <div style={{ height: '80px' }} />
+          <input id={key} type="text" />
+        </div>
+      )
+      render(['a', 'b', 'c'].map(item))
+      let box = container.querySelector('#box-a')
+      invariant(box instanceof HTMLDivElement)
+      let input = getInput(container, 'a')
+      input.value = 'Descendant'
+      input.focus()
+      input.setSelectionRange(1, 5)
+      box.scrollTop = 20
+
+      expectToMove(box, () => render(['b', 'c', 'a'].map(item)))
+
+      expect(document.activeElement).toBe(input)
+      expect(input.selectionStart).toBe(1)
+      expect(input.selectionEnd).toBe(5)
+      expect(box.scrollTop).toBe(20)
+    })
+
+    it('restores focus on a focusable SVG element when native moves are unavailable', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      Object.defineProperty(container, 'moveBefore', { value: undefined })
+      let item = (key: string) => (
+        <svg key={key} id={`svg-${key}`}>
+          <a id={key} href="#target" tabIndex={0}>
+            <text>{key}</text>
+          </a>
+        </svg>
+      )
+      render(['a', 'b', 'c'].map(item))
+      let svg = container.querySelector('#svg-a')
+      let link = container.querySelector('#a')
+      invariant(svg instanceof SVGSVGElement && link instanceof SVGAElement)
+      link.focus()
+      expect(document.activeElement).toBe(link)
+
+      expectToMove(svg, () => render(['b', 'c', 'a'].map(item)))
+
+      expect(document.activeElement).toBe(link)
+    })
+
+    it('does not touch focus or selection during renders that do not move the focused element', (t) => {
+      let { render, container } = createConnectedRoot(t)
+      render(
+        <div>
+          <input id="a" type="text" />
+          <span>0</span>
+        </div>,
+      )
+      let input = getInput(container, 'a')
+      input.value = 'typing'
+      input.focus()
+      input.setSelectionRange(1, 4)
+      let focusSpy = t.mock.method(input, 'focus')
+      let selectionSpy = t.mock.method(input, 'setSelectionRange')
+
+      render(
+        <div>
+          <input id="a" type="text" />
+          <span>1</span>
+        </div>,
+      )
+
+      expect(focusSpy).not.toHaveBeenCalled()
+      expect(selectionSpy).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(input)
+      expect(input.selectionStart).toBe(1)
+      expect(input.selectionEnd).toBe(4)
     })
   })
 })

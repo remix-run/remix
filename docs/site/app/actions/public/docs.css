@@ -1,2 +1,6 @@
 @import '../../../../shared/styles/public/docs.css';
 @import './api.css';
+
+:is(*, #\#):is(*, #\#):is(*, #\#) pagefind-modal .pf-modal-body .pf-summary {
+  margin-inline: 0;
+}
