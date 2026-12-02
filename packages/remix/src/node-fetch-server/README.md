@@ -220,6 +220,8 @@ server.listen(443, () => {
 })
 ```
 
+When sending HTTP/2 responses, `createRequestListener()` and `sendResponse()` omit connection-specific headers, including fields named by `Connection`.
+
 ## Advanced Usage
 
 ### Low-level API
