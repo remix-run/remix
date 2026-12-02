@@ -118,7 +118,7 @@ describe('Docs search', () => {
       .filter({ hasText: 'component' })
       .first()
       .waitFor()
-    assert.equal(await guides.locator('.pf-heading-link').count(), 3)
+    assert.equal(await guides.locator('li > ul').getByRole('link').count(), 3)
 
     await input.fill('bandwidth')
     await modal.locator('.pf-result-excerpt mark').filter({ hasText: 'bandwidth' }).waitFor()

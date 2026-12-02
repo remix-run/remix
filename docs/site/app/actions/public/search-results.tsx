@@ -1,4 +1,4 @@
-import { createRoot, ref } from 'remix/component'
+import { createRoot, css, ref } from 'remix/component'
 import type { Handle } from 'remix/component'
 
 interface PagefindSectionResult {
@@ -191,8 +191,22 @@ function connectGroupedResults(
       </ul>
     )
     return title ? (
-      <section aria-label={title}>
-        <h2 class="docs-search-group-heading">{title}</h2>
+      <section
+        aria-label={title}
+        mix={css({ '& + section': { marginTop: 'var(--rmx-space-lg)' } })}
+      >
+        <h2
+          mix={css({
+            margin: '0 0 var(--rmx-space-sm)',
+            paddingBlockEnd: 'var(--rmx-space-xs)',
+            borderBlockEnd: '1px solid var(--rmx-color-border-subtle)',
+            color: 'var(--rmx-color-text-secondary)',
+            fontSize: 'var(--rmx-font-size-md)',
+            fontWeight: 'var(--rmx-font-weight-semibold)',
+          })}
+        >
+          {title}
+        </h2>
         {list}
       </section>
     ) : (
@@ -241,18 +255,30 @@ function connectGroupedResults(
 
   root.addEventListener('focusin', (event) => {
     if (!(event.target instanceof HTMLAnchorElement)) return
-    event.target.setAttribute('data-pf-selected', '')
     instance.registerShortcut({ label: '↑↓', description: 'navigate' }, root)
     instance.registerShortcut({ label: '↵', description: 'select' }, root)
     instance.registerShortcut({ label: '/', description: 'search' }, root)
   })
   root.addEventListener('focusout', (event) => {
-    if (event.target instanceof HTMLAnchorElement) event.target.removeAttribute('data-pf-selected')
     if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) {
       instance.deregisterAllShortcuts(root)
     }
   })
 }
+
+const searchResultLink = css({
+  textDecoration: 'none',
+  '&:is(:hover, :focus)': { textDecoration: 'underline' },
+  // Make the whole row clickable and give it a keyboard focus ring.
+  '&::after': {
+    content: '""',
+    position: 'absolute',
+    inset: 0,
+    borderRadius: 'var(--rmx-radius-md)',
+  },
+  '&:focus-visible': { outline: 'none' },
+  '&:focus-visible::after': { outline: '2px solid var(--rmx-color-focus-ring)' },
+})
 
 function SearchResult(
   handle: Handle<{
@@ -285,32 +311,91 @@ function SearchResult(
         aria-hidden={data ? undefined : true}
         mix={ref((item, signal) => handle.props.observe(item, () => (pending ??= load()), signal))}
       >
-        <div class="pf-result-card">
-          <div class="pf-result-content">
-            {data ? (
-              <>
-                <p class="pf-result-title">
-                  <a class="pf-result-link" href={searchHref(data.meta.url || data.url)}>
-                    {data.meta.title || data.url}
-                  </a>
-                </p>
-                {data.excerpt ? (
-                  <p class="pf-result-excerpt">{highlightedText(data.excerpt)}</p>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <p class="pf-skeleton pf-skeleton-title" />
-                <p class="pf-skeleton pf-skeleton-excerpt" />
-              </>
-            )}
-          </div>
+        <div
+          mix={css({
+            position: 'relative',
+            paddingBlockStart: 'var(--rmx-space-md)',
+            paddingBlockEnd: subheadings.length ? 0 : 'var(--rmx-space-md)',
+            borderBlock: '1px solid transparent',
+          })}
+        >
+          {data ? (
+            <>
+              <p
+                mix={css({
+                  margin: 0,
+                  fontSize: 'var(--docs-font-size-small)',
+                  fontWeight: 'var(--rmx-font-weight-semibold)',
+                  lineHeight: 1.4,
+                })}
+              >
+                <a
+                  href={searchHref(data.meta.url || data.url)}
+                  mix={[
+                    searchResultLink,
+                    css({
+                      color: 'var(--rmx-color-text-link)',
+                      '&:hover': { color: 'var(--rmx-color-text-link-hover)' },
+                    }),
+                  ]}
+                >
+                  {data.meta.title || data.url}
+                </a>
+              </p>
+              {data.excerpt ? (
+                <p class="pf-result-excerpt">{highlightedText(data.excerpt)}</p>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <p class="pf-skeleton pf-skeleton-title" />
+              <p class="pf-skeleton pf-skeleton-excerpt" />
+            </>
+          )}
         </div>
         {subheadings.length ? (
-          <ul class="pf-heading-chips">
+          <ul
+            role="list"
+            mix={css({
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+              margin: 0,
+              padding: 0,
+              paddingInlineStart: 'var(--rmx-space-md)',
+              listStyle: 'none',
+            })}
+          >
             {subheadings.map((section) => (
-              <li key={section.url} class="pf-heading-chip">
-                <a class="pf-heading-link" href={searchHref(section.url)}>
+              <li
+                key={section.url}
+                mix={css({
+                  position: 'relative',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                  paddingBlock: 'var(--rmx-space-sm)',
+                  borderBlock: '1px solid transparent',
+                  fontSize: 'var(--docs-font-size-label)',
+                })}
+              >
+                <a
+                  href={searchHref(section.url)}
+                  mix={[
+                    searchResultLink,
+                    css({
+                      color: 'var(--rmx-color-text-primary)',
+                      fontWeight: 'var(--rmx-font-weight-medium)',
+                      lineHeight: 1.3,
+                      '&:hover': { color: 'var(--rmx-color-text-link)' },
+                      '&::before': {
+                        content: '"#"',
+                        color: 'var(--rmx-color-text-muted)',
+                        marginInlineEnd: 'var(--rmx-space-xs)',
+                      },
+                    }),
+                  ]}
+                >
                   {section.title}
                 </a>
                 <p class="pf-heading-excerpt">{highlightedText(section.excerpt)}</p>
