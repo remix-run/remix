@@ -1,14 +1,14 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import type { FrameHandle, Handle, RemixNode } from '../runtime/component.ts'
-import { createMixin, createRoot, css, on, unsafeHTML } from '../index.ts'
+import { createMixin, createRoot, css, on, Portal, unsafeHTML } from '../index.ts'
 import { createElement } from '../runtime/create-element.ts'
 
 import { ImportMap, renderToStream, renderToString } from '../server/stream.ts'
 import { clientEntry } from '../runtime/client-entries.ts'
 import type { SerializableObject } from '../runtime/client-entries.ts'
 import { drain, readChunks, trackUnhandledRejections, withResolvers } from './utils.ts'
-import { Fragment, invariant } from '../runtime/vnode.ts'
+import { Fragment, invariant, jsx } from '../runtime/vnode.ts'
 import { Frame } from '../runtime/frame.ts'
 
 const rmxDataScriptSelector = 'script[type="application/json"]#rmx-data'
@@ -3241,6 +3241,250 @@ describe('stream', () => {
               },
             },
             type: 'p',
+          },
+        },
+      })
+    })
+
+    it('preserves context from providers inside client entry props', async () => {
+      function Provider(handle: Handle<{ children?: RemixNode }, { id: string }>) {
+        handle.context.set({ id: 'from-provider' })
+        return () => <div>{handle.props.children}</div>
+      }
+
+      function Consumer(handle: Handle) {
+        let ctx = handle.context.get(Provider)
+        return () => <span>{ctx.id}</span>
+      }
+
+      let Shell = clientEntry(
+        '/js/shell.js#Shell',
+        function Shell(handle: Handle<{ children?: RemixNode }>) {
+          return () => <main>{handle.props.children}</main>
+        },
+      )
+
+      let html = await renderToString(
+        <Shell>
+          <Provider>
+            <Consumer />
+          </Provider>
+        </Shell>,
+      )
+      let [, entry] = getSingleEntry(parseRmxDataFromHtml(html).h)
+
+      expect(html).toContain('<main><div><span>from-provider</span></div></main>')
+      expect(entry.props.children).toEqual({
+        $rmx: true,
+        type: 'div',
+        props: {
+          children: {
+            $rmx: true,
+            type: 'span',
+            props: {
+              children: 'from-provider',
+            },
+          },
+        },
+      })
+    })
+
+    it('scopes context across ancestor, entry, nested, sibling, array, and shared nodes in entry props', async () => {
+      function OuterProvider(handle: Handle<{ children?: RemixNode }, { value: string }>) {
+        handle.context.set({ value: 'outer' })
+        return () => <section>{handle.props.children}</section>
+      }
+
+      function ThemeProvider(
+        handle: Handle<{ value: string; children?: RemixNode }, { value: string }>,
+      ) {
+        handle.context.set({ value: handle.props.value })
+        return () => [handle.props.children]
+      }
+
+      let Shell = clientEntry(
+        '/js/shell.js#Shell',
+        function Shell(handle: Handle<{ children?: RemixNode }, { value: string }>) {
+          handle.context.set({ value: 'shell' })
+          return () => <main>{handle.props.children}</main>
+        },
+      )
+
+      function Consumer(handle: Handle) {
+        let outer = handle.context.get(OuterProvider)?.value ?? 'none'
+        let shell = handle.context.get(Shell)?.value ?? 'none'
+        let theme = handle.context.get(ThemeProvider)?.value ?? 'none'
+        return () => <span>{`${outer}:${shell}:${theme}`}</span>
+      }
+
+      let sharedProps = { children: <Consumer /> }
+
+      let html = await renderToString(
+        <OuterProvider>
+          <Shell>
+            <ThemeProvider value="a">
+              <ThemeProvider value="b">{jsx('p', sharedProps)}</ThemeProvider>
+              {jsx('p', sharedProps)}
+            </ThemeProvider>
+            {jsx('p', sharedProps)}
+          </Shell>
+        </OuterProvider>,
+      )
+      let [, entry] = getSingleEntry(parseRmxDataFromHtml(html).h)
+
+      expect(html).toContain(
+        '<main><p><span>outer:shell:b</span></p><p><span>outer:shell:a</span></p><p><span>outer:shell:none</span></p></main>',
+      )
+      expect(entry.props.children).toEqual([
+        [
+          [
+            [
+              {
+                $rmx: true,
+                type: 'p',
+                props: {
+                  children: {
+                    $rmx: true,
+                    type: 'span',
+                    props: { children: 'outer:shell:b' },
+                  },
+                },
+              },
+            ],
+            {
+              $rmx: true,
+              type: 'p',
+              props: {
+                children: {
+                  $rmx: true,
+                  type: 'span',
+                  props: { children: 'outer:shell:a' },
+                },
+              },
+            },
+          ],
+        ],
+        {
+          $rmx: true,
+          type: 'p',
+          props: {
+            children: {
+              $rmx: true,
+              type: 'span',
+              props: { children: 'outer:shell:none' },
+            },
+          },
+        },
+      ])
+    })
+
+    it('preserves context across fragments, frames, and portals in entry props', async () => {
+      function Provider(handle: Handle<{ children?: RemixNode }, { id: string }>) {
+        handle.context.set({ id: 'from-provider' })
+        return () => <>{handle.props.children}</>
+      }
+
+      function Consumer(handle: Handle) {
+        let ctx = handle.context.get(Provider)
+        return () => <span>{ctx.id}</span>
+      }
+
+      function Wrapper() {
+        return () => (
+          <Provider>
+            <Frame src="/child-frame" fallback={<Consumer />} />
+            <Portal>
+              <Consumer />
+            </Portal>
+          </Provider>
+        )
+      }
+
+      let Slot = clientEntry(
+        '/js/slot.js#Slot',
+        function Slot(handle: Handle<{ children?: RemixNode }>) {
+          return () => <div>{handle.props.children}</div>
+        },
+      )
+
+      let html = await drain(
+        renderToStream(
+          <Slot>
+            <Wrapper />
+          </Slot>,
+          {
+            resolveFrame: () => '<p>Loaded</p>',
+          },
+        ),
+      )
+      let [, entry] = getSingleEntry(parseRmxDataFromHtml(html).h)
+
+      expect(entry.props.children).toEqual({
+        $rmxFragment: true,
+        props: {
+          children: [
+            {
+              $rmxFrame: true,
+              props: {
+                src: '/child-frame',
+                fallback: {
+                  $rmx: true,
+                  type: 'span',
+                  props: {
+                    children: 'from-provider',
+                  },
+                },
+              },
+            },
+            {
+              $rmxPortal: true,
+              props: {
+                children: {
+                  $rmx: true,
+                  type: 'span',
+                  props: {
+                    children: 'from-provider',
+                  },
+                },
+              },
+            },
+          ],
+        },
+      })
+    })
+
+    it('preserves context across escaped objects in entry props', async () => {
+      let Slot = clientEntry(
+        '/js/slot.js#Slot',
+        function Slot(handle: Handle<{ payload?: RemixNode }>) {
+          return () => <div>{handle.props.payload ? 'has-payload' : null}</div>
+        },
+      )
+
+      let payload = createElement(function PayloadProvider(handle: Handle<{}, { id: string }>) {
+        handle.context.set({ id: 'from-payload' })
+        return () =>
+          ({
+            $rmx: 'user-value',
+            child: createElement(function PayloadConsumer(consumerHandle: Handle) {
+              let ctx = consumerHandle.context.get(PayloadProvider)
+              return () => <em>{ctx.id}</em>
+            }),
+          }) as unknown as RemixNode
+      }, {})
+
+      let html = await renderToString(<Slot payload={payload} />)
+      let [, entry] = getSingleEntry(parseRmxDataFromHtml(html).h)
+
+      expect(entry.props.payload).toEqual({
+        $rmxObject: {
+          $rmx: 'user-value',
+          child: {
+            $rmx: true,
+            type: 'em',
+            props: {
+              children: 'from-payload',
+            },
           },
         },
       })
