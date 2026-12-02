@@ -389,7 +389,7 @@ The unitless list includes standard, draft, and legacy properties; serializing a
 
 ### Raw HTML
 
-Host raw-HTML props (`innerHTML` and iframe `srcDoc` / `srcdoc`) require an explicit value created with `unsafeHTML(...)`:
+Host raw-HTML props (`innerHTML` and iframe `srcDoc` / `srcdoc`) accept native `TrustedHTML` or an explicit value created with `unsafeHTML(...)`:
 
 ```tsx
 import { unsafeHTML } from 'remix/component'
@@ -400,7 +400,7 @@ function ArticleBody(handle: Handle<{ html: string }>) {
 }
 ```
 
-When `innerHTML` is set, the element's `children` are ignored. `unsafeHTML()` marks the HTML as trusted but does not sanitize it, so only pass trusted or already-sanitized HTML.
+When `innerHTML` is set, the element's `children` are ignored. `unsafeHTML()` permits raw insertion but does not sanitize the input or create native `TrustedHTML`. Only pass trusted or already-sanitized HTML. See [Trusted Types](#trusted-types) for enforcing CSP support.
 
 ### Form controls
 
@@ -981,6 +981,8 @@ window.addEventListener('pagehide', () => root.dispose(), { once: true })
 
 `createRangeRoot([start, end])` works the same way, but owns only the nodes between two sibling boundary nodes instead of a whole container.
 
+Both root functions accept a `trustedTypesPolicy` option for applications using an enforcing Trusted Types CSP. See [Trusted Types](#trusted-types) for policy creation and inheritance.
+
 ### Client Entries
 
 `clientEntry(entryId, component)` marks a component that should hydrate in the browser when it appears in server-rendered HTML. To make the `LikeButton` from [Usage](#usage) interactive on a server-rendered page, wrap it and export the result:
@@ -1044,6 +1046,7 @@ await app.ready()
 | `processClientEntryPreloads` | Receives module preloads discovered in frame responses before they're added to the document. Return the URLs that should stay as native `<link rel="modulepreload">` elements. |
 | `resolveFrame`               | Fetches frame content for navigations and reloads. See [Resolving Frames](#resolving-frames).                                                                                  |
 | `prefetch`                   | Replaces the default prefetch for `data-rmx-prefetch` links and `prefetch()` calls. See [Prefetching](#prefetching).                                                           |
+| `trustedTypesPolicy`         | Application policy for HTML and script sinks in this runtime, its hydrated roots, nested frames, and default prefetching. See [Trusted Types](#trusted-types).                 |
 
 The returned runtime emits `error` events for component errors, and has these members:
 
@@ -1053,6 +1056,81 @@ The returned runtime emits `error` events for component errors, and has these me
 | `app.flush()`   | Applies pending component updates synchronously, mainly for tests and integrations. |
 | `app.dispose()` | Stops the runtime's listeners and disposes the top-level frame.                     |
 | `app.frames`    | The top-level and named frames, like [`handle.frames`](#frame-handles).             |
+
+### Trusted Types
+
+To use `require-trusted-types-for 'script'` without a default policy, pass `trustedTypesPolicy` to `run()`, `createRoot()`, or `createRangeRoot()`. The application creates the policy, chooses its name, and lists that name in its CSP `trusted-types` directive. Remix uses it to approve strings before writing them to HTML and script sinks; it does not create a policy or sanitize application HTML.
+
+This configuration approves only frame and prefetch HTML from sources the application already trusts, and import map JSON. It rejects raw HTML props and other script writes:
+
+```ts
+import { run } from 'remix/component'
+
+let policy = window.trustedTypes?.createPolicy('app-runtime', {
+  createHTML(html, purpose) {
+    if (purpose === 'frame' || purpose === 'prefetch') return html
+    throw new TypeError('Use a separate policy for raw HTML props')
+  },
+  createScript(json, purpose) {
+    if (purpose !== 'import-map') throw new TypeError('Script text is not approved')
+    JSON.parse(json)
+    return json
+  },
+})
+
+run({
+  trustedTypesPolicy: policy,
+  async loadModule(url, exportName) {
+    return (await import(url))[exportName]
+  },
+})
+```
+
+The runtime's hydrated roots and nested frames inherit this policy. Independent browser roots accept their own policy:
+
+```ts
+import { createRoot, createRangeRoot } from 'remix/component'
+
+let root = createRoot(container, { trustedTypesPolicy: policy })
+let rangeRoot = createRangeRoot([start, end], { trustedTypesPolicy: policy })
+```
+
+A root created with `{ frame: app.frames.top }` inherits that frame's policy unless it supplies its own `trustedTypesPolicy`. A root created independently does not inherit the policy from `run()` or another root in the document.
+
+The default prefetch strategy started by `run()` uses its policy for `prefetch()` and `data-rmx-prefetch` links. `defaultPrefetch()` also uses the active runtime's default strategy, including when called from a custom `run({ prefetch })` callback. Its overrides do not accept a policy, and it does not inherit policies from independent roots. Without an active `run()` under an enforcing Trusted Types CSP with no default policy, HTML can still be fetched, but parsing fails and asset discovery and `processFrame` are skipped.
+
+Send an enforcing response header that permits the application policy:
+
+```http
+Content-Security-Policy: require-trusted-types-for 'script'; trusted-types app-runtime app-html;
+```
+
+The example relies on the [frame content trust contract](#trusted-content-and-module-loading). Same-origin user content still needs validation or sanitization before the resolver returns it. Frame input includes parser chunks and internal inert SVG script shells. A sanitizer that removes scripts, styles, import maps, or streaming markers changes application behavior; applying `setHTML()` to every frame is not a compatible replacement. Initial server HTML is parsed by the browser without calling the policy. Policies do not replace `script-src`, `style-src`, or nonce checks.
+
+Native trusted values are passed to their sinks without converting them back to strings or asking the configured policy to approve them again. For example, pass a `TrustedHTML` produced by your application's sanitizer policy directly:
+
+```tsx
+function RichText(handle: Handle<{ html: TrustedHTML }>) {
+  return () => <article innerHTML={handle.props.html} />
+}
+```
+
+Raw HTML props also include iframe `srcDoc` and `srcdoc`. `unsafeHTML(string)` remains supported, but under enforcement its string needs approval through `createHTML(value, 'raw-html')`. Native `TrustedScriptURL` values are accepted by a script's `src` prop.
+
+| Method            | Purpose        | Input                                                       |
+| ----------------- | -------------- | ----------------------------------------------------------- |
+| `createHTML`      | `'raw-html'`   | Raw HTML props and reconciled iframe `srcdoc` attributes.   |
+| `createHTML`      | `'frame'`      | Frame/document parser input and inert SVG script shells.    |
+| `createHTML`      | `'prefetch'`   | Inert HTML parsed for prefetch discovery.                   |
+| `createScript`    | `'import-map'` | Import map JSON installed before loading client entries.    |
+| `createScript`    | `'script'`     | Script string children and copied script-valued attributes. |
+| `createScriptURL` | `'script'`     | Script source attributes.                                   |
+
+You can pass a native `TrustedTypePolicy` directly or provide a `TrustedTypesPolicy` object whose methods delegate to separate native policies. Every conversion must return the corresponding native trusted value. Exceptions remain effective: rendering or frame loads fail, and speculative prefetching skips a rejected response. Missing optional script conversions leave their sinks subject to the browser's enforcement. Client-entry module imports remain controlled by `loadModule`.
+
+Each runtime or root keeps the policy passed at creation. Applications can share a policy or give independent roots different policies. Without a policy, string writes remain subject to the document's CSP. Browsers without the Trusted Types API retain the existing string behavior and do not call these conversions. They do not gain Trusted Types enforcement from this option.
+
+If you use `remix/multiple-import-maps-polyfill`, its maintained loader has a separate named policy, `remix/multiple-import-maps-polyfill`. Permit that name in `trusted-types` as well. It does not consume the `trustedTypesPolicy` option; its policy handles its own feature detection and module-loader sinks.
 
 ### Trusted Content and Module Loading
 

@@ -1,3 +1,5 @@
+import type { TrustedTypesPolicy } from '../trusted-types.ts'
+import { trustedAttribute, setTrustedAttribute } from '../trusted-types.ts'
 import type { ElementProps } from './vnode.ts'
 import { camelToKebab, normalizeCssValue } from '../../style/style.ts'
 
@@ -42,8 +44,14 @@ function clearRuntimePropertyOnRemoval(dom: Element & Record<string, unknown>, n
  * @param curr Previous host props.
  * @param next Next host props.
  * @param dom Element to patch.
+ * @param trustedTypesPolicy Application policy for this root's HTML and script attributes.
  */
-export function patchHostProps(curr: ElementProps, next: ElementProps, dom: Element): void {
+export function patchHostProps(
+  curr: ElementProps,
+  next: ElementProps,
+  dom: Element,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): void {
   let isSvg = dom.namespaceURI === SVG_NS
   let wasMultiple = dom instanceof HTMLSelectElement ? dom.multiple : undefined
   let currClassName = getMergedClassName(curr)
@@ -96,7 +104,7 @@ export function patchHostProps(curr: ElementProps, next: ElementProps, dom: Elem
       continue
     }
 
-    patchHostProp(dom, name, nextValue, isSvg)
+    patchHostProp(dom, name, nextValue, isSvg, trustedTypesPolicy)
   }
 
   if (dom instanceof HTMLSelectElement && wasMultiple !== dom.multiple && next.value == null) {
@@ -104,7 +112,13 @@ export function patchHostProps(curr: ElementProps, next: ElementProps, dom: Elem
   }
 }
 
-function patchHostProp(dom: Element, name: string, value: unknown, isSvg: boolean): void {
+function patchHostProp(
+  dom: Element,
+  name: string,
+  value: unknown,
+  isSvg: boolean,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): void {
   let { ns, attr } = normalizeAttributeName(name, isSvg)
   value = sanitizeUrlAttribute(dom.localName, attr, value)
 
@@ -123,6 +137,8 @@ function patchHostProp(dom: Element, name: string, value: unknown, isSvg: boolea
     return
   }
 
+  value = value == null ? value : trustedAttribute(dom, attr, value, ns, trustedTypesPolicy)
+
   if (canUseProperty(dom, name, isSvg, attr)) {
     try {
       dom[name] = value == null ? '' : value
@@ -136,9 +152,7 @@ function patchHostProp(dom: Element, name: string, value: unknown, isSvg: boolea
   // strings; otherwise `true` renders an empty attribute and `false` omits it.
   let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
   if (value != null && (stringify || value)) {
-    let attrValue = stringify ? String(value) : ''
-    if (ns) dom.setAttributeNS(ns, attr, attrValue)
-    else dom.setAttribute(attr, attrValue)
+    setTrustedAttribute(dom, attr, stringify ? value : '', ns, trustedTypesPolicy)
   } else {
     if (ns) dom.removeAttributeNS(ns, toLocalName(attr))
     else dom.removeAttribute(attr)

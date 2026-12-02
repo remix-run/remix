@@ -1,3 +1,5 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
+import { setTrustedAttribute } from './trusted-types.ts'
 import { invariant } from './invariant.ts'
 import {
   getFrameId,
@@ -166,7 +168,7 @@ function diffNode(current: Node, next: Node, context: FrameContext): ChildNode |
   // Same element tag: update attributes then children
   if (isElement(current) && isElement(next) && current.tagName === next.tagName) {
     if (shouldPreserveDomElement(current, next)) return
-    diffElementAttributes(current, next)
+    diffElementAttributes(current, next, context.trustedTypesPolicy)
     if (shouldPreserveElementChildren(current, next)) return
     diffElementChildren(current, next, context)
     return
@@ -180,7 +182,11 @@ function diffNode(current: Node, next: Node, context: FrameContext): ChildNode |
   }
 }
 
-export function diffElementAttributes(current: Element, next: Element): void {
+export function diffElementAttributes(
+  current: Element,
+  next: Element,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): void {
   let prevAttrNames = current.getAttributeNames()
   let nextAttrNames = next.getAttributeNames()
   let preservedNames = next.getAttribute('data-rmx-preserve-attrs')?.split(/[\t\n\f\r ]+/)
@@ -205,7 +211,13 @@ export function diffElementAttributes(current: Element, next: Element): void {
     let nextVal = name === 'nonce' && 'nonce' in next ? next.nonce : next.getAttribute(name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
-      current.setAttribute(name, nextVal == null ? '' : String(nextVal))
+      setTrustedAttribute(
+        current,
+        name,
+        nextVal == null ? '' : String(nextVal),
+        next.getAttributeNode(name)?.namespaceURI ?? undefined,
+        trustedTypesPolicy,
+      )
     }
   }
 }

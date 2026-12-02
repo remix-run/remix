@@ -1,4 +1,5 @@
 import { invariant } from './invariant.ts'
+import { isTrustedHTML } from './trusted-types.ts'
 
 class UnsafeHTMLValue {
   #value: string
@@ -22,7 +23,7 @@ export type UnsafeHTML = UnsafeHTMLValue
 /**
  * Explicitly allows a string to be inserted into an element as raw HTML.
  *
- * This function does not sanitize or otherwise modify the HTML. Only pass trusted content or
+ * This function does not create native `TrustedHTML`, sanitize, or otherwise modify the HTML. Only pass trusted content or
  * content that your application has already sanitized.
  *
  * @param value The raw HTML string to allow.
@@ -36,26 +37,27 @@ export function unsafeHTML(value: string): UnsafeHTML {
 }
 
 /**
- * Reads the string from a value created by {@link unsafeHTML}.
+ * Reads native trusted HTML or the string from a value created by {@link unsafeHTML}.
  *
  * @param value The value to inspect.
- * @returns The raw HTML string, or `undefined` when the value is not an `UnsafeHTML` instance.
+ * @returns The native trusted value or raw string, or `undefined` for other values.
  */
-function readUnsafeHTML(value: unknown): string | undefined {
+function readUnsafeHTML(value: unknown): string | TrustedHTML | undefined {
+  if (isTrustedHTML(value)) return value
   return value instanceof UnsafeHTMLValue ? UnsafeHTMLValue.read(value) : undefined
 }
 
 interface NormalizedUnsafeHTMLProps extends Record<string, unknown> {
-  innerHTML?: string
-  srcDoc?: string
-  srcdoc?: string
+  innerHTML?: string | TrustedHTML
+  srcDoc?: string | TrustedHTML
+  srcdoc?: string | TrustedHTML
 }
 
 /**
  * Validates and unwraps every host prop that can cause the browser to parse raw HTML.
  *
  * @param props The authored host props to normalize.
- * @returns Host props with opaque raw-HTML values replaced by their strings.
+ * @returns Host props with opaque wrappers replaced by their strings and native trusted values preserved.
  * @internal
  */
 export function normalizeUnsafeHTMLProps(
@@ -64,19 +66,19 @@ export function normalizeUnsafeHTMLProps(
   let innerHTML = readUnsafeHTML(props.innerHTML)
   invariant(
     props.innerHTML === undefined || innerHTML !== undefined,
-    'Invalid innerHTML prop: expected a value created with unsafeHTML()',
+    'Invalid innerHTML prop: expected a value created with unsafeHTML() or native TrustedHTML',
   )
 
   let srcDoc = readUnsafeHTML(props.srcDoc)
   invariant(
     props.srcDoc === undefined || srcDoc !== undefined,
-    'Invalid srcDoc prop: expected a value created with unsafeHTML()',
+    'Invalid srcDoc prop: expected a value created with unsafeHTML() or native TrustedHTML',
   )
 
   let srcdoc = readUnsafeHTML(props.srcdoc)
   invariant(
     props.srcdoc === undefined || srcdoc !== undefined,
-    'Invalid srcdoc prop: expected a value created with unsafeHTML()',
+    'Invalid srcdoc prop: expected a value created with unsafeHTML() or native TrustedHTML',
   )
 
   invariant(

@@ -758,7 +758,7 @@ function buildElementSegment(
         'select value and defaultValue require options rendered as JSX children, not through select or optgroup innerHTML',
       )
     }
-    output.push(open, innerHTML, close)
+    output.push(open, String(innerHTML), close)
     return
   }
 
@@ -814,7 +814,7 @@ function buildSelectedOptionSegment(
   let children =
     props.innerHTML === undefined
       ? buildSegment(props.children, context, frameState)
-      : [props.innerHTML]
+      : [String(props.innerHTML)]
   context.elementDepth--
   // Native options without a value use their text with ASCII whitespace collapsed.
   let value = props.value ?? context.optionText.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '')

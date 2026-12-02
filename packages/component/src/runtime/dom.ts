@@ -36,11 +36,11 @@ export interface HostProps<eventTarget extends EventTarget> {
   /** Mixins to apply to the element. */
   mix?: MixInput<eventTarget>
   /**
-   * Raw HTML to insert into the element. Create this value with `unsafeHTML()`.
+   * Raw HTML to insert into the element. Use `unsafeHTML()` or native `TrustedHTML`.
    *
    * When provided, children are ignored. Remix does not sanitize or otherwise modify the HTML.
    */
-  innerHTML?: UnsafeHTML
+  innerHTML?: UnsafeHTML | TrustedHTML
 }
 
 /**
@@ -1495,11 +1495,11 @@ export interface AllHTMLProps<eventTarget extends EventTarget = EventTarget>
   /** The `spellCheck` HTML attribute. */
   spellCheck?: Trackable<Booleanish | undefined>
   /** The `src` HTML attribute. */
-  src?: Trackable<string | undefined>
-  /** Raw HTML for the iframe document. Create this value with `unsafeHTML()`. */
-  srcDoc?: Trackable<UnsafeHTML | undefined>
-  /** Raw HTML for the iframe document. Create this value with `unsafeHTML()`. */
-  srcdoc?: Trackable<UnsafeHTML | undefined>
+  src?: Trackable<string | TrustedScriptURL | undefined>
+  /** Raw HTML for the iframe document. Use `unsafeHTML()` or native `TrustedHTML`. */
+  srcDoc?: Trackable<UnsafeHTML | TrustedHTML | undefined>
+  /** Raw HTML for the iframe document. Use `unsafeHTML()` or native `TrustedHTML`. */
+  srcdoc?: Trackable<UnsafeHTML | TrustedHTML | undefined>
   /** The `srcLang` HTML attribute. */
   srcLang?: Trackable<string | undefined>
   /** The `srclang` HTML attribute. */
@@ -2408,10 +2408,10 @@ export interface IframeHTMLProps<
   seamless?: Trackable<boolean | undefined>
   /** The `src` HTML attribute. */
   src?: Trackable<string | undefined>
-  /** Raw HTML for the iframe document. Create this value with `unsafeHTML()`. */
-  srcdoc?: Trackable<UnsafeHTML | undefined>
-  /** Raw HTML for the iframe document. Create this value with `unsafeHTML()`. */
-  srcDoc?: Trackable<UnsafeHTML | undefined>
+  /** Raw HTML for the iframe document. Use `unsafeHTML()` or native `TrustedHTML`. */
+  srcdoc?: Trackable<UnsafeHTML | TrustedHTML | undefined>
+  /** Raw HTML for the iframe document. Use `unsafeHTML()` or native `TrustedHTML`. */
+  srcDoc?: Trackable<UnsafeHTML | TrustedHTML | undefined>
   /** The `width` HTML attribute. */
   width?: Trackable<number | string | undefined>
 }
@@ -3332,7 +3332,7 @@ export interface ScriptHTMLProps<
   /** The `role` HTML attribute. */
   role?: never
   /** The `src` HTML attribute. */
-  src?: Trackable<string | undefined>
+  src?: Trackable<string | TrustedScriptURL | undefined>
   /** The `type` HTML attribute. */
   type?: Trackable<string | undefined>
 }

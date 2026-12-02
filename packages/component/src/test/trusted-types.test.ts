@@ -1,0 +1,578 @@
+import { expect } from '@remix-run/assert'
+import { describe, it, type TestContext } from '@remix-run/test'
+
+import { invariant } from '../runtime/invariant.ts'
+import { clientEntry } from '../runtime/client-entries.ts'
+import { jsx } from '../runtime/core/vnode.ts'
+import { Frame } from '../runtime/frame.ts'
+import { renderToStream } from '../server/stream.ts'
+
+describe('Trusted Types enforcement', () => {
+  it('rejects raw HTML without an application policy or a default policy', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let root = createRoot(document.body)
+      root.addEventListener('error', event => {
+        document.documentElement.dataset.error = event.error.name
+      })
+      root.render(jsx('div', { innerHTML: unsafeHTML('<p>Blocked</p>') }))
+      root.flush()
+      document.documentElement.dataset.defaultPolicy = String(trustedTypes.defaultPolicy)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.error).toBe('TypeError')
+    expect(doc.documentElement.dataset.defaultPolicy).toBe('null')
+  })
+
+  it('rejects frame parsing without an application policy', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let app = run({
+        loadModule: async () => () => null,
+        resolveFrame: () => '<p>Blocked frame</p>',
+      })
+      await app.ready()
+      app.frames.top.src = '/next'
+      try { await app.frames.top.reload() }
+      catch (error) { document.documentElement.dataset.error = error.name }
+      app.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.error).toBe('TypeError')
+  })
+
+  it('leaves prefetch contents inert when parsing is blocked by enforcement', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let violation = new Promise(resolve => {
+        document.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'require-trusted-types-for') resolve()
+        })
+      })
+      let processed = false
+      await defaultPrefetch('/trusted-types-prefetch', undefined, {
+        fetch: async () => new Response('<script>throw new Error("must stay inert")</script><p>Blocked</p>', {
+          headers: { 'Content-Type': 'text/html' },
+        }),
+        processFrame() { processed = true },
+      })
+      await violation
+      document.documentElement.dataset.processed = String(processed)
+    `,
+    )
+    expect(doc.documentElement.dataset.processed).toBe('false')
+  })
+
+  it('preserves native HTML through mounting, updates, iframe props, and removal', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let html = trustedTypes.createPolicy('app-html', { createHTML: value => value })
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML() { throw new Error('native HTML must not be reapproved') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('section', { children: [
+        jsx('div', { id: 'raw', innerHTML: html.createHTML('<strong>First</strong>') }),
+        jsx('iframe', { id: 'camel', srcDoc: html.createHTML('<p>camel</p>') }),
+        jsx('iframe', { id: 'lower', srcdoc: html.createHTML('<p>lower</p>') }),
+      ] }))
+      root.flush()
+      root.render(jsx('section', { children: [
+        jsx('div', { id: 'raw', innerHTML: html.createHTML('<em>Next</em>') }),
+        jsx('iframe', { id: 'camel', srcDoc: html.createHTML('<p>changed</p>') }),
+        jsx('iframe', { id: 'lower', srcdoc: html.createHTML('<p>lower</p>') }),
+      ] }))
+      root.flush()
+      document.documentElement.dataset.ssr = await renderToString(jsx('article', { innerHTML: html.createHTML('<strong>Server</strong>') }))
+      document.documentElement.dataset.updated = document.querySelector('#raw').innerHTML
+      document.documentElement.dataset.srcdoc = document.querySelector('#camel').srcdoc
+      root.render(jsx('section', { children: [
+        jsx('div', { id: 'raw', children: 'Ordinary child' }),
+        jsx('iframe', { id: 'camel' }),
+        jsx('iframe', { id: 'lower' }),
+      ] }))
+      root.flush()
+      if (errors.length) throw new Error(errors.join('; '))
+      document.documentElement.dataset.defaultPolicy = String(trustedTypes.defaultPolicy)
+    `,
+    )
+    expect(doc.documentElement.dataset.ssr).toBe('<article><strong>Server</strong></article>')
+    expect(doc.documentElement.dataset.updated).toBe('<em>Next</em>')
+    expect(doc.documentElement.dataset.srcdoc).toBe('<p>changed</p>')
+    expect(doc.querySelector('#raw')?.textContent).toBe('Ordinary child')
+    expect(doc.querySelector('#camel')?.hasAttribute('srcdoc')).toBe(false)
+    expect(doc.querySelector('#lower')?.hasAttribute('srcdoc')).toBe(false)
+    expect(doc.documentElement.dataset.defaultPolicy).toBe('null')
+  })
+
+  it('approves wrapped HTML and script text with their purposes and preserves native script URLs', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let urls = trustedTypes.createPolicy('app-html', { createScriptURL: value => value })
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(value, purpose) { calls.push(purpose); return value },
+        createScript(value, purpose) { calls.push(purpose); return value },
+        createScriptURL() { throw new Error('native script URL must not be reapproved') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('section', { children: [
+        jsx('div', { innerHTML: unsafeHTML('<p>Wrapped</p>') }),
+        jsx('iframe', { srcDoc: unsafeHTML('<p>Wrapped iframe</p>') }),
+        jsx('script', { nonce: 'document-nonce', children: 'document.documentElement.dataset.executed = "yes"' }),
+        jsx('script', { type: 'application/json', id: 'url', src: urls.createScriptURL('/assets/data.js'), children: '{}' }),
+      ] }))
+      root.flush()
+      if (errors.length) throw new Error(errors.join('; '))
+      root.render(jsx('section', { children: [
+        jsx('div', { innerHTML: unsafeHTML('<p>Wrapped</p>') }),
+        jsx('iframe', { srcDoc: unsafeHTML('<p>Wrapped iframe</p>') }),
+        jsx('script', { nonce: 'document-nonce', children: 'document.documentElement.dataset.executed = "must not rerun"' }),
+        jsx('script', { type: 'application/json', id: 'url', src: urls.createScriptURL('/assets/data.js'), children: '{"updated":true}' }),
+      ] }))
+      root.flush()
+      if (errors.length) throw new Error(errors.join('; '))
+      document.documentElement.dataset.calls = JSON.stringify(calls)
+    `,
+    )
+    expect(doc.documentElement.dataset.executed).toBe('yes')
+    expect(doc.querySelector('#url')?.getAttribute('src')).toBe('/assets/data.js')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toEqual([
+      'raw-html',
+      'raw-html',
+      'script',
+      'script',
+      'script',
+      'script',
+    ])
+  })
+
+  it('parses prefetch responses inertly using the application policy', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(value, purpose) { calls.push(purpose); return value },
+      })
+      let app = run({ loadModule: async () => () => null, trustedTypesPolicy: policy })
+      await app.ready()
+      await defaultPrefetch('/prefetch', undefined, {
+        fetch: async () => new Response('<style>body{color:red}</style><script>document.documentElement.dataset.executed="yes"</script><p>Prefetched</p>', {
+          headers: { 'Content-Type': 'text/html' },
+        }),
+        processFrame(_prefetch, context) {
+          document.documentElement.dataset.prefetched = context.fragment.querySelector('p').textContent
+          document.documentElement.dataset.scripts = String(context.fragment.querySelectorAll('script').length)
+        },
+      })
+      document.documentElement.dataset.calls = JSON.stringify(calls)
+      app.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.prefetched).toBe('Prefetched')
+    expect(doc.documentElement.dataset.scripts).toBe('1')
+    expect(doc.documentElement.dataset.executed).toBeUndefined()
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toEqual(['prefetch'])
+  })
+
+  it('preserves streamed frames, late client entries, import maps, inert scripts, and response nonces', async (t) => {
+    let moduleUrl = new URL('./fixtures/trusted-types-entry.ts', import.meta.url).href
+    let Island = clientEntry('trusted-island#Island', function Island() {
+      return () => jsx('p', { id: 'island', children: 'Server island' })
+    })
+    let response = await new Response(
+      renderToStream(jsx(Frame, { src: '/nested' }), {
+        resolveFrame: async () =>
+          renderToStream(
+            jsx('section', {
+              children: [
+                jsx('style', {
+                  nonce: 'response-nonce',
+                  children: '#styled { color: rgb(65, 43, 21); }',
+                }),
+                jsx('p', { id: 'styled', children: 'Styled' }),
+                jsx('script', {
+                  nonce: 'response-nonce',
+                  children: 'document.documentElement.dataset.executed="yes"',
+                }),
+                jsx('svg', {
+                  children: jsx('script', {
+                    children: 'document.documentElement.dataset.svgExecuted="yes"',
+                    xlinkHref: '/assets/inert-svg.js',
+                  }),
+                }),
+                jsx(Island, {}),
+              ],
+            }),
+            {
+              resolveClientEntry: () => ({
+                href: 'trusted-island',
+                exportName: 'Island',
+                importMap: { imports: { 'trusted-island': moduleUrl } },
+              }),
+            },
+          ),
+      }),
+    ).text()
+    let body = await new Response(
+      renderToStream(jsx(Frame, { name: 'child', src: '/child' }), {
+        resolveFrame: () => '<p>Initial</p>',
+      }),
+    ).text()
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(value, purpose) { calls.push(purpose); return value },
+        createScript(value, purpose) {
+          if (purpose !== 'import-map') throw new Error('frame scripts must stay inert')
+          JSON.parse(value)
+          calls.push(purpose)
+          return value
+        },
+        createScriptURL(value, purpose) { calls.push(purpose); return value },
+      })
+      let app = run({ trustedTypesPolicy: policy,
+        async loadModule(url, name) { return (await import(url))[name] },
+        resolveFrame: () => new Response(new ReadableStream({
+          start(controller) {
+            let bytes = new TextEncoder().encode(${JSON.stringify(response)})
+            controller.enqueue(bytes.slice(0, 57))
+            controller.enqueue(bytes.slice(57))
+            controller.close()
+          },
+        }), { headers: { 'Content-Security-Policy': "script-src 'nonce-response-nonce'; style-src 'nonce-response-nonce'" } }),
+      })
+      app.addEventListener('error', event => { document.documentElement.dataset.runtimeError = String(event.error) })
+      await app.ready()
+      await app.frames.get('child').reload()
+      app.flush()
+      let styled = document.querySelector('#styled')
+      document.documentElement.dataset.color = getComputedStyle(styled).color
+      document.documentElement.dataset.island = document.querySelector('#island')?.textContent
+      document.documentElement.dataset.calls = JSON.stringify(calls)
+      document.documentElement.dataset.svgHref = document.querySelector('svg script')?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+      document.documentElement.dataset.scriptNonce = document.querySelector('section > script').nonce
+      app.dispose()
+    `,
+      { body },
+    )
+    expect(doc.documentElement.dataset.runtimeError).toBeUndefined()
+    expect(doc.documentElement.dataset.island).toBe('Hydrated island')
+    expect(doc.documentElement.dataset.color).toBe('rgb(65, 43, 21)')
+    expect(doc.documentElement.dataset.scriptNonce).toBe('document-nonce')
+    expect(doc.documentElement.dataset.executed).toBeUndefined()
+    expect(doc.documentElement.dataset.svgExecuted).toBeUndefined()
+    expect(doc.documentElement.dataset.svgHref).toBe('/assets/inert-svg.js')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('frame')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('import-map')
+    expect(doc.querySelector<HTMLScriptElement>('script[data-rmx-import-map]')?.nonce).toBe(
+      'document-nonce',
+    )
+  })
+
+  it('preserves document attributes and policy approval for reconciled iframe and script source attributes', async (t) => {
+    let next =
+      '<!doctype html><html lang="next"><head><title>Next</title></head><body><iframe id="child" srcdoc="<p>Next</p>"></iframe><script id="data" type="application/json" src="/next.js">{}</script></body></html>'
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(value, purpose) { calls.push(purpose); return value },
+        createScriptURL(value, purpose) { calls.push(purpose); return value },
+      })
+      let app = run({ trustedTypesPolicy: policy, loadModule: async () => () => null, resolveFrame: () => ${JSON.stringify(next)} })
+      await app.ready()
+      app.frames.top.src = '/next'
+      await app.frames.top.reload()
+      document.documentElement.dataset.calls = JSON.stringify(calls)
+      app.dispose()
+    `,
+      {
+        body: '<iframe id="child" srcdoc="<p>Initial</p>"></iframe><script id="data" type="application/json" src="/old.js">{}</script>',
+      },
+    )
+    expect(doc.documentElement.lang).toBe('next')
+    expect(doc.title).toBe('Next')
+    expect(doc.querySelector<HTMLIFrameElement>('#child')?.srcdoc).toBe('<p>Next</p>')
+    expect(doc.querySelector('#data')?.getAttribute('src')).toBe('/next.js')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('raw-html')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('script')
+  })
+
+  it('keeps root policy rejection effective', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML() { throw new Error('application rejected HTML') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      root.addEventListener('error', event => { document.documentElement.dataset.rejection = String(event.error) })
+      root.render(jsx('div', { innerHTML: unsafeHTML('<p>Rejected</p>') }))
+      root.flush()
+      document.documentElement.dataset.defaultPolicy = String(trustedTypes.defaultPolicy)
+    `,
+    )
+    expect(doc.documentElement.dataset.rejection).toContain('application rejected HTML')
+    expect(doc.querySelector('div p')).toBeNull()
+    expect(doc.documentElement.dataset.defaultPolicy).toBe('null')
+  })
+
+  it('rejects spoofed trusted HTML and conversions returning plain strings', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let root = createRoot(document.body)
+      try { root.render(jsx('div', { innerHTML: { toString: () => '<p>Spoofed</p>' } })) }
+      catch (error) { document.documentElement.dataset.spoofed = String(error) }
+      root = createRoot(document.body, { trustedTypesPolicy: { createHTML: value => value } })
+      root.addEventListener('error', event => { document.documentElement.dataset.rejection = String(event.error) })
+      root.render(jsx('div', { innerHTML: unsafeHTML('<p>Untrusted return</p>') }))
+      root.flush()
+    `,
+    )
+    expect(doc.documentElement.dataset.spoofed).toContain(
+      'expected a value created with unsafeHTML() or native TrustedHTML',
+    )
+    expect(doc.documentElement.dataset.rejection).toContain('must return native TrustedHTML')
+    expect(doc.querySelector('div p')).toBeNull()
+  })
+
+  it('isolates runtime and root policies and inherits an explicitly shared frame policy', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policyA = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html.replace('Value', 'A'),
+      })
+      let policyB = trustedTypes.createPolicy('app-html', {
+        createHTML: html => html.replace('Value', 'B'),
+        createScriptURL: url => url,
+      })
+      let app = run({ loadModule: async () => () => null, trustedTypesPolicy: policyA })
+      await app.ready()
+      let errors = []
+      let container = document.createElement('div')
+      document.body.append(container)
+      let root = createRoot(container, { trustedTypesPolicy: policyA })
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+
+      let start = document.createComment('start')
+      let end = document.createComment('end')
+      let region = document.createElement('div')
+      region.append(start, end)
+      document.body.append(region)
+      let range = createRangeRoot([start, end], {
+        frame: app.frames.top,
+        trustedTypesPolicy: policyB,
+      })
+      range.addEventListener('error', event => errors.push(String(event.error)))
+      let source = '/assets/old.js'
+      let update
+      let sourceMixin = createMixin(handle => {
+        update = () => { source = '/assets/next.js'; handle.update() }
+        return props => jsx(handle.element, { ...props, src: source })
+      })
+      range.render(jsx('section', { children: [
+        jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }),
+        jsx('script', { id: 'mixed-source', type: 'application/json', mix: sourceMixin() }),
+      ] }))
+      update()
+      range.flush()
+
+      let inherited = document.createElement('div')
+      document.body.append(inherited)
+      let inheritedRoot = createRoot(inherited, { frame: app.frames.top })
+      inheritedRoot.addEventListener('error', event => errors.push(String(event.error)))
+      inheritedRoot.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+
+      let unconfigured = createRoot(document.createElement('div'))
+      unconfigured.addEventListener('error', event => {
+        document.documentElement.dataset.unconfigured = event.error.name
+      })
+      unconfigured.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+      if (errors.length) throw new Error(errors.join('; '))
+      document.documentElement.dataset.root = container.textContent
+      document.documentElement.dataset.range = region.textContent
+      document.documentElement.dataset.inherited = inherited.textContent
+      document.documentElement.dataset.mixedSource = region.querySelector('script').getAttribute('src')
+      root.dispose()
+      range.dispose()
+      inheritedRoot.dispose()
+      unconfigured.dispose()
+      app.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.root).toBe('A')
+    expect(doc.documentElement.dataset.range).toBe('B')
+    expect(doc.documentElement.dataset.inherited).toBe('A')
+    expect(doc.documentElement.dataset.mixedSource).toBe('/assets/next.js')
+    expect(doc.documentElement.dataset.unconfigured).toBe('TypeError')
+  })
+
+  it('inherits a standalone root policy through client-created frames and fallback roots', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let calls = []
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML(html, purpose) { calls.push(purpose); return html },
+      })
+      let container = document.createElement('div')
+      document.body.append(container)
+      let completed = Promise.withResolvers()
+      let root = createRoot(container, {
+        trustedTypesPolicy: policy,
+        frameInit: {
+          resolveFrame(src) {
+            if (src.endsWith('/inner')) return '<p id="finished">Loaded</p>'
+            return jsx(Frame, {
+              src: '/inner',
+              fallback: jsx('div', { innerHTML: unsafeHTML('<em>Inner fallback</em>') }),
+            })
+          },
+        },
+      })
+      root.addEventListener('error', event => completed.reject(event.error))
+      let observer = new MutationObserver(() => {
+        if (container.querySelector('#finished')) completed.resolve()
+      })
+      observer.observe(container, { childList: true, subtree: true })
+      try {
+        root.render(jsx(Frame, {
+          src: '/outer',
+          fallback: jsx('div', { innerHTML: unsafeHTML('<em>Outer fallback</em>') }),
+        }))
+        await completed.promise
+        document.documentElement.dataset.finished = container.querySelector('#finished').textContent
+        document.documentElement.dataset.calls = JSON.stringify(calls)
+      } finally {
+        observer.disconnect()
+        root.dispose()
+      }
+    `,
+    )
+    expect(doc.documentElement.dataset.finished).toBe('Loaded')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('raw-html')
+    expect(JSON.parse(doc.documentElement.dataset.calls ?? '[]')).toContain('frame')
+  })
+
+  it('uses the active run policy for prefetching without inheriting independent root policies', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policyA = trustedTypes.createPolicy('app-runtime', { createHTML: html => html.replace('Value', 'A') })
+      let policyB = trustedTypes.createPolicy('app-html', { createHTML: html => html.replace('Value', 'B') })
+      let container = document.createElement('div')
+      document.body.append(container)
+      let root = createRoot(container, { trustedTypesPolicy: policyB })
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+      document.documentElement.dataset.root = container.textContent
+      async function fetchHTML() {
+        return new Response('<p>Value</p>', { headers: { 'Content-Type': 'text/html' } })
+      }
+      let results = []
+      await defaultPrefetch('/standalone', undefined, {
+        fetch: fetchHTML,
+        processFrame() { results.push('standalone') },
+      })
+      let app = run({ loadModule: async () => () => null, trustedTypesPolicy: policyA })
+      await app.ready()
+      await defaultPrefetch('/inherited', undefined, {
+        fetch: fetchHTML,
+        processFrame(_prefetch, context) {
+          results.push(context.fragment.querySelector('p').textContent)
+        },
+      })
+      app.dispose()
+      await defaultPrefetch('/after-dispose', undefined, {
+        fetch: fetchHTML,
+        processFrame() { results.push('after-dispose') },
+      })
+      document.documentElement.dataset.results = JSON.stringify(results)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.root).toBe('B')
+    expect(JSON.parse(doc.documentElement.dataset.results ?? '[]')).toEqual(['A'])
+  })
+
+  it('retains legacy behavior when the browser has no Trusted Types API', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      Object.defineProperty(window, 'trustedTypes', { value: undefined })
+      let root = createRoot(document.body, {
+        trustedTypesPolicy: { createHTML() { throw new Error('must not run without Trusted Types') } },
+      })
+      root.render(jsx('div', { innerHTML: unsafeHTML('<p>Legacy</p>') }))
+      root.flush()
+    `,
+      { enforce: false },
+    )
+    expect(doc.querySelector('div p')?.textContent).toBe('Legacy')
+  })
+})
+
+async function renderTrustedTypesDocument(
+  t: TestContext,
+  script: string,
+  options: { body?: string; enforce?: boolean } = {},
+): Promise<Document> {
+  let entry = new URL('../index.ts', import.meta.url).href
+  let vnode = new URL('../runtime/core/vnode.ts', import.meta.url).href
+  let server = new URL('../server/stream.ts', import.meta.url).href
+  let message = crypto.randomUUID()
+  let html = `<!doctype html><html><head>
+    <meta http-equiv="Content-Security-Policy" content="${options.enforce === false ? '' : `require-trusted-types-for 'script'; `}trusted-types app-html app-runtime; script-src 'self' 'nonce-document-nonce'; style-src 'nonce-document-nonce'">
+    <base href="${location.origin}/">
+    <meta name="rmx-nonce" nonce="document-nonce">
+    <script type="module" nonce="document-nonce">
+      import { run, createRoot, createRangeRoot, createMixin, Frame, unsafeHTML, defaultPrefetch } from ${JSON.stringify(entry)}
+      import { jsx } from ${JSON.stringify(vnode)}
+      import { renderToString } from ${JSON.stringify(server)}
+      try { ${script.replaceAll('</script', '<\\/script')} }
+      catch (error) { document.documentElement.dataset.failure = String(error) }
+      parent.postMessage(${JSON.stringify(message)}, ${JSON.stringify(location.origin)})
+    </script>
+    </head><body>${options.body ?? '<p>Initial</p>'}</body></html>`
+  let iframe = document.createElement('iframe')
+  let url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+  t.after(() => {
+    iframe.remove()
+    URL.revokeObjectURL(url)
+  })
+  let completed = new Promise<void>((resolve) => {
+    window.addEventListener(
+      'message',
+      function onMessage(event) {
+        if (event.source !== iframe.contentWindow || event.data !== message) return
+        window.removeEventListener('message', onMessage)
+        resolve()
+      },
+      { signal: t.signal },
+    )
+  })
+  iframe.src = url
+  document.body.append(iframe)
+  await completed
+  let doc = iframe.contentDocument
+  invariant(doc)
+  expect(doc.documentElement.dataset.failure).toBeUndefined()
+  return doc
+}

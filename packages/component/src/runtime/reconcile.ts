@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
 import { getNonceManager, type ResourceNonces } from './nonce.ts'
 import type { Component, ComponentHandle, FrameHandle, FrameProps } from './component.ts'
 import { createComponent, Fragment, FRAME_NODE } from './component.ts'
@@ -19,6 +20,7 @@ import {
 } from './core/vnode.ts'
 import type { RemixNode } from './core/vnode.ts'
 import { normalizeUnsafeHTMLProps } from './unsafe-html.ts'
+import { isScriptElement, setInnerHTML, setScriptText } from './trusted-types.ts'
 import type { ElementFunction } from './element-function.ts'
 import type { Key } from './key.ts'
 import { isEntry, skipComments, logHydrationMismatch } from './client-entries.ts'
@@ -63,9 +65,9 @@ export type RuntimeElementProps = {
 
 export type RuntimeHostProps = RuntimeElementProps & {
   children?: RemixNode
-  innerHTML?: string
-  srcDoc?: string
-  srcdoc?: string
+  innerHTML?: string | TrustedHTML
+  srcDoc?: string | TrustedHTML
+  srcdoc?: string | TrustedHTML
   mix?: MixinRuntimeValue
 }
 
@@ -214,6 +216,7 @@ export type RootVNode = {
 }
 
 export interface ReconcileContext {
+  trustedTypesPolicy?: TrustedTypesPolicy
   frame: FrameHandle
   scheduler: Scheduler
   styles: StyleManager
@@ -668,6 +671,7 @@ function areOnMixinDescriptors(descriptors: unknown[]): descriptors is OnMixinDe
 function enqueueMixinBindingUpdate(
   this: MixinRuntimeBinding<CommittedHostNode>,
   done: (signal: AbortSignal) => void,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): void {
   let node = this.target
   let state = node._mixState
@@ -682,7 +686,7 @@ function enqueueMixinBindingUpdate(
       let prevProps = getHostProps(node)
       let resolved = resolveNodeMixProps(node, node._parent, this.frame, this.scheduler, state)
       applyResolvedHostProps(node, resolved)
-      patchHostProps(prevProps, resolved.props, this.node)
+      patchHostProps(prevProps, resolved.props, this.node, trustedTypesPolicy)
       syncControlledReflection(node, this.scheduler)
       if (this.node.parentNode) restoreAncestorSelect(this.node.parentNode)
 
@@ -709,7 +713,9 @@ function bindNodeMixRuntime(
       target: node,
       frame: context.frame,
       scheduler: context.scheduler,
-      enqueueUpdate: enqueueMixinBindingUpdate,
+      enqueueUpdate(done) {
+        enqueueMixinBindingUpdate.call(this, done, context.trustedTypesPolicy)
+      },
     },
     reclaimed,
   )
@@ -949,16 +955,23 @@ function diffHost(
   if (nextProps.innerHTML != null) {
     // innerHTML is set, update it if changed
     if (currProps.innerHTML !== nextProps.innerHTML) {
-      curr._dom.innerHTML = nextProps.innerHTML
+      setInnerHTML(curr._dom, nextProps.innerHTML, 'raw-html', context.trustedTypesPolicy)
     }
-  } else if (currProps.innerHTML != null) {
-    // innerHTML was removed, clear it before adding children
-    curr._dom.innerHTML = ''
+  } else if (isScriptElement(curr._dom) && typeof nextProps.children === 'string') {
+    if (currProps.innerHTML != null || currProps.children !== nextProps.children) {
+      setScriptText(curr._dom, nextProps.children, 'script', context.trustedTypesPolicy)
+    }
+    childInputs = []
+  } else if (
+    currProps.innerHTML != null ||
+    (isScriptElement(curr._dom) && typeof currProps.children === 'string')
+  ) {
+    curr._dom.replaceChildren()
   }
 
   let committed = commitRetainedHostNode(curr, next, vParent, svg, resolved)
   committed._children = diffChildren(curr._children, childInputs, curr._dom, committed, context)
-  patchHostProps(currProps, nextProps, curr._dom)
+  patchHostProps(currProps, nextProps, curr._dom, context.trustedTypesPolicy)
   setupHostNode(committed, scheduler)
   bindNodeMixRuntime(committed, context)
   if (shouldDispatchMixinLifecycle) {
@@ -1136,11 +1149,15 @@ function mountHostNode(
       hydratedProps = { ...hydratedProps, [editedBeforeHydration]: undefined }
     }
   }
-  patchHostProps({}, hydratedProps, dom)
+  patchHostProps({}, hydratedProps, dom, context.trustedTypesPolicy)
   let committed = commitHostNode(node, vParent, svg, dom, resolved)
 
   if (hostProps.innerHTML != null) {
-    dom.innerHTML = hostProps.innerHTML
+    setInnerHTML(dom, hostProps.innerHTML, 'raw-html', context.trustedTypesPolicy)
+  } else if (isScriptElement(dom) && typeof hostProps.children === 'string') {
+    if (!childCursor || dom.textContent !== hostProps.children) {
+      setScriptText(dom, hostProps.children, 'script', context.trustedTypesPolicy)
+    }
   } else {
     committed._children = diffChildren(null, childInputs, dom, committed, context, childCursor)
   }
@@ -1345,7 +1362,7 @@ function insert(
           context,
           childCursor,
         )
-        patchHostProps({}, resolved.props, targetHead)
+        patchHostProps({}, resolved.props, targetHead, context.trustedTypesPolicy)
         setupHostNode(committed, scheduler)
         bindNodeMixRuntime(committed, context)
         return committed
@@ -2240,7 +2257,7 @@ function reclaimPersistedMixinNode(
   if (shouldDispatchInlineMixinLifecycle(persistedNode._dom)) {
     dispatchMixinBeforeUpdate(committed._mixState)
   }
-  patchHostProps(prevProps, resolved.props, persistedNode._dom)
+  patchHostProps(prevProps, resolved.props, persistedNode._dom, context.trustedTypesPolicy)
   syncDirectEventListeners(committed)
   ensureControlledReflection(committed, scheduler)
   syncControlledReflection(committed, scheduler)

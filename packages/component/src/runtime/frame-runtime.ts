@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
 import type { FrameHandle, FrameResolution, ReloadOrigin } from './component.ts'
 import type { RemixElement, RemixNode } from './core/vnode.ts'
 import type { ElementFunction } from './element-function.ts'
@@ -162,6 +163,7 @@ export type FrameRuntime = {
   frameInstances: WeakMap<Comment, FrameInstance>
   namedFrames: NamedFrameRegistry
   processClientEntryPreloads?: ProcessClientEntryPreloads
+  trustedTypesPolicy?: TrustedTypesPolicy
   serverFrameReload:
     | {
         signal: AbortSignal
@@ -188,6 +190,7 @@ export type SharedFrameRuntime = Pick<
   | 'frameInstances'
   | 'namedFrames'
   | 'processClientEntryPreloads'
+  | 'trustedTypesPolicy'
 >
 
 export function getSharedFrameRuntime(source: SharedFrameRuntime): SharedFrameRuntime {
@@ -203,6 +206,7 @@ export function getSharedFrameRuntime(source: SharedFrameRuntime): SharedFrameRu
     frameInstances: source.frameInstances,
     namedFrames: source.namedFrames,
     processClientEntryPreloads: source.processClientEntryPreloads,
+    trustedTypesPolicy: source.trustedTypesPolicy,
   }
 }
 
@@ -234,6 +238,7 @@ export function createFrameRuntime(init: {
   frameInstances: WeakMap<Comment, FrameInstance>
   namedFrames: NamedFrameRegistry
   processClientEntryPreloads?: ProcessClientEntryPreloads
+  trustedTypesPolicy?: TrustedTypesPolicy
   reloadForNavigation?: (options?: FrameNavigationOptions) => FrameReloadTransition
 }): FrameRuntime {
   return {

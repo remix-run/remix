@@ -6,6 +6,14 @@ import { jsx } from './core/vnode.ts'
 import { Frame } from './frame.ts'
 import { toVNode } from './reconcile.ts'
 import type {
+  RunInit,
+  VirtualRootOptions,
+  DefaultPrefetchOverrides,
+  TrustedTypesPolicy,
+} from '../index.ts'
+import type * as component from '../index.ts'
+import type { Props } from './core/vnode.ts'
+import type {
   CommittedComponentNode,
   CommittedFrameNode,
   CommittedHostNode,
@@ -32,7 +40,7 @@ describe('VNode lifecycle types', () => {
       Equal<VNodeInput['kind'], 'empty' | 'text' | 'fragment' | 'host' | 'component' | 'frame'>
     >()
     expectType<Equal<HostNode['props']['children'], RemixNode | undefined>>()
-    expectType<Equal<HostNode['props']['innerHTML'], string | undefined>>()
+    expectType<Equal<HostNode['props']['innerHTML'], string | TrustedHTML | undefined>>()
     expectType<Equal<HasKey<HostNode, '_dom'>, false>>()
     expectType<Equal<HasKey<ComponentNode, '_handle'>, false>>()
     expectType<Equal<HasKey<FrameNode, '_state'>, false>>()
@@ -46,6 +54,18 @@ describe('VNode lifecycle types', () => {
     expectType<Equal<CommittedHostNode extends HostNode ? true : false, false>>()
     expectType<Equal<CommittedComponentNode extends ComponentNode ? true : false, false>>()
     expectType<Equal<CommittedFrameNode extends FrameNode ? true : false, false>>()
+  })
+
+  it('accepts native policies and trusted host values in the public types', () => {
+    expectType<TrustedTypePolicy extends TrustedTypesPolicy ? true : false>()
+    expectType<Equal<RunInit['trustedTypesPolicy'], TrustedTypesPolicy | undefined>>()
+    expectType<Equal<VirtualRootOptions['trustedTypesPolicy'], TrustedTypesPolicy | undefined>>()
+    expectType<Equal<HasKey<DefaultPrefetchOverrides, 'trustedTypesPolicy'>, false>>()
+    expectType<Equal<HasKey<typeof component, 'configureTrustedTypes'>, false>>()
+    expectType<TrustedHTML extends NonNullable<Props<'div'>['innerHTML']> ? true : false>()
+    expectType<TrustedHTML extends NonNullable<Props<'iframe'>['srcDoc']> ? true : false>()
+    expectType<TrustedHTML extends NonNullable<Props<'iframe'>['srcdoc']> ? true : false>()
+    expectType<TrustedScriptURL extends NonNullable<Props<'script'>['src']> ? true : false>()
   })
 
   it('converts elements into complete unmounted variants', () => {

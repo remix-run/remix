@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
 import { getNonceManager } from './nonce.ts'
 import type { ComponentErrorEvent, FrameHandle } from './component.ts'
 import {
@@ -8,7 +9,12 @@ import {
 } from './component.ts'
 import { invariant } from './invariant.ts'
 import type { RemixNode } from './core/vnode.ts'
-import { createFrameRuntime, NamedFrameRegistry, type ResolveFrame } from './frame-runtime.ts'
+import {
+  createFrameRuntime,
+  getFrameRuntime,
+  NamedFrameRegistry,
+  type ResolveFrame,
+} from './frame-runtime.ts'
 import {
   getDefaultStyleManager,
   diffVNodes,
@@ -65,6 +71,13 @@ export type VirtualRoot = TypedEventTarget<VirtualRootEventMap> & {
  * Options for creating a virtual DOM root with {@link createRoot} or {@link createRangeRoot}.
  */
 export type VirtualRootOptions = {
+  /**
+   * Application policy for this root's HTML and script sinks and its nested frames. Accepts a native
+   * policy or adapter. Defaults to the supplied frame's policy when sharing a frame runtime.
+   * Browsers without Trusted Types keep their existing string behavior.
+   */
+  trustedTypesPolicy?: TrustedTypesPolicy
+
   /** Existing frame runtime to share with this root instead of creating one from `frameInit`. */
   frame?: FrameHandle
   /** Resolves context from outside this root when no matching provider exists inside it. */
@@ -146,8 +159,11 @@ function createVirtualRoot(
       errorTarget: eventTarget,
       scheduler,
       styleManager: styles,
+      trustedTypesPolicy: options.trustedTypesPolicy,
     })
   let context: ReconcileContext = {
+    trustedTypesPolicy:
+      options.trustedTypesPolicy ?? getFrameRuntime(frameStub)?.trustedTypesPolicy,
     frame: frameStub,
     scheduler,
     styles,
@@ -234,6 +250,7 @@ function createVirtualRoot(
 }
 
 function createRootFrameHandle(init: {
+  trustedTypesPolicy?: TrustedTypesPolicy
   src?: string
   resolveFrame?: ResolveFrame
   loadModule?: (moduleUrl: string, exportName: string) => Promise<Function> | Function
@@ -261,6 +278,7 @@ function createRootFrameHandle(init: {
     pendingClientEntries: new Map(),
     scheduler: init.scheduler,
     styleManager: init.styleManager,
+    trustedTypesPolicy: init.trustedTypesPolicy,
     moduleCache: new Map(),
     moduleLoads: new Map(),
     frameInstances: new WeakMap(),
