@@ -22,6 +22,10 @@ export type AnimateMixinConfig = AnimateTiming &
 
 type AnimationConfig = true | false | null | undefined | AnimateMixinConfig
 
+type AnimateExitConfig<target extends EventTarget = Element> =
+  | AnimationConfig
+  | ((node: target) => AnimationConfig)
+
 const DEFAULT_ENTER: AnimateMixinConfig = {
   opacity: 0,
   duration: 150,
@@ -50,6 +54,7 @@ type ExitAnimationLifecycle =
   | { status: 'cancelled'; reclaimKeyframe?: Keyframe }
 
 type PendingExitAnimation = ExitAnimationPlayback & {
+  config: AnimateMixinConfig
   lifecycle: ExitAnimationLifecycle
   cancel(reclaimKeyframe?: Keyframe): void
   waitForFinish(signal: AbortSignal): Promise<void>
@@ -95,10 +100,14 @@ function resolveEnterConfig(config: AnimationConfig): AnimateMixinConfig | null 
   return config
 }
 
-function resolveExitConfig(config: AnimationConfig): AnimateMixinConfig | null {
-  if (!config) return null
-  if (config === true) return DEFAULT_EXIT
-  return config
+function resolveExitConfig(
+  config: AnimateExitConfig<Element>,
+  node: Element,
+): AnimateMixinConfig | null {
+  let resolved = typeof config === 'function' ? config(node) : config
+  if (!resolved) return null
+  if (resolved === true) return DEFAULT_EXIT
+  return resolved
 }
 
 function createAnimationOptions(config: AnimateTiming, fill: FillMode): KeyframeAnimationOptions {
@@ -331,6 +340,7 @@ function createPendingExitAnimation(
   let retentionSignal: AbortSignal | undefined
   let pendingExit: PendingExitAnimation = {
     ...playback,
+    config,
     lifecycle: { status: 'active' },
     cancel(reclaimKeyframe) {
       if (pendingExit.lifecycle.status === 'cancelled') return
@@ -453,9 +463,9 @@ const animateEntranceMixin = createMixin<Element, [config: AnimationConfig], Ele
   { ssr: false },
 )
 
-const animateExitMixin = createMixin<Element, [config: AnimationConfig], ElementProps>(
+const animateExitMixin = createMixin<Element, [config: AnimateExitConfig<Element>], ElementProps>(
   (handle) => {
-    let currentConfig: AnimationConfig = true
+    let currentConfig: AnimateExitConfig<Element> = true
     let node: Element | null = null
     let pendingExit: PendingExitAnimation | undefined
 
@@ -465,25 +475,30 @@ const animateExitMixin = createMixin<Element, [config: AnimationConfig], Element
 
     handle.addEventListener('reclaimed', (event) => {
       node = event.node
+      let exitConfig = pendingExit?.config
       let startingKeyframe = prepareReclaimedElement(node, pendingExit)
       pendingExit = undefined
       if (!startingKeyframe) return
 
-      let enterConfig = resolveEnterConfig(currentConfig) ?? DEFAULT_ENTER
+      let enterConfig =
+        (typeof currentConfig === 'function' ? exitConfig : resolveEnterConfig(currentConfig)) ??
+        DEFAULT_ENTER
       let keyframes: Keyframe[] = [startingKeyframe, {}]
       startAnimation(node, keyframes, enterConfig, 'none')
     })
 
     handle.addEventListener('beforeRemove', (event) => {
-      let config = resolveExitConfig(currentConfig)
-      if (!config || !node) return
+      if (!node) return
       // Teardown can request removal again before the previous exit is reclaimed.
       pendingExit?.cancel()
+      pendingExit = undefined
       let exit: PendingExitAnimation
       try {
+        let config = resolveExitConfig(currentConfig, node)
+        if (!config) return
         exit = createPendingExitAnimation(node, config)
       } catch (error) {
-        // Preserve persistence callback error handling when native animation setup fails.
+        // Preserve persistence callback error handling when exit setup fails.
         event.persistNode(() => {
           throw error
         })
@@ -526,15 +541,15 @@ export function animateEntrance<target extends EventTarget = Element>(
 /**
  * Animates an element when it is removed from the DOM.
  *
- * @param config Exit animation configuration.
+ * @param config Exit animation configuration or callback evaluated at removal time.
  * @returns A mixin descriptor for the target element.
  */
 export function animateExit<target extends EventTarget = Element>(
-  config: AnimationConfig = true,
-): MixinDescriptor<target, [AnimationConfig], ElementProps> {
-  return animateExitMixin(config) as unknown as MixinDescriptor<
+  config: AnimateExitConfig<target> = true,
+): MixinDescriptor<target, [AnimateExitConfig<target>], ElementProps> {
+  return animateExitMixin(config as AnimateExitConfig<Element>) as unknown as MixinDescriptor<
     target,
-    [AnimationConfig],
+    [AnimateExitConfig<target>],
     ElementProps
   >
 }
