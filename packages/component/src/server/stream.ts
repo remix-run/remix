@@ -1484,13 +1484,14 @@ function buildComponentSegment(
   context: RenderContext,
   componentId: string | undefined,
   output: SsrBuffer,
-): void {
+): SsrComponentHandle {
   let handle = new SsrComponentHandle(type, props, context, componentId)
   let renderedNode = handle.renderOnce()
   let previousParent = context.parentHandle
   context.parentHandle = handle
   buildSegment(renderedNode, context, output)
   context.parentHandle = previousParent
+  return handle
 }
 
 const SERIALIZATION_TAGS = [
@@ -1502,66 +1503,83 @@ const SERIALIZATION_TAGS = [
   ESCAPED_OBJECT,
 ]
 
-function createHydrationPropsReplacer(context: RenderContext) {
+function createHydrationPropsReplacer(
+  context: RenderContext,
+  initialParentHandle: SsrComponentHandle,
+) {
   let escapedObjects = new WeakMap<object, { [ESCAPED_OBJECT]: Record<string, unknown> }>()
   let escapedContents = new WeakSet<object>()
+  // Track the enclosing component handle for each container JSON.stringify visits,
+  // since JSON traverses descriptor props after unwrapElement returns.
+  let parentHandles: WeakMap<object, SsrComponentHandle> | undefined
 
-  function unwrapElement(element: RemixElement): unknown {
+  function recordParentHandle(target: object, parentHandle: SsrComponentHandle): void {
+    if (parentHandle !== initialParentHandle) {
+      ;(parentHandles ??= new WeakMap()).set(target, parentHandle)
+    } else if (parentHandles?.has(target)) {
+      parentHandles.delete(target)
+    }
+  }
+
+  function unwrapElement(element: RemixElement, parentHandle: SsrComponentHandle): unknown {
     let type = element.type
     let props = element.props
+    let descriptor: object
 
-    // Preserve placement when a portal is passed as JSX in client-entry props.
     if (type === Portal) {
+      // Preserve placement when a portal is passed as JSX in client-entry props.
       invariant(
         props.container === undefined,
         'Portals with custom containers cannot be serialized.',
       )
-      return { $rmxPortal: true, props, key: serializeKey(element.key) }
-    }
-
-    // Preserve Frame semantics through serialized props by emitting
-    // a dedicated descriptor that can be revived on the client.
-    if (isFrameComponent(type)) {
-      return {
+      descriptor = { $rmxPortal: true, props, key: serializeKey(element.key) }
+    } else if (isFrameComponent(type)) {
+      // Preserve Frame semantics through serialized props by emitting
+      // a dedicated descriptor that can be revived on the client.
+      descriptor = {
         $rmxFrame: true,
         props,
         key: element.key,
       }
-    }
-
-    // Fragment renders null and relies on the reconciler to render its
-    // children, so it can't go through the component branch below.
-    if (type === Fragment) {
-      return {
+    } else if (type === Fragment) {
+      // Fragment renders null and relies on the reconciler to render its
+      // children, so it can't go through the component branch below.
+      descriptor = {
         $rmxFragment: true,
         props,
         key: serializeKey(element.key),
       }
-    }
-
-    // JSON visits the descriptor's props next, transforming each nested value once.
-    if (typeof type === 'string') {
-      return { $rmx: true, type, props, key: serializeKey(element.key) }
-    }
-
-    // Component function: render synchronously, then unwrap its result
-    if (isElementFunction(type)) {
-      let handle = new SsrComponentHandle(type, props, context, 'SERIALIZED')
-      let renderedNode = handle.renderOnce()
+    } else if (typeof type === 'string') {
+      // JSON visits the descriptor's props next, transforming each nested value once.
+      descriptor = { $rmx: true, type, props, key: serializeKey(element.key) }
+    } else if (isElementFunction(type)) {
+      // Component function: render synchronously, then unwrap its result under its own handle.
+      // Return directly so descriptor recording below does not overwrite the inner handle.
       let previousParent = context.parentHandle
-      context.parentHandle = handle
+      context.parentHandle = parentHandle
+      let handle: SsrComponentHandle
+      let renderedNode: RemixNode
       try {
-        return replacer('', renderedNode)
+        handle = new SsrComponentHandle(type, props, context, 'SERIALIZED')
+        renderedNode = handle.renderOnce()
       } finally {
         context.parentHandle = previousParent
       }
+      return replaceValue(renderedNode, handle)
+    } else {
+      return null
     }
 
-    return null
+    recordParentHandle(descriptor, parentHandle)
+    return descriptor
   }
 
-  function replacer(_key: string, value: unknown): unknown {
-    if (typeof value !== 'object' || value === null || escapedContents.has(value)) return value
+  function replaceValue(value: unknown, parentHandle: SsrComponentHandle): unknown {
+    if (typeof value !== 'object' || value === null) return value
+    if (escapedContents.has(value)) {
+      recordParentHandle(value, parentHandle)
+      return value
+    }
     // Mixin descriptors hold their setup function, which JSON drops. `css()`
     // only holds style data, so it's revived in the browser by name.
     if (isMixinDescriptor(value)) {
@@ -1570,7 +1588,7 @@ function createHydrationPropsReplacer(context: RenderContext) {
         : { $rmxMixin: null }
     }
     if (isRemixElement(value)) {
-      return unwrapElement(value)
+      return unwrapElement(value, parentHandle)
     }
     if (!Array.isArray(value) && SERIALIZATION_TAGS.some((tag) => Object.hasOwn(value, tag))) {
       // Keep values in object properties so JSON still omits undefined, functions,
@@ -1586,9 +1604,20 @@ function createHydrationPropsReplacer(context: RenderContext) {
       // Reuse wrappers so circular input still triggers JSON's circular-reference error.
       escapedObjects.set(value, escaped)
       escapedContents.add(contents)
+      recordParentHandle(escaped, parentHandle)
       return escaped
     }
+    recordParentHandle(value, parentHandle)
     return value
+  }
+
+  function replacer(this: unknown, _key: string, value: unknown): unknown {
+    if (typeof value !== 'object' || value === null) return value
+    let parentHandle =
+      (parentHandles && typeof this === 'object' && this !== null
+        ? parentHandles.get(this)
+        : undefined) ?? initialParentHandle
+    return replaceValue(value, parentHandle)
   }
 
   return replacer
@@ -1610,10 +1639,10 @@ function buildEntrySegment(
 ): void {
   let instanceId = randomId('h')
   output.html += `<!--${createHydrationStartMarker(instanceId)}-->`
-  buildComponentSegment(type, props, context, instanceId, output)
+  let entryHandle = buildComponentSegment(type, props, context, instanceId, output)
 
   // Store hydration data in context for aggregation
-  let replacer = createHydrationPropsReplacer(context)
+  let replacer = createHydrationPropsReplacer(context, entryHandle)
   let propsJson = JSON.stringify(props, replacer)
   if (propsJson === undefined) throw new TypeError('Client entry props must serialize to JSON')
   ;(context.unresolvedHydrationData ??= new Map()).set(instanceId, {
