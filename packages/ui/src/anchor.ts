@@ -62,6 +62,12 @@ export type AnchorOptions = {
   offsetX?: AnchorOffsetValue
   /** Additional vertical offset in pixels, or a callback computing it (defaults to `0`). */
   offsetY?: AnchorOffsetValue
+  /** Called after each position update with the target viewport rectangles. */
+  onPosition?: (position: {
+    placement: ExtendedAnchorPlacement
+    anchorRect: DOMRect
+    floatingRect: DOMRect
+  }) => void
 }
 
 const viewportPaddingPx = 16
@@ -789,6 +795,7 @@ export function anchor(
     offset: rawOffset = 0,
     offsetX: rawOffsetX = 0,
     offsetY: rawOffsetY = 0,
+    onPosition,
   } = options
 
   let anchorIsAbsolutePositioned =
@@ -993,6 +1000,9 @@ export function anchor(
       }
     }
 
+    let targetLeft = isFixed ? position.left : position.left - window.scrollX
+    let targetTop = isFixed ? position.top : position.top - window.scrollY
+
     floating.style.position = isFixed ? 'fixed' : 'absolute'
     if (adjustPositionOrigin) {
       let origin = getPositionOrigin(floating, isFixed)
@@ -1002,6 +1012,12 @@ export function anchor(
     floating.style.inset = 'auto'
     floating.style.top = `${position.top}px`
     floating.style.left = `${position.left}px`
+
+    onPosition?.({
+      placement: finalPlacement,
+      anchorRect,
+      floatingRect: new DOMRect(targetLeft, targetTop, dimensions.width, dimensions.height),
+    })
 
     lastFloatingRect = floating.getBoundingClientRect()
     lastAnchorRect = anchorRect

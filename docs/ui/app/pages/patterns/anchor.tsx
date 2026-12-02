@@ -102,6 +102,11 @@ const typeDefinitions = {
   offset?: number | ((floating: HTMLElement) => number)
   offsetX?: number | ((floating: HTMLElement) => number)
   offsetY?: number | ((floating: HTMLElement) => number)
+  onPosition?: (position: {
+    placement: ExtendedAnchorPlacement
+    anchorRect: DOMRect
+    floatingRect: DOMRect
+  }) => void
 }`,
   ),
   AnchorPlacement: await highlightSource(
@@ -230,6 +235,13 @@ export default function AnchorPage(handle: Handle<PageProps>) {
             defaultValue="0"
           >
             Vertical adjustment in pixels.
+          </ApiEntry>
+          <ApiEntry
+            name="onPosition"
+            type="(position: { placement: string; anchorRect: DOMRect; floatingRect: DOMRect }) => void"
+          >
+            Called after each position update with the resolved placement and target viewport
+            rectangles.
           </ApiEntry>
         </ApiTable>
         <h3 id="point-reference">AnchorPoint</h3>

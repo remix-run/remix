@@ -705,30 +705,25 @@ export type TooltipPopupOptions = AnchorOptions
 function positionArrow(
   popup: HTMLElement,
   arrow: TooltipArrowRef,
-  target: HTMLElement | AnchorPoint,
+  triggerRect: DOMRect,
+  floatingRect: DOMRect,
+  placement: string,
 ) {
   let node = arrow.node
-  let side = (popup.getAttribute('data-anchor-placement') ?? 'top').split('-')[0]
+  let side = placement.split('-')[0]
   let vertical = side === 'top' || side === 'bottom'
-  let popupRect = popup.getBoundingClientRect()
-  let triggerRect =
-    target instanceof HTMLElement
-      ? target.getBoundingClientRect()
-      : new DOMRect(target.x, target.y, target.width ?? 0, target.height ?? 0)
 
-  // Map viewport coordinates back into the popup's layout box so scale transitions on the popup
-  // do not skew the arrow.
+  // Use anchor()'s target viewport coordinates so CSS transitions on the popup's left/top or
+  // scale do not skew or outrun the arrow.
   let center: number
   let popupSize: number
   let arrowSize: number
   if (vertical) {
-    let scale = popup.offsetWidth ? popupRect.width / popup.offsetWidth : 1
-    center = (triggerRect.left + triggerRect.width / 2 - popupRect.left) / scale - popup.clientLeft
+    center = triggerRect.left + triggerRect.width / 2 - floatingRect.left - popup.clientLeft
     popupSize = popup.clientWidth
     arrowSize = node.offsetWidth
   } else {
-    let scale = popup.offsetHeight ? popupRect.height / popup.offsetHeight : 1
-    center = (triggerRect.top + triggerRect.height / 2 - popupRect.top) / scale - popup.clientTop
+    center = triggerRect.top + triggerRect.height / 2 - floatingRect.top - popup.clientTop
     popupSize = popup.clientHeight
     arrowSize = node.offsetHeight
   }
@@ -801,21 +796,30 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
         )
       }
 
+      let lastPosition: { placement: string; anchorRect: DOMRect; floatingRect: DOMRect } | null =
+        null
+      let syncArrow = () => {
+        if (context.arrow && lastPosition && popup.hasAttribute('data-open')) {
+          positionArrow(
+            popup,
+            context.arrow,
+            lastPosition.anchorRect,
+            lastPosition.floatingRect,
+            lastPosition.placement,
+          )
+        }
+      }
       let cleanupAnchor = anchor(popup, anchorTarget, {
         ...anchorOptions,
         placement: anchorOptions.placement ?? 'top',
+        onPosition(pos) {
+          lastPosition = pos
+          syncArrow()
+          anchorOptions.onPosition?.(pos)
+        },
       })
-      // Anchoring and content changes move the popup, so the arrow follows its geometry.
-      let syncArrow = () => {
-        if (context.arrow && popup.hasAttribute('data-open')) {
-          positionArrow(popup, context.arrow, anchorTarget)
-        }
-      }
-      let mutationObserver = new MutationObserver(syncArrow)
-      mutationObserver.observe(popup, { attributeFilter: ['style', 'data-anchor-placement'] })
       let resizeObserver = new ResizeObserver(syncArrow)
       resizeObserver.observe(popup)
-      syncArrow()
 
       // The tooltip joins the shared overlay stack so it paints above its trigger's dialog or
       // popover, stays inside that dialog's focus boundary when portaled, and takes the first
@@ -862,7 +866,6 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
       return () => {
         cleanupOpen = () => {}
         cleanupAnchor()
-        mutationObserver.disconnect()
         resizeObserver.disconnect()
         controller.abort()
         layer.dispose()

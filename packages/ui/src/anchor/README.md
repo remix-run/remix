@@ -92,7 +92,7 @@ export function AnchoredPanel(handle: Handle) {
 ## `@remix-run/ui/anchor`
 
 - `anchor(floatingElement, anchorTarget, options)`: positions `floatingElement` against an element or coordinate target, starts animation-frame polling for geometry changes, and returns a cleanup function.
-- `AnchorOptions`: placement, inset, relative alignment, and offset options.
+- `AnchorOptions`: placement, inset, relative alignment, offset, and `onPosition` callback options.
 - `AnchorPoint`: viewport coordinate target with `x`, `y`, and optional `width`/`height`.
 - `AnchorPlacement`: exported placement names for the main sides and top/bottom start/end alignment.
 - `AnchorTarget`: an `HTMLElement` or `AnchorPoint`.

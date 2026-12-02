@@ -1258,6 +1258,26 @@ describe('anchor page scrolling', () => {
       expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
     })
   })
+
+  it('reports resolved placement and target viewport rects to onPosition', async (t) => {
+    let { target, floating } = createAnchorFixture(t, 'margin: 0')
+    let reported: { placement: string; anchorRect: DOMRect; floatingRect: DOMRect } | undefined
+
+    let cleanup = anchor(floating, target, {
+      placement: 'bottom-start',
+      offset: 8,
+      onPosition(position) {
+        reported = position
+      },
+    })
+    t.after(cleanup)
+
+    expect(reported).toBeDefined()
+    expect(reported!.placement).toBe('bottom-start')
+    expect(reported!.anchorRect.left).toBe(target.getBoundingClientRect().left)
+    expect(reported!.floatingRect.left).toBe(target.getBoundingClientRect().left)
+    expect(reported!.floatingRect.top).toBe(target.getBoundingClientRect().bottom + 8)
+  })
 })
 
 function createAnchorFixture(t: TestContext, containingStyle: string) {
