@@ -11,7 +11,7 @@ import { mockFetch } from '../test-utils.ts'
 import { createMicrosoftAuthProvider } from './microsoft.ts'
 
 describe('microsoft provider', () => {
-  it('uses the tenant-specific Microsoft issuer and provider name', async () => {
+  it('starts login with the Microsoft organizations tenant', async () => {
     let cookie = createCookie('__session', { secrets: ['secret1'] })
     let storage = createMemorySessionStorage()
     let provider = createMicrosoftAuthProvider({
@@ -30,7 +30,7 @@ describe('microsoft provider', () => {
       )
 
       return Response.json({
-        issuer: 'https://login.microsoftonline.com/organizations/v2.0',
+        issuer: 'https://login.microsoftonline.com/{tenantid}/v2.0',
         authorization_endpoint:
           'https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize',
         token_endpoint: 'https://login.microsoftonline.com/organizations/oauth2/v2.0/token',
