@@ -24,6 +24,7 @@ const alignments = [
 export default function ExampleTooltipDetached() {
   let tip = tooltip.createHandle<string>()
   let viewportNode: HTMLElement | null = null
+  let latestDirection: tooltip.TooltipDirection | null = null
 
   function measureContent(node: HTMLElement) {
     if (!viewportNode || node.offsetWidth === 0) return
@@ -98,6 +99,7 @@ export default function ExampleTooltipDetached() {
       </div>
       <tooltip.Context handle={tip} delay={400} closeDelay={150}>
         {({ payload, direction }) => {
+          latestDirection = direction
           let reduced = prefersReducedMotion()
           let offset = direction === 'left' ? -10 : direction === 'right' ? 10 : 0
           let duration = reduced || !direction ? 0 : 180
@@ -190,11 +192,16 @@ export default function ExampleTooltipDetached() {
                           duration,
                           easing,
                         }),
-                        animateExit({
-                          opacity: 0,
-                          transform: `translateX(${-offset}px)`,
-                          duration,
-                          easing,
+                        animateExit(() => {
+                          if (prefersReducedMotion() || !latestDirection) return false
+                          let exitOffset =
+                            latestDirection === 'left' ? 10 : latestDirection === 'right' ? -10 : 0
+                          return {
+                            opacity: 0,
+                            transform: `translateX(${exitOffset}px)`,
+                            duration: 180,
+                            easing,
+                          }
                         }),
                       ]}
                     >
