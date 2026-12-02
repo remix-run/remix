@@ -7,7 +7,9 @@ import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
+import { loadDocsNavigationItems } from './actions/guides/markdown-chapters.tsx'
 import { createAssetServer } from './assets.ts'
+import { buildRegistry } from './data/registry.ts'
 import { createDocsRouter } from './router.ts'
 
 describe('Docs search', () => {
@@ -16,7 +18,15 @@ describe('Docs search', () => {
     t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
     let assetServer = createAssetServer()
     t.after(() => assetServer.close())
-    let router = createDocsRouter({ assetServer, pagefindAssetsDir })
+    let router = createDocsRouter({
+      assetServer,
+      docsContext: {
+        docFiles: [],
+        docFilesLookup: new Map(),
+        registry: buildRegistry([], await loadDocsNavigationItems()),
+      },
+      pagefindAssetsDir,
+    })
 
     let { index, errors } = await pagefind.createIndex()
     t.after(() => pagefind.close())
