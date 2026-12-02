@@ -11,6 +11,8 @@
 
 .docs-search-group-heading {
   margin: 0 0 var(--rmx-space-sm);
+  padding-block-end: var(--rmx-space-xs);
+  border-block-end: 1px solid var(--rmx-color-border-subtle);
   color: var(--rmx-color-text-secondary);
   font-size: var(--rmx-font-size-md);
   font-weight: var(--rmx-font-weight-semibold);
