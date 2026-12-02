@@ -106,6 +106,21 @@ Event handlers run only when the component is mounted or hydrated in the browser
 - Prefer Web APIs, native links, buttons, and forms, plus existing first-party Remix primitives, over custom abstractions.
 - Treat browser-reachable modules as public: keep secrets and trusted server logic out of them. In the starter, colocated `public/` directories mark browser-reachable source.
 
+## Modern Browser UI
+
+For modern web platform best practices (native dialogs, popovers, CSS layout, motion, accessibility, performance), we recommend pairing this skill with Google Chrome's [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) skill (`npx modern-web-guidance@latest install`).
+
+When translating vanilla web-platform examples (or React-style browser snippets) into Remix, keep server-rendered content intact and place browser work in the smallest `clientEntry` that owns the interaction:
+
+| Web-platform pattern   | Remix implementation                                                                                                                                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native attributes      | Check installed JSX declarations (such as `popover`, `popovertarget`, `commandfor`, `fetchPriority`/`fetchpriority`) instead of casting with `as any`.                                                                      |
+| Control and label IDs  | Use `handle.id` instead of React's `useId()`, adding suffixes when an instance needs multiple IDs.                                                                                                                          |
+| Event listeners        | Use `on()` from `remix/component` and pass its `signal` to async or DOM work that should stop on re-entry or unmount.                                                                                                       |
+| Element-owned DOM work | Use `ref((node, signal) => ...)` from `remix/component` after insertion and clean up when `signal` aborts.                                                                                                                  |
+| DOM work after render  | Use `handle.queueTask((signal) => ...)` or await `handle.update()` before reading committed DOM; check `signal.aborted` before continuing.                                                                                  |
+| Component styles       | Use `css()` from `remix/component`. Self-selectors require `&` (`&:modal`, `&::backdrop`, `&[open]`). Put document-wide `:root` and standalone at-rules (`@property`, `@position-try`, `@view-transition`) in a stylesheet. |
+
 ## Verify the Behavior
 
 Use the app's scripts for relevant tests and typechecking, then verify the changed behavior directly. For UI changes, exercise the interaction in the browser, not just the rendered appearance. When enhancing a server-rendered page, check both ordinary document behavior and the enhanced path. Test rejection and failure paths for changes involving untrusted input or access control.
