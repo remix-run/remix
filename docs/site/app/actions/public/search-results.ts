@@ -139,9 +139,9 @@ function connectGroupedResults(
             api.push(result)
           }
         }
-        renderGroup('Guides', guides)
-        renderGroup('Packages', packageOverviews, 1)
-        renderGroup('APIs', api, 1)
+        renderGroup('Guides', guides, 5)
+        renderGroup('Packages', packageOverviews, 3)
+        renderGroup('APIs', api, 0)
       } else {
         // Development can serve an index built before section tags were added.
         renderGroup('', results)
@@ -184,7 +184,9 @@ function connectGroupedResults(
           .data()
           .then((data) => {
             if (!root.contains(item)) return
-            renderResult(item, data, instance.getDisplaySubResults(data, subheadingLimit))
+            let subheadings =
+              subheadingLimit === 0 ? [] : instance.getDisplaySubResults(data, subheadingLimit)
+            renderResult(item, data, subheadings)
             item.removeAttribute('aria-hidden')
           })
           .catch(() => item.remove()))

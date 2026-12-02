@@ -48,7 +48,9 @@ describe('Docs search', () => {
             <header data-pagefind-filter="kind:Package Overview"></header>
             <h1>remix/component</h1>
             <h2 id="intent">Prefetch by intent</h2><p>Use prefetch to warm a destination.</p>
-            <h2 id="viewport">Prefetch in the viewport</h2><p>Pick a viewport strategy.</p>
+            <h2 id="viewport">Prefetch in the viewport</h2><p>Use prefetch as links scroll into view.</p>
+            <h2 id="overrides">Prefetch overrides</h2><p>Use prefetch with a custom scheduler.</p>
+            <h2 id="diagnostics">Prefetch diagnostics</h2><p>Inspect resource requests.</p>
           </main></body></html>`,
         })
       ).errors,
@@ -77,11 +79,11 @@ describe('Docs search', () => {
     ])
     assert.deepEqual(
       await modal.getByRole('region', { name: 'Packages' }).getByRole('link').allTextContents(),
-      ['remix/component', 'Prefetch by intent'],
+      ['remix/component', 'Prefetch by intent', 'Prefetch in the viewport', 'Prefetch overrides'],
     )
     assert.deepEqual(
       await modal.getByRole('region', { name: 'APIs' }).getByRole('link').allTextContents(),
-      ['prefetch', 'Prefetch timing'],
+      ['prefetch'],
     )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
@@ -99,9 +101,24 @@ describe('Docs search', () => {
     let readmeHeading = modal.getByRole('link', { name: 'Prefetch by intent' })
     await readmeHeading.and(page.locator(':focus')).waitFor()
     await page.keyboard.press('ArrowDown')
+    let readmeViewportHeading = modal.getByRole('link', { name: 'Prefetch in the viewport' })
+    await readmeViewportHeading.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
+    let readmeLastHeading = modal.getByRole('link', { name: 'Prefetch overrides' })
+    await readmeLastHeading.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
     await apiResult.and(page.locator(':focus')).waitFor()
     await page.keyboard.press('ArrowUp')
-    await readmeHeading.and(page.locator(':focus')).waitFor()
+    await readmeLastHeading.and(page.locator(':focus')).waitFor()
+
+    await input.fill('component')
+    let guides = modal.getByRole('region', { name: 'Guides' })
+    await guides
+      .locator('.pf-result-excerpt mark')
+      .filter({ hasText: 'component' })
+      .first()
+      .waitFor()
+    assert.equal(await guides.locator('.pf-heading-link').count(), 5)
 
     await input.fill('bandwidth')
     await modal.locator('.pf-result-excerpt mark').filter({ hasText: 'bandwidth' }).waitFor()
