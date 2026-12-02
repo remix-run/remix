@@ -438,6 +438,19 @@ describe('schema nodes', () => {
         },
       )
     })
+
+    it('keeps chain methods usable after a schema proxy is revoked', () => {
+      let schema = string()
+      let { proxy, revoke } = Proxy.revocable(schema, {})
+
+      assert.equal(proxy.pipe(), proxy)
+      revoke()
+
+      assert.deepEqual(parseSafe(schema.pipe(minLength(2)), 'Ada'), {
+        success: true,
+        value: 'Ada',
+      })
+    })
   })
 
   describe('~standard', () => {

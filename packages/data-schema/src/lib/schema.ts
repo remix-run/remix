@@ -364,40 +364,51 @@ type RunFunction<node> = (
 ) => ValidationResult<any>
 
 // Schemas get their chain methods and Standard Schema props on first access.
-const schemaPrototype = /* @__PURE__ */ Object.defineProperties(
-  {
-    get '~standard'(): SyncStandardSchemaProps<unknown, unknown> {
-      let schema = this as unknown as SchemaNode
-      let props: SyncStandardSchemaProps<unknown, unknown> = {
-        version: 1,
-        vendor: 'data-schema',
-        validate(value: unknown, options?: ValidationOptions) {
-          let context: InternalValidationContext = {
-            path: [],
-            options,
-            mutablePath: schema.kind !== 'custom',
-          }
-          return schema['~run'](value, context)
-        },
-      }
-      // Caching on the shared prototype would shadow this getter for every schema without its own
-      // copy, and their `validate` would then call the prototype's missing `~run`.
-      if (this === schemaPrototype) {
-        return props
-      }
+const SchemaReceiver = /* @__PURE__ */ (() => {
+  class SchemaReceiver {
+    #cacheTarget = this
 
-      // Only schemas validated directly need these props, so create them on first access. Unlike
-      // `Object.defineProperty()`, this does not throw for frozen schemas; they skip the cache.
-      Reflect.defineProperty(schema, '~standard', { value: props })
-      return props
+    static getCacheTarget(receiver: object): object | undefined {
+      if (#cacheTarget in receiver) {
+        return receiver.#cacheTarget
+      }
+    }
+  }
+
+  // Keep the shared prototype's inherited Object constructor.
+  Reflect.deleteProperty(SchemaReceiver.prototype, 'constructor')
+  Object.defineProperties(SchemaReceiver.prototype, {
+    '~standard': {
+      configurable: true,
+      enumerable: true,
+      get(this: object): SyncStandardSchemaProps<unknown, unknown> {
+        let schema = this as SchemaNode
+        let props: SyncStandardSchemaProps<unknown, unknown> = {
+          version: 1,
+          vendor: 'data-schema',
+          validate(value: unknown, options?: ValidationOptions) {
+            let context: InternalValidationContext = {
+              path: [],
+              options,
+              mutablePath: schema.kind !== 'custom',
+            }
+            return schema['~run'](value, context)
+          },
+        }
+        // Caching on the shared prototype would shadow this getter for all schemas.
+        if (this !== SchemaReceiver.prototype) {
+          // Frozen schemas skip the cache.
+          Reflect.defineProperty(schema, '~standard', { value: props })
+        }
+        return props
+      },
     },
-  },
-  {
-    pipe: /* @__PURE__ */ schemaMethod('pipe', pipe),
-    refine: /* @__PURE__ */ schemaMethod('refine', refine),
-    transform: /* @__PURE__ */ schemaMethod('transform', transform),
-  },
-)
+    pipe: schemaMethod('pipe', pipe),
+    refine: schemaMethod('refine', refine),
+    transform: schemaMethod('transform', transform),
+  })
+  return SchemaReceiver
+})()
 
 function schemaMethod<args extends unknown[], result>(
   key: 'pipe' | 'refine' | 'transform',
@@ -405,28 +416,30 @@ function schemaMethod<args extends unknown[], result>(
 ): PropertyDescriptor {
   let cacheKey = Symbol(key)
   type Receiver = Schema<any, any> & { [cacheKey]?: (...args: args) => result }
-  let frozenMethods = new WeakMap<Receiver, (...args: args) => result>()
+  let boundMethods = new WeakMap<Receiver, (...args: args) => result>()
   return {
     configurable: true,
     enumerable: true,
     get(this: Receiver) {
-      let bound = this[cacheKey]
-      if (bound !== undefined) {
-        return bound
+      // A proxy can forward property writes to its target. Only use the schema's own cache
+      // when the receiver has the private field that the constructor installed.
+      let target = SchemaReceiver.getCacheTarget(this) as Receiver | undefined
+      if (target !== undefined) {
+        let bound = target[cacheKey]
+        if (bound !== undefined) {
+          return bound
+        }
+        if (Object.isExtensible(target)) {
+          bound = method.bind(this)
+          target[cacheKey] = bound
+          return bound
+        }
       }
 
-      // Keep bindings on ordinary schemas for fast construction. Frozen schemas keep theirs
-      // in the WeakMap so repeated reads still return the same function.
-      if (this !== schemaPrototype && Object.isExtensible(this)) {
-        bound = method.bind(this)
-        this[cacheKey] = bound
-        return bound
-      }
-
-      bound = frozenMethods.get(this)
+      let bound = boundMethods.get(this)
       if (bound === undefined) {
         bound = method.bind(this)
-        frozenMethods.set(this, bound)
+        boundMethods.set(this, bound)
       }
       return bound
     },
@@ -483,8 +496,7 @@ export function createSchemaNode<node extends SchemaNode>(
   kind: node['kind'],
   run: RunFunction<node>,
 ): node {
-  // `Object.create()` followed by assignments is much faster than a literal with `__proto__`.
-  let schema = Object.create(schemaPrototype)
+  let schema = new SchemaReceiver() as unknown as node
   schema.kind = kind
   schema['~run'] = run
   return schema
