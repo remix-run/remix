@@ -32,7 +32,9 @@ describe('Docs search', () => {
         await index.addHTMLFile({
           url: '/api/component/function/prefetch/',
           content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
-            <h1>prefetch</h1><p>Call prefetch when there is spare bandwidth.</p>
+            <h1>prefetch</h1>
+            <h2 id="timing">Prefetch timing</h2><p>Call prefetch when there is spare bandwidth.</p>
+            <h2 id="options">Prefetch options</h2><p>Control when to warm a destination.</p>
           </main></body></html>`,
         })
       ).errors,
@@ -44,7 +46,9 @@ describe('Docs search', () => {
           url: '/api/component/',
           content: `<html lang="en"><body data-pagefind-filter="section:API Reference"><main data-pagefind-body>
             <header data-pagefind-filter="kind:Package Overview"></header>
-            <h1>remix/component</h1><p>Use prefetch to warm a destination.</p>
+            <h1>remix/component</h1>
+            <h2 id="intent">Prefetch by intent</h2><p>Use prefetch to warm a destination.</p>
+            <h2 id="viewport">Prefetch in the viewport</h2><p>Pick a viewport strategy.</p>
           </main></body></html>`,
         })
       ).errors,
@@ -73,11 +77,11 @@ describe('Docs search', () => {
     ])
     assert.deepEqual(
       await modal.getByRole('region', { name: 'Packages' }).getByRole('link').allTextContents(),
-      ['remix/component'],
+      ['remix/component', 'Prefetch by intent'],
     )
     assert.deepEqual(
       await modal.getByRole('region', { name: 'APIs' }).getByRole('link').allTextContents(),
-      ['prefetch'],
+      ['prefetch', 'Prefetch timing'],
     )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
@@ -92,12 +96,15 @@ describe('Docs search', () => {
     await page.keyboard.press('ArrowDown')
     await readmeResult.and(page.locator(':focus')).waitFor()
     await page.keyboard.press('ArrowDown')
+    let readmeHeading = modal.getByRole('link', { name: 'Prefetch by intent' })
+    await readmeHeading.and(page.locator(':focus')).waitFor()
+    await page.keyboard.press('ArrowDown')
     await apiResult.and(page.locator(':focus')).waitFor()
     await page.keyboard.press('ArrowUp')
-    await readmeResult.and(page.locator(':focus')).waitFor()
+    await readmeHeading.and(page.locator(':focus')).waitFor()
 
     await input.fill('bandwidth')
-    await modal.locator('mark').filter({ hasText: 'bandwidth' }).waitFor()
+    await modal.locator('.pf-result-excerpt mark').filter({ hasText: 'bandwidth' }).waitFor()
     assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['APIs'])
 
     await page.keyboard.press('Escape')

@@ -1,13 +1,42 @@
 @import '../../../../shared/styles/public/docs.css';
 @import './api.css';
 
+[data-docs-search-results] {
+  --pf-result-title-font-size: var(--docs-font-size-small);
+}
+
 [data-docs-search-results] > section + section {
   margin-top: var(--rmx-space-lg);
 }
 
 .docs-search-group-heading {
-  margin: 0 var(--rmx-space-xs) var(--rmx-space-sm);
+  margin: 0 0 var(--rmx-space-sm);
   color: var(--rmx-color-text-secondary);
-  font-size: var(--docs-font-size-label);
+  font-size: var(--rmx-font-size-md);
   font-weight: var(--rmx-font-weight-semibold);
+}
+
+:is(*, #\#):is(*, #\#):is(*, #\#) pagefind-modal .pf-modal-body .pf-summary {
+  margin-inline: 0;
+}
+
+:is(*, #\#):is(*, #\#):is(*, #\#) [data-docs-search-results] .pf-heading-chips {
+  padding-inline: 0;
+}
+
+:is(*, #\#):is(*, #\#):is(*, #\#)
+  pagefind-modal
+  .pf-modal-body
+  [data-docs-search-results]
+  :is(.pf-result-card, .pf-heading-chip) {
+  padding-inline: 0;
+  border-inline-width: 0;
+  background: transparent;
+}
+
+:is(*, #\#):is(*, #\#):is(*, #\#)
+  pagefind-modal
+  [data-docs-search-results]
+  :is(.pf-result-link, .pf-heading-link):is(:hover, [data-pf-selected]) {
+  text-decoration: underline;
 }

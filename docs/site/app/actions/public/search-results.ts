@@ -28,7 +28,7 @@ interface PagefindInstance {
   ): void
   on(event: 'loading' | 'error', callback: () => void, owner: Element): void
   registerResults(element: HTMLElement, capabilities: { keyboardNavigation: boolean }): void
-  getDisplaySubResults(result: PagefindResultData): PagefindSectionResult[]
+  getDisplaySubResults(result: PagefindResultData, limit?: number): PagefindSectionResult[]
   focusPreviousInput(element: Element): void
   focusInputAndDelete(element: Element): void
   focusInputAndType(element: Element, key: string): void
@@ -140,8 +140,8 @@ function connectGroupedResults(
           }
         }
         renderGroup('Guides', guides)
-        renderGroup('Packages', packageOverviews)
-        renderGroup('APIs', api)
+        renderGroup('Packages', packageOverviews, 1)
+        renderGroup('APIs', api, 1)
       } else {
         // Development can serve an index built before section tags were added.
         renderGroup('', results)
@@ -150,7 +150,7 @@ function connectGroupedResults(
     root,
   )
 
-  function renderGroup(title: string, results: PagefindResult[]) {
+  function renderGroup(title: string, results: PagefindResult[], subheadingLimit?: number) {
     if (!results.length) return
 
     let list = document.createElement('ul')
@@ -184,7 +184,7 @@ function connectGroupedResults(
           .data()
           .then((data) => {
             if (!root.contains(item)) return
-            renderResult(item, data, instance.getDisplaySubResults(data))
+            renderResult(item, data, instance.getDisplaySubResults(data, subheadingLimit))
             item.removeAttribute('aria-hidden')
           })
           .catch(() => item.remove()))
