@@ -11,7 +11,7 @@ import { createAssetServer } from './assets.ts'
 import { createDocsRouter } from './router.ts'
 
 describe('Docs search', () => {
-  it('prioritizes guides and API READMEs and navigates across both groups', async (t) => {
+  it('groups Guides, Packages, and APIs and navigates across their results', async (t) => {
     let pagefindAssetsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-docs-search-'))
     t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
     let assetServer = createAssetServer()
@@ -68,14 +68,16 @@ describe('Docs search', () => {
     await apiResult.waitFor()
     assert.deepEqual(await modal.getByRole('heading').allTextContents(), [
       'Guides',
-      'API Reference',
+      'Packages',
+      'APIs',
     ])
     assert.deepEqual(
-      await modal
-        .getByRole('region', { name: 'API Reference' })
-        .getByRole('link')
-        .allTextContents(),
-      ['remix/component', 'prefetch'],
+      await modal.getByRole('region', { name: 'Packages' }).getByRole('link').allTextContents(),
+      ['remix/component'],
+    )
+    assert.deepEqual(
+      await modal.getByRole('region', { name: 'APIs' }).getByRole('link').allTextContents(),
+      ['prefetch'],
     )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
@@ -96,7 +98,7 @@ describe('Docs search', () => {
 
     await input.fill('bandwidth')
     await modal.locator('mark').filter({ hasText: 'bandwidth' }).waitFor()
-    assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['API Reference'])
+    assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['APIs'])
 
     await page.keyboard.press('Escape')
     await modal.waitFor({ state: 'hidden' })

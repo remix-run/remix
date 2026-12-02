@@ -140,7 +140,8 @@ function connectGroupedResults(
           }
         }
         renderGroup('Guides', guides)
-        renderGroup('API Reference', [...packageOverviews, ...api])
+        renderGroup('Packages', packageOverviews)
+        renderGroup('APIs', api)
       } else {
         // Development can serve an index built before section tags were added.
         renderGroup('', results)
