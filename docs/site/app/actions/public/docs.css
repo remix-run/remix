@@ -33,6 +33,12 @@
 }
 
 :is(*, #\#):is(*, #\#):is(*, #\#)
+  [data-docs-search-results]
+  .pf-result-card:has(+ .pf-heading-chips) {
+  padding-block-end: 0;
+}
+
+:is(*, #\#):is(*, #\#):is(*, #\#)
   pagefind-modal
   [data-docs-search-results]
   :is(.pf-result-link, .pf-heading-link):is(:hover, [data-pf-selected]) {
