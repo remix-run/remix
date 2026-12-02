@@ -8,7 +8,7 @@ import type { FrameContent } from 'remix/component'
 import { reloadOnServerUpdate } from 'remix-docs-shared/hmr/browser'
 import { closePagefindSearch, startPagefindSearch } from 'remix-docs-shared/search/browser'
 
-import { startGroupedSearch } from './search-results.ts'
+import { startGroupedSearch } from './search-results.tsx'
 
 startNavigationGuard()
 startPagefindSearch()

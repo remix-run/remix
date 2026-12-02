@@ -1,3 +1,6 @@
+import { createRoot, ref } from 'remix/component'
+import type { Handle } from 'remix/component'
+
 interface PagefindSectionResult {
   url: string
   title: string
@@ -89,6 +92,7 @@ function connectGroupedResults(
   instance: PagefindInstance,
   getResultIds: () => Promise<SearchResultIds>,
 ): void {
+  let resultsView = createRoot(root)
   let generation = 0
   let resultIds: Promise<SearchResultIds | undefined> | undefined
   let loads = new Map<Element, () => Promise<void>>()
@@ -103,9 +107,9 @@ function connectGroupedResults(
 
   function clear() {
     generation++
+    resultsView.render(null)
     observer.disconnect()
     loads.clear()
-    root.replaceChildren()
     instance.deregisterAllShortcuts(root)
   }
 
@@ -139,63 +143,61 @@ function connectGroupedResults(
             api.push(result)
           }
         }
-        renderGroup('Guides', guides, 3)
-        renderGroup('Packages', packageOverviews, 3)
-        renderGroup('APIs', api, 0)
+        resultsView.render(
+          <>
+            {renderGroup('Guides', guides, 3)}
+            {renderGroup('Packages', packageOverviews, 3)}
+            {renderGroup('APIs', api, 0)}
+          </>,
+        )
       } else {
         // Development can serve an index built before section tags were added.
-        renderGroup('', results)
+        resultsView.render(renderGroup('', results))
       }
     },
     root,
   )
 
   function renderGroup(title: string, results: PagefindResult[], subheadingLimit?: number) {
-    if (!results.length) return
+    if (!results.length) return null
 
-    let list = document.createElement('ul')
-    list.className = 'pf-results'
-    if (title) {
-      let group = document.createElement('section')
-      let heading = document.createElement('h2')
-      heading.className = 'docs-search-group-heading'
-      heading.textContent = title
-      group.setAttribute('aria-label', title)
-      group.append(heading, list)
-      root.append(group)
-    } else {
-      root.append(list)
-    }
-
-    for (let result of results) {
-      let item = document.createElement('li')
-      item.className = 'pf-result'
-      item.setAttribute('aria-hidden', 'true')
-      item.innerHTML = `<div class="pf-result-card"><div class="pf-result-content">
-        <p class="pf-skeleton pf-skeleton-title"></p>
-        <p class="pf-skeleton pf-skeleton-excerpt"></p>
-      </div></div>`
-      list.append(item)
-
-      let pending: Promise<void> | undefined
-      loads.set(item, () => {
-        observer.unobserve(item)
-        return (pending ??= result
-          .data()
-          .then((data) => {
-            if (!root.contains(item)) return
-            let subheadings =
+    let list = (
+      <ul class="pf-results">
+        {results.map((result, index) => (
+          <SearchResult
+            key={result.id}
+            result={result}
+            getSubheadings={(data) =>
               subheadingLimit === 0 ? [] : instance.getDisplaySubResults(data, subheadingLimit)
-            renderResult(item, data, subheadings)
-            item.removeAttribute('aria-hidden')
-          })
-          .catch(() => item.remove()))
-      })
-      observer.observe(item)
-    }
+            }
+            observe={(item, loadResult, signal) => {
+              function load() {
+                observer.unobserve(item)
+                return loadResult()
+              }
 
-    // Keep the first match keyboard-accessible even before scrolling.
-    if (list.firstElementChild) void loads.get(list.firstElementChild)?.()
+              loads.set(item, load)
+              signal.addEventListener('abort', () => {
+                observer.unobserve(item)
+                loads.delete(item)
+              })
+
+              // Let keyboard navigation reach the first match without waiting for visibility.
+              if (index === 0) void load()
+              else observer.observe(item)
+            }}
+          />
+        ))}
+      </ul>
+    )
+    return title ? (
+      <section aria-label={title}>
+        <h2 class="docs-search-group-heading">{title}</h2>
+        {list}
+      </section>
+    ) : (
+      list
+    )
   }
 
   root.addEventListener('keydown', async (event) => {
@@ -252,63 +254,91 @@ function connectGroupedResults(
   })
 }
 
-function renderResult(
-  item: HTMLElement,
-  result: PagefindResultData,
-  subResults: PagefindSectionResult[],
+function SearchResult(
+  handle: Handle<{
+    result: PagefindResult
+    getSubheadings: (data: PagefindResultData) => PagefindSectionResult[]
+    observe: (item: Element, load: () => Promise<void>, signal: AbortSignal) => void
+  }>,
 ) {
-  let card = document.createElement('div')
-  card.className = 'pf-result-card'
-  let content = document.createElement('div')
-  content.className = 'pf-result-content'
-  let title = document.createElement('p')
-  title.className = 'pf-result-title'
-  title.append(
-    searchLink(result.meta.url || result.url, result.meta.title || result.url, 'pf-result-link'),
-  )
-  content.append(title)
-  if (result.excerpt) content.append(searchExcerpt(result.excerpt, 'pf-result-excerpt'))
-  card.append(content)
-  item.replaceChildren(card)
+  let data: PagefindResultData | undefined
+  let subheadings: PagefindSectionResult[] = []
+  let failed = false
+  let pending: Promise<void> | undefined
 
-  if (subResults.length) {
-    let list = document.createElement('ul')
-    list.className = 'pf-heading-chips'
-    for (let section of subResults) {
-      let chip = document.createElement('li')
-      chip.className = 'pf-heading-chip'
-      chip.append(
-        searchLink(section.url, section.title, 'pf-heading-link'),
-        searchExcerpt(section.excerpt, 'pf-heading-excerpt'),
-      )
-      list.append(chip)
+  async function load() {
+    try {
+      let result = await handle.props.result.data()
+      if (handle.signal.aborted) return
+      subheadings = handle.props.getSubheadings(result)
+      data = result
+    } catch {
+      failed = true
     }
-    item.append(list)
+    if (!handle.signal.aborted) await handle.update()
+  }
+
+  return () =>
+    failed ? null : (
+      <li
+        class="pf-result"
+        aria-hidden={data ? undefined : true}
+        mix={ref((item, signal) => handle.props.observe(item, () => (pending ??= load()), signal))}
+      >
+        <div class="pf-result-card">
+          <div class="pf-result-content">
+            {data ? (
+              <>
+                <p class="pf-result-title">
+                  <a class="pf-result-link" href={searchHref(data.meta.url || data.url)}>
+                    {data.meta.title || data.url}
+                  </a>
+                </p>
+                {data.excerpt ? (
+                  <p class="pf-result-excerpt">{highlightedText(data.excerpt)}</p>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <p class="pf-skeleton pf-skeleton-title" />
+                <p class="pf-skeleton pf-skeleton-excerpt" />
+              </>
+            )}
+          </div>
+        </div>
+        {subheadings.length ? (
+          <ul class="pf-heading-chips">
+            {subheadings.map((section) => (
+              <li key={section.url} class="pf-heading-chip">
+                <a class="pf-heading-link" href={searchHref(section.url)}>
+                  {section.title}
+                </a>
+                <p class="pf-heading-excerpt">{highlightedText(section.excerpt)}</p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </li>
+    )
+}
+
+function searchHref(href: string) {
+  try {
+    let url = new URL(href, document.baseURI)
+    return url.origin === location.origin ? url.href : undefined
+  } catch {
+    return undefined
   }
 }
 
-function searchLink(href: string, title: string, className: string) {
-  let link = document.createElement('a')
-  let url = new URL(href, document.baseURI)
-  if (url.origin === location.origin) link.href = url.href
-  link.textContent = title
-  link.className = className
-  return link
-}
-
-function searchExcerpt(html: string, className: string) {
-  let excerpt = document.createElement('p')
-  excerpt.className = className
+function highlightedText(html: string) {
+  // Pagefind supplies the excerpt HTML. Only carry text and highlights into the rendered tree.
   let parsed = document.createElement('template')
   parsed.innerHTML = html
-  for (let node of parsed.content.childNodes) {
+  return Array.from(parsed.content.childNodes, (node) => {
     if (node instanceof HTMLElement && node.localName === 'mark') {
-      let mark = document.createElement('mark')
-      mark.textContent = node.textContent
-      excerpt.append(mark)
-    } else if (node.nodeType === Node.TEXT_NODE) {
-      excerpt.append(node.textContent ?? '')
+      return <mark>{node.textContent}</mark>
     }
-  }
-  return excerpt
+    return node.nodeType === Node.TEXT_NODE ? node.textContent : null
+  })
 }

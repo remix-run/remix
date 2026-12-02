@@ -129,5 +129,13 @@ describe('Docs search', () => {
     await trigger.and(page.locator(':focus[aria-expanded="false"]')).waitFor()
     await trigger.click()
     assert.equal(await input.inputValue(), '')
+
+    await input.fill('prefetch')
+    await section.click()
+    await page.waitForURL('**/interactivity/#prefetch-links-before-navigation')
+    await page.getByRole('heading', { name: 'Interactivity', level: 1 }).waitFor()
+    await trigger.click()
+    await input.fill('prefetch')
+    await readmeResult.waitFor()
   })
 })
