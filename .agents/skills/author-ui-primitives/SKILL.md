@@ -9,9 +9,6 @@ Use this skill when building or revising `packages/ui` primitive APIs. The publi
 `@remix-run/ui/*` entries are sourced from `packages/ui/src/*` and are not
 available through the `remix` package.
 
-For native top-layer behavior, modern CSS, motion, or browser verification patterns, consult
-[modern browser UI](../remix/references/modern-web.md).
-
 ## Source Layout
 
 Each public primitive has a top-level `packages/ui/src/<name>.ts` or

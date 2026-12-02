@@ -1,1 +1,1 @@
-New apps created with `remix new` include focused agent guidance in `.agents/skills/remix/references/modern-web.md` for translating modern browser UI and web-platform patterns into idiomatic Remix.
+The bundled Remix agent skill in `remix new` apps now includes guidance for translating modern web-platform patterns into idiomatic Remix and recommends pairing with Google Chrome's Modern Web Guidance skill.
