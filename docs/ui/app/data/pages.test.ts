@@ -11,6 +11,7 @@ describe('UI docs pages', () => {
       [
         'patterns/accordion',
         'patterns/anchor',
+        'patterns/button',
         'patterns/combobox',
         'patterns/dialog',
         'patterns/form',

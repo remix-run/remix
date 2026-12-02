@@ -7,6 +7,7 @@ import AccordionPage, {
   preview as accordionPreview,
 } from '../pages/patterns/accordion.tsx'
 import AnchorPage, { meta as anchor } from '../pages/patterns/anchor.tsx'
+import ButtonPage, { meta as button } from '../pages/patterns/button.tsx'
 import EntranceExitPage, {
   meta as entranceExit,
   preview as entranceExitPreview,
@@ -46,6 +47,7 @@ export interface UiPage extends PageMeta {
 export const pages: UiPage[] = [
   { ...accordion, Component: AccordionPage, preview: accordionPreview },
   { ...anchor, Component: AnchorPage },
+  { ...button, Component: ButtonPage },
   { ...entranceExit, Component: EntranceExitPage, preview: entranceExitPreview },
   { ...layout, Component: LayoutPage },
   { ...reducedMotion, Component: ReducedMotionPage },

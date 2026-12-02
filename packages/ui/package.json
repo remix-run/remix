@@ -38,6 +38,10 @@
       "types": "./src/animation.ts",
       "default": "./src/animation.ts"
     },
+    "./button": {
+      "types": "./src/button.ts",
+      "default": "./src/button.ts"
+    },
     "./combobox": {
       "types": "./src/combobox.tsx",
       "default": "./src/combobox.tsx"
@@ -93,6 +97,10 @@
       "./animation": {
         "types": "./dist/animation.d.ts",
         "default": "./dist/animation.js"
+      },
+      "./button": {
+        "types": "./dist/button.d.ts",
+        "default": "./dist/button.js"
       },
       "./combobox": {
         "types": "./dist/combobox.d.ts",
