@@ -52,6 +52,45 @@ describe('record store prefetching', () => {
     assert.equal((await page.locator('body').textContent())?.includes('John Doe'), false)
   })
 
+  it('reloads fresh browsing HTML repeatedly in development with the browser cache enabled', async (t) => {
+    t.mock.property(process, 'env', { ...process.env, NODE_ENV: 'development' })
+    let heading = 'About Our Record Store'
+    let page = await t.serve(
+      await createTestServer(async (request) => {
+        if (new URL(request.url).pathname !== '/about') return router.fetch(request)
+        let headers = new Headers(request.headers)
+        // Request uncompressed HTML so the fixture can edit the heading.
+        headers.delete('Accept-Encoding')
+        let response = await router.fetch(new Request(request, { headers }))
+        return new Response(
+          (await response.text()).replace('About Our Record Store', heading),
+          response,
+        )
+      }),
+    )
+    await page.goto('/about')
+    await waitForNavigationRuntime(page)
+    await page.evaluate(() => Reflect.set(window, 'reloadSentinel', 'preserved'))
+    let entryHref = await assets.getHref(
+      fileURLToPath(new URL('./actions/public/entry.tsx', import.meta.url)),
+    )
+
+    heading = 'First server edit'
+    await page.evaluate(async (href) => {
+      let { app }: { app: Component.AppRuntime } = await import(href)
+      await app.frames.top.reload()
+    }, entryHref)
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor()
+
+    heading = 'Second server edit'
+    await page.evaluate(async (href) => {
+      let { app }: { app: Component.AppRuntime } = await import(href)
+      await app.frames.top.reload()
+    }, entryHref)
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'reloadSentinel')), 'preserved')
+  })
+
   it('reuses stale frame HTML on Back/Forward and fetches again on ordinary navigation', async (t) => {
     let requests: string[] = []
     let page = await t.serve(
