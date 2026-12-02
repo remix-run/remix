@@ -467,6 +467,16 @@ describe('schema nodes', () => {
 
       assert.deepEqual(schema['~standard'].validate({ name: 'Ada' }), { value: { name: 'Ada' } })
     })
+
+    it('validates the original schema after a proxy is revoked', () => {
+      let schema = string()
+      let { proxy, revoke } = Proxy.revocable(schema, {})
+
+      assert.deepEqual(proxy['~standard'].validate('Ada'), { value: 'Ada' })
+      revoke()
+
+      assert.deepEqual(schema['~standard'].validate('Ada'), { value: 'Ada' })
+    })
   })
 
   describe('createSchema', () => {

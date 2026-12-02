@@ -395,10 +395,11 @@ const SchemaReceiver = /* @__PURE__ */ (() => {
             return schema['~run'](value, context)
           },
         }
-        // Caching on the shared prototype would shadow this getter for all schemas.
-        if (this !== SchemaReceiver.prototype) {
+        // A proxy can forward a property definition to its target. Cache only on direct schemas.
+        let target = SchemaReceiver.getCacheTarget(this)
+        if (target !== undefined) {
           // Frozen schemas skip the cache.
-          Reflect.defineProperty(schema, '~standard', { value: props })
+          Reflect.defineProperty(target, '~standard', { value: props })
         }
         return props
       },
