@@ -1228,7 +1228,12 @@ export function reconcileVNodes(
 ): CommittedVNode {
   let anchor = fragmentEnd ?? undefined
   if (curr) {
-    if (curr.kind === 'client-entry' && node.kind === 'component' && isEntryType(node.type)) {
+    if (
+      curr.kind === 'client-entry' &&
+      node.kind === 'component' &&
+      curr.type === node.type &&
+      isEntryType(node.type)
+    ) {
       return renderClientEntryBoundary(
         node,
         vParent,
@@ -1284,20 +1289,25 @@ export function reconcileVNodes(
         isEntryType(node.type) &&
         hydrationNode?.nodeType === 8
       ) {
-        let end = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries?.getEnd(
-          hydrationNode as Comment,
-        )
-        if (end) {
-          let committed = renderClientEntryBoundary(
-            node,
-            vParent,
-            svg,
-            hydrationNode as Comment,
-            end,
-            context,
-          )
-          cursor.current = end.nextSibling
-          return committed
+        let clientEntries = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries
+        if (clientEntries) {
+          let end = clientEntries.getEnd(hydrationNode as Comment, node.type)
+          if (end) {
+            let committed = renderClientEntryBoundary(
+              node,
+              vParent,
+              svg,
+              hydrationNode as Comment,
+              end,
+              context,
+            )
+            cursor.current = end.nextSibling
+            return committed
+          }
+          if ((hydrationNode as Comment).data.trim().startsWith('rmx:h:')) {
+            fragmentEnd = hydrationNode
+            cursor = undefined
+          }
         }
       }
     }
