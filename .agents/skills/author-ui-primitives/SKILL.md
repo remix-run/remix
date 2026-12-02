@@ -9,6 +9,10 @@ Use this skill when building or revising `packages/ui` primitive APIs. The publi
 `@remix-run/ui/*` entries are sourced from `packages/ui/src/*` and are not
 available through the `remix` package.
 
+For native top-layer behavior, modern CSS, motion, or translating web-platform examples into Remix,
+consult [Modern Browser UI](../remix/SKILL.md#modern-browser-ui) (and Google Chrome's
+[Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) skill when installed).
+
 ## Source Layout
 
 Each public primitive has a top-level `packages/ui/src/<name>.ts` or

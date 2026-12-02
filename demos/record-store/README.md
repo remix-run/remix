@@ -64,7 +64,7 @@ Navigation and prefetching use frames too:
 
 ## Caching
 
-- Browsing frame responses can be reused for 30 seconds, including prefetched HTML. Cached responses are private and vary by cookie and frame headers. Full document responses to those pages disable caching.
+- Browsing frame responses can be reused for 30 seconds, including prefetched HTML. Cached responses are private and vary by cookie and frame headers. Full document responses to those pages disable caching. In development, browsing frames also send `Cache-Control: no-store` so repeated server edits appear through HMR.
 - Cart mutations update the session cookie, preventing subsequent browsing navigations from reusing HTML cached for the previous cookie.
 - Cart documents and fragments explicitly disable caching. Checkout, account, admin, and auth handlers other than registration do not set the 30-second browsing cache policy.
 - Back and Forward can reuse stale browsing HTML from the browser cache beyond the 30-second window.
