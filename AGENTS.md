@@ -56,9 +56,6 @@ For browser-facing changes, preserve the minimum versions and navigation fallbac
 
 ## Tests And Docs
 
-- **Bun selections**: every workspace `test:bun` script using the Remix test runner should select `--type server --type e2e`. Browser test files run only in the regular `test` script. Include e2e tests even when they serve static browser fixtures so new e2e coverage runs under Bun automatically.
-- **Node-specific tests**: skip individual tests under Bun with a reason explaining the Node requirement, rather than excluding a mixed e2e file. Assets skips its node-hmr integration tests because they require Node.js loader hooks. Packages that only support Node.js should omit `test:bun`. Assert uses `bun test` directly because the Remix test runner depends on assert.
-- **Test classification**: narrowing `--glob.e2e` reclassifies omitted e2e files as server tests. Keep classification globs intact and use test skips or narrow `--glob.test` instead.
 - **Tests run from source**: no build step required
 - **Test structure**: do not generate tests inside `describe()` with loops or conditionals; it breaks per-test IDE execution
 - **No time-based tests**: never sleep or wait a fixed duration; await a deterministic signal or use `t.useFakeTimers()`. See the Determinism section of the `write-tests` skill
