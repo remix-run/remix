@@ -1122,6 +1122,8 @@ Raw HTML props also include iframe `srcDoc` and `srcdoc`. `unsafeHTML(string)` r
 
 HTML script data blocks with a non-JavaScript MIME type, such as `application/json` or `application/ld+json`, keep ordinary text rendering. Active script types still request `createScript` approval, including when a data block changes to an active type without changing its text.
 
+Use string children for active script text. The `text` and `textContent` props do not use the configured script conversion.
+
 | Method            | Purpose        | Input                                                     |
 | ----------------- | -------------- | --------------------------------------------------------- |
 | `createHTML`      | `'raw-html'`   | Raw HTML props and reconciled iframe `srcdoc` attributes. |

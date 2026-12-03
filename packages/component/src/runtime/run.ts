@@ -50,7 +50,7 @@ export interface RunInit {
    * trusted values. Without a policy, string writes remain subject to the document's CSP.
    * Browsers without Trusted Types keep their existing string behavior.
    */
-  trustedTypesPolicy?: TrustedTypesPolicy
+  trustedTypesPolicy?: TrustedTypesPolicy | undefined
 
   /**
    * Loads the named browser module export for a hydrated `clientEntry()`.

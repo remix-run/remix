@@ -308,7 +308,7 @@ export type VirtualRootOptions = {
    * policy or adapter. Defaults to the supplied frame's policy when sharing a frame runtime.
    * Browsers without Trusted Types keep their existing string behavior.
    */
-  trustedTypesPolicy?: TrustedTypesPolicy
+  trustedTypesPolicy?: TrustedTypesPolicy | undefined
 
   /** Existing frame runtime to share with this root instead of creating one from `frameInit`. */
   frame?: FrameHandle
@@ -1876,7 +1876,8 @@ export function diffChildren(
     curr.every(canBulkClearNode)
   ) {
     for (let child of curr) remove(child, null, context)
-    domParent.textContent = ''
+    if (domParent instanceof Element && isScriptElement(domParent)) domParent.replaceChildren()
+    else domParent.textContent = ''
     return EMPTY_CHILDREN
   }
 

@@ -699,10 +699,12 @@ describe('Trusted Types enforcement', () => {
       root.render(jsx('section', { children: [
         jsx('script', { id: 'json', type: 'application/json', children: '{"ok":true}' }),
         jsx('script', { id: 'ld', type: 'application/ld+json', children: '{"@type":"Thing"}' }),
+        jsx('script', { id: 'parameters', type: 'text/javascript; charset=utf-8', children: 'document.documentElement.dataset.parameterRan = "true"' }),
       ] }))
       if (errors.length) throw new Error(errors.join('; '))
       document.documentElement.dataset.json = document.querySelector('#json').textContent
       document.documentElement.dataset.ld = document.querySelector('#ld').textContent
+      document.documentElement.dataset.parameters = document.querySelector('#parameters').textContent
       root.render(jsx('section', { children: [
         jsx('script', { id: 'json', type: 'module', children: '{"ok":true}' }),
         jsx('script', { id: 'ld', type: 'application/ld+json', children: '{"@type":"Thing"}' }),
@@ -713,7 +715,39 @@ describe('Trusted Types enforcement', () => {
     )
     expect(doc.documentElement.dataset.json).toBe('{"ok":true}')
     expect(doc.documentElement.dataset.ld).toBe('{"@type":"Thing"}')
+    expect(doc.documentElement.dataset.parameters).toBe(
+      'document.documentElement.dataset.parameterRan = "true"',
+    )
+    expect(doc.documentElement.dataset.parameterRan).toBeUndefined()
     expect(doc.documentElement.dataset.blocked).toContain('Executable script text rejected')
+  })
+
+  it('clears inert script children without executable-script approval', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript() { throw new Error('Executable script text rejected') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('script', { type: 'application/json', children: '{}' }))
+      root.render(jsx('script', { type: 'application/json', children: [] }))
+      root.flush()
+      document.documentElement.dataset.emptyArray = document.body.querySelector('script').textContent
+      root.render(jsx('script', { type: 'application/json', children: '{}' }))
+      root.render(jsx('script', { type: 'application/json' }))
+      root.flush()
+      document.documentElement.dataset.omitted = document.body.querySelector('script').textContent
+      document.documentElement.dataset.errors = String(errors.length)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.emptyArray).toBe('')
+    expect(doc.documentElement.dataset.omitted).toBe('')
+    expect(doc.documentElement.dataset.errors).toBe('0')
   })
 
   it('requires script approval after a mixin changes a data block to an active type', async (t) => {
