@@ -3,114 +3,96 @@
  * @module
  * @private
  */
-import {
-  collectColumns as collectColumnsInternal,
-  compileFromClause as compileFromClauseInternal,
-  compileGroupByClause as compileGroupByClauseInternal,
-  compileHavingClause as compileHavingClauseInternal,
-  compileLimitOffsetClause as compileLimitOffsetClauseInternal,
-  compileOrderByClause as compileOrderByClauseInternal,
-  compileOrderByDirection as compileOrderByDirectionInternal,
-  compilePredicate as compilePredicateInternal,
-  compileReturningClause as compileReturningClauseInternal,
-  compileWhereClause as compileWhereClauseInternal,
-  normalizeJoinType as normalizeJoinTypeInternal,
-  quotePath as quotePathInternal,
-  quoteTableRef as quoteTableRefInternal,
-} from './lib/sql-helpers.ts'
-import type {
-  QuoteIdentifier as QuoteIdentifierInternal,
-  SqlCompileContext as SqlCompileContextInternal,
-} from './lib/sql-helpers.ts'
+import * as helpers from './lib/sql-helpers.ts'
 
 /**
  * Not intended for public use.
  *
  * @private
  */
-export type QuoteIdentifier = QuoteIdentifierInternal
+export type QuoteIdentifier = helpers.QuoteIdentifier
 /**
  * Not intended for public use.
  *
  * @private
  */
-export type SqlCompileContext = SqlCompileContextInternal
+export type SqlCompileContext = helpers.SqlCompileContext
 
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const collectColumns = collectColumnsInternal
+export const collectColumns = helpers.collectColumns
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileFromClause = compileFromClauseInternal
+export const compileFromClause = helpers.compileFromClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileGroupByClause = compileGroupByClauseInternal
+export const compileGroupByClause = helpers.compileGroupByClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileHavingClause = compileHavingClauseInternal
+export const compileHavingClause = helpers.compileHavingClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileLimitOffsetClause = compileLimitOffsetClauseInternal
+export const compileLimitOffsetClause = helpers.compileLimitOffsetClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileOrderByClause = compileOrderByClauseInternal
+export const compileOrderByClause = helpers.compileOrderByClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileOrderByDirection = compileOrderByDirectionInternal
+export const compileOrderByDirection = helpers.compileOrderByDirection
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compilePredicate = compilePredicateInternal
+export const compilePredicate = helpers.compilePredicate
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileReturningClause = compileReturningClauseInternal
+export const compileReturningClause = helpers.compileReturningClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const compileWhereClause = compileWhereClauseInternal
+export const compileWhereClause = helpers.compileWhereClause
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const normalizeJoinType = normalizeJoinTypeInternal
+export const normalizeJoinType = helpers.normalizeJoinType
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const quotePath = quotePathInternal
+export const quotePath = helpers.quotePath
 /**
  * Not intended for public use.
  *
  * @private
  */
-export const quoteTableRef = quoteTableRefInternal
+export const quoteTableRef = helpers.quoteTableRef
