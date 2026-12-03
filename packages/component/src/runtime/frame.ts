@@ -5,10 +5,12 @@ import {
   invariant,
   jsx,
   type ElementFunction,
+  type ElementProps,
   type RemixElement,
   type RemixNode,
 } from './vnode.ts'
 import { Portal } from './portal.ts'
+import { clientEntry, type EntryComponent } from './client-entries.ts'
 import type {
   FrameContent,
   FrameHandle,
@@ -44,8 +46,11 @@ import {
   disposeClientEntryBoundary,
   FrameRegistry,
   getClientEntryBoundaryOwner,
+  getClientEntryKey,
   getFrameRuntime,
   getSharedFrameRuntime,
+  isSerializedClientEntry,
+  markSerializedClientEntry,
   pendingPrefetchLinks,
   spaResponses,
   isFrameRuntime,
@@ -66,7 +71,6 @@ import {
   diffNodes,
   findEndMarker,
   findOptionalEndMarker,
-  getClientEntryKey,
 } from './diff-dom.ts'
 import {
   createStyleManager,
@@ -108,6 +112,7 @@ type HydrationData = {
 type RmxData = {
   h?: Record<string, HydrationData>
   f?: Record<string, FrameData>
+  e?: Record<string, ClientEntryIdentity>
 }
 
 export type VirtualRootMarker = Comment & {
@@ -1657,9 +1662,10 @@ function createReconciliationTracker(): ReconciliationTracker {
 function mergeRmxDataFrom(into: RmxData, root: ParentNode): void {
   for (let script of root.querySelectorAll('script#rmx-data')) {
     if (!(script instanceof HTMLScriptElement)) continue
-    let { h, f } = parseRmxDataScript(script)
+    let { h, f, e } = parseRmxDataScript(script)
     if (h) copyOwnRmxEntries((into.h ??= {}), h)
     if (f) copyOwnRmxEntries((into.f ??= {}), f)
+    if (e) copyOwnRmxEntries((into.e ??= {}), e)
     script.remove()
   }
 }
@@ -1667,6 +1673,7 @@ function mergeRmxDataFrom(into: RmxData, root: ParentNode): void {
 function clearRmxData(data: RmxData): void {
   delete data.h
   delete data.f
+  delete data.e
 }
 
 function removeEmptyHeads(fragment: DocumentFragment): void {
@@ -1744,7 +1751,12 @@ function hydrateContainer(
     let entry = hydrationData?.[marker.id]
     if (!entry) continue
     if (!context.registry.entries.has(marker.start)) {
-      context.registry.entries.set(marker.start, [marker.end, undefined])
+      context.registry.entries.set(marker.start, [
+        marker.end,
+        undefined,
+        undefined,
+        getClientEntryKey(entry),
+      ])
     }
     let { promise, resolve } = Promise.withResolvers<void>()
     pendingClientEntryHydrations.set(marker.start, promise)
@@ -1858,11 +1870,13 @@ function scheduleHydrationMarker(
   }
   let key = getClientEntryKey(identity)
   let props: Record<string, unknown> | undefined = entry.props
+  let entryRefs: Record<string, ClientEntryIdentity> | undefined = context.data.e
   let completed = false
   let complete = () => {
     if (completed) return
     completed = true
     props = undefined
+    entryRefs = undefined
     signal?.removeEventListener('abort', complete)
     context.lifecycleSignal.removeEventListener('abort', complete)
     onComplete()
@@ -1876,8 +1890,17 @@ function scheduleHydrationMarker(
     if (!isHydrationMarkerLive(marker, context)) return
     if (!props) return
     let pending = context.registry.entries.get(marker.start)
-    let vElement = pending?.[1] ?? createElement(component, props)
-    context.registry.entries.set(marker.start, [marker.end, vElement])
+    let pendingElement = pending?.[1]
+    let vElement =
+      pendingElement &&
+      (!isSerializedClientEntry(pendingElement.type) || pendingElement.type.$entryId === key)
+        ? jsx(
+            isSerializedClientEntry(pendingElement.type) ? component : pendingElement.type,
+            pendingElement.props,
+            pendingElement.key,
+          )
+        : createElement(component, props, context.registry, entryRefs)
+    context.registry.entries.set(marker.start, [marker.end, vElement, pending?.[2], key])
     hydrateRegion(vElement, marker.start, marker.end, identity, context, signal, pending?.[2])
   }
 
@@ -1902,7 +1925,7 @@ function loadClientEntry(
   key: string,
   identity: ClientEntryIdentity,
   markerId: string,
-  context: FrameContext,
+  context: Pick<SharedFrameRuntime, 'loadModule' | 'registry'>,
 ): Promise<ElementFunction | undefined> {
   let { promise, resolve } = Promise.withResolvers<ElementFunction | undefined>()
   context.registry.modules.set(key, promise)
@@ -1927,8 +1950,51 @@ function loadClientEntry(
   }
 }
 
-function createElement(component: ElementFunction, props: Record<string, unknown>): RemixElement {
-  let revivedProps = reviveSerializedValue(props)
+function getSerializedClientEntry(
+  identity: ClientEntryIdentity,
+  registry: FrameRegistry,
+): EntryComponent {
+  let key = getClientEntryKey(identity)
+  let existing = registry.serializedEntries.get(key)
+  if (existing) {
+    existing.identity = identity
+    return existing.entry
+  }
+
+  let record: { entry: EntryComponent; identity: ClientEntryIdentity }
+  let entry = markSerializedClientEntry(
+    clientEntry(key, function SerializedClientEntry(handle: Handle<ElementProps>) {
+      let runtime = getFrameRuntime(handle.frame)
+      let loaded = runtime?.registry.modules.get(key)
+      let resolved: ElementFunction | undefined
+
+      if (typeof loaded === 'function') {
+        resolved = loaded
+      } else if (runtime) {
+        let pending = loaded ?? loadClientEntry(key, record.identity, key, runtime)
+        void pending.then((component) => {
+          if (!component || handle.signal.aborted) return
+          resolved = component
+          void handle.update()
+        })
+      }
+
+      return () => (resolved ? jsx(resolved, { ...handle.props }) : null)
+    }),
+  )
+
+  record = { entry, identity }
+  registry.serializedEntries.set(key, record)
+  return entry
+}
+
+function createElement(
+  component: ElementFunction,
+  props: Record<string, unknown>,
+  registry: FrameRegistry,
+  entryRefs?: Record<string, ClientEntryIdentity>,
+): RemixElement {
+  let revivedProps = reviveSerializedProps(props, registry, entryRefs)
   invariant(isRecord(revivedProps), 'Expected revived component props to be an object')
   return jsx(component, revivedProps)
 }
@@ -1947,56 +2013,74 @@ const unserializableMixin = createMixin(() => {
   )
 })
 
-function reviveSerializedValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(reviveSerializedValue)
-  if (!isRecord(value)) return value
-  let record = value
+function reviveSerializedProps(
+  props: Record<string, unknown>,
+  registry: FrameRegistry,
+  entryRefs?: Record<string, ClientEntryIdentity>,
+): unknown {
+  return reviveValue(props)
 
-  // Revive the fields, but never interpret the escaped object's own tags.
-  if (isRecord(record[ESCAPED_OBJECT])) {
-    return reviveSerializedProperties(record[ESCAPED_OBJECT])
+  function reviveValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(reviveValue)
+    if (!isRecord(value)) return value
+    let record = value
+
+    // Revive the fields, but never interpret the escaped object's own tags.
+    if (isRecord(record[ESCAPED_OBJECT])) {
+      return reviveProperties(record[ESCAPED_OBJECT])
+    }
+
+    if (record.$rmxFrame === true) return reviveElement(Frame, record)
+    if (record.$rmxFragment === true) return reviveElement(Fragment, record)
+    if (record.$rmxPortal === true) return reviveElement(Portal, record)
+
+    if (typeof record.$rmxEntry === 'string') {
+      let identity =
+        entryRefs && Object.hasOwn(entryRefs, record.$rmxEntry)
+          ? entryRefs[record.$rmxEntry]
+          : undefined
+      if (
+        identity &&
+        typeof identity.moduleUrl === 'string' &&
+        typeof identity.exportName === 'string'
+      ) {
+        return reviveElement(getSerializedClientEntry(identity, registry), record)
+      }
+      console.error(`[createFrame] Missing serialized client entry reference "${record.$rmxEntry}"`)
+      return null
+    }
+
+    if (record.$rmxMixin === 'css') {
+      let args = reviveValue(record.args)
+      let styles: unknown = Array.isArray(args) ? args[0] : undefined
+      return css(isCSSProps(styles) ? styles : {})
+    }
+
+    if (record.$rmxMixin === null) {
+      return unserializableMixin()
+    }
+
+    if (record.$rmx === true && typeof record.type === 'string') {
+      return reviveElement(record.type, record)
+    }
+
+    return reviveProperties(record)
   }
 
-  if (record.$rmxFrame === true) return reviveSerializedElement(Frame, record)
-  if (record.$rmxFragment === true) return reviveSerializedElement(Fragment, record)
-  if (record.$rmxPortal === true) return reviveSerializedElement(Portal, record)
-
-  if (record.$rmxMixin === 'css') {
-    let args = reviveSerializedValue(record.args)
-    let styles: unknown = Array.isArray(args) ? args[0] : undefined
-    return css(isCSSProps(styles) ? styles : {})
+  function reviveProperties(record: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(record).map(([key, value]) => [key, reviveValue(value)]),
+    )
   }
 
-  if (record.$rmxMixin === null) {
-    return unserializableMixin()
+  function reviveElement(
+    type: string | typeof Frame | typeof Fragment | typeof Portal | EntryComponent,
+    record: Record<string, unknown>,
+  ): RemixElement {
+    let props = isRecord(record.props) ? reviveValue(record.props) : {}
+    let key = reviveValue(record.key)
+    return jsx(type, isRecord(props) ? props : {}, key)
   }
-
-  if (record.$rmx === true && typeof record.type === 'string') {
-    return reviveSerializedElement(record.type, record)
-  }
-
-  return reviveSerializedProperties(record)
-}
-
-function reviveSerializedProperties(record: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => [key, reviveSerializedValue(value)]),
-  )
-}
-
-function reviveSerializedElement(
-  type: string | typeof Frame | typeof Fragment | typeof Portal,
-  record: Record<string, unknown>,
-): RemixElement {
-  let props = reviveSerializedObject(record.props)
-  let key = reviveSerializedValue(record.key)
-  return jsx(type, props, key)
-}
-
-function reviveSerializedObject(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) return {}
-  let revived = reviveSerializedValue(value)
-  return isRecord(revived) ? revived : {}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

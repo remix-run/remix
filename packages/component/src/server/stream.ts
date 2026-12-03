@@ -239,6 +239,9 @@ interface RenderContext {
   blockingFrames?: Promise<void>[]
   hydrationData?: Map<string, HydrationData>
   unresolvedHydrationData?: Map<string, UnresolvedHydrationData>
+  propEntryData?: Map<string, Pick<HydrationData, 'exportName' | 'moduleUrl'>>
+  unresolvedPropEntries?: Map<EntryComponent, string>
+  renderedEntryHandles?: WeakMap<RemixElement, SsrComponentHandle>
   authoredImportMapImports?: AuthoredImportMapEntries
   authoredImportMapScopes?: Map<string, AuthoredImportMapScope>
   authoredImportMapIntegrity?: Map<string, string>
@@ -557,7 +560,7 @@ export function renderToStream(
         if (pendingClientEntries !== undefined) {
           await pendingClientEntries
           if (closeIfCancelled(controller, context)) return
-        } else if (context.unresolvedHydrationData && context.unresolvedHydrationData.size > 0) {
+        } else if (hasUnresolvedClientEntries(context)) {
           await resolveClientEntries(context, options?.resolveClientEntry)
           if (closeIfCancelled(controller, context)) return
         }
@@ -800,7 +803,7 @@ function buildSegment(node: RemixNode, context: RenderContext, output: SsrBuffer
       } else if (isFrameComponent(type)) {
         pushSegment(output, buildFrameSegment(node, context))
       } else if (isEntry(type)) {
-        buildEntrySegment(type, props, context, output)
+        buildEntrySegment(node, type, props, context, output)
       } else {
         buildComponentSegment(type, props, context, undefined, output)
       }
@@ -1499,6 +1502,7 @@ const SERIALIZATION_TAGS = [
   '$rmxFrame',
   '$rmxFragment',
   '$rmxPortal',
+  '$rmxEntry',
   '$rmxMixin',
   ESCAPED_OBJECT,
 ]
@@ -1549,6 +1553,24 @@ function createHydrationPropsReplacer(
         props,
         key: serializeKey(element.key),
       }
+    } else if (isEntry(type)) {
+      // Preserve nested client entries as descriptors so they hydrate as client
+      // entry boundaries instead of flattening into static host markup.
+      let unresolvedPropEntries = (context.unresolvedPropEntries ??= new Map())
+      let refId = unresolvedPropEntries.get(type)
+      if (!refId) {
+        refId = randomId('e')
+        unresolvedPropEntries.set(type, refId)
+      }
+      descriptor = {
+        $rmxEntry: refId,
+        props,
+        key: serializeKey(element.key),
+      }
+      // If this entry already rendered during SSR HTML generation, preserve its handle so
+      // server components in its props see context set via handle.context.set() on the entry.
+      recordParentHandle(descriptor, context.renderedEntryHandles?.get(element) ?? parentHandle)
+      return descriptor
     } else if (typeof type === 'string') {
       // JSON visits the descriptor's props next, transforming each nested value once.
       descriptor = { $rmx: true, type, props, key: serializeKey(element.key) }
@@ -1632,6 +1654,7 @@ function serializeKey(key: unknown): string | number | undefined {
 }
 
 function buildEntrySegment(
+  element: RemixElement,
   type: EntryComponent,
   props: any,
   context: RenderContext,
@@ -1640,6 +1663,7 @@ function buildEntrySegment(
   let instanceId = randomId('h')
   output.html += `<!--${createHydrationStartMarker(instanceId)}-->`
   let entryHandle = buildComponentSegment(type, props, context, instanceId, output)
+  ;(context.renderedEntryHandles ??= new WeakMap()).set(element, entryHandle)
 
   // Store hydration data in context for aggregation
   let replacer = createHydrationPropsReplacer(context, entryHandle)
@@ -1690,6 +1714,13 @@ function isPromiseLike<value>(value: unknown): value is PromiseLike<value> {
   )
 }
 
+function hasUnresolvedClientEntries(context: RenderContext): boolean {
+  return (
+    (context.unresolvedHydrationData !== undefined && context.unresolvedHydrationData.size > 0) ||
+    (context.unresolvedPropEntries !== undefined && context.unresolvedPropEntries.size > 0)
+  )
+}
+
 function resolveClientEntries(
   context: RenderContext,
   resolveClientEntry?: (
@@ -1697,68 +1728,103 @@ function resolveClientEntries(
     component: EntryComponent,
   ) => Promise<ResolvedClientEntry> | ResolvedClientEntry,
 ): Promise<void> | undefined {
+  if (!hasUnresolvedClientEntries(context)) return undefined
+
   let unresolved = context.unresolvedHydrationData
-  if (!unresolved || unresolved.size === 0) return undefined
-
+  let unresolvedPropEntries = context.unresolvedPropEntries
   let resolvedEntries = new Map<EntryComponent, ResolvedClientEntry>()
-  let hydrationData = (context.hydrationData ??= new Map())
-  let entries = Array.from(unresolved.entries())
+  let hydrationData =
+    unresolved && unresolved.size > 0 ? (context.hydrationData ??= new Map()) : undefined
+  let propEntryData =
+    unresolvedPropEntries && unresolvedPropEntries.size > 0
+      ? (context.propEntryData ??= new Map())
+      : undefined
 
-  function record(
-    hydrationId: string,
-    entryId: string,
-    component: EntryComponent,
-    propsJson: string,
-    resolvedEntry: ResolvedClientEntry,
-  ): void {
-    if (!resolvedEntries.has(component)) {
-      validateResolvedClientEntry(entryId, resolvedEntry)
-      resolvedEntries.set(component, resolvedEntry)
+  type PendingResolution =
+    | {
+        kind: 'hydration'
+        hydrationId: string
+        entryId: string
+        component: EntryComponent
+        propsJson: string
+      }
+    | {
+        kind: 'prop'
+        refId: string
+        entryId: string
+        component: EntryComponent
+      }
+
+  let items: PendingResolution[] = []
+  if (unresolved) {
+    for (let [hydrationId, { entryId, component, propsJson }] of unresolved) {
+      items.push({ kind: 'hydration', hydrationId, entryId, component, propsJson })
+    }
+  }
+  if (unresolvedPropEntries) {
+    for (let [component, refId] of unresolvedPropEntries) {
+      items.push({ kind: 'prop', refId, entryId: component.$entryId, component })
+    }
+  }
+
+  function record(item: PendingResolution, resolvedEntry: ResolvedClientEntry): void {
+    if (!resolvedEntries.has(item.component)) {
+      validateResolvedClientEntry(item.entryId, resolvedEntry)
+      resolvedEntries.set(item.component, resolvedEntry)
       collectResolvedClientEntryResources(getClientEntryHeadResources(context), resolvedEntry)
     }
-    hydrationData.set(hydrationId, {
-      exportName: resolvedEntry.exportName,
-      moduleUrl: resolvedEntry.href,
-      propsJson,
-    })
+    if (item.kind === 'hydration') {
+      hydrationData!.set(item.hydrationId, {
+        exportName: resolvedEntry.exportName,
+        moduleUrl: resolvedEntry.href,
+        propsJson: item.propsJson,
+      })
+    } else {
+      propEntryData!.set(item.refId, {
+        exportName: resolvedEntry.exportName,
+        moduleUrl: resolvedEntry.href,
+      })
+    }
   }
 
   async function finishAsync(
     startIndex: number,
     firstPending: PromiseLike<ResolvedClientEntry>,
   ): Promise<void> {
-    for (let i = startIndex; i < entries.length; i++) {
-      let [hydrationId, { entryId, component, propsJson }] = entries[i]!
-      let resolvedEntry = resolvedEntries.get(component)
+    for (let i = startIndex; i < items.length; i++) {
+      let item = items[i]!
+      let resolvedEntry = resolvedEntries.get(item.component)
       if (!resolvedEntry) {
         resolvedEntry =
           i === startIndex
             ? await firstPending
             : resolveClientEntry
-              ? await Promise.resolve(resolveClientEntry(entryId, component))
-              : resolveDefaultClientEntry(entryId, component)
+              ? await Promise.resolve(resolveClientEntry(item.entryId, item.component))
+              : resolveDefaultClientEntry(item.entryId, item.component)
       }
-      record(hydrationId, entryId, component, propsJson, resolvedEntry)
+      record(item, resolvedEntry)
     }
-    unresolved!.clear()
+    unresolved?.clear()
+    unresolvedPropEntries?.clear()
   }
 
-  for (let i = 0; i < entries.length; i++) {
-    let [hydrationId, { entryId, component, propsJson }] = entries[i]!
-    let resolvedEntry = resolvedEntries.get(component)
+  for (let i = 0; i < items.length; i++) {
+    let item = items[i]!
+    let resolvedEntry = resolvedEntries.get(item.component)
     if (!resolvedEntry) {
       let result = resolveClientEntry
-        ? resolveClientEntry(entryId, component)
-        : resolveDefaultClientEntry(entryId, component)
+        ? resolveClientEntry(item.entryId, item.component)
+        : resolveDefaultClientEntry(item.entryId, item.component)
       if (isPromiseLike(result)) {
         return finishAsync(i, result)
       }
       resolvedEntry = result
     }
-    record(hydrationId, entryId, component, propsJson, resolvedEntry)
+    record(item, resolvedEntry)
   }
 
-  unresolved.clear()
+  unresolved?.clear()
+  unresolvedPropEntries?.clear()
   return undefined
 }
 
@@ -1818,6 +1884,15 @@ function validateClientEntriesForHydration(context: RenderContext): void {
       .value as [string, UnresolvedHydrationData]
     throw new Error(
       `Client entry was not resolved for hydration. Received "${unresolvedHydrationData.entryId}" (${hydrationId}).`,
+    )
+  }
+  if (context.unresolvedPropEntries && context.unresolvedPropEntries.size > 0) {
+    let [component, refId] = context.unresolvedPropEntries.entries().next().value as [
+      EntryComponent,
+      string,
+    ]
+    throw new Error(
+      `Client entry was not resolved for hydration. Received "${component.$entryId}" (${refId}).`,
     )
   }
 }
@@ -2033,7 +2108,12 @@ function escapeStyleText(css: string): string {
 function buildRmxDataScript(context: RenderContext): string {
   let hydrationData = context.hydrationData
   let frameData = context.frameData
-  if ((!hydrationData || hydrationData.size === 0) && (!frameData || frameData.size === 0)) {
+  let propEntryData = context.propEntryData
+  if (
+    (!hydrationData || hydrationData.size === 0) &&
+    (!frameData || frameData.size === 0) &&
+    (!propEntryData || propEntryData.size === 0)
+  ) {
     return ''
   }
 
@@ -2050,6 +2130,10 @@ function buildRmxDataScript(context: RenderContext): string {
 
   if (frameData && frameData.size > 0) {
     fields.push(`"f":${JSON.stringify(Object.fromEntries(frameData))}`)
+  }
+
+  if (propEntryData && propEntryData.size > 0) {
+    fields.push(`"e":${JSON.stringify(Object.fromEntries(propEntryData))}`)
   }
 
   let serializedData = escapeScriptJson(`{${fields.join(',')}}`)
@@ -2416,7 +2500,7 @@ export async function renderToString(
   )
   let root: SsrBuffer = { html: '', segments: null }
   buildSegment(node, context, root)
-  if (context.unresolvedHydrationData && context.unresolvedHydrationData.size > 0) {
+  if (hasUnresolvedClientEntries(context)) {
     await resolveClientEntries(context)
     validateClientEntriesForHydration(context)
   }
