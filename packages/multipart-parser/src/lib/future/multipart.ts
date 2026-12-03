@@ -12,10 +12,10 @@ import {
   type MultipartHeaders,
   type ParseMultipartOptions,
   MaxFileSizeExceededError,
-  MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
   MultipartParseError,
+  MultipartHeaderReader,
   decodeUtf8,
   parseMultipartHeaders,
 } from '../multipart.ts'
@@ -68,8 +68,6 @@ const MultipartParserStateClosingBoundary = 5
 const MultipartParserStateEpilogue = 6
 const MultipartParserStateDone = 7
 
-const findDoubleNewline = createSearch('\r\n\r\n')
-
 const oneKb = 1024
 const oneMb = 1024 * oneKb
 // RFC 2046 limits boundary values to 70 characters:
@@ -101,7 +99,6 @@ interface ScannerLimits {
 
 class MultipartScanner {
   #onItem: (item: ScanItem) => void
-  #maxHeaderSize: number
   #maxFileSize: number
   #maxTotalSize: number
   #findOpeningBoundary: SearchFunction
@@ -110,6 +107,7 @@ class MultipartScanner {
   #findPartialTailBoundary: PartialTailSearchFunction
   #boundaryLength: number
   #boundaryBytes: Uint8Array
+  #headerReader: MultipartHeaderReader
 
   #state = MultipartParserStateStart
   #atStartOfStream = true
@@ -120,10 +118,10 @@ class MultipartScanner {
 
   constructor(boundary: string, limits: ScannerLimits, onItem: (item: ScanItem) => void) {
     this.#onItem = onItem
-    this.#maxHeaderSize = limits.maxHeaderSize
     this.#maxFileSize = limits.maxFileSize
     this.#maxTotalSize = limits.maxTotalSize
 
+    this.#headerReader = new MultipartHeaderReader(limits.maxHeaderSize)
     this.#findOpeningBoundary = createSearch(`--${boundary}`)
     this.#openingBoundaryLength = 2 + boundary.length // length of '--' + boundary
     let boundaryPattern = `\r\n--${boundary}`
@@ -259,35 +257,17 @@ class MultipartScanner {
       }
 
       if (this.#state === MultipartParserStateHeader) {
-        if (chunkLength - index < 4) {
-          this.#buffer = chunk.subarray(index)
-          break
-        }
+        let result = this.#headerReader.read(chunk, index)
+        if (result === undefined) break
 
-        let headerEndIndex = findDoubleNewline(chunk, index)
-
-        if (headerEndIndex === -1) {
-          if (chunkLength - index > this.#maxHeaderSize) {
-            throw new MaxHeaderSizeExceededError(this.#maxHeaderSize)
-          }
-
-          this.#buffer = chunk.subarray(index)
-          break
-        }
-
-        if (headerEndIndex - index > this.#maxHeaderSize) {
-          throw new MaxHeaderSizeExceededError(this.#maxHeaderSize)
-        }
-
-        let header = chunk.subarray(index, headerEndIndex)
         this.#inPart = true
         this.#contentLength = 0
 
-        index = headerEndIndex + 4 // Skip header + \r\n\r\n
+        index = result.nextIndex
 
         this.#state = MultipartParserStateBody
 
-        this.#onItem({ header })
+        this.#onItem({ header: result.header })
         continue
       }
 

@@ -7,6 +7,7 @@ import { describe, it } from '@remix-run/test'
 import { concat, createMultipartMessage } from '../../test/utils.ts'
 
 import {
+  MultipartHeaderReader,
   MultipartParseError,
   MultipartParser,
   MaxPartsExceededError,
@@ -41,6 +42,39 @@ function createChunkedStream(body: Uint8Array, chunkSize: number): ReadableStrea
     },
   })
 }
+
+describe('MultipartHeaderReader', () => {
+  it('bounds search and copy work by the header size across reads', (t) => {
+    let encoder = new TextEncoder()
+    let header = encoder.encode(
+      'Content-Disposition: form-data; name="field"\r\nContent-Type: text/plain',
+    )
+    let chunks = createChunkedIterable(header.subarray(0, -5), 3)
+    let lastChunk = encoder.encode('plain\r\n\r\n' + 'field content '.repeat(40))
+    let reader = new MultipartHeaderReader(8192)
+
+    let searched = 0
+    let indexOf = Buffer.prototype.indexOf
+    t.mock.method(Buffer.prototype, 'indexOf', function (this: Buffer, needle, offset, encoding) {
+      searched += this.length - (typeof offset === 'number' ? offset : 0)
+      return indexOf.call(this, needle, offset, encoding)
+    })
+    let set = t.mock.method(Uint8Array.prototype, 'set')
+
+    // Each search misses until the last read, so its entire search range counts.
+    for (let chunk of chunks) reader.read(chunk, 0)
+    assert.ok(searched > 0 && searched <= 4 * header.length, `searched ${searched} bytes`)
+
+    let result = reader.read(lastChunk, 0)
+    let copied = set.mock.calls.reduce((sum, call) => sum + call.arguments[0].length, 0)
+    assert.ok(
+      copied <= 4 * header.length,
+      `copied ${copied} bytes for a ${header.length}-byte header`,
+    )
+    assert.deepEqual(result?.header, header)
+    assert.equal(result?.nextIndex, 'plain\r\n\r\n'.length)
+  })
+})
 
 describe('MultipartParser', () => {
   it('accepts boundaries up to 70 characters', () => {
@@ -431,6 +465,23 @@ describe('parseMultipart', async () => {
     let parts = Array.from(parseMultipart(createChunkedIterable(body, 3), { boundary }))
     assert.equal(parts.length, 1)
     assert.equal(parts[0].text, 'hello')
+  })
+
+  it('accepts headers at maxHeaderSize when their delimiters span chunks', () => {
+    let message = createMultipartMessage(boundary, { first: 'hello', other: 'world' })
+    let maxHeaderSize = 'Content-Disposition: form-data; name="first"'.length
+
+    let parts = Array.from(
+      parseMultipart(createChunkedIterable(message, 1), { boundary, maxHeaderSize }),
+    )
+
+    assert.deepEqual(
+      parts.map((part) => [part.name, part.text]),
+      [
+        ['first', 'hello'],
+        ['other', 'world'],
+      ],
+    )
   })
 
   it('throws when the number of parts exceeds maxParts', () => {
