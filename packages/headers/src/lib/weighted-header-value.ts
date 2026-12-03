@@ -170,8 +170,9 @@ export class WeightedHeaderValue implements HeaderValue, Iterable<[string, numbe
    * @param value The value to remove
    */
   delete(value: string): void {
-    this.#map.delete(value.toLowerCase())
-    this.#onChange?.()
+    if (this.#map.delete(value.toLowerCase())) {
+      this.#onChange?.()
+    }
   }
 
   /**
@@ -188,6 +189,7 @@ export class WeightedHeaderValue implements HeaderValue, Iterable<[string, numbe
    * Removes all values from the header.
    */
   clear(): void {
+    if (this.#map.size === 0) return
     this.#map.clear()
     this.#onChange?.()
   }

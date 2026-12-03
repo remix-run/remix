@@ -84,14 +84,16 @@ export class Vary implements HeaderValue, VaryInit, Iterable<string> {
    * @param headerName The header name to remove.
    */
   delete(headerName: string): void {
-    this.#map.delete(headerName.toLowerCase())
-    this.#onChange?.()
+    if (this.#map.delete(headerName.toLowerCase())) {
+      this.#onChange?.()
+    }
   }
 
   /**
    * Removes all header names from the Vary header.
    */
   clear(): void {
+    if (this.#map.size === 0) return
     this.#map.clear()
     this.#onChange?.()
   }

@@ -111,6 +111,7 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
    * @param name The name of the cookie
    */
   delete(name: string): void {
+    if (!this.has(name)) return
     this.#cookies = this.#cookies.filter(([cookieName]) => cookieName !== name)
     this.#onChange?.()
   }
@@ -129,6 +130,7 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
    * Removes all cookies from the header.
    */
   clear(): void {
+    if (this.#cookies.length === 0) return
     this.#cookies = []
     this.#onChange?.()
   }

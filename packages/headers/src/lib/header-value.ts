@@ -7,15 +7,15 @@ export interface HeaderValue {
 }
 
 interface ObservableHeaderValue extends HeaderValue {
-  [onChangeKey]?(onChange: OnChange): void
+  [onChangeKey]?(onChange: OnChange | undefined): void
 }
 
 export function attachHeaderObserver<value extends HeaderValue>(
   prototype: value,
-  attach: (instance: value, onChange: OnChange) => void,
+  attach: (instance: value, onChange: OnChange | undefined) => void,
 ): void {
   Object.defineProperty(prototype, onChangeKey, {
-    value(this: value, onChange: OnChange) {
+    value(this: value, onChange: OnChange | undefined) {
       attach(this, onChange)
     },
   })
@@ -23,7 +23,7 @@ export function attachHeaderObserver<value extends HeaderValue>(
 
 export function observeHeaderValue<value extends HeaderValue>(
   value: value,
-  onChange: OnChange,
+  onChange: OnChange | undefined,
 ): value {
   ;(value as ObservableHeaderValue)[onChangeKey]?.(onChange)
   return value

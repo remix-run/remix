@@ -632,26 +632,52 @@ describe('SuperHeaders', () => {
     })
 
     assert.ok(headers.accept instanceof Accept)
+    assert.equal(headers.accept.constructor, Accept)
     assert.ok(headers.acceptEncoding instanceof AcceptEncoding)
+    assert.equal(headers.acceptEncoding.constructor, AcceptEncoding)
     assert.ok(headers.acceptLanguage instanceof AcceptLanguage)
+    assert.equal(headers.acceptLanguage.constructor, AcceptLanguage)
     assert.ok(headers.cacheControl instanceof CacheControl)
+    assert.equal(headers.cacheControl.constructor, CacheControl)
     assert.ok(headers.contentDisposition instanceof ContentDisposition)
+    assert.equal(headers.contentDisposition.constructor, ContentDisposition)
     assert.ok(headers.contentRange instanceof ContentRange)
+    assert.equal(headers.contentRange.constructor, ContentRange)
     assert.ok(headers.contentType instanceof ContentType)
+    assert.equal(headers.contentType.constructor, ContentType)
     assert.ok(headers.cookie instanceof Cookie)
+    assert.equal(headers.cookie.constructor, Cookie)
     assert.ok(headers.ifMatch instanceof IfMatch)
+    assert.equal(headers.ifMatch.constructor, IfMatch)
     assert.ok(headers.ifNoneMatch instanceof IfNoneMatch)
+    assert.equal(headers.ifNoneMatch.constructor, IfNoneMatch)
     assert.ok(headers.ifRange instanceof IfRange)
+    assert.equal(headers.ifRange.constructor, IfRange)
     assert.ok(headers.range instanceof Range)
+    assert.equal(headers.range.constructor, Range)
     assert.ok(Array.isArray(headers.setCookie))
     assert.ok(headers.setCookie[0] instanceof SetCookie)
+    assert.equal(headers.setCookie[0].constructor, SetCookie)
     assert.ok(headers.vary instanceof Vary)
+    assert.equal(headers.vary.constructor, Vary)
 
     let seenAccept: Accept | undefined
     headers.accept.forEach((_type, _weight, header) => {
       seenAccept = header
     })
     assert.equal(seenAccept, headers.accept)
+
+    let seenEncoding: AcceptEncoding | undefined
+    headers.acceptEncoding.forEach((_encoding, _weight, header) => {
+      seenEncoding = header
+    })
+    assert.equal(seenEncoding, headers.acceptEncoding)
+
+    let seenLanguage: AcceptLanguage | undefined
+    headers.acceptLanguage.forEach((_language, _weight, header) => {
+      seenLanguage = header
+    })
+    assert.equal(seenLanguage, headers.acceptLanguage)
 
     let seenCookie: Cookie | undefined
     headers.cookie.forEach((_name, _value, header) => {
@@ -717,20 +743,59 @@ describe('SuperHeaders', () => {
 
     oldRangeItem.end = 999
     oldRanges.push({ start: 50, end: 60 })
+    let newlyPushedOnStale = oldRanges.at(-1)
+    assert.ok(newlyPushedOnStale)
+    newlyPushedOnStale.start = 75
     assert.equal(headers.get('Range'), 'bytes=10-20')
 
     headers.range.ranges[0].start = 5
     assert.equal(headers.get('Range'), 'bytes=5-20')
 
+    let [splicedRange] = headers.range.ranges.splice(
+      0,
+      1,
+      { start: 1, end: 2 },
+      { start: 3, end: 4 },
+    )
+    assert.ok(splicedRange)
+    assert.equal(headers.get('Range'), 'bytes=1-2,3-4')
+    splicedRange.end = 999
+    assert.equal(headers.get('Range'), 'bytes=1-2,3-4')
+
     let poppedRange = headers.range.ranges.pop()
     assert.ok(poppedRange)
-    assert.equal(headers.has('Range'), false)
-
+    assert.equal(headers.get('Range'), 'bytes=1-2')
     poppedRange.end = 30
+    assert.equal(headers.get('Range'), 'bytes=1-2')
+
+    headers.range.ranges.pop()
     assert.equal(headers.has('Range'), false)
   })
 
-  it('supports mutating array methods and species derivation on Set-Cookie', () => {
+  it('detaches stale observed values after external Headers.prototype mutations', () => {
+    let headers = new SuperHeaders({
+      contentType: 'text/html',
+      setCookie: 'session=abc',
+    })
+    let staleContentType = headers.contentType
+    let staleCookies = headers.setCookie
+    let staleCookie = staleCookies[0]
+
+    Headers.prototype.set.call(headers, 'content-type', 'application/json')
+    Headers.prototype.set.call(headers, 'set-cookie', 'fresh=1')
+
+    assert.equal(headers.contentType.mediaType, 'application/json')
+    assert.equal(headers.setCookie[0].name, 'fresh')
+
+    staleContentType.charset = 'utf-8'
+    staleCookie.secure = true
+    staleCookies.push({ name: 'stale', value: '2' })
+
+    assert.equal(headers.get('Content-Type'), 'application/json')
+    assert.deepEqual(headers.getSetCookie(), ['fresh=1'])
+  })
+
+  it('supports mutating array methods, edge cases, and species derivation on Set-Cookie', () => {
     let headers = new SuperHeaders({
       setCookie: [
         { name: 'a', value: '1' },
@@ -738,7 +803,7 @@ describe('SuperHeaders', () => {
       ],
     })
 
-    headers.setCookie.unshift({ name: 'first', value: '0' })
+    headers.setCookie.unshift('first=0')
     assert.deepEqual(headers.getSetCookie(), ['first=0', 'a=1', 'b=2'])
 
     headers.setCookie.reverse()
@@ -761,12 +826,69 @@ describe('SuperHeaders', () => {
     shifted.httpOnly = true
     assert.deepEqual(headers.getSetCookie(), ['b=2'])
 
-    headers.setCookie.fill({ name: 'replaced', value: '9' })
-    assert.deepEqual(headers.getSetCookie(), ['replaced=9'])
+    // copyWithin detaches overwritten items and clones copied items without aliasing
+    headers.setCookie.push(new SetCookie('c=3'))
+    let overwritten = headers.setCookie[1]
+    headers.setCookie.copyWithin(1, 0, 1)
+    assert.deepEqual(headers.getSetCookie(), ['b=2', 'b=2'])
+
+    overwritten.secure = true
+    assert.deepEqual(headers.getSetCookie(), ['b=2', 'b=2'])
+
+    headers.setCookie.pop()
+    headers.setCookie[0].secure = true
+    assert.deepEqual(headers.getSetCookie(), ['b=2; Secure'])
+
+    // fill handles NaN and negative indices and detaches replaced items
+    let replaced = headers.setCookie[0]
+    headers.setCookie.push('d=4')
+    headers.setCookie.fill({ name: 'filled', value: '9' }, Number.NaN, -1)
+    assert.deepEqual(headers.getSetCookie(), ['filled=9', 'd=4'])
+
+    replaced.httpOnly = true
+    assert.deepEqual(headers.getSetCookie(), ['filled=9', 'd=4'])
+
+    // splice detaches removed items and handles sparse holes safely
+    let [spliced] = headers.setCookie.splice(0, 1, 'spliced=1')
+    assert.ok(spliced)
+    spliced.path = '/stale'
+    assert.deepEqual(headers.getSetCookie(), ['spliced=1', 'd=4'])
+
+    delete headers.setCookie[0]
+    headers.setCookie.splice(0, 1)
+    assert.deepEqual(headers.getSetCookie(), ['d=4'])
 
     let mapped = headers.setCookie.map((cookie) => cookie.name)
     assert.equal(Object.getPrototypeOf(mapped), Array.prototype)
-    assert.deepEqual(mapped, ['replaced'])
+    assert.deepEqual(mapped, ['d'])
+  })
+
+  it('ignores no-op mutations on collection headers', () => {
+    let headers = new SuperHeaders({
+      accept: 'text/html',
+      cookie: 'session=abc',
+      vary: 'Accept-Encoding',
+    })
+
+    headers.accept.delete('application/json')
+    headers.cookie.delete('missing')
+    headers.vary.delete('Origin')
+    headers.vary.add('accept-encoding')
+
+    assert.equal(headers.get('Accept'), 'text/html')
+    assert.equal(headers.get('Cookie'), 'session=abc')
+    assert.equal(headers.get('Vary'), 'Accept-Encoding')
+
+    headers.accept.clear()
+    headers.accept.clear()
+    headers.cookie.clear()
+    headers.cookie.clear()
+    headers.vary.clear()
+    headers.vary.clear()
+
+    assert.equal(headers.has('Accept'), false)
+    assert.equal(headers.has('Cookie'), false)
+    assert.equal(headers.has('Vary'), false)
   })
 
   it('rejects invalid date property values without clearing existing headers', () => {
