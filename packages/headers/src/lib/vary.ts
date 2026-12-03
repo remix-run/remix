@@ -1,4 +1,4 @@
-import { type HeaderValue } from './header-value.ts'
+import { type HeaderValue, type OnChange, attachHeaderObserver } from './header-value.ts'
 
 /**
  * Object form for constructing a {@link Vary} header value.
@@ -26,6 +26,13 @@ export interface VaryInit {
  */
 export class Vary implements HeaderValue, VaryInit, Iterable<string> {
   #map!: Map<string, string>
+  #onChange?: OnChange
+
+  static {
+    attachHeaderObserver<Vary>(this.prototype, (instance, onChange) => {
+      instance.#onChange = onChange
+    })
+  }
 
   constructor(init?: string | string[] | VaryInit) {
     if (init) return Vary.from(init)
@@ -66,7 +73,10 @@ export class Vary implements HeaderValue, VaryInit, Iterable<string> {
     if (!trimmed || this.#map.has('*')) return
     if (trimmed === '*') this.#map.clear()
     let key = trimmed.toLowerCase()
-    if (!this.#map.has(key)) this.#map.set(key, trimmed)
+    if (!this.#map.has(key)) {
+      this.#map.set(key, trimmed)
+      this.#onChange?.()
+    }
   }
 
   /**
@@ -74,14 +84,18 @@ export class Vary implements HeaderValue, VaryInit, Iterable<string> {
    * @param headerName The header name to remove.
    */
   delete(headerName: string): void {
-    this.#map.delete(headerName.toLowerCase())
+    if (this.#map.delete(headerName.toLowerCase())) {
+      this.#onChange?.()
+    }
   }
 
   /**
    * Removes all header names from the Vary header.
    */
   clear(): void {
+    if (this.#map.size === 0) return
     this.#map.clear()
+    this.#onChange?.()
   }
 
   /**
