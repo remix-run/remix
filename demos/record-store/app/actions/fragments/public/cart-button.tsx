@@ -11,34 +11,37 @@ export const CartButton = clientEntry(
     let activeReload: FrameReloadStartEvent | undefined
     let failed = false
 
-    handle.frame.addEventListener(
-      'reloadStart',
-      async (event) => {
-        // Ancestor navigation also reloads this frame; only its own cart mutation is a save.
-        if (
-          event.method !== 'post' ||
-          new URL(event.src, document.baseURI).href !==
-            new URL(
-              routes.fragments.cartToggle.href({ albumId: handle.props.id }),
-              document.baseURI,
-            ).href
-        ) {
-          return
-        }
-        activeReload = event
-        failed = false
-        handle.update()
-        try {
-          await event.finished
-        } catch {
-          if (activeReload === event) failed = true
-        }
-        if (handle.signal.aborted || activeReload !== event) return
-        activeReload = undefined
-        handle.update()
-      },
-      { signal: handle.signal },
-    )
+    handle.queueTask(() => {
+      if (handle.signal.aborted) return
+      handle.frame.addEventListener(
+        'reloadStart',
+        async (event) => {
+          // Ancestor navigation also reloads this frame; only its own cart mutation is a save.
+          if (
+            event.method !== 'post' ||
+            new URL(event.src, document.baseURI).href !==
+              new URL(
+                routes.fragments.cartToggle.href({ albumId: handle.props.id }),
+                document.baseURI,
+              ).href
+          ) {
+            return
+          }
+          activeReload = event
+          failed = false
+          handle.update()
+          try {
+            await event.finished
+          } catch {
+            if (activeReload === event) failed = true
+          }
+          if (handle.signal.aborted || activeReload !== event) return
+          activeReload = undefined
+          handle.update()
+        },
+        { signal: handle.signal },
+      )
+    })
 
     return () => {
       let { inCart, id, error, showErrorMessage } = handle.props

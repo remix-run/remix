@@ -185,72 +185,77 @@ export const CartItems = clientEntry(
       }
     }
 
-    handle.frame.addEventListener(
-      'reloadStart',
-      async (event) => {
-        let formData = event.formData
-        let method = formData?.get('_method') ?? event.method.toUpperCase()
-        let action: CartAction | undefined = formData?.has('albumId')
-          ? method === 'DELETE'
-            ? { albumId: Number(formData.get('albumId')), type: 'remove' }
-            : {
-                albumId: Number(formData.get('albumId')),
-                type: method === 'PATCH' ? 'update' : 'restore',
-                quantity: Number(formData.get('quantity')),
+    handle.queueTask(() => {
+      if (handle.signal.aborted) return
+      handle.frame.addEventListener(
+        'reloadStart',
+        async (event) => {
+          let formData = event.formData
+          let method = formData?.get('_method') ?? event.method.toUpperCase()
+          let action: CartAction | undefined = formData?.has('albumId')
+            ? method === 'DELETE'
+              ? { albumId: Number(formData.get('albumId')), type: 'remove' }
+              : {
+                  albumId: Number(formData.get('albumId')),
+                  type: method === 'PATCH' ? 'update' : 'restore',
+                  quantity: Number(formData.get('quantity')),
+                }
+            : undefined
+          if (!action) {
+            generation++
+            for (let removed of removedItems.values()) clearTimeout(removed.timer)
+            removedItems.clear()
+          } else if (action.type === 'remove') {
+            let item = handle.props.items.find((item) => item.albumId === action.albumId)
+            if (item) {
+              let removed: RemovedItem = {
+                item: { ...item },
+                phase: 'undo',
+                confirmed: false,
+                hovered: false,
+                focused: false,
               }
-          : undefined
-        if (!action) {
-          generation++
-          for (let removed of removedItems.values()) clearTimeout(removed.timer)
-          removedItems.clear()
-        } else if (action.type === 'remove') {
-          let item = handle.props.items.find((item) => item.albumId === action.albumId)
-          if (item) {
-            let removed: RemovedItem = {
-              item: { ...item },
-              phase: 'undo',
-              confirmed: false,
-              hovered: false,
-              focused: false,
+              removedItems.set(item.albumId, removed)
+              startUndoCountdown(removed)
             }
-            removedItems.set(item.albumId, removed)
-            startUndoCountdown(removed)
           }
-        }
-        state = { status: 'pending', reload: event, action }
-        handle.update()
-        try {
-          let signal = await event.finished
-          if (handle.signal.aborted || state.status !== 'pending' || state.reload !== event) return
-          if (!signal.aborted && handle.props.error) {
-            state = { status: 'failed', action, source: 'response' }
-          } else {
-            state = { status: 'idle' }
+          state = { status: 'pending', reload: event, action }
+          handle.update()
+          try {
+            let signal = await event.finished
+            if (handle.signal.aborted || state.status !== 'pending' || state.reload !== event)
+              return
+            if (!signal.aborted && handle.props.error) {
+              state = { status: 'failed', action, source: 'response' }
+            } else {
+              state = { status: 'idle' }
+            }
+          } catch {
+            if (handle.signal.aborted || state.status !== 'pending' || state.reload !== event)
+              return
+            state = { status: 'failed', action, source: 'request' }
           }
-        } catch {
-          if (handle.signal.aborted || state.status !== 'pending' || state.reload !== event) return
-          state = { status: 'failed', action, source: 'request' }
-        }
-        let removed = action && removedItems.get(action.albumId)
-        if (removed && action?.type === 'remove') {
-          if (state.status === 'failed') {
-            clearTimeout(removed.timer)
-            if (removed.phase !== 'restoring') removedItems.delete(action.albumId)
-          } else {
-            removed.confirmed = true
-            void finishExit(removed)
+          let removed = action && removedItems.get(action.albumId)
+          if (removed && action?.type === 'remove') {
+            if (state.status === 'failed') {
+              clearTimeout(removed.timer)
+              if (removed.phase !== 'restoring') removedItems.delete(action.albumId)
+            } else {
+              removed.confirmed = true
+              void finishExit(removed)
+            }
+          } else if (removed && action?.type === 'restore') {
+            if (state.status === 'failed') {
+              removed.phase = 'restore-failed'
+            } else {
+              removedItems.delete(action.albumId)
+            }
           }
-        } else if (removed && action?.type === 'restore') {
-          if (state.status === 'failed') {
-            removed.phase = 'restore-failed'
-          } else {
-            removedItems.delete(action.albumId)
-          }
-        }
-        handle.update()
-      },
-      { signal: handle.signal },
-    )
+          handle.update()
+        },
+        { signal: handle.signal },
+      )
+    })
 
     return () => {
       let { items, canCheckout, error, showErrorMessage, errorAlbumId, submission, total } =
