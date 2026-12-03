@@ -253,6 +253,53 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('applies styles from identifier-leading nested selectors', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    let itemStyle = css({
+      color: 'rgb(10, 20, 30)',
+      span: {
+        color: 'rgb(40, 50, 60)',
+      },
+      'div[data-parent] &': {
+        backgroundColor: 'rgb(70, 80, 90)',
+      },
+    })
+
+    root.render(
+      <div>
+        <div id="plain" mix={[itemStyle]}>
+          <span>Plain child</span>
+        </div>
+        <div data-parent="">
+          <div id="nested" mix={[itemStyle]}>
+            <span>Nested child</span>
+          </div>
+        </div>
+      </div>,
+    )
+    root.flush()
+
+    let plain = container.querySelector('#plain')
+    let plainSpan = plain?.querySelector('span')
+    let nested = container.querySelector('#nested')
+    let nestedSpan = nested?.querySelector('span')
+    invariant(plain && plainSpan && nested && nestedSpan)
+
+    expect(getComputedStyle(plain).color).toBe('rgb(10, 20, 30)')
+    expect(getComputedStyle(plainSpan).color).toBe('rgb(40, 50, 60)')
+    expect(getComputedStyle(plain).backgroundColor).not.toBe('rgb(70, 80, 90)')
+
+    expect(getComputedStyle(nested).color).toBe('rgb(10, 20, 30)')
+    expect(getComputedStyle(nested).backgroundColor).toBe('rgb(70, 80, 90)')
+    expect(getComputedStyle(nestedSpan).color).toBe('rgb(40, 50, 60)')
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {

@@ -1,0 +1,1 @@
+Fix `css()` treating nested selector keys that do not start with `&`, `@`, `:`, `.`, or `[` (such as `h2`, `#id`, `> li`, or `'ul:hover &'`) as CSS declarations with `[object Object]` values instead of nested rules. Any key with a style object value is now emitted as a nested CSS rule.
