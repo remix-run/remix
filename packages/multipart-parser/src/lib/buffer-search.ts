@@ -11,9 +11,7 @@ export function encodeAsciiPattern(pattern: string): Uint8Array {
   return bytes
 }
 
-export function createSearch(pattern: string): SearchFunction {
-  let needle = encodeAsciiPattern(pattern)
-
+export function createSearch(needle: Uint8Array): SearchFunction {
   let search: SearchFunction
   // Use the built-in Buffer.indexOf method on Node.js and Bun for better perf.
   let BufferClass = (globalThis as any).Buffer as
@@ -51,33 +49,34 @@ export function createSearch(pattern: string): SearchFunction {
   return search
 }
 
+// Find the longest suffix of the input that matches a prefix of the pattern.
+export function findPartialTail(haystack: Uint8Array, needle: Uint8Array): number {
+  let last = haystack[haystack.length - 1]
+  let limit = Math.min(haystack.length, needle.length)
+  while (limit > 0) {
+    let i = needle.lastIndexOf(last, limit - 1)
+    if (i === -1) break
+    let start = haystack.length - 1 - i
+    let j = 0
+    while (j < i && haystack[start + j] === needle[j]) j++
+    if (j === i) return start
+    limit = i
+  }
+  return -1
+}
+
 export interface PartialTailSearchFunction {
   (haystack: Uint8Array): number
 }
 
-export function createPartialTailSearch(pattern: string): PartialTailSearchFunction {
-  let needle = encodeAsciiPattern(pattern)
-
-  let byteIndexes: Record<number, number[]> = {}
-  for (let i = 0; i < needle.length; ++i) {
-    let byte = needle[i]
-    if (byteIndexes[byte] === undefined) byteIndexes[byte] = []
-    byteIndexes[byte].push(i)
-  }
-
-  return function (haystack: Uint8Array): number {
-    let haystackEnd = haystack.length - 1
-
-    if (haystack[haystackEnd] in byteIndexes) {
-      let indexes = byteIndexes[haystack[haystackEnd]]
-
-      for (let i = indexes.length - 1; i >= 0; --i) {
-        for (let j = indexes[i], k = haystackEnd; j >= 0 && haystack[k] === needle[j]; --j, --k) {
-          if (j === 0) return k
-        }
-      }
+// Most body chunks end in a byte that cannot occur in the boundary. Build the lookup on first use.
+export function createPartialTailSearch(needle: Uint8Array): PartialTailSearchFunction {
+  let present: Uint8Array | undefined
+  return function (haystack) {
+    if (present === undefined) {
+      present = new Uint8Array(256)
+      for (let i = 0; i < needle.length; i++) present[needle[i]] = 1
     }
-
-    return -1
+    return present[haystack[haystack.length - 1]] === 1 ? findPartialTail(haystack, needle) : -1
   }
 }
