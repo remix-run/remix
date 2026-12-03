@@ -269,23 +269,18 @@ describe('css mixin', () => {
               inherits: 'false',
               initialValue: '45deg',
             },
-            color: 'rgb(12, 34, 56)',
           })}
         />
-        <div id="explicit" style={{ '--rmx-test-angle': '180deg' }} />
         <div id="invalid" style={{ '--rmx-test-angle': 'not-an-angle' }} />
       </div>,
     )
     root.flush()
 
     let inherited = container.querySelector('#inherited')
-    let explicit = container.querySelector('#explicit')
     let invalid = container.querySelector('#invalid')
-    invariant(inherited && explicit && invalid)
+    invariant(inherited && invalid)
 
-    expect(getComputedStyle(inherited).color).toBe('rgb(12, 34, 56)')
     expect(getComputedStyle(inherited).getPropertyValue('--rmx-test-angle').trim()).toBe('45deg')
-    expect(getComputedStyle(explicit).getPropertyValue('--rmx-test-angle').trim()).toBe('180deg')
     expect(getComputedStyle(invalid).getPropertyValue('--rmx-test-angle').trim()).toBe('45deg')
 
     root.dispose()

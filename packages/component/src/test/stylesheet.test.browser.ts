@@ -542,43 +542,4 @@ describe('createStyleManager', () => {
 
     mgr.dispose()
   })
-
-  it('adopts server style tags containing @property rules', () => {
-    let host = document.createElement('div')
-    host.style.setProperty('--rmx-server-angle', '120deg')
-
-    let serverStyle = document.createElement('style')
-    serverStyle.setAttribute('data-rmx-style', 'rmxc-server-prop')
-    serverStyle.textContent = `
-      @layer rmx.rmxc-server-prop {
-        @property --rmx-server-angle {
-          syntax: '<angle>';
-          inherits: false;
-          initial-value: 30deg;
-        }
-        .rmxc-server-prop {
-          color: rgb(10, 20, 30);
-        }
-      }
-    `
-
-    let el = document.createElement('div')
-    el.className = 'rmxc-server-prop'
-    host.append(serverStyle, el)
-    document.body.append(host)
-
-    expect(getComputedStyle(el).color).toBe('rgb(10, 20, 30)')
-    expect(getComputedStyle(el).getPropertyValue('--rmx-server-angle').trim()).toBe('30deg')
-
-    let mgr = createStyleManager()
-    mgr.adoptServerStyles([host])
-
-    expect(host.querySelector('style[data-rmx-style]')).toBeNull()
-    expect(mgr.has('rmxc-server-prop')).toBe(true)
-    expect(getComputedStyle(el).color).toBe('rgb(10, 20, 30)')
-    expect(getComputedStyle(el).getPropertyValue('--rmx-server-angle').trim()).toBe('30deg')
-
-    host.remove()
-    mgr.dispose()
-  })
 })

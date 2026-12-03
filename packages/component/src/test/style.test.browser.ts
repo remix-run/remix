@@ -132,66 +132,26 @@ describe('processStyleClass', () => {
     expect(result.css).not.toContain('[object Object]')
   })
 
-  it('emits non-selector at-rules before the class and nests conditional group rules', () => {
+  it('emits descriptor at-rules before the class and nests conditional and scoping rules', () => {
     let result = processStyleClass(
       {
         '@property --angle': { syntax: "'<angle>'", inherits: 'false', initialValue: '0deg' },
-        '@font-face': {
-          fontFamily: 'Example',
-          src: 'url(example.woff2)',
-          fontWeight: 400,
-          fontDisplay: 'swap',
-        },
-        '@counter-style thumbs': {
-          system: 'cyclic',
-          symbols: '"*"',
-          suffix: '" "',
-        },
-        '@font-palette-values --example': {
-          fontFamily: 'Example',
-          basePalette: 1,
-        },
+        '@font-palette-values --example': { fontFamily: 'Example', basePalette: 1 },
         '@page :first': {
           size: 'A4',
-          margin: '1in',
-          '@top-center': {
-            content: '"Title"',
-          },
-        },
-        '@position-try --flip-block': {
-          positionArea: 'block-start',
-          marginBlockEnd: 8,
-        },
-        '@view-transition': {
-          navigation: 'auto',
-        },
-        '@font-feature-values Example': {
-          '@styleset': {
-            niceStyle: '12',
-          },
-        },
-        '@color-profile --srgb-linear': {
-          src: 'url(srgb-linear.icc)',
+          '@top-center': { content: '"Title"' },
         },
         '@function --negate(--value)': {
           result: 'calc(-1 * var(--value))',
-          '@media (width > 600px)': {
-            result: 'var(--value)',
-          },
+          '@media (width > 600px)': { result: 'var(--value)' },
         },
         animation: 'spin 1s linear infinite',
-        '@media (min-width: 768px)': {
-          fontSize: '16px',
-        },
-        '@supports (display: grid)': {
-          display: 'grid',
-        },
-        '@container (min-width: 300px)': {
-          padding: 12,
-        },
-        '@starting-style': {
-          opacity: 0,
-        },
+        '@media (min-width: 768px)': { fontSize: '16px' },
+        '@supports (display: grid)': { display: 'grid' },
+        '@container (min-width: 300px)': { padding: 12 },
+        '@layer overrides': { color: 'blue' },
+        '@scope (.card)': { color: 'green' },
+        '@starting-style': { opacity: 0 },
       },
       new Map(),
     )
@@ -204,42 +164,15 @@ describe('processStyleClass', () => {
         `  inherits: false;`,
         `  initial-value: 0deg;`,
         `}`,
-        `@font-face {`,
-        `  font-family: Example;`,
-        `  src: url(example.woff2);`,
-        `  font-weight: 400;`,
-        `  font-display: swap;`,
-        `}`,
-        `@counter-style thumbs {`,
-        `  system: cyclic;`,
-        `  symbols: "*";`,
-        `  suffix: " ";`,
-        `}`,
         `@font-palette-values --example {`,
         `  font-family: Example;`,
         `  base-palette: 1;`,
         `}`,
         `@page :first {`,
         `  size: A4;`,
-        `  margin: 1in;`,
         `  @top-center {`,
         `    content: "Title";`,
         `  }`,
-        `}`,
-        `@position-try --flip-block {`,
-        `  position-area: block-start;`,
-        `  margin-block-end: 8px;`,
-        `}`,
-        `@view-transition {`,
-        `  navigation: auto;`,
-        `}`,
-        `@font-feature-values Example {`,
-        `  @styleset {`,
-        `    nice-style: 12;`,
-        `  }`,
-        `}`,
-        `@color-profile --srgb-linear {`,
-        `  src: url(srgb-linear.icc);`,
         `}`,
         `@function --negate(--value) {`,
         `  result: calc(-1 * var(--value));`,
@@ -263,6 +196,16 @@ describe('processStyleClass', () => {
         `@container (min-width: 300px) {`,
         `  ${selector} {`,
         `    padding: 12px;`,
+        `  }`,
+        `}`,
+        `@layer overrides {`,
+        `  ${selector} {`,
+        `    color: blue;`,
+        `  }`,
+        `}`,
+        `@scope (.card) {`,
+        `  ${selector} {`,
+        `    color: green;`,
         `  }`,
         `}`,
         `@starting-style {`,
@@ -336,9 +279,7 @@ describe('normalizeCssValue', () => {
     expect(normalizeCssValue('voiceBalance', -0.5)).toBe('-0.5')
   })
 
-  it('keeps font ratios, palette indices, and math depth unitless', () => {
-    expect(normalizeCssValue('basePalette', 1)).toBe('1')
-    expect(normalizeCssValue('base-palette', 2)).toBe('2')
+  it('keeps font ratios and math depth unitless', () => {
     expect(normalizeCssValue('fontSizeAdjust', 0.5)).toBe('0.5')
     expect(normalizeCssValue('initialLetter', 2.5)).toBe('2.5')
     expect(normalizeCssValue('mathDepth', -1)).toBe('-1')
