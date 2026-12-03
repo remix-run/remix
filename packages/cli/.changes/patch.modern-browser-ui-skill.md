@@ -1,0 +1,1 @@
+The bundled Remix agent skill in `remix new` apps now includes guidance for translating modern web-platform patterns into idiomatic Remix and recommends pairing with Google Chrome's Modern Web Guidance skill.

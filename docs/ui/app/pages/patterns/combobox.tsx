@@ -72,7 +72,6 @@ const anatomyCode = await highlightSource(`
                   '&[aria-selected="false"]': {},
                   '&[aria-disabled="true"]': {},
                   '&[aria-disabled="false"]': {},
-                  '&[data-combobox-flash]': {},
                 }),
               ]}
             >
@@ -211,7 +210,8 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
           <code>onComboboxChange()</code> receives committed-value changes from the input or an
           ancestor. Its <code>value</code>, <code>label</code> and <code>optionId</code> become null
           when editing clears a selection. Recommitting an unchanged value does not dispatch another
-          change. Blur matching commits immediately, without the selection flash.
+          change. When an option is selected, its label and hidden form value are updated before the
+          handler runs.
         </p>
         <CodeBlock html={eventsCode} />
       </Section>
@@ -223,17 +223,12 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         </p>
         <Example id="imperative-example" example={imperativeExample} />
       </Section>
-      <Section id="feedback" title="Popup and selection feedback">
-        <p>
-          <code>data-combobox-flash</code> marks a fixed 60 ms selection flash. The committed-value
-          change event fires after the flash, before closing starts.
-        </p>
+      <Section id="feedback" title="Popup transitions">
         <p>
           Typing opens a hint with <code>data-show-reason="hint"</code>. Dismissing that hint skips
           the close transition. Highlighting or selecting an option switches to{' '}
           <code>data-show-reason="nav"</code>. Navigation closures keep{' '}
-          <code>data-surface-visible</code> on the input through the transition. The chosen label
-          appears 50 ms later. This delay is fixed.
+          <code>data-surface-visible</code> on the input through the transition.
         </p>
       </Section>
       <Section id="disabled" title="Disabled state">
@@ -408,9 +403,6 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
           <ApiEntry name="hidden" type="true | absent">
             Non-matching filter results.
           </ApiEntry>
-          <ApiEntry name="data-combobox-flash" type="true | absent">
-            Temporary selection feedback.
-          </ApiEntry>
         </ApiTable>
         <h3 id="hidden-input-reference">hiddenInput()</h3>
         <ApiTable id="hidden-input-attributes" label="Attribute" typeLabel="Value">
@@ -430,7 +422,7 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         <h3 id="handle-reference">ComboboxHandle</h3>
         <ApiTable id="handle-members" label="Member">
           <ApiEntry name="value" type="string | null">
-            Selected value. Updates before the selection flash finishes and the change event fires.
+            Selected value.
           </ApiEntry>
           <ApiEntry name="label" type="string | null">
             Selected option label, which can differ from the typed text after alias matching.

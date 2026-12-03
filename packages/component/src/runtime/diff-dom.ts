@@ -13,23 +13,9 @@ import type { FrameContext } from './frame.ts'
 import {
   disposeClientEntryBoundary,
   getClientEntryBoundaryOwner,
+  getClientEntryKey,
   type ClientEntryIdentity,
 } from './frame-runtime.ts'
-
-const HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN = /^t=\d{13}$/
-
-export function getClientEntryKey(identity: ClientEntryIdentity): string {
-  return JSON.stringify([getClientEntryComparisonUrl(identity.moduleUrl), identity.exportName])
-}
-
-function getClientEntryComparisonUrl(moduleUrl: string): string {
-  return moduleUrl.replace(/^([^?#]*)\?([^#]*)/, (prefix: string, path: string, query: string) => {
-    let segments = query.split('&')
-    let kept = segments.filter((segment) => !HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN.test(segment))
-    if (kept.length !== segments.length - 1) return prefix
-    return kept.length ? path + '?' + kept.join('&') : path
-  })
-}
 
 type NodeSiblingUnit = {
   kind?: never
@@ -431,10 +417,13 @@ function placeSiblingUnitBefore(unit: SiblingUnit, parent: ParentNode, ref: Node
     return
   }
 
-  parent.insertBefore(
-    createFragment(unit.start.ownerDocument, collectNodeRange(unit.start, unit.end, true)),
-    ref,
-  )
+  // Keep live nodes out of a fragment so placement can preserve browser state.
+  let nodes = excludePortalRanges(collectNodeRange(unit.start, unit.end, true), parent)
+  let sourceParent = unit.start.parentNode
+  for (let node of nodes) {
+    // Don't reinsert nodes removed by a focus handler during an earlier move.
+    if (node.parentNode === sourceParent) placeNodeBefore(parent, node, ref)
+  }
 }
 
 function createFragment(doc: Document, nodes: Node[]): DocumentFragment {

@@ -10,6 +10,13 @@ declare namespace JSX {
       'data-rmx-key'?: string
       'data-rmx-preserve-dom'?: boolean | ''
       style?: string
+      children?: import('remix/component').RemixNode
     }
+    'pagefind-modal-header': { children?: import('remix/component').RemixNode }
+    'pagefind-modal-body': { children?: import('remix/component').RemixNode }
+    'pagefind-modal-footer': { children?: import('remix/component').RemixNode }
+    'pagefind-input': { instance?: string }
+    'pagefind-summary': { instance?: string }
+    'pagefind-keyboard-hints': { instance?: string }
   }
 }

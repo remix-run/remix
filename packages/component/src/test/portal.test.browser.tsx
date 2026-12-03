@@ -105,7 +105,7 @@ describe('Portal', () => {
     expect(document.body.querySelector('#serialized-portal')).toBeNull()
   })
 
-  it('loads the renderer when a frame response adds a portal to a hydrated entry', async (t) => {
+  it('renders a portal added by a frame response to a hydrated entry without importing Portal', async (t) => {
     let Slot = clientEntry(
       '/slot.js#Slot',
       function Slot(
@@ -133,10 +133,7 @@ describe('Portal', () => {
 
     // run() starts in a fresh document whose client entry never imports Portal.
     let runUrl = new URL('../runtime/run.ts', import.meta.url).href
-    let portalUrl = new URL('../runtime/portal.ts', import.meta.url).href
     let completion = crypto.randomUUID()
-    // An escaped key in JSON denotes the same portal as its literal spelling.
-    next = next.replaceAll('$rmxPortal', '\\u0024rmxPortal')
     let response = `<!doctype html><html><head></head><body><main>${next}</main></body></html><!-- rmx:flush document -->`
     let doc = await renderNonceDocument(
       t,
@@ -154,10 +151,7 @@ describe('Portal', () => {
         })
         try {
           await app.ready()
-          let isLoaded = () => performance.getEntriesByName(${JSON.stringify(portalUrl)}).length > 0
-          let initially = isLoaded()
           await app.frames.top.reload()
-          document.documentElement.dataset.loads = JSON.stringify([initially, isLoaded()])
           document.documentElement.dataset.setups = String(setups)
         } catch (error) {
           document.documentElement.dataset.error = String(error)
@@ -168,9 +162,61 @@ describe('Portal', () => {
       completion,
     )
     expect(doc.documentElement.dataset.error).toBeUndefined()
-    expect(JSON.parse(doc.documentElement.dataset.loads ?? 'null')).toEqual([false, true])
     expect(doc.documentElement.dataset.setups).toBe('1')
     expect(doc.querySelector('#result')?.parentElement).toBe(doc.body)
+  })
+
+  it('does not download the portal renderer for standalone createRoot apps without Portal', async (t) => {
+    let vdomUrl = new URL('../runtime/vdom.ts', import.meta.url).href
+    let portalUrl = new URL('../runtime/portal.ts', import.meta.url).href
+    let completion = crypto.randomUUID()
+    let doc = await renderNonceDocument(
+      t,
+      `<!doctype html><html><head></head><body><div id="root"></div><script type="module">
+        import { createRoot } from ${JSON.stringify(vdomUrl)}
+        try {
+          let root = createRoot(document.getElementById('root'))
+          root.render('Hello')
+          root.flush()
+          document.documentElement.dataset.loaded = String(
+            performance.getEntriesByName(${JSON.stringify(portalUrl)}).length > 0,
+          )
+        } catch (error) {
+          document.documentElement.dataset.error = String(error)
+        } finally {
+          parent.postMessage(${JSON.stringify(completion)}, ${JSON.stringify(location.origin)})
+        }
+      </script></body></html>`,
+      completion,
+    )
+    expect(doc.documentElement.dataset.error).toBeUndefined()
+    expect(doc.documentElement.dataset.loaded).toBe('false')
+    expect(doc.getElementById('root')?.textContent).toBe('Hello')
+  })
+
+  it('keeps Frame on the native module graph when loaded through multiple-import-maps-polyfill', async (t) => {
+    let frameUrl = new URL('../runtime/frame.ts', import.meta.url).href
+    let loaderUrl = new URL('../../../multiple-import-maps-polyfill/src/index.ts', import.meta.url)
+      .href
+    let completion = crypto.randomUUID()
+    let doc = await renderNonceDocument(
+      t,
+      `<!doctype html><html><head></head><body><script type="module">
+        import { Frame } from ${JSON.stringify(frameUrl)}
+        import { importShim } from ${JSON.stringify(loaderUrl)}
+        try {
+          let shimmed = await importShim(${JSON.stringify(frameUrl)})
+          document.documentElement.dataset.same = String(shimmed.Frame === Frame)
+        } catch (error) {
+          document.documentElement.dataset.error = String(error)
+        } finally {
+          parent.postMessage(${JSON.stringify(completion)}, ${JSON.stringify(location.origin)})
+        }
+      </script></body></html>`,
+      completion,
+    )
+    expect(doc.documentElement.dataset.error).toBeUndefined()
+    expect(doc.documentElement.dataset.same).toBe('true')
   })
 
   it('rejects element destinations in serialised portal props', async () => {

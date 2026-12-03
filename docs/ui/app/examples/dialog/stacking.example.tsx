@@ -317,7 +317,6 @@ const styles = {
     '&[hidden]': { display: 'none' },
     '&[data-highlighted="true"]': { background: 'light-dark(#eeeef3, #303038)' },
     '&[aria-selected="true"]': { fontWeight: 600 },
-    '&[data-select-flash], &[data-combobox-flash]': { background: 'light-dark(#d6d6e0, #4b4b56)' },
   }),
   menuItem: css({
     display: 'flex',

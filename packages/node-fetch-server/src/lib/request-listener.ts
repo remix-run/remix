@@ -12,6 +12,17 @@ import {
   observeResponseForRequestLifecycle,
 } from './request-abort.ts'
 
+// RFC 9113 § 8.2.2 allows TE: trailers only on requests. Node also rejects legacy HTTP2-Settings.
+const http2ConnectionSpecificHeaders = [
+  'connection',
+  'http2-settings',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'transfer-encoding',
+  'upgrade',
+]
+
 /**
  * Options for creating a Node.js request listener.
  */
@@ -109,7 +120,7 @@ export function createRequestListener(
     try {
       request = createRequestWithLifecycle(req, options, lifecycle)
     } catch (error) {
-      return sendResponseForCreationError(res, onError, error, lifecycle)
+      return sendErrorResponse(res, onError, error, lifecycle)
     }
 
     let response: Response | Promise<Response>
@@ -119,7 +130,7 @@ export function createRequestListener(
         : (handler as (request: Request) => Response | Promise<Response>)(request)
     } catch (error) {
       if (isRequestAbortError(request, error)) return Promise.resolve()
-      return sendErrorResponseForRequest(res, request, onError, error, lifecycle)
+      return sendErrorResponse(res, onError, error, lifecycle, request)
     }
 
     if (isPromiseLike(response)) {
@@ -127,7 +138,7 @@ export function createRequestListener(
         (response) => sendResponseForRequest(res, response, request, onError, lifecycle),
         (error) => {
           if (isRequestAbortError(request, error)) return
-          return sendErrorResponseForRequest(res, request, onError, error, lifecycle)
+          return sendErrorResponse(res, onError, error, lifecycle, request)
         },
       )
     }
@@ -143,27 +154,25 @@ function isResponseClosed(
   return lifecycle.closed || res.destroyed
 }
 
-async function sendResponseForCreationError(
+async function sendErrorResponse(
   res: http.ServerResponse | http2.Http2ServerResponse,
   onError: ErrorHandler,
   error: unknown,
   lifecycle: RequestLifecycle,
+  request?: Request,
 ): Promise<void> {
   let response = await createErrorResponse(onError, error)
-  if (isResponseClosed(res, lifecycle)) return
-  await writeResponse(res, response, lifecycle)
-}
+  if (isResponseClosed(res, lifecycle) || request?.signal.aborted || hasResponseStarted(res)) return
 
-async function sendErrorResponseForRequest(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  request: Request,
-  onError: ErrorHandler,
-  error: unknown,
-  lifecycle: RequestLifecycle,
-): Promise<void> {
-  let response = await createErrorResponse(onError, error)
-  if (isResponseClosed(res, lifecycle) || request.signal.aborted || hasResponseStarted(res)) return
-  await writeResponse(res, response, lifecycle)
+  try {
+    await writeResponse(res, response, lifecycle)
+  } catch (error) {
+    if (isResponseClosed(res, lifecycle) || (request && isRequestAbortError(request, error))) return
+
+    // Passing the write failure to destroy() can emit another error.
+    res.destroy()
+    console.error('Failed to write the error response', error)
+  }
 }
 
 function sendResponseForRequest(
@@ -175,8 +184,9 @@ function sendResponseForRequest(
 ): Promise<void> | void {
   if (isResponseClosed(res, lifecycle) || request.signal.aborted) return
 
+  let contentLength: number | undefined
   try {
-    writeResponseHead(res, response)
+    contentLength = writeResponseHead(res, response)
     if (response.body == null || res.req.method === 'HEAD') {
       res.end()
       return
@@ -185,7 +195,7 @@ function sendResponseForRequest(
     return handleResponseSendError(res, request, onError, error, lifecycle)
   }
 
-  return writeResponseBody(res, response.body, lifecycle).then(undefined, (error) =>
+  return writeResponseBody(res, response.body, lifecycle, contentLength).then(undefined, (error) =>
     handleResponseSendError(res, request, onError, error, lifecycle),
   )
 }
@@ -204,7 +214,7 @@ async function handleResponseSendError(
     void createErrorResponse(onError, error)
     return
   }
-  await sendErrorResponseForRequest(res, request, onError, error, lifecycle)
+  await sendErrorResponse(res, onError, error, lifecycle, request)
 }
 
 async function createErrorResponse(onError: ErrorHandler, error: unknown): Promise<Response> {
@@ -856,6 +866,7 @@ export function createHeaders(req: http.IncomingMessage | http2.Http2ServerReque
  * Sends a [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) to the client using a Node.js
  * [`http.ServerResponse`](https://nodejs.org/api/http.html#class-httpserverresponse)/[`http2.Http2ServerResponse`](https://nodejs.org/api/http2.html#class-http2http2serverresponse)
  * object.
+ * Connection-specific response headers are omitted when sending over HTTP/2.
  *
  * @param res The server response object
  * @param response The response to send
@@ -872,18 +883,24 @@ async function writeResponse(
   response: Response,
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
-  writeResponseHead(res, response)
+  let contentLength = writeResponseHead(res, response)
   if (response.body != null && res.req.method !== 'HEAD') {
-    await writeResponseBody(res, response.body, lifecycle)
+    await writeResponseBody(res, response.body, lifecycle, contentLength)
   } else {
     res.end()
   }
 }
 
+function parseContentLength(value: string | string[] | undefined): number | undefined {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined
+  let parsed = Number(value)
+  return Number.isSafeInteger(parsed) ? parsed : undefined
+}
+
 function writeResponseHead(
   res: http.ServerResponse | http2.Http2ServerResponse,
   response: Response,
-): void {
+): number | undefined {
   // Iterate over response.headers so we are sure to send multiple Set-Cookie headers correctly.
   // These would incorrectly be merged into a single header if we tried to use
   // `Object.fromEntries(response.headers.entries())`.
@@ -904,6 +921,12 @@ function writeResponseHead(
   if (res.req.httpVersionMajor === 1) {
     ;(res as http.ServerResponse).writeHead(response.status, response.statusText, headers)
   } else {
+    removeConnectionSpecificHeaders(headers.connection, (name) => {
+      delete headers[name]
+    })
+    // Node merges headers from writeHead() with headers already set by middleware.
+    removeConnectionSpecificHeaders(res.getHeader('connection'), (name) => res.removeHeader(name))
+
     // HTTP/2 doesn't support status messages
     // https://datatracker.ietf.org/doc/html/rfc7540#section-8.1.2.4
     //
@@ -912,12 +935,33 @@ function writeResponseHead(
     // https://nodejs.org/docs/latest-v22.x/api/http2.html#responsewriteheadstatuscode-statusmessage-headers
     ;(res as http2.Http2ServerResponse).writeHead(response.status, headers)
   }
+
+  return parseContentLength(headers['content-length'])
+}
+
+function removeConnectionSpecificHeaders(
+  connection: string | string[] | number | undefined,
+  removeHeader: (name: string) => void,
+): void {
+  if (Array.isArray(connection)) connection = connection.join(',')
+
+  if (typeof connection === 'string') {
+    for (let name of connection.split(',')) {
+      let headerName = name.trim().toLowerCase()
+      if (headerName !== '') removeHeader(headerName)
+    }
+  }
+
+  for (let name of http2ConnectionSpecificHeaders) {
+    removeHeader(name)
+  }
 }
 
 async function writeResponseBody(
   res: http.ServerResponse | http2.Http2ServerResponse,
   body: ReadableStream<Uint8Array>,
   lifecycle?: RequestLifecycle,
+  contentLength?: number,
 ): Promise<void> {
   let reader = body.getReader()
   let responseClosed = lifecycle?.closed ?? false
@@ -941,10 +985,20 @@ async function writeResponseBody(
   // consumer, and Node's WHATWG stream implementation allocates a `TypeError` with a stack trace
   // on every `releaseLock()` call.
   try {
-    while (!(lifecycle?.closed ?? responseClosed)) {
-      let result = await reader.read()
-      if (result.done) break
+    if (lifecycle?.closed ?? responseClosed) return
+    let result = await reader.read()
+    if (result.done) {
+      if (!(lifecycle?.closed ?? responseClosed)) res.end()
+      return
+    }
 
+    if (contentLength !== undefined && result.value.byteLength === contentLength) {
+      if (!(lifecycle?.closed ?? responseClosed)) res.end(result.value)
+      void reader.cancel().catch(() => undefined)
+      return
+    }
+
+    while (!(lifecycle?.closed ?? responseClosed)) {
       // @ts-expect-error - Node typings for http2 require a 2nd parameter to write but it's optional
       if (res.write(result.value) === false) {
         await waitForDrainOrClose(res)
@@ -953,6 +1007,9 @@ async function writeResponseBody(
           return
         }
       }
+
+      result = await reader.read()
+      if (result.done) break
     }
   } finally {
     if (lifecycle !== undefined) {

@@ -2055,9 +2055,6 @@ importers:
       '@remix-run/fetch-router':
         specifier: workspace:^
         version: link:../fetch-router
-      '@remix-run/response':
-        specifier: workspace:^
-        version: link:../response
     devDependencies:
       '@remix-run/assert':
         specifier: workspace:*
@@ -2456,6 +2453,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.4
+      axe-core:
+        specifier: ^4.14.0
+        version: 4.14.1
       playwright:
         specifier: 'catalog:'
         version: 1.63.0
@@ -4961,6 +4961,10 @@ packages:
 
   aws4fetch@1.0.20:
     resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   b4a@1.6.7:
     resolution: {integrity: sha512-OnAYlL5b7LEkALw87fUVafQw5rVR9RjwGd4KUwNQ6DrrNmaVaUCgLipfVlzrPQ4tWOR9P0IXGNOx50jYCCdSJg==}
@@ -8396,6 +8400,8 @@ snapshots:
   aws-ssl-profiles@1.1.2: {}
 
   aws4fetch@1.0.20: {}
+
+  axe-core@4.14.1: {}
 
   b4a@1.6.7: {}
 

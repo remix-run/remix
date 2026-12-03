@@ -77,7 +77,7 @@ Turns the host into the controlled popover surface.
 - Renders an ordinary element with fixed positioning and shared overlay stacking.
 - Exposes `data-popover`, `data-open` while shown, and `data-state="open"` or `"closed"`.
 - Calls `onHide` for `Escape` and outside clicks with a `PopoverHideRequest`.
-- Restores focus to the registered hide target unless `restoreFocusOnHide: false`.
+- Restores focus to the registered hide target unless `restoreFocusOnHide: false` or focus has already moved outside the popover and its nested surfaces.
 - Accepts `closeOnAnchorClick: false` when the anchor must stay interactive while open.
 
 Apply this to the actual floating root, not a nested child.
@@ -88,7 +88,7 @@ Registers the element that should receive focus when the popover opens.
 
 ### `popover.focusOnHide()`
 
-Registers the element that should receive focus again when the popover closes.
+Registers the element that should receive focus again when the popover closes, unless focus has already moved to another control outside the popover and its nested surfaces.
 
 ### Primitive Types
 
@@ -102,7 +102,7 @@ Registers the element that should receive focus again when the popover closes.
 - Opening anchors the surface to the registered anchor and locks page scrolling until close.
 - `onHide` receives `{ reason: 'escape-key' | 'outside-click', target? }`.
 - `popover.focusOnShow()` wins on open when present.
-- `popover.focusOnHide()` is used on close by default when focus restoration is enabled.
+- `popover.focusOnHide()` is used on close by default when focus restoration is enabled and focus remains inside the popover or its nested surfaces, or has fallen back to the document body. Focus moved outside during exit motion is preserved.
 - `closeOnAnchorClick: false` keeps anchor clicks inside the current session, which is useful for input-driven popovers like comboboxes.
 
 ## Portals and styling

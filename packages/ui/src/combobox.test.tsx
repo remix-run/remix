@@ -1,5 +1,5 @@
 import { expect, ok } from '@remix-run/assert'
-import { afterEach, beforeEach, describe, it, mock, type FakeTimers } from '@remix-run/test'
+import { afterEach, beforeEach, describe, it, mock } from '@remix-run/test'
 
 import { createRoot, type Handle, type Props, type RemixNode } from '@remix-run/component'
 
@@ -8,8 +8,6 @@ import * as combobox from './combobox.tsx'
 import { holdAnimationFrames } from './test/animation-frames.ts'
 import { settle } from './test/settle.ts'
 
-const flashDurationMs = 60
-const inputCommitDelayMs = 50
 let roots: ReturnType<typeof createRoot>[] = []
 
 type TestComboboxProps = Props<'div'> &
@@ -178,18 +176,6 @@ async function typeText(
 
 function blur(target: HTMLElement) {
   target.dispatchEvent(new FocusEvent('blur'))
-}
-
-let timers!: FakeTimers
-
-async function finishSelectionFlash(root: ReturnType<typeof createRoot>) {
-  await timers.advanceAsync(flashDurationMs)
-  await settle(root)
-}
-
-async function finishInputCommit(root: ReturnType<typeof createRoot>) {
-  await timers.advanceAsync(inputCommitDelayMs)
-  await settle(root)
 }
 
 async function finishCloseTransition(surface: HTMLElement) {
@@ -596,7 +582,6 @@ describe('Combobox', () => {
 
   it('ignores Safari IME confirmation after compositionend and resumes normal selection', async (t) => {
     holdAnimationFrames(t)
-    timers = t.useFakeTimers()
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
     let input = container.querySelector<HTMLInputElement>('input[type="text"]')
@@ -627,10 +612,8 @@ describe('Combobox', () => {
     expect(selection.defaultPrevented).toBe(true)
     expect(hiddenInput.value).toBe('remix')
 
-    await finishSelectionFlash(root)
     await finishCloseTransition(surface)
     await settle(root)
-    await finishInputCommit(root)
     expect(input.value).toBe('Remix framework')
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect(changes).toHaveLength(1)
@@ -686,16 +669,13 @@ describe('Combobox', () => {
     expect(hiddenInput.value).toBe('')
   })
 
-  it('Enter selects the active option, flashes it, then closes the popover and emits onComboboxChange', async (t) => {
+  it('updates the input text when Enter selects an option, before the popup finishes closing', async (t) => {
     holdAnimationFrames(t)
-    timers = t.useFakeTimers()
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
     let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
     let surface = container.querySelector('[data-popover]') as HTMLElement
-    let remix = getOptionByText(container, 'Remix')
-    let reactRouter = getOptionByText(container, 'React Router')
     let react = getOptionByText(container, 'React')
 
     input.focus()
@@ -708,95 +688,179 @@ describe('Combobox', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
 
     key(input, 'Enter')
+
+    expect(input.value).toBe('React framework')
+    expectInputSelection(input)
+
     await settle(root)
 
-    expect(react.getAttribute('data-combobox-flash')).toBe('true')
-    expect(surface.matches('[data-open]')).toBe(true)
-    expect(changes).toHaveLength(0)
-    expect(input.value).toBe('rea')
     expect(hiddenInput.value).toBe('react')
-    expect(input.getAttribute('data-surface-visible')).toBe('true')
-    expect(remix.hidden).toBe(true)
-    expect(getComputedStyle(remix).display).toBe('none')
-    expect(reactRouter.hidden).toBe(false)
-    expect(getComputedStyle(reactRouter).display).not.toBe('none')
-
-    await finishSelectionFlash(root)
-
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.value).toBe('react')
     expect(surface.matches('[data-open]')).toBe(false)
-    expect(input.value).toBe('rea')
     expect(input.getAttribute('data-surface-visible')).toBe('true')
-    expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
 
     await finishCloseTransition(surface)
     await settle(root)
 
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(document.activeElement).toBe(input)
-    expect(input.value).toBe('rea')
-    expect(hiddenInput.value).toBe('react')
-    expect(input.getAttribute('data-surface-visible')).toBe(null)
-    expect(input.getAttribute('aria-activedescendant')).toBe(null)
-
-    await finishInputCommit(root)
-
-    expect(surface.matches('[data-open]')).toBe(false)
     expect(document.activeElement).toBe(input)
     expect(input.value).toBe('React framework')
     expect(hiddenInput.value).toBe('react')
-    expectInputSelection(input)
-    expect(react.getAttribute('data-combobox-flash')).toBe(null)
+    expect(input.getAttribute('data-surface-visible')).toBe(null)
+    expect(input.getAttribute('aria-activedescendant')).toBe(null)
     expect(changes).toHaveLength(1)
-    expect(changes[0]?.value).toBe('react')
   })
 
-  it('selecting from an untouched input delays the visible input commit until after close', async (t) => {
+  it('shows the chosen label immediately when selecting from an empty input', async () => {
+    let changes: ComboboxChangeEvent[] = []
+    let { container, root } = renderObservedCombobox(changes)
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
+    let remix = getOptionByText(container, 'Remix')
+
+    input.focus()
+    key(input, 'ArrowDown')
+    await settle(root)
+
+    expect(input.getAttribute('aria-activedescendant')).toBe(remix.id)
+    expect(input.value).toBe('')
+
+    key(input, 'Enter')
+
+    expect(input.value).toBe('Remix framework')
+
+    await settle(root)
+
+    expect(hiddenInput.value).toBe('remix')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.value).toBe('remix')
+    expectInputSelection(input)
+  })
+
+  it('pointer selection commits immediately and keeps focus on the input', async (t) => {
     holdAnimationFrames(t)
     let changes: ComboboxChangeEvent[] = []
     let { container, root } = renderObservedCombobox(changes)
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
     let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
     let surface = container.querySelector('[data-popover]') as HTMLElement
-    let remix = getOptionByText(container, 'Remix')
-
     input.focus()
-    key(input, 'ArrowDown')
-    await settle(root)
-    timers = t.useFakeTimers()
 
-    expect(input.getAttribute('aria-activedescendant')).toBe(remix.id)
-    expect(input.value).toBe('')
-
-    key(input, 'Enter')
+    changeInputValue(input, 'rea')
     await settle(root)
 
-    expect(remix.getAttribute('data-combobox-flash')).toBe('true')
-    expect(surface.matches('[data-open]')).toBe(true)
-    expect(input.value).toBe('')
-    expect(hiddenInput.value).toBe('remix')
-    expect(changes).toHaveLength(0)
+    let react = getOptionByText(container, 'React')
+    pointer(react, 'pointerdown')
+    pointer(react, 'pointerup')
+    pointer(react, 'click')
 
-    await finishSelectionFlash(root)
+    expect(input.value).toBe('React framework')
 
+    await settle(root)
+
+    expect(document.activeElement).toBe(input)
+    expect(hiddenInput.value).toBe('react')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.value).toBe('react')
     expect(surface.matches('[data-open]')).toBe(false)
-    expect(input.value).toBe('')
+    expectInputSelection(input)
 
     await finishCloseTransition(surface)
     await settle(root)
 
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(input.value).toBe('')
-
-    await finishInputCommit(root)
-
-    expect(surface.matches('[data-open]')).toBe(false)
     expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('React framework')
+  })
+
+  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
+    let snapshots: Array<{ value: FormDataEntryValue | null; text: string | undefined }> = []
+    let { container, root } = renderApp(
+      <form
+        mix={onComboboxChange((event) => {
+          snapshots.push({
+            value: new FormData(event.currentTarget).get('framework'),
+            text: event.currentTarget.querySelector('input')?.value,
+          })
+        })}
+      >
+        {renderCombobox()}
+      </form>,
+    )
+    let input = container.querySelector<HTMLInputElement>('input[type="text"]')
+    let surface = container.querySelector<HTMLElement>('[data-popover]')
+    ok(input)
+    ok(surface)
+    input.focus()
+    key(input, 'ArrowDown')
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
+    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    key(input, 'Enter')
     expect(input.value).toBe('Remix framework')
-    expect(hiddenInput.value).toBe('remix')
     expectInputSelection(input)
-    expect(remix.getAttribute('data-combobox-flash')).toBe(null)
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
+
+    expect(snapshots).toEqual([{ value: 'remix', text: 'Remix framework' }])
+    expect(surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
+    expect(snapshots).toHaveLength(1)
+  })
+
+  it('does not fire a change event when the selected option is chosen again', async (t) => {
+    holdAnimationFrames(t)
+    let changes: ComboboxChangeEvent[] = []
+    let { container, root } = renderObservedCombobox(changes, { defaultValue: 'remix' })
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+
+    input.focus()
+    key(input, 'ArrowDown')
+    await settle(root)
+    key(input, 'Enter')
+    await settle(root)
+    await finishCloseTransition(surface)
+    await settle(root)
+
+    expect(changes).toHaveLength(0)
+  })
+
+  it('keeps new text and the reopened popup when typing during close', async (t) => {
+    holdAnimationFrames(t)
+    let changes: ComboboxChangeEvent[] = []
+    let { container, root } = renderObservedCombobox(changes)
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+    let react = getOptionByText(container, 'React')
+
+    input.focus()
+    changeInputValue(input, 'rea')
+    await settle(root)
+    key(input, 'ArrowDown')
+    await settle(root)
+    key(input, 'Enter')
+    await settle(root)
+
+    expect(input.value).toBe('React framework')
     expect(changes).toHaveLength(1)
-    expect(changes[0]?.value).toBe('remix')
+
+    changeInputValue(input, 'Rem')
+    await settle(root)
+    await finishCloseTransition(surface)
+    await settle(root)
+
+    expect(input.value).toBe('Rem')
+    expect(hiddenInput.value).toBe('')
+    expect(surface.matches('[data-open]')).toBe(true)
+    expect(react.hidden).toBe(true)
+    expect(changes).toHaveLength(2)
+    expect(changes[1]?.value).toBe(null)
   })
 
   it('Enter does nothing when typing has opened the popover but no option is active', async () => {
@@ -822,9 +886,8 @@ describe('Combobox', () => {
     expect(changes).toHaveLength(0)
   })
 
-  it('selects the input text after menu selection even when the label is already visible', async (t) => {
+  it('selects all input text when choosing an option whose label is already typed', async (t) => {
     holdAnimationFrames(t)
-    timers = t.useFakeTimers()
     let { container, root } = renderApp(renderCombobox())
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
     let surface = container.querySelector('[data-popover]') as HTMLElement
@@ -838,7 +901,6 @@ describe('Combobox', () => {
 
     key(input, 'Enter')
     await settle(root)
-    await finishSelectionFlash(root)
     await finishCloseTransition(surface)
     await settle(root)
 
@@ -850,7 +912,6 @@ describe('Combobox', () => {
 
   it('clears the input selection when arrow navigation starts', async (t) => {
     holdAnimationFrames(t)
-    timers = t.useFakeTimers()
     let { container, root } = renderApp(renderCombobox())
     let input = container.querySelector('input[type="text"]') as HTMLInputElement
     let surface = container.querySelector('[data-popover]') as HTMLElement
@@ -864,7 +925,6 @@ describe('Combobox', () => {
     await settle(root)
     key(input, 'Enter')
     await settle(root)
-    await finishSelectionFlash(root)
     await finishCloseTransition(surface)
     await settle(root)
 
@@ -994,50 +1054,5 @@ describe('Combobox', () => {
     expect(local.hidden).toBe(false)
     expect(getComputedStyle(local).display).not.toBe('none')
     expect(input.getAttribute('aria-activedescendant')).toBe(null)
-  })
-
-  it('pointer selection keeps focus on the input', async (t) => {
-    holdAnimationFrames(t)
-    timers = t.useFakeTimers()
-    let { container, root } = renderApp(renderCombobox())
-    let input = container.querySelector('input[type="text"]') as HTMLInputElement
-    let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
-    let surface = container.querySelector('[data-popover]') as HTMLElement
-    input.focus()
-
-    changeInputValue(input, 'rea')
-    await settle(root)
-
-    let react = getOptionByText(container, 'React')
-    pointer(react, 'pointerdown')
-    pointer(react, 'pointerup')
-    pointer(react, 'click')
-    await settle(root)
-
-    expect(react.getAttribute('data-combobox-flash')).toBe('true')
-    expect(surface.matches('[data-open]')).toBe(true)
-    expect(document.activeElement).toBe(input)
-    expect(input.value).toBe('rea')
-    expect(hiddenInput.value).toBe('react')
-
-    await finishSelectionFlash(root)
-
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(input.value).toBe('rea')
-
-    await finishCloseTransition(surface)
-    await settle(root)
-
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(document.activeElement).toBe(input)
-
-    await finishInputCommit(root)
-
-    expect(surface.matches('[data-open]')).toBe(false)
-    expect(document.activeElement).toBe(input)
-    expect(input.value).toBe('React framework')
-    expect(hiddenInput.value).toBe('react')
-    expectInputSelection(input)
-    expect(react.getAttribute('data-combobox-flash')).toBe(null)
   })
 })
