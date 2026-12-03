@@ -17,6 +17,8 @@ import {
   type DataManipulationRequest,
   type DatabaseDriver,
 } from '../index.ts'
+import { compileOrderByDirection } from '../sql-helpers.ts'
+import type { SqlCompileContext } from '../sql-helpers.ts'
 import { table, hasMany } from './table.ts'
 import type { TableReference, TableRow } from './table.ts'
 import { eq } from './operators.ts'
@@ -29,6 +31,15 @@ type Equal<left, right> =
 function expectType<condition extends true>(_value?: condition): void {}
 
 declare const db: Database
+declare const adapterContextKey: unique symbol
+
+declare module '../sql-helpers.ts' {
+  export function compileOrderByDirection(direction: 'asc'): 'ASC'
+
+  interface SqlCompileContext {
+    [adapterContextKey]?: true
+  }
+}
 
 const customDriver = {
   dialect: 'custom',
@@ -105,6 +116,13 @@ const inferredColumns = table({
 })
 
 describe('type safety', () => {
+  it.skip('preserves declaration merging through the legacy SQL helpers entry point', () => {
+    let direction = compileOrderByDirection('asc')
+
+    expectType<Equal<typeof direction, 'ASC'>>()
+    expectType<Equal<SqlCompileContext[typeof adapterContextKey], true | undefined>>()
+  })
+
   it.skip('infers unvalidated column types from physical types and falls back to unknown', () => {
     type Row = TableRow<typeof inferredColumns>
 
