@@ -1695,6 +1695,37 @@ describe('stream', () => {
       expect(html).toContain('.rmxc-')
     })
 
+    it('preserves CSS escapes and deduplicates matching template text', async () => {
+      let html = await renderToString(
+        <div>
+          <span
+            mix={css`
+              &::after {
+                content: '\2192';
+              }
+            `}
+          />
+          <span
+            mix={css`
+              &::after {
+                content: '${'\\2192'}';
+              }
+            `}
+          />
+          <span mix={css``} />
+        </div>,
+      )
+      let shelf = document.createElement('template')
+      shelf.innerHTML = html
+      let styles = shelf.content.querySelectorAll('style[data-rmx-style]')
+      expect(styles).toHaveLength(1)
+      expect(styles[0].textContent).toContain('\\2192')
+      let spans = shelf.content.querySelectorAll('span')
+      expect(spans[0].className).toBe(styles[0].getAttribute('data-rmx-style'))
+      expect(spans[1].className).toBe(spans[0].className)
+      expect(spans[2].className).toBe('')
+    })
+
     it('prevents css mixin styles from breaking out of style tags', async () => {
       let html = await renderToString(
         <div mix={[css({ color: '</style><script>globalThis.__xss = true</script><style>' })]} />,

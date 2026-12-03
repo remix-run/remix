@@ -1,6 +1,5 @@
 import { createMixin, renderMixinElement } from '../runtime/mixins/mixin.ts'
-import type { MixinFactory, MixinType } from '../runtime/mixins/mixin.ts'
-import type { MixinDescriptor } from '../runtime/mixins/mixin.ts'
+import type { MixinDescriptor, MixinType } from '../runtime/mixins/mixin.ts'
 import { invariant, type ElementProps } from '../runtime/vnode.ts'
 import {
   getDefaultStyleManager,
@@ -26,11 +25,13 @@ type StyleManagerLike = {
 /**
  * Descriptor produced by `css(...)` for composing generated styles with other host mixins.
  */
-export type CSSMixinDescriptor = MixinDescriptor<Element, [styles: CSSProps], ElementProps>
+export type CSSMixinDescriptor = ReturnType<typeof cssObject> | ReturnType<typeof cssText>
 
 const clientStyleCache: StyleCache = new Map()
 
-export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> = (handle) => {
+export const cssMixinType: MixinType<Element, [styles: CSSProps | string], ElementProps> = (
+  handle,
+) => {
   let activeSelector = ''
   let activeGeneration = -1
 
@@ -85,14 +86,35 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
   }
 }
 
+const cssObject = createMixin<Element, [styles: CSSProps], ElementProps>(cssMixinType)
+export const cssText = createMixin<Element, [styles: string], ElementProps>(cssMixinType)
+
 /**
- * Applies generated class names for CSS object styles.
+ * Applies a generated class containing CSS declarations and native nested rules.
+ *
+ * @param strings CSS text with literal CSS escapes.
+ * @param values Trusted CSS values to insert verbatim, including any required units.
+ * @returns A mixin for the element's `mix` prop.
  */
-export const css: MixinFactory<Element, [styles: CSSProps], ElementProps> = createMixin<
-  Element,
-  [styles: CSSProps],
-  ElementProps
->(cssMixinType)
+export function css<node extends Element = Element>(
+  strings: TemplateStringsArray,
+  ...values: (string | number)[]
+): MixinDescriptor<node, [styles: string], ElementProps>
+/**
+ * Applies a generated class for a style object.
+ *
+ * @param styles Declarations, nested selectors, and at-rules.
+ * @returns A mixin for the element's `mix` prop.
+ */
+export function css<node extends Element = Element>(
+  styles: CSSProps,
+): MixinDescriptor<node, [styles: CSSProps], ElementProps>
+export function css(
+  styles: CSSProps | TemplateStringsArray,
+  ...values: (string | number)[]
+): CSSMixinDescriptor {
+  return isStyleObject(styles) ? cssObject(styles) : cssText(String.raw(styles, ...values))
+}
 
 // Generate a hash for style objects to create unique class names.
 // Class names are content-addressed — a collision silently applies the wrong
@@ -200,15 +222,21 @@ function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
   )
 }
 
-export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
-  if (Object.keys(styles).length === 0) return { selector: '', css: '' }
+export function processStyleClass(styles: CSSProps | string, cache: StyleCache): StyleEntry {
+  if (typeof styles === 'string' ? !styles.trim() : Object.keys(styles).length === 0) {
+    return { selector: '', css: '' }
+  }
 
   // Key by the serialized styles so a cache hit skips hashing and rule generation.
   let serialized = JSON.stringify(styles)
   let entry = cache.get(serialized)
   if (!entry) {
     let selector = `rmxc-${hashStyle(serialized)}`
-    entry = { selector, css: styleToCss(styles, `.${selector}`) }
+    let css =
+      typeof styles === 'string'
+        ? ruleToCss(`.${selector}`, styles)
+        : styleToCss(styles, `.${selector}`)
+    entry = { selector, css }
     cache.set(serialized, entry)
   }
   return entry
