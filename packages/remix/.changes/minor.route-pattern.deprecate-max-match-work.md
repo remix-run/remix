@@ -1,0 +1,1 @@
+Deprecated `limits.maxMatchWork` in `MatcherOptions` (`MatcherLimits.maxMatchWork`) from `remix/route-pattern`. Rely on the built-in match work safeguard instead of configuring `maxMatchWork`; passing it continues to work in `3.x` and will be removed in a future major release.

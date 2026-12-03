@@ -1,7 +1,8 @@
-Development fixes in `remix/assets` and `remix/component-hmr`:
+Development and asset pipeline improvements in `remix/assets`, `remix/component-hmr`, and `remix/node-hmr`:
 
-- Full-page HMR reloads in WebKit no longer render stale JavaScript after a module was preloaded.
-- Component HMR handles default and destructured parameters, nested declarations, assignments during render, and components that share a variable declaration with other exports. Editing the setup of a component without retained setup bindings or parameters no longer runs its setup twice.
+- `remix/assets` compiles scripts and styles faster, bounds emitted script and style caches and releases intermediate state when `watch` is `false`, avoids spawning a duplicate file watcher under active browser HMR, and includes `Content-Length` on `200`/`HEAD` responses and `Cache-Control` on `304` responses.
+- Full-page HMR reloads in WebKit no longer render stale JavaScript after a module was preloaded, and idle browser HMR streams in `remix/node-hmr` send heartbeats every 30 seconds so HTTP clients and proxies do not time them out.
+- Component HMR handles default and destructured parameters, nested declarations, assignments during render, and components that share a variable declaration with other exports. Editing the setup of a component without retained setup bindings or parameters no longer runs its setup twice, and failed edits that throw or reject a top-level `await` keep the last working component implementation.
 - Source maps account for injected HMR setup code and component HMR transforms, and explicitly unmapped generated code no longer points at the preceding authored source after loader transforms or minification.
 
-See the [`@remix-run/assets`](https://github.com/remix-run/remix/blob/main/packages/assets/CHANGELOG.md) and [`@remix-run/component-hmr`](https://github.com/remix-run/remix/blob/main/packages/component-hmr/CHANGELOG.md) changelogs for details.
+See the [`@remix-run/assets`](https://github.com/remix-run/remix/blob/main/packages/assets/CHANGELOG.md), [`@remix-run/component-hmr`](https://github.com/remix-run/remix/blob/main/packages/component-hmr/CHANGELOG.md), and [`@remix-run/node-hmr`](https://github.com/remix-run/remix/blob/main/packages/node-hmr/CHANGELOG.md) changelogs for details.
