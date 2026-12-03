@@ -122,13 +122,13 @@ class MultipartScanner {
     this.#maxTotalSize = limits.maxTotalSize
 
     this.#headerReader = new MultipartHeaderReader(limits.maxHeaderSize)
-    this.#findOpeningBoundary = createSearch(`--${boundary}`)
-    this.#openingBoundaryLength = 2 + boundary.length // length of '--' + boundary
-    let boundaryPattern = `\r\n--${boundary}`
-    this.#findBoundary = createSearch(boundaryPattern)
-    this.#findPartialTailBoundary = createPartialTailSearch(boundaryPattern)
-    this.#boundaryLength = 4 + boundary.length // length of '\r\n--' + boundary
-    this.#boundaryBytes = encodeAsciiPattern(boundaryPattern)
+    this.#boundaryBytes = encodeAsciiPattern(`\r\n--${boundary}`)
+    this.#boundaryLength = this.#boundaryBytes.length
+    let openingBoundary = this.#boundaryBytes.subarray(2) // Skip the leading CRLF
+    this.#openingBoundaryLength = openingBoundary.length
+    this.#findOpeningBoundary = createSearch(openingBoundary)
+    this.#findBoundary = createSearch(this.#boundaryBytes)
+    this.#findPartialTailBoundary = createPartialTailSearch(this.#boundaryBytes)
   }
 
   write(chunk: Uint8Array): void {
@@ -257,17 +257,17 @@ class MultipartScanner {
       }
 
       if (this.#state === MultipartParserStateHeader) {
-        let result = this.#headerReader.read(chunk, index)
-        if (result === undefined) break
+        let header = this.#headerReader.read(chunk, index)
+        if (header === undefined) break
 
         this.#inPart = true
         this.#contentLength = 0
 
-        index = result.nextIndex
+        index = this.#headerReader.nextIndex
 
         this.#state = MultipartParserStateBody
 
-        this.#onItem({ header: result.header })
+        this.#onItem({ header })
         continue
       }
 

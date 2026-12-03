@@ -44,6 +44,19 @@ function createChunkedStream(body: Uint8Array, chunkSize: number): ReadableStrea
 }
 
 describe('MultipartHeaderReader', () => {
+  it('finds the first complete delimiter within the requested byte range', () => {
+    let bytes = Buffer.from('ab\r\nx\n\r\r\n\r\n\r\nx\r\n\r\n')
+    for (let start = 0; start <= bytes.length; start++) {
+      for (let end = start; end <= bytes.length; end++) {
+        let offset = bytes.subarray(start, end).indexOf('\r\n\r\n')
+        assert.equal(
+          MultipartHeaderReader.findDelimiter(bytes, start, end),
+          offset === -1 ? -1 : start + offset,
+        )
+      }
+    }
+  })
+
   it('bounds search and copy work by the header size across reads', (t) => {
     let encoder = new TextEncoder()
     let header = encoder.encode(
@@ -53,16 +66,15 @@ describe('MultipartHeaderReader', () => {
     let lastChunk = encoder.encode('plain\r\n\r\n' + 'field content '.repeat(40))
     let reader = new MultipartHeaderReader(8192)
 
-    let searched = 0
-    let indexOf = Buffer.prototype.indexOf
-    t.mock.method(Buffer.prototype, 'indexOf', function (this: Buffer, needle, offset, encoding) {
-      searched += this.length - (typeof offset === 'number' ? offset : 0)
-      return indexOf.call(this, needle, offset, encoding)
-    })
+    let search = t.mock.method(MultipartHeaderReader, 'findDelimiter')
     let set = t.mock.method(Uint8Array.prototype, 'set')
 
     // Each search misses until the last read, so its entire search range counts.
     for (let chunk of chunks) reader.read(chunk, 0)
+    let searched = search.mock.calls.reduce(
+      (sum, { arguments: [, start, end] }) => sum + end - start,
+      0,
+    )
     assert.ok(searched > 0 && searched <= 4 * header.length, `searched ${searched} bytes`)
 
     let result = reader.read(lastChunk, 0)
@@ -71,8 +83,8 @@ describe('MultipartHeaderReader', () => {
       copied <= 4 * header.length,
       `copied ${copied} bytes for a ${header.length}-byte header`,
     )
-    assert.deepEqual(result?.header, header)
-    assert.equal(result?.nextIndex, 'plain\r\n\r\n'.length)
+    assert.deepEqual(result, header)
+    assert.equal(reader.nextIndex, 'plain\r\n\r\n'.length)
   })
 })
 
