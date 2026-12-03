@@ -331,6 +331,14 @@ function Label(handle: Handle<{ state: State }>) {
     })
 
     let labelMix = [
+      !isFirstRender &&
+        animateEntrance({
+          transform: 'translateY(-20px)',
+          opacity: 0,
+          filter: 'blur(10px)',
+          duration: 200,
+          easing: 'ease-in-out',
+        }),
       animateExit({
         transform: 'translateY(20px)',
         opacity: 0,
@@ -339,18 +347,6 @@ function Label(handle: Handle<{ state: State }>) {
         easing: 'ease-in-out',
       }),
     ]
-
-    if (!isFirstRender) {
-      labelMix.unshift(
-        animateEntrance({
-          transform: 'translateY(-20px)',
-          opacity: 0,
-          filter: 'blur(10px)',
-          duration: 200,
-          easing: 'ease-in-out',
-        }),
-      )
-    }
 
     return (
       <span

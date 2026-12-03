@@ -85,6 +85,7 @@ describe('createDocsRouter()', () => {
     let html = await response.text()
 
     assert.match(html, /<title[^>]*>API Reference \| Remix Docs<\/title>/)
+    assert.ok(html.includes('data-pagefind-filter="section:API Reference"'))
     assert.match(html, /href="\/api\/" aria-current="page"[^>]*>API Reference<\/a>/)
     assert.match(html, /data-api-nav-back[^>]*>.*Docs<\/a>/s)
     assert.match(html, />Packages<\/h2>/)
@@ -115,7 +116,9 @@ describe('createDocsRouter()', () => {
 
     let reference = await router.fetch(new Request('http://localhost/api/data-table/'))
     assert.equal(reference.status, 200)
-    assert.match(await reference.text(), /API reference for remix\/data-table/)
+    let referenceHtml = await reference.text()
+    assert.match(referenceHtml, /API reference for remix\/data-table/)
+    assert.ok(referenceHtml.includes('data-pagefind-filter="kind:Package Overview"'))
 
     let rootPackage = await router.fetch(new Request('http://localhost/data-table/'))
     assert.equal(rootPackage.status, 404)

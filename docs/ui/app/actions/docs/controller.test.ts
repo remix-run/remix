@@ -5,6 +5,17 @@ import { pages } from '../../data/pages.ts'
 import { routes } from '../../routes.ts'
 
 describe('UI docs', () => {
+  it('renders the default Pagefind modal with the UI docs search bundle', async () => {
+    let response = await router.fetch(new Request('http://localhost/'))
+    let html = await response.text()
+
+    assert.match(html, /<pagefind-config base-url="\/" bundle-path="\/assets\/pagefind\/">/)
+    assert.match(
+      html,
+      /<pagefind-modal data-rmx-key="pagefind-modal"[^>]*data-rmx-preserve-dom[^>]*reset-on-close[^>]*><\/pagefind-modal>/,
+    )
+  })
+
   it('makes landing previews decorative and does not hydrate their examples', async () => {
     let response = await router.fetch(new Request('http://localhost/'))
     let html = await response.text()

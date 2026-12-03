@@ -41,6 +41,8 @@ describe('createRequestListener', () => {
           status: 201,
           statusText: 'Created!',
           headers: {
+            Connection: 'X-A',
+            'Keep-Alive': 'timeout=5',
             'X-A': 'A',
             'X-B': 'B',
           },
@@ -59,6 +61,8 @@ describe('createRequestListener', () => {
         (status: number, statusText: string, headers: Record<string, string | string[]>) => {
           assert.equal(status, 201)
           assert.equal(statusText, 'Created!')
+          assert.equal(headers.connection, 'X-A')
+          assert.equal(headers['keep-alive'], 'timeout=5')
           assert.equal(headers['x-a'], 'A')
           assert.equal(headers['x-b'], 'B')
         },
@@ -70,39 +74,72 @@ describe('createRequestListener', () => {
     })
   })
 
-  it('returns custom status, statusText, and header values (HTTP/2)', async (t) => {
-    await new Promise<void>((resolve) => {
-      let handler: FetchHandler = async () =>
-        new Response('Hello, world!', {
+  it('omits connection-specific fields while preserving HTTP/2 response metadata', async (t) => {
+    let listener = createRequestListener(
+      () =>
+        new Response(null, {
           status: 201,
           statusText: 'Created!',
-          headers: {
-            'X-A': 'A',
-            'X-B': 'B',
-          },
-        })
-
-      let listener = createRequestListener(handler)
-      assert.ok(listener)
-
-      let req = createMockRequest()
-      req.httpVersionMajor = 2
-      let res = createMockResponse({ req })
-
-      t.mock.method(
-        res,
-        'writeHead',
-        (status: number, headers: Record<string, string | string[]>) => {
-          assert.equal(status, 201)
-          assert.equal(headers['x-a'], 'A')
-          assert.equal(headers['x-b'], 'B')
-        },
-      )
-
-      t.mock.method(res, 'end', () => resolve())
-
-      listener(req, res)
+          headers: [
+            ['Connection', 'x-Hop, X-Other-Hop'],
+            ['Keep-Alive', 'timeout=5'],
+            ['TE', 'trailers'],
+            ['X-Hop', 'a'],
+            ['X-Other-Hop', 'b'],
+            ['X-End-To-End', 'retained'],
+            ['X-Middleware-Hop', 'fetch'],
+            ['Set-Cookie', 'a=1'],
+            ['Set-Cookie', 'b=2'],
+          ],
+        }),
+    )
+    let req = createMockRequest()
+    req.httpVersionMajor = 2
+    let queuedHeaders = new Map([
+      ['connection', 'x-middleware-hop'],
+      ['keep-alive', 'timeout=5'],
+      ['x-middleware-hop', 'node-only'],
+      ['x-hop', 'middleware'],
+    ])
+    let res = Object.assign(createMockResponse({ req }), {
+      getHeader(name: string) {
+        return queuedHeaders.get(name.toLowerCase())
+      },
+      removeHeader(name: string) {
+        queuedHeaders.delete(name.toLowerCase())
+      },
     })
+    let writeHead = t.mock.method(res, 'writeHead')
+
+    await listener(req, res)
+
+    assert.deepEqual(writeHead.mock.calls[0].arguments, [
+      201,
+      { 'set-cookie': ['a=1', 'b=2'], 'x-end-to-end': 'retained', 'x-middleware-hop': 'fetch' },
+    ])
+    assert.deepEqual(Object.fromEntries(queuedHeaders), { 'x-hop': 'middleware' })
+  })
+
+  it('reports a failed fallback write and closes the response', async (t) => {
+    let responseWriteError = new Error('Initial write failed')
+    let fallbackWriteError = new Error('Fallback write failed')
+    let onError = t.mock.fn((_error: unknown) => new Response(null, { status: 500 }))
+    let logError = t.mock.method(console, 'error', (_message: string, _error: unknown) => {})
+    let listener = createRequestListener(() => new Response('ok'), { onError })
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    t.mock.method(res, 'writeHead', (status: number) => {
+      throw status === 500 ? fallbackWriteError : responseWriteError
+    })
+
+    await listener(req, res)
+
+    assert.equal(res.destroyed, true)
+    assert.deepEqual(
+      onError.mock.calls.map((call) => call.arguments),
+      [[responseWriteError]],
+    )
+    assert.equal(logError.mock.calls[0].arguments[1], fallbackWriteError)
   })
 
   it('calls onError when an error is thrown in the request handler', async (t) => {
@@ -1944,6 +1981,7 @@ function markMockRequestAborted(req: http.IncomingMessage): void {
 }
 
 function createPendingMockRequest(): http.IncomingMessage {
+  let rawHeaders = ['Transfer-Encoding', 'chunked']
   return Object.assign(
     new stream.Readable({
       read() {
@@ -1953,9 +1991,11 @@ function createPendingMockRequest(): http.IncomingMessage {
     {
       url: '/',
       method: 'POST',
-      rawHeaders: [] as string[],
+      httpVersionMajor: 1,
+      rawHeaders,
       socket: {},
-      headers: {},
+      // Node exposes the original casing in rawHeaders and lowercase keys in headers.
+      headers: { [rawHeaders[0].toLowerCase()]: rawHeaders[1] },
     },
   ) as http.IncomingMessage
 }
@@ -1978,6 +2018,7 @@ function createMockRequest({
   }
   body?: string | Buffer
 } = {}): http.IncomingMessage {
+  if (body != null) headers = { 'Content-Length': String(Buffer.byteLength(body)), ...headers }
   let rawHeaders = Object.entries(headers).flatMap(([key, value]) => [key, value])
 
   return Object.assign(
@@ -1990,6 +2031,7 @@ function createMockRequest({
     {
       url,
       method,
+      httpVersionMajor: 1,
       rawHeaders,
       socket,
       headers: Object.fromEntries(
