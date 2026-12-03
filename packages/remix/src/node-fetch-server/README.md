@@ -5,6 +5,7 @@ Build Node.js servers with web-standard Fetch API primitives. `node-fetch-server
 ## Features
 
 - **Web Standards** - Standard [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) and [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) APIs
+- **Managed Server Lifecycle** - `serve()` helper modeled after `Bun.serve()` with HTTP, HTTPS (`tls`), and graceful connection draining via `stop()`
 - **Node.js HTTP Integration** - Works directly with `node:http`, `node:https`, and `node:http2`
 - **Streaming Support** - Response support with `ReadableStream`
 - **Custom Hostname** - Configuration for deployment flexibility
@@ -20,28 +21,78 @@ npm i remix
 
 ## Usage
 
-Use `createRequestListener()` when you want to plug a fetch handler into a standard Node.js server:
+Use `serve()` to start a Node.js server for a fetch handler with managed socket lifecycle and graceful shutdown:
+
+```ts
+import { serve } from 'remix/node-fetch-server'
+
+let server = await serve({
+  port: 3000,
+  async fetch(request) {
+    let url = new URL(request.url)
+
+    if (url.pathname === '/' && request.method === 'GET') {
+      return new Response('Welcome to the User API! Try GET /api/users')
+    }
+
+    if (url.pathname === '/api/users' && request.method === 'GET') {
+      return Response.json([
+        { id: '1', name: 'Alice', email: 'alice@example.com' },
+        { id: '2', name: 'Bob', email: 'bob@example.com' },
+      ])
+    }
+
+    return new Response('Not Found', { status: 404 })
+  },
+})
+
+console.log(`Server running at ${server.url.origin}`)
+```
+
+`serve()` accepts `port` (defaults to `3000`, or `0` for an ephemeral port), `hostname` (the network interface to bind to, such as `'127.0.0.1'`), `trustProxy`, `protocol`, `onError`, `tls`, and `serverOptions`. The returned `FetchServer` also implements `Symbol.asyncDispose` for `await using` cleanup in scripts and tests.
+
+### Graceful Shutdown
+
+Call `server.stop()` to stop accepting new connections, immediately close idle and speculative (zero-byte) connections, and wait for in-flight requests to finish. Pass `true` (`server.stop(true)`) to close all active connections immediately or escalate an in-progress graceful stop:
+
+```ts
+import { serve } from 'remix/node-fetch-server'
+
+let server = await serve({
+  port: 3000,
+  fetch: handler,
+})
+
+let shuttingDown = false
+
+async function shutdown() {
+  if (shuttingDown) {
+    await server.stop(true)
+    return
+  }
+
+  shuttingDown = true
+
+  let timeout = setTimeout(() => {
+    void server.stop(true)
+  }, 30_000)
+  timeout.unref()
+
+  await server.stop()
+  clearTimeout(timeout)
+}
+
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+```
+
+### Using `createRequestListener()` Directly
+
+Use `createRequestListener()` when you want to plug a fetch handler into an existing `node:http`, `node:https`, or `node:http2` server:
 
 ```ts
 import * as http from 'node:http'
 import { createRequestListener } from 'remix/node-fetch-server'
-
-async function handler(request: Request) {
-  let url = new URL(request.url)
-
-  if (url.pathname === '/' && request.method === 'GET') {
-    return new Response('Welcome to the User API! Try GET /api/users')
-  }
-
-  if (url.pathname === '/api/users' && request.method === 'GET') {
-    return Response.json([
-      { id: '1', name: 'Alice', email: 'alice@example.com' },
-      { id: '2', name: 'Bob', email: 'bob@example.com' },
-    ])
-  }
-
-  return new Response('Not Found', { status: 404 })
-}
 
 let server = http.createServer(createRequestListener(handler))
 
@@ -129,7 +180,7 @@ Request URLs use HTTP/2 `:authority` when present, falling back to `Host`. If bo
 
 Use a hostname with an optional port, such as `api.example.com:8080`, or a bracketed IPv6 address such as `[::1]:3000`. Invalid URL hosts make `createRequest()` throw; `createRequestListener()` calls `onError` and defaults to 400 when it returns no response.
 
-Configure custom hostnames for deployment on VPS or custom environments. `node-fetch-server` uses the `host` option when constructing `request.url`.
+Configure custom hostnames for deployment on VPS or custom environments. `createRequestListener()` uses the `host` option when constructing `request.url` (distinct from `serve()`'s `hostname` option, which controls the network interface the server binds to).
 
 ```ts
 import * as http from 'node:http'
@@ -201,24 +252,25 @@ let handler: FetchHandler = async (request, client) => {
 
 ### HTTPS Support
 
-Use with Node.js HTTPS module for secure connections:
+Pass `tls` options to `serve()` to run over HTTPS using `node:https`:
 
 ```ts
-import * as https from 'node:https'
 import * as fs from 'node:fs'
-import { createRequestListener } from 'remix/node-fetch-server'
+import { serve } from 'remix/node-fetch-server'
 
-let options = {
-  key: fs.readFileSync('private-key.pem'),
-  cert: fs.readFileSync('certificate.pem'),
-}
-
-let server = https.createServer(options, createRequestListener(handler))
-
-server.listen(443, () => {
-  console.log('HTTPS Server running on port 443')
+let server = await serve({
+  port: 443,
+  fetch: handler,
+  tls: {
+    key: fs.readFileSync('private-key.pem'),
+    cert: fs.readFileSync('certificate.pem'),
+  },
 })
+
+console.log(`HTTPS Server running at ${server.url.origin}`)
 ```
+
+You can also use `createRequestListener()` directly with `https.createServer()` or `http2.createSecureServer()` if you construct your own server instance.
 
 When sending HTTP/2 responses, `createRequestListener()` and `sendResponse()` omit connection-specific headers. A `Connection` value in the Fetch response applies to that response's headers. A `Connection` value queued by Node middleware applies to the headers queued by Node middleware.
 
@@ -294,24 +346,25 @@ app.get('/users/:id', async (req, res) => {
 app.listen(3000)
 
 // node-fetch-server
-import { createRequestListener } from 'remix/node-fetch-server'
+import { serve } from 'remix/node-fetch-server'
 
-async function handler(request: Request) {
-  let url = new URL(request.url)
-  let match = url.pathname.match(/^\/users\/(\w+)$/)
+let server = await serve({
+  port: 3000,
+  async fetch(request) {
+    let url = new URL(request.url)
+    let match = url.pathname.match(/^\/users\/(\w+)$/)
 
-  if (match && request.method === 'GET') {
-    let user = await db.getUser(match[1])
-    if (!user) {
-      return Response.json({ error: 'User not found' }, { status: 404 })
+    if (match && request.method === 'GET') {
+      let user = await db.getUser(match[1])
+      if (!user) {
+        return Response.json({ error: 'User not found' }, { status: 404 })
+      }
+      return Response.json(user)
     }
-    return Response.json(user)
-  }
 
-  return new Response('Not Found', { status: 404 })
-}
-
-http.createServer(createRequestListener(handler)).listen(3000)
+    return new Response('Not Found', { status: 404 })
+  },
+})
 ```
 
 ## Demos
