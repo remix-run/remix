@@ -382,7 +382,7 @@ export function Fragment(handle: Handle<FragmentProps>): RenderFn {
   return () => null // reconciler renders
 }
 
-// The server and the client entry decoder share this identity before the portal renderer loads.
+// The server and reconciler share this identity without importing the portal runtime.
 export function Portal(handle: Handle<PortalProps>): RenderFn {
   void handle
   return () => null

@@ -4,12 +4,11 @@ import {
   FRAME_NODE,
   invariant,
   jsx,
-  Portal,
-  PORTAL_NODE,
   type ElementFunction,
   type RemixElement,
   type RemixNode,
 } from './vnode.ts'
+import { Portal } from './portal.ts'
 import type {
   FrameContent,
   FrameHandle,
@@ -104,7 +103,6 @@ type HydrationData = {
   moduleUrl: string
   exportName: string
   props: Record<string, unknown>
-  [PORTAL_NODE]?: true
 }
 
 type RmxData = {
@@ -1712,27 +1710,11 @@ function adoptFrameServerStyles(container: FrameContainer, styleManager: StyleMa
 
 function parseRmxDataScript(script: HTMLScriptElement): RmxData {
   try {
-    let source = script.textContent || '{}'
-    let data: RmxData = JSON.parse(source)
-    // A JSON escape can spell part of the tag. Inspect the decoded props in either case.
-    if (data.h && !Object.hasOwn(Portal, PORTAL_NODE) && /\$rmxPortal|\\u/.test(source)) {
-      for (let entry of Object.values(data.h)) {
-        if (entry && hasSerializedPortal(entry.props)) entry[PORTAL_NODE] = true
-      }
-    }
-    return data
+    return JSON.parse(script.textContent || '{}')
   } catch {
     console.error('[createFrame] Failed to parse rmx-data script')
     return {}
   }
-}
-
-function hasSerializedPortal(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasSerializedPortal)
-  if (!isRecord(value)) return false
-  let escaped = value[ESCAPED_OBJECT]
-  if (isRecord(escaped)) return Object.values(escaped).some(hasSerializedPortal)
-  return value.$rmxPortal === true || Object.values(value).some(hasSerializedPortal)
 }
 
 function copyOwnRmxEntries<T>(target: Record<string, T>, source: Record<string, T>): void {
@@ -1902,22 +1884,17 @@ function scheduleHydrationMarker(
   let parentHydration = marker.parent && pendingClientEntryHydrations.get(marker.parent)
   let component =
     context.registry.modules.get(key) ?? loadClientEntry(key, identity, marker.id, context)
-  let portal =
-    entry[PORTAL_NODE] && !Object.hasOwn(Portal, PORTAL_NODE) ? import('./portal.ts') : undefined
-  if (typeof component === 'function' && !parentHydration && !portal) {
+  if (typeof component === 'function' && !parentHydration) {
     hydrateWithComponent(component)
     complete()
     return
   }
 
   // Imports can finish in any order, but setup must wait for the owning entry's context.
-  Promise.all([component, parentHydration, portal])
-    .then(
-      ([component]) => {
-        if (component) hydrateWithComponent(component)
-      },
-      (error) => console.error(`[createFrame] Failed to load Portal for ${marker.id}:`, error),
-    )
+  Promise.all([component, parentHydration])
+    .then(([component]) => {
+      if (component) hydrateWithComponent(component)
+    })
     .finally(complete)
 }
 
