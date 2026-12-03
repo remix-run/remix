@@ -10,7 +10,11 @@ import * as url from 'node:url'
 import { buildSpecifierToRemixPath, readRemixManifest } from '../../scripts/utils/manifest.ts'
 import { getPackageExportSideEffects } from '../../scripts/utils/package-side-effects.ts'
 import { getRemixGuideCopies, syncRemixGuides } from '../../scripts/utils/remix-guides.ts'
-import { createRemixIndex, getRemixIndexEntries } from '../../scripts/utils/remix-index.ts'
+import {
+  createRemixIndex,
+  getRemixIndexEntries,
+  remixIndexPath,
+} from '../../scripts/utils/remix-index.ts'
 import {
   getRemixReadmeCopies,
   getRemixReadmeMappings,
@@ -428,16 +432,24 @@ describe('manifest', () => {
   })
 
   it('groups public package index exports by README', () => {
-    let publicExports = Object.keys(manifest)
-      .filter((exportName) => exportName !== 'remix/data-table/sql-helpers')
+    function packageRows(markdown: string): string[] {
+      return markdown.split(/\r?\n/).filter((line) => line.startsWith('| `remix/'))
+    }
+
+    let publicExports = getRemixReadmeMappings()
+      .map((mapping) => mapping.remixPath)
+      .filter((exportName) => Object.hasOwn(manifest, exportName))
       .sort()
     let indexExports = remixIndexEntries.flatMap((entry) => entry.exportNames).sort()
-    let markdownRows = createRemixIndex()
-      .split('\n')
-      .filter((line) => line.startsWith('| `remix/'))
+    let generatedRows = packageRows(createRemixIndex())
 
+    assert.deepEqual(
+      packageRows(fs.readFileSync(remixIndexPath, 'utf-8')),
+      generatedRows,
+      'Package API rows in packages/remix/INDEX.md are stale. Run `pnpm generate-remix`.',
+    )
     assert.deepEqual(indexExports, publicExports)
-    assert.equal(markdownRows.length, remixIndexEntries.length)
+    assert.equal(generatedRows.length, remixIndexEntries.length)
     assert.equal(
       new Set(remixIndexEntries.map((entry) => entry.docsPath)).size,
       remixIndexEntries.length,
@@ -456,6 +468,7 @@ describe('manifest', () => {
     assert.equal(entriesByExport.get('remix/headers/cache-control'), 'src/headers/README.md')
     assert.equal(entriesByExport.get('remix/assets/types/hmr'), 'src/assets/README.md')
     assert.equal(entriesByExport.get('remix/response/file'), 'src/response/README.md')
+    assert.ok(!entriesByExport.has('remix/data-table/sql-helpers'))
 
     let readmeCopiesByPath = new Map(
       readmeCopies.map((copy) => [
