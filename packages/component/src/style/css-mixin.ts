@@ -145,12 +145,10 @@ function styleBodyToCss(
   let rules: string[] = []
 
   for (let [key, value] of Object.entries(styles)) {
-    if (/^[&@:.\[]/.test(key)) {
-      // Allow nested rules to be conditionally disabled.
-      // e.g. { '&:hover': condition ? undefined : { ... } }
-      let rule = isStyleObject(value) ? renderRule?.(key, value) : undefined
+    if (isStyleObject(value)) {
+      let rule = renderRule?.(key, value)
       if (rule) rules.push(rule)
-    } else {
+    } else if (typeof value !== 'boolean') {
       let normalizedValue = normalizeCssValue(key, value)
       if (normalizedValue !== undefined) {
         declarations.push(`${pad}${camelToKebab(key)}: ${normalizedValue};`)

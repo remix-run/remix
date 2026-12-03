@@ -254,6 +254,41 @@ describe('css mixin', () => {
     container.remove()
   })
 
+  it('applies styles from identifier-leading nested selectors', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    let itemStyle = css({
+      span: { color: 'rgb(40, 50, 60)' },
+      'div[data-parent] &': { backgroundColor: 'rgb(70, 80, 90)' },
+    })
+
+    root.render(
+      <div>
+        <div id="plain" mix={[itemStyle]}>
+          <span>Plain child</span>
+        </div>
+        <div data-parent="">
+          <div id="nested" mix={[itemStyle]} />
+        </div>
+      </div>,
+    )
+    root.flush()
+
+    let plain = container.querySelector('#plain')
+    let plainSpan = plain?.querySelector('span')
+    let nested = container.querySelector('#nested')
+    invariant(plain && plainSpan && nested)
+
+    expect(getComputedStyle(plainSpan).color).toBe('rgb(40, 50, 60)')
+    expect(getComputedStyle(plain).backgroundColor).not.toBe('rgb(70, 80, 90)')
+    expect(getComputedStyle(nested).backgroundColor).toBe('rgb(70, 80, 90)')
+
+    root.dispose()
+    container.remove()
+  })
+
   it('registers @property rules in the browser', () => {
     let container = document.createElement('div')
     document.body.appendChild(container)
