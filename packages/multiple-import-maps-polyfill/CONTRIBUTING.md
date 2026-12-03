@@ -77,3 +77,5 @@ pnpm --filter @remix-run/multiple-import-maps-polyfill run typecheck
 ```
 
 The browser suite runs in Chromium and Firefox. Both browsers are required because Firefox exercises the polyfilled multiple-import-map path while Chromium verifies native passthrough and shared module identity.
+
+The Bun script builds the package before running its server and e2e suites because the e2e fixtures serve the compiled files from `dist/`. Browser test files run only in the regular suite.

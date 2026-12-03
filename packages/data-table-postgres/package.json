@@ -57,7 +57,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test --type server",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "test:coverage": "remix test --coverage",
     "typecheck": "tsc --noEmit"
   },
