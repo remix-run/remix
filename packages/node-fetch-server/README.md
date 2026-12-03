@@ -1,14 +1,13 @@
 # node-fetch-server
 
-Build Node.js servers with web-standard Fetch API primitives. `node-fetch-server` converts Node's HTTP server interfaces into [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request)/[`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) flows that match modern runtimes.
+Build Node.js servers with web-standard Fetch API primitives. `node-fetch-server` provides a `Bun.serve()`-aligned `serve()` helper with managed socket lifecycle and graceful shutdown, as well as lower-level adapters that convert Node's HTTP server interfaces into [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request)/[`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) flows.
 
 ## Features
 
 - **Web Standards** - Standard [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) and [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) APIs
-- **Managed Server Lifecycle** - `serve()` helper modeled after `Bun.serve()` with HTTP, HTTPS (`tls`), and graceful connection draining via `stop()`
-- **Node.js HTTP Integration** - Works directly with `node:http`, `node:https`, and `node:http2`
+- **First-Class `serve()` Helper** - `Bun.serve()`-aligned API for HTTP and HTTPS (`tls`) with managed socket tracking and graceful shutdown via `stop()`
+- **Node.js HTTP Integration** - Also works directly with existing `node:http`, `node:https`, and `node:http2` servers via `createRequestListener()`
 - **Streaming Support** - Response support with `ReadableStream`
-- **Custom Hostname** - Configuration for deployment flexibility
 - **Proxy Header Support** - Opt in to trusted `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` headers
 - **Client Info** - Access to client connection info (IP address, port, and trusted proxy address)
 - **TypeScript** - Full TypeScript support with type definitions
@@ -21,7 +20,7 @@ npm i remix
 
 ## Usage
 
-Use `serve()` to start a Node.js server for a fetch handler with managed socket lifecycle and graceful shutdown:
+Use `serve()` to start a Node.js server for a fetch handler:
 
 ```ts
 import { serve } from 'remix/node-fetch-server'
@@ -49,11 +48,22 @@ let server = await serve({
 console.log(`Server running at ${server.url.origin}`)
 ```
 
-`serve()` accepts `port` (defaults to `3000`, or `0` for an ephemeral port), `hostname` (the network interface to bind to, such as `'127.0.0.1'`), `trustProxy`, `protocol`, `onError`, `tls`, and `serverOptions`. The returned `FetchServer` also implements `Symbol.asyncDispose` for `await using` cleanup in scripts and tests.
+`serve()` accepts:
+
+- `fetch` - A request handler `(request, client) => Response | Promise<Response>` (such as `router.fetch`)
+- `port` - Port to listen on (defaults to `3000`; pass `0` for an ephemeral port)
+- `hostname` - Network interface to bind to (for example `'127.0.0.1'` or `'0.0.0.0'`); when omitted, Node.js binds all available interfaces and `server.hostname` reports `'localhost'`
+- `tls` - TLS options (`node:tls`) to serve over HTTPS using `node:https`
+- `trustProxy` - Opt in to trusted reverse proxy headers
+- `protocol` - Override the incoming `request.url` protocol (for example `'https'` or `'https:'`)
+- `onError` - Custom error handler for request construction or handler errors
+- `serverOptions` - Additional `node:http` server options (such as `keepAliveTimeout`)
+
+The returned `FetchServer` exposes `port`, `hostname`, `url`, `protocol`, `pendingRequests`, `server`, `stop()`, `closeIdleConnections()`, `ref()`, `unref()`, and `Symbol.asyncDispose` (for `await using` cleanup).
 
 ### Graceful Shutdown
 
-Call `server.stop()` to stop accepting new connections, immediately close idle and speculative (zero-byte) connections, and wait for in-flight requests to finish. Pass `true` (`server.stop(true)`) to close all active connections immediately or escalate an in-progress graceful stop:
+Call `server.stop()` to stop accepting new connections, immediately close idle and speculative (zero-byte) TCP/TLS connections, and wait for in-flight requests to finish. Pass `true` (`server.stop(true)`) to close all active connections immediately or escalate an in-progress graceful stop:
 
 ```ts
 import { serve } from 'remix/node-fetch-server'
@@ -82,22 +92,11 @@ async function shutdown() {
   clearTimeout(timeout)
 }
 
-process.on('SIGINT', shutdown)
-process.on('SIGTERM', shutdown)
-```
-
-### Using `createRequestListener()` Directly
-
-Use `createRequestListener()` when you want to plug a fetch handler into an existing `node:http`, `node:https`, or `node:http2` server:
-
-```ts
-import * as http from 'node:http'
-import { createRequestListener } from 'remix/node-fetch-server'
-
-let server = http.createServer(createRequestListener(handler))
-
-server.listen(3000, () => {
-  console.log('Server running at http://localhost:3000')
+process.on('SIGINT', () => {
+  void shutdown()
+})
+process.on('SIGTERM', () => {
+  void shutdown()
 })
 ```
 
@@ -106,45 +105,50 @@ server.listen(3000, () => {
 Handle different types of request data using standard web APIs:
 
 ```ts
-async function handler(request: Request) {
-  let url = new URL(request.url)
+import { serve } from 'remix/node-fetch-server'
 
-  // Handle JSON data
-  if (request.method === 'POST' && url.pathname === '/api/users') {
-    try {
-      let userData = await request.json()
+let server = await serve({
+  port: 3000,
+  async fetch(request) {
+    let url = new URL(request.url)
 
-      // Validate required fields
-      if (!userData.name || !userData.email) {
-        return Response.json({ error: 'Name and email are required' }, { status: 400 })
+    // Handle JSON data
+    if (request.method === 'POST' && url.pathname === '/api/users') {
+      try {
+        let userData = await request.json()
+
+        // Validate required fields
+        if (!userData.name || !userData.email) {
+          return Response.json({ error: 'Name and email are required' }, { status: 400 })
+        }
+
+        // Create user (your implementation)
+        let newUser = {
+          id: Date.now().toString(),
+          ...userData,
+        }
+
+        return Response.json(newUser, { status: 201 })
+      } catch {
+        return Response.json({ error: 'Invalid JSON' }, { status: 400 })
       }
-
-      // Create user (your implementation)
-      let newUser = {
-        id: Date.now().toString(),
-        ...userData,
-      }
-
-      return Response.json(newUser, { status: 201 })
-    } catch (error) {
-      return Response.json({ error: 'Invalid JSON' }, { status: 400 })
     }
-  }
 
-  // Handle URL search params
-  if (url.pathname === '/api/search') {
-    let query = url.searchParams.get('q')
-    let limit = parseInt(url.searchParams.get('limit') || '10')
+    // Handle URL search params
+    if (url.pathname === '/api/search') {
+      let query = url.searchParams.get('q')
+      let limit = Number.parseInt(url.searchParams.get('limit') || '10', 10)
 
-    return Response.json({
-      query,
-      limit,
-      results: [], // Your search results here
-    })
-  }
+      return Response.json({
+        query,
+        limit,
+        results: [], // Your search results here
+      })
+    }
 
-  return new Response('Not Found', { status: 404 })
-}
+    return new Response('Not Found', { status: 404 })
+  },
+})
 ```
 
 ### Streaming Responses
@@ -152,54 +156,30 @@ async function handler(request: Request) {
 Take advantage of web-standard streaming with `ReadableStream`:
 
 ```ts
-async function handler(request: Request) {
-  if (request.url.endsWith('/stream')) {
-    // Create a streaming response
-    let stream = new ReadableStream({
-      async start(controller) {
-        for (let i = 0; i < 5; i++) {
-          controller.enqueue(new TextEncoder().encode(`Chunk ${i}\n`))
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
-        controller.close()
-      },
-    })
+import { serve } from 'remix/node-fetch-server'
 
-    return new Response(stream, {
-      headers: { 'Content-Type': 'text/plain' },
-    })
-  }
+let server = await serve({
+  port: 3000,
+  fetch(request) {
+    if (new URL(request.url).pathname === '/stream') {
+      let stream = new ReadableStream({
+        async start(controller) {
+          for (let i = 0; i < 5; i++) {
+            controller.enqueue(new TextEncoder().encode(`Chunk ${i}\n`))
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+          controller.close()
+        },
+      })
 
-  return new Response('Not Found', { status: 404 })
-}
-```
+      return new Response(stream, {
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    }
 
-### Custom Hostname Configuration
-
-Request URLs use HTTP/2 `:authority` when present, falling back to `Host`. If both are present, each must be valid and identify the same host, even when deployment options override the request URL. Hostnames and default ports are normalized before comparison.
-
-Use a hostname with an optional port, such as `api.example.com:8080`, or a bracketed IPv6 address such as `[::1]:3000`. Invalid URL hosts make `createRequest()` throw; `createRequestListener()` calls `onError` and defaults to 400 when it returns no response.
-
-Configure custom hostnames for deployment on VPS or custom environments. `createRequestListener()` uses the `host` option when constructing `request.url` (distinct from `serve()`'s `hostname` option, which controls the network interface the server binds to).
-
-```ts
-import * as http from 'node:http'
-import { createRequestListener } from 'remix/node-fetch-server'
-
-let hostname = process.env.HOST || 'api.example.com'
-
-async function handler(request: Request) {
-  console.log(request.url) // http://api.example.com/path
-
-  return Response.json({
-    message: 'Hello from custom domain!',
-    url: request.url,
-  })
-}
-
-let server = http.createServer(createRequestListener(handler, { host: hostname }))
-
-server.listen(3000)
+    return new Response('Not Found', { status: 404 })
+  },
+})
 ```
 
 ### Trusted Proxy Headers
@@ -213,46 +193,44 @@ If your app runs behind a trusted reverse proxy, Node.js sees the proxy connecti
 Only enable this option when your server is reachable exclusively through a trusted proxy that overwrites these headers. Otherwise, clients can spoof the host, protocol, and client address.
 
 ```ts
-import * as http from 'node:http'
-import { createRequestListener } from 'remix/node-fetch-server'
+import { serve } from 'remix/node-fetch-server'
 
-let server = http.createServer(
-  createRequestListener(handler, {
-    trustProxy: true,
-  }),
-)
-
-server.listen(3000)
+let server = await serve({
+  port: 3000,
+  trustProxy: true,
+  fetch: handler,
+})
 ```
 
-When `host` or `protocol` are set, those fixed options take precedence over trusted proxy headers. For the host, `Forwarded` takes precedence over `X-Forwarded-Host`, followed by HTTP/2 `:authority`, `Host`, and finally `localhost`.
+When `protocol` (or `createRequestListener()`'s `host`) is set, those fixed options take precedence over trusted proxy headers. For the host, `Forwarded` takes precedence over `X-Forwarded-Host`, followed by HTTP/2 `:authority`, `Host`, and finally `localhost`.
 
 ### Accessing Client Information
 
-Get client connection details (IP address, port) for logging or security. When `trustProxy` is enabled, `client.address` uses trusted `Forwarded` or `X-Forwarded-For` values when present:
+Get client connection details (IP address, family, port) via the second parameter of `fetch`. When `trustProxy` is enabled, `client.address` uses trusted `Forwarded` or `X-Forwarded-For` values when present:
 
 ```ts
-import { type FetchHandler } from 'remix/node-fetch-server'
+import { serve } from 'remix/node-fetch-server'
 
-let handler: FetchHandler = async (request, client) => {
-  // Log client information
-  console.log(`Request from ${client.address}:${client.port}`)
+let server = await serve({
+  port: 3000,
+  fetch(request, client) {
+    console.log(`Request from ${client.address}:${client.port}`)
 
-  // Use for rate limiting, geolocation, etc.
-  if (isRateLimited(client.address)) {
-    return new Response('Too Many Requests', { status: 429 })
-  }
+    if (isRateLimited(client.address)) {
+      return new Response('Too Many Requests', { status: 429 })
+    }
 
-  return Response.json({
-    message: 'Hello!',
-    yourIp: client.address,
-  })
-}
+    return Response.json({
+      message: 'Hello!',
+      yourIp: client.address,
+    })
+  },
+})
 ```
 
 ### HTTPS Support
 
-Pass `tls` options to `serve()` to run over HTTPS using `node:https`:
+Pass `tls` options to `serve()` to serve over HTTPS using `node:https`:
 
 ```ts
 import * as fs from 'node:fs'
@@ -270,15 +248,36 @@ let server = await serve({
 console.log(`HTTPS Server running at ${server.url.origin}`)
 ```
 
-You can also use `createRequestListener()` directly with `https.createServer()` or `http2.createSecureServer()` if you construct your own server instance.
+## Advanced Usage
+
+### Custom Node.js Servers (`createRequestListener`)
+
+Use `createRequestListener()` when you want to attach a fetch handler to your own `node:http`, `node:https`, or `node:http2` server instance, or when you need to override the `host` portion of incoming `request.url` values:
+
+```ts
+import * as http from 'node:http'
+import { createRequestListener } from 'remix/node-fetch-server'
+
+let server = http.createServer(
+  createRequestListener(handler, {
+    host: process.env.HOST,
+  }),
+)
+
+server.listen(3000, () => {
+  console.log('Server running at http://localhost:3000')
+})
+```
+
+Request URLs use HTTP/2 `:authority` when present, falling back to `Host`. If both are present, each must be valid and identify the same host, even when deployment options override the request URL. Hostnames and default ports are normalized before comparison.
+
+Use a hostname with an optional port, such as `api.example.com:8080`, or a bracketed IPv6 address such as `[::1]:3000`. Invalid URL hosts make `createRequest()` throw; `createRequestListener()` calls `onError` and defaults to 400 when it returns no response. Note that `createRequestListener()`'s `host` option overrides `request.url`, whereas `serve()`'s `hostname` option controls the network interface the server binds to.
 
 When sending HTTP/2 responses, `createRequestListener()` and `sendResponse()` omit connection-specific headers. A `Connection` value in the Fetch response applies to that response's headers. A `Connection` value queued by Node middleware applies to the headers queued by Node middleware.
 
-## Advanced Usage
-
 ### Low-level API
 
-For more control over request/response handling, use the low-level API:
+For more control over request/response handling, use `createRequest()` and `sendResponse()`:
 
 ```ts
 import * as http from 'node:http'
