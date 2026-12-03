@@ -404,7 +404,7 @@ POST benchmarks that read the request method, headers, and a small body.
 | Server                    |   Version | Requests/sec | Avg latency | Transfer/sec |
 | ------------------------- | --------: | -----------: | ----------: | -----------: |
 | `node:http`               | `24.18.0` |     `43,264` |    `9.14ms` |     `8.75MB` |
-| `express`                 |   `5.2.1` |     `39,863` |    `9.93ms` |    `9.50MB` |
+| `express`                 |   `5.2.1` |     `39,863` |    `9.93ms` |     `9.50MB` |
 | `remix/node-fetch-server` |   `1.0.1` |     `35,262` |   `11.64ms` |     `7.06MB` |
 
 ### Large Body
