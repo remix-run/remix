@@ -1,9 +1,22 @@
 import * as assert from '@remix-run/assert'
 import DefaultHeaders, {
+  Accept,
+  AcceptEncoding,
+  AcceptLanguage,
+  CacheControl,
+  ContentDisposition,
+  ContentRange,
   ContentType,
+  Cookie,
+  IfMatch,
+  IfNoneMatch,
+  IfRange,
+  Range,
+  SetCookie,
   stringify,
   SuperHeaders,
   type SuperHeadersInit,
+  Vary,
 } from '../index.ts'
 import { describe, it } from '@remix-run/test'
 
@@ -512,7 +525,7 @@ describe('SuperHeaders', () => {
     headers.setCookie[0].secure = true
     assert.deepEqual(headers.getSetCookie(), ['session=abc; Secure', 'theme=dark'])
 
-    headers.setCookie[1] = { name: 'lang', value: 'en' }
+    headers.setCookie.splice(1, 1, { name: 'lang', value: 'en' })
     assert.deepEqual(headers.getSetCookie(), ['session=abc; Secure', 'lang=en'])
 
     headers.append('Set-Cookie', 'extra=1')
@@ -581,28 +594,179 @@ describe('SuperHeaders', () => {
     assert.deepEqual(headers.getSetCookie(), ['fresh=1'])
   })
 
-  it('syncs Object.defineProperty and delete mutations on typed values', () => {
+  it('syncs clearing typed properties via undefined', () => {
+    let headers = new SuperHeaders({
+      cacheControl: { public: true, maxAge: 60 },
+      contentType: { mediaType: 'text/html', charset: 'utf-8' },
+    })
+
+    headers.contentType.charset = undefined
+    assert.equal(headers.get('Content-Type'), 'text/html')
+
+    headers.contentType.mediaType = undefined
+    assert.equal(headers.has('Content-Type'), false)
+
+    headers.cacheControl.maxAge = undefined
+    assert.equal(headers.get('Cache-Control'), 'public')
+
+    headers.cacheControl.public = undefined
+    assert.equal(headers.has('Cache-Control'), false)
+  })
+
+  it('preserves instanceof and collection object identity without Proxy', () => {
+    let headers = new SuperHeaders({
+      accept: 'text/html',
+      acceptEncoding: 'gzip',
+      acceptLanguage: 'en-US',
+      cacheControl: 'public, max-age=60',
+      contentDisposition: 'attachment; filename="report.pdf"',
+      contentRange: 'bytes 0-99/200',
+      contentType: 'text/html; charset=utf-8',
+      cookie: 'session=abc',
+      ifMatch: '"abc"',
+      ifNoneMatch: '"def"',
+      ifRange: '"abc"',
+      range: 'bytes=0-99',
+      setCookie: 'session=abc',
+      vary: 'Accept-Encoding',
+    })
+
+    assert.ok(headers.accept instanceof Accept)
+    assert.ok(headers.acceptEncoding instanceof AcceptEncoding)
+    assert.ok(headers.acceptLanguage instanceof AcceptLanguage)
+    assert.ok(headers.cacheControl instanceof CacheControl)
+    assert.ok(headers.contentDisposition instanceof ContentDisposition)
+    assert.ok(headers.contentRange instanceof ContentRange)
+    assert.ok(headers.contentType instanceof ContentType)
+    assert.ok(headers.cookie instanceof Cookie)
+    assert.ok(headers.ifMatch instanceof IfMatch)
+    assert.ok(headers.ifNoneMatch instanceof IfNoneMatch)
+    assert.ok(headers.ifRange instanceof IfRange)
+    assert.ok(headers.range instanceof Range)
+    assert.ok(Array.isArray(headers.setCookie))
+    assert.ok(headers.setCookie[0] instanceof SetCookie)
+    assert.ok(headers.vary instanceof Vary)
+
+    let seenAccept: Accept | undefined
+    headers.accept.forEach((_type, _weight, header) => {
+      seenAccept = header
+    })
+    assert.equal(seenAccept, headers.accept)
+
+    let seenCookie: Cookie | undefined
+    headers.cookie.forEach((_name, _value, header) => {
+      seenCookie = header
+    })
+    assert.equal(seenCookie, headers.cookie)
+
+    let seenVary: Vary | undefined
+    headers.vary.forEach((_name, header) => {
+      seenVary = header
+    })
+    assert.equal(seenVary, headers.vary)
+  })
+
+  it('syncs Content-Disposition and Content-Range property mutations', () => {
     let headers = new SuperHeaders()
-    let contentType = headers.contentType
 
-    Object.defineProperty(contentType, 'mediaType', {
-      configurable: true,
-      enumerable: true,
-      value: 'text/html',
-      writable: true,
+    headers.contentDisposition.type = 'attachment'
+    headers.contentDisposition.filename = 'report.pdf'
+    assert.equal(headers.get('Content-Disposition'), 'attachment; filename=report.pdf')
+    assert.equal(headers.contentDisposition.preferredFilename, 'report.pdf')
+
+    headers.contentDisposition.filenameSplat = "UTF-8''%E4%BE%8B%E5%AD%90.pdf"
+    assert.equal(headers.contentDisposition.preferredFilename, '例子.pdf')
+
+    headers.contentRange.unit = 'bytes'
+    headers.contentRange.start = 0
+    headers.contentRange.end = 99
+    headers.contentRange.size = 200
+    assert.equal(headers.get('Content-Range'), 'bytes 0-99/200')
+  })
+
+  it('syncs replaced nested arrays and detaches previous references', () => {
+    let headers = new SuperHeaders({
+      ifMatch: '"a"',
+      ifNoneMatch: '"b"',
+      range: 'bytes=0-99',
     })
-    assert.equal(headers.get('Content-Type'), 'text/html')
 
-    Object.defineProperty(contentType, 'charset', {
-      configurable: true,
-      enumerable: true,
-      value: 'utf-8',
-      writable: true,
+    let oldMatchTags = headers.ifMatch.tags
+    headers.ifMatch.tags = ['"c"']
+    assert.equal(headers.get('If-Match'), '"c"')
+
+    oldMatchTags.push('"stale"')
+    assert.equal(headers.get('If-Match'), '"c"')
+
+    headers.ifMatch.tags.push('"d"')
+    assert.equal(headers.get('If-Match'), '"c", "d"')
+
+    let oldNoneMatchTags = headers.ifNoneMatch.tags
+    headers.ifNoneMatch.tags = ['"e"']
+    assert.equal(headers.get('If-None-Match'), '"e"')
+
+    oldNoneMatchTags.push('"stale"')
+    assert.equal(headers.get('If-None-Match'), '"e"')
+
+    let oldRangeItem = headers.range.ranges[0]
+    let oldRanges = headers.range.ranges
+    headers.range.ranges = [{ start: 10, end: 20 }]
+    assert.equal(headers.get('Range'), 'bytes=10-20')
+    assert.equal(headers.range.canSatisfy(100), true)
+    assert.deepEqual(headers.range.normalize(100), [{ start: 10, end: 20 }])
+
+    oldRangeItem.end = 999
+    oldRanges.push({ start: 50, end: 60 })
+    assert.equal(headers.get('Range'), 'bytes=10-20')
+
+    headers.range.ranges[0].start = 5
+    assert.equal(headers.get('Range'), 'bytes=5-20')
+
+    let poppedRange = headers.range.ranges.pop()
+    assert.ok(poppedRange)
+    assert.equal(headers.has('Range'), false)
+
+    poppedRange.end = 30
+    assert.equal(headers.has('Range'), false)
+  })
+
+  it('supports mutating array methods and species derivation on Set-Cookie', () => {
+    let headers = new SuperHeaders({
+      setCookie: [
+        { name: 'a', value: '1' },
+        { name: 'b', value: '2' },
+      ],
     })
-    assert.equal(headers.get('Content-Type'), 'text/html; charset=utf-8')
 
-    delete contentType.charset
-    assert.equal(headers.get('Content-Type'), 'text/html')
+    headers.setCookie.unshift({ name: 'first', value: '0' })
+    assert.deepEqual(headers.getSetCookie(), ['first=0', 'a=1', 'b=2'])
+
+    headers.setCookie.reverse()
+    assert.deepEqual(headers.getSetCookie(), ['b=2', 'a=1', 'first=0'])
+
+    headers.setCookie.sort((left, right) => (left.name ?? '').localeCompare(right.name ?? ''))
+    assert.deepEqual(headers.getSetCookie(), ['a=1', 'b=2', 'first=0'])
+
+    let popped = headers.setCookie.pop()
+    assert.ok(popped)
+    assert.deepEqual(headers.getSetCookie(), ['a=1', 'b=2'])
+
+    popped.secure = true
+    assert.deepEqual(headers.getSetCookie(), ['a=1', 'b=2'])
+
+    let shifted = headers.setCookie.shift()
+    assert.ok(shifted)
+    assert.deepEqual(headers.getSetCookie(), ['b=2'])
+
+    shifted.httpOnly = true
+    assert.deepEqual(headers.getSetCookie(), ['b=2'])
+
+    headers.setCookie.fill({ name: 'replaced', value: '9' })
+    assert.deepEqual(headers.getSetCookie(), ['replaced=9'])
+
+    let mapped = headers.setCookie.map((cookie) => cookie.name)
+    assert.equal(Object.getPrototypeOf(mapped), Array.prototype)
+    assert.deepEqual(mapped, ['replaced'])
   })
 
   it('rejects invalid date property values without clearing existing headers', () => {

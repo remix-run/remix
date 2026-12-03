@@ -1,0 +1,3 @@
+Improve `SuperHeaders` read and mutation performance by tracking changes on typed header accessors directly instead of wrapping parsed values in `Proxy` instances, removing per-access `Proxy`, `WeakMap`, and bound-function overhead while preserving object identity on `Accept`, `AcceptEncoding`, `AcceptLanguage`, `Cookie`, and `Vary`.
+
+To keep `SuperHeaders` synchronized with native `Headers` storage without `Proxy`, clear typed header fields by assigning `undefined` (rather than `delete` or `Object.defineProperty()`) and modify list accessors like `headers.setCookie`, `headers.ifMatch.tags`, `headers.ifNoneMatch.tags`, and `headers.range.ranges` using array methods such as `push()`, `splice()`, `pop()`, and `unshift()` instead of direct bracket-index assignment.

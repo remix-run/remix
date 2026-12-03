@@ -6,7 +6,7 @@ import { type ContentDispositionInit, ContentDisposition } from './content-dispo
 import { type ContentRangeInit, ContentRange } from './content-range.ts'
 import { type ContentTypeInit, ContentType } from './content-type.ts'
 import { type CookieInit, Cookie } from './cookie.ts'
-import { type HeaderValue } from './header-value.ts'
+import { type HeaderValue, type OnChange, observeHeaderValue } from './header-value.ts'
 import { type IfMatchInit, IfMatch } from './if-match.ts'
 import { type IfNoneMatchInit, IfNoneMatch } from './if-none-match.ts'
 import { IfRange } from './if-range.ts'
@@ -19,6 +19,7 @@ type DateInit = number | Date
 type StringInit = string | readonly string[]
 type SetCookieValue = string | SetCookieInit
 type SetCookieList = SetCookie[] & {
+  fill(value: SetCookieValue, start?: number, end?: number): SetCookieList
   push(...items: SetCookieValue[]): number
   splice(start: number, deleteCount?: number, ...items: SetCookieValue[]): SetCookie[]
   unshift(...items: SetCookieValue[]): number
@@ -123,7 +124,7 @@ interface ObjectHeaderDescriptor {
   property: string
   name: string
   from(value: unknown): HeaderValue
-  mutatingMethods: ReadonlySet<string>
+  observe(value: HeaderValue, onChange: OnChange): HeaderValue
 }
 
 interface StringHeaderDescriptor {
@@ -171,73 +172,87 @@ interface CachedSetCookieValue {
   value: SetCookieList
 }
 
-type OnChange = () => void
-
 const SetCookieKey = 'set-cookie'
 
-const ArrayMutatingMethods = new Set([
-  'copyWithin',
-  'fill',
-  'pop',
-  'push',
-  'reverse',
-  'shift',
-  'sort',
-  'splice',
-  'unshift',
-])
-
 const ObjectHeaderDescriptors: readonly ObjectHeaderDescriptor[] = [
-  objectHeader<AcceptInit, Accept>('accept', 'Accept', (value) => Accept.from(value), [
-    'clear',
-    'delete',
-    'set',
-  ]),
+  objectHeader<AcceptInit, Accept>(
+    'accept',
+    'Accept',
+    (value) => Accept.from(value),
+    observeHeaderValue,
+  ),
   objectHeader<AcceptEncodingInit, AcceptEncoding>(
     'acceptEncoding',
     'Accept-Encoding',
     (value) => AcceptEncoding.from(value),
-    ['clear', 'delete', 'set'],
+    observeHeaderValue,
   ),
   objectHeader<AcceptLanguageInit, AcceptLanguage>(
     'acceptLanguage',
     'Accept-Language',
     (value) => AcceptLanguage.from(value),
-    ['clear', 'delete', 'set'],
+    observeHeaderValue,
   ),
-  objectHeader<CacheControlInit, CacheControl>('cacheControl', 'Cache-Control', (value) =>
-    CacheControl.from(value),
+  objectHeader<CacheControlInit, CacheControl>(
+    'cacheControl',
+    'Cache-Control',
+    (value) => CacheControl.from(value),
+    (value, onChange) => new ObservedCacheControl(value, onChange),
   ),
   objectHeader<ContentDispositionInit, ContentDisposition>(
     'contentDisposition',
     'Content-Disposition',
     (value) => ContentDisposition.from(value),
+    (value, onChange) => new ObservedContentDisposition(value, onChange),
   ),
-  objectHeader<ContentRangeInit, ContentRange>('contentRange', 'Content-Range', (value) =>
-    ContentRange.from(value),
+  objectHeader<ContentRangeInit, ContentRange>(
+    'contentRange',
+    'Content-Range',
+    (value) => ContentRange.from(value),
+    (value, onChange) => new ObservedContentRange(value, onChange),
   ),
-  objectHeader<ContentTypeInit, ContentType>('contentType', 'Content-Type', (value) =>
-    ContentType.from(value),
+  objectHeader<ContentTypeInit, ContentType>(
+    'contentType',
+    'Content-Type',
+    (value) => ContentType.from(value),
+    (value, onChange) => new ObservedContentType(value, onChange),
   ),
-  objectHeader<CookieInit, Cookie>('cookie', 'Cookie', (value) => Cookie.from(value), [
-    'append',
-    'clear',
-    'delete',
-    'set',
-  ]),
-  objectHeader<string[] | IfMatchInit, IfMatch>('ifMatch', 'If-Match', (value) =>
-    IfMatch.from(value),
+  objectHeader<CookieInit, Cookie>(
+    'cookie',
+    'Cookie',
+    (value) => Cookie.from(value),
+    observeHeaderValue,
   ),
-  objectHeader<string[] | IfNoneMatchInit, IfNoneMatch>('ifNoneMatch', 'If-None-Match', (value) =>
-    IfNoneMatch.from(value),
+  objectHeader<string[] | IfMatchInit, IfMatch>(
+    'ifMatch',
+    'If-Match',
+    (value) => IfMatch.from(value),
+    (value, onChange) => new ObservedIfMatch(value, onChange),
   ),
-  objectHeader<Date, IfRange>('ifRange', 'If-Range', (value) => IfRange.from(value)),
-  objectHeader<RangeInit, Range>('range', 'Range', (value) => Range.from(value)),
-  objectHeader<string[] | VaryInit, Vary>('vary', 'Vary', (value) => Vary.from(value), [
-    'add',
-    'clear',
-    'delete',
-  ]),
+  objectHeader<string[] | IfNoneMatchInit, IfNoneMatch>(
+    'ifNoneMatch',
+    'If-None-Match',
+    (value) => IfNoneMatch.from(value),
+    (value, onChange) => new ObservedIfNoneMatch(value, onChange),
+  ),
+  objectHeader<Date, IfRange>(
+    'ifRange',
+    'If-Range',
+    (value) => IfRange.from(value),
+    (value, onChange) => new ObservedIfRange(value, onChange),
+  ),
+  objectHeader<RangeInit, Range>(
+    'range',
+    'Range',
+    (value) => Range.from(value),
+    (value, onChange) => new ObservedRange(value, onChange),
+  ),
+  objectHeader<string[] | VaryInit, Vary>(
+    'vary',
+    'Vary',
+    (value) => Vary.from(value),
+    observeHeaderValue,
+  ),
 ]
 
 const StringHeaderDescriptors: readonly StringHeaderDescriptor[] = [
@@ -538,7 +553,7 @@ export class SuperHeaders extends Headers {
     }
 
     let value = descriptor.from(raw)
-    let observed = observeMutations(value, descriptor.mutatingMethods, () => {
+    let observed = descriptor.observe(value, () => {
       this.#syncObjectHeaderValue(descriptor, value, revision)
     })
 
@@ -661,10 +676,15 @@ export class SuperHeaders extends Headers {
       return cached.value
     }
 
-    let values = raw.map((value) => SetCookie.from(value))
-    let observed = observeMutations(values, new Set(), () => {
-      this.#syncSetCookieHeaderValue(values, revision)
-    }) as SetCookieList
+    let onChange = () => {
+      this.#syncSetCookieHeaderValue(observed, revision)
+    }
+    let observed = new ObservedArray<ObservedSetCookieInstance, SetCookieValue>(
+      raw,
+      onChange,
+      (value) => new ObservedSetCookie(SetCookie.from(value), onChange),
+      detachObserved,
+    )
 
     this.#setCookieCache = {
       raw,
@@ -686,11 +706,17 @@ export class SuperHeaders extends Headers {
     this.#invalidate(SetCookieHeaderDescriptor.name)
   }
 
-  #syncSetCookieHeaderValue(values: SetCookieValue[], revision: number): void {
+  #syncSetCookieHeaderValue(values: readonly SetCookie[], revision: number): void {
     if (this.#getRevision(SetCookieKey) !== revision) return
 
-    normalizeSetCookieValues(values)
-    this.#replaceNativeSetCookie(values.map(stringifySetCookieValue))
+    Headers.prototype.delete.call(this, SetCookieHeaderDescriptor.name)
+
+    for (let i = 0; i < values.length; i++) {
+      let stringValue = values[i].toString()
+      if (stringValue !== '') {
+        Headers.prototype.append.call(this, SetCookieHeaderDescriptor.name, stringValue)
+      }
+    }
 
     if (this.#setCookieCache?.revision === revision) {
       this.#setCookieCache.raw = getNativeSetCookie(this)
@@ -903,7 +929,7 @@ function objectHeader<init, value extends HeaderValue>(
   property: string,
   name: string,
   from: (value: string | init | null) => value,
-  mutatingMethods: readonly string[] = [],
+  observe: (value: value, onChange: OnChange) => value,
 ): ObjectHeaderDescriptor {
   return {
     kind: 'object',
@@ -912,7 +938,9 @@ function objectHeader<init, value extends HeaderValue>(
     from(value: unknown): HeaderValue {
       return from(value as string | init | null)
     },
-    mutatingMethods: new Set(mutatingMethods),
+    observe(value: HeaderValue, onChange: OnChange): HeaderValue {
+      return observe(value as value, onChange)
+    },
   }
 }
 
@@ -947,72 +975,398 @@ function dateHeader(property: string, name: string): DateHeaderDescriptor {
   }
 }
 
-function observeMutations<value extends object>(
-  value: value,
-  mutatingMethods: ReadonlySet<string>,
-  onChange: OnChange,
-): value {
-  let proxies = new WeakMap<object, object>()
+const detachKey = Symbol('detach')
 
-  function observe<item extends object>(item: item): item {
-    if (item instanceof Date) return item
+interface Detachable {
+  [detachKey](): void
+}
 
-    let cached = proxies.get(item)
-    if (cached) return cached as item
+type ObservedInstance<value> = value & Detachable
+type ObservedSetCookieInstance = ObservedInstance<SetCookie>
 
-    let proxy = new Proxy(item, {
-      get(target, property, receiver) {
-        let member = Reflect.get(target, property, target)
+interface ByteRange {
+  start?: number
+  end?: number
+}
 
-        if (typeof member === 'function') {
-          if (
-            typeof property === 'string' &&
-            (mutatingMethods.has(property) ||
-              (Array.isArray(target) && ArrayMutatingMethods.has(property)))
-          ) {
-            return (...args: unknown[]) => {
-              let result = member.apply(target, args)
-              onChange()
-              return result
-            }
-          }
+function detachObserved(item: Detachable): void {
+  item[detachKey]()
+}
 
-          if (Array.isArray(target)) {
-            return (...args: unknown[]) => member.apply(receiver, args)
-          }
+function createObservedClass<value extends HeaderValue>(
+  BaseClass: new (...args: never[]) => value,
+  properties: readonly (keyof value & string)[],
+): new (source: value, onChange: OnChange) => ObservedInstance<value> {
+  class Observed {
+    #source: value
+    #onChange: OnChange | undefined
 
-          return member.bind(target)
-        }
+    constructor(source: value, onChange: OnChange) {
+      this.#source = source
+      this.#onChange = onChange
+    }
 
-        if (member !== null && typeof member === 'object') {
-          return observe(member)
-        }
+    [detachKey](): void {
+      this.#onChange = undefined
+    }
 
-        return member
-      },
-      set(target, property, newValue) {
-        let result = Reflect.set(target, property, newValue, target)
-        onChange()
-        return result
-      },
-      defineProperty(target, property, descriptor) {
-        let result = Reflect.defineProperty(target, property, descriptor)
-        onChange()
-        return result
-      },
-      deleteProperty(target, property) {
-        let result = Reflect.deleteProperty(target, property)
-        onChange()
-        return result
-      },
-    })
+    toString(): string {
+      return this.#source.toString()
+    }
 
-    proxies.set(item, proxy)
-    return proxy
+    static {
+      Object.setPrototypeOf(this.prototype, BaseClass.prototype)
+
+      for (let property of properties) {
+        Object.defineProperty(this.prototype, property, {
+          configurable: true,
+          enumerable: true,
+          get(this: Observed) {
+            return this.#source[property]
+          },
+          set(this: Observed, nextValue: value[typeof property]) {
+            this.#source[property] = nextValue
+            this.#onChange?.()
+          },
+        })
+      }
+    }
   }
 
-  return observe(value)
+  return Observed as unknown as new (source: value, onChange: OnChange) => ObservedInstance<value>
 }
+
+function createObservedTagListClass<value extends HeaderValue & { tags: string[] }>(
+  BaseClass: new (...args: never[]) => value,
+): new (source: value, onChange: OnChange) => value {
+  class ObservedTagList {
+    #source: value
+    #tags: ObservedArray<string>
+    #onChange: OnChange
+
+    constructor(source: value, onChange: OnChange) {
+      this.#source = source
+      this.#onChange = onChange
+      this.#tags = new ObservedArray(source.tags, onChange)
+      source.tags = this.#tags
+    }
+
+    get tags(): string[] {
+      return this.#tags
+    }
+
+    set tags(nextTags: string[]) {
+      this.#tags[detachKey]()
+      this.#tags = new ObservedArray(nextTags, this.#onChange)
+      this.#source.tags = this.#tags
+      this.#onChange()
+    }
+
+    toString(): string {
+      return this.#source.toString()
+    }
+
+    static {
+      Object.setPrototypeOf(this.prototype, BaseClass.prototype)
+    }
+  }
+
+  return ObservedTagList as unknown as new (source: value, onChange: OnChange) => value
+}
+
+class ObservedByteRange implements ByteRange, Detachable {
+  #start: number | undefined
+  #end: number | undefined
+  #onChange: OnChange | undefined
+
+  constructor(source: ByteRange, onChange: OnChange) {
+    this.#start = source.start
+    this.#end = source.end
+    this.#onChange = onChange
+  }
+
+  [detachKey](): void {
+    this.#onChange = undefined
+  }
+
+  get start(): number | undefined {
+    return this.#start
+  }
+
+  set start(value: number | undefined) {
+    this.#start = value
+    this.#onChange?.()
+  }
+
+  get end(): number | undefined {
+    return this.#end
+  }
+
+  set end(value: number | undefined) {
+    this.#end = value
+    this.#onChange?.()
+  }
+}
+
+class ObservedRangeBase {
+  #source: Range
+  #ranges: ObservedArray<ObservedByteRange, ByteRange>
+  #onChange: OnChange
+
+  constructor(source: Range, onChange: OnChange) {
+    this.#source = source
+    this.#onChange = onChange
+    this.#ranges = new ObservedArray<ObservedByteRange, ByteRange>(
+      source.ranges,
+      onChange,
+      (item) => new ObservedByteRange(item, onChange),
+      detachObserved,
+    )
+    source.ranges = this.#ranges
+  }
+
+  get unit(): string {
+    return this.#source.unit
+  }
+
+  set unit(value: string) {
+    this.#source.unit = value
+    this.#onChange()
+  }
+
+  get ranges(): ByteRange[] {
+    return this.#ranges
+  }
+
+  set ranges(value: ByteRange[]) {
+    for (let item of this.#ranges) {
+      item[detachKey]()
+    }
+    this.#ranges[detachKey]()
+    this.#ranges = new ObservedArray<ObservedByteRange, ByteRange>(
+      value,
+      this.#onChange,
+      (item) => new ObservedByteRange(item, this.#onChange),
+      detachObserved,
+    )
+    this.#source.ranges = this.#ranges
+    this.#onChange()
+  }
+
+  toString(): string {
+    return this.#source.toString()
+  }
+
+  static {
+    Object.setPrototypeOf(this.prototype, Range.prototype)
+  }
+}
+
+const ObservedRange = ObservedRangeBase as unknown as new (
+  source: Range,
+  onChange: OnChange,
+) => Range
+
+class ObservedArray<item extends input, input = item> extends Array<item> implements Detachable {
+  #onChange: OnChange | undefined
+  #normalize: ((item: input) => item) | undefined
+  #detachItem: ((item: item) => void) | undefined
+
+  static get [Symbol.species](): ArrayConstructor {
+    return Array
+  }
+
+  constructor(
+    items: readonly input[],
+    onChange: OnChange,
+    normalize?: (item: input) => item,
+    detachItem?: (item: item) => void,
+  ) {
+    super()
+    this.#onChange = onChange
+    this.#normalize = normalize
+    this.#detachItem = detachItem
+    for (let i = 0; i < items.length; i++) {
+      this[i] = normalize ? normalize(items[i]) : (items[i] as unknown as item)
+    }
+  }
+
+  [detachKey](): void {
+    this.#onChange = undefined
+  }
+
+  override push(...items: input[]): number {
+    if (items.length === 0) return this.length
+    let normalize = this.#normalize
+    let length = this.length
+    for (let i = 0; i < items.length; i++) {
+      this[length + i] = normalize ? normalize(items[i]) : (items[i] as unknown as item)
+    }
+    this.#onChange?.()
+    return this.length
+  }
+
+  override pop(): item | undefined {
+    if (this.length === 0) return undefined
+    let result = super.pop()
+    if (result !== undefined) {
+      this.#detachItem?.(result)
+    }
+    this.#onChange?.()
+    return result
+  }
+
+  override shift(): item | undefined {
+    if (this.length === 0) return undefined
+    let result = super.shift()
+    if (result !== undefined) {
+      this.#detachItem?.(result)
+    }
+    this.#onChange?.()
+    return result
+  }
+
+  override unshift(...items: input[]): number {
+    if (items.length === 0) return this.length
+    let normalize = this.#normalize
+    let result: number
+    if (normalize) {
+      let normalized = new Array<item>(items.length)
+      for (let i = 0; i < items.length; i++) {
+        normalized[i] = normalize(items[i])
+      }
+      result = super.unshift(...normalized)
+    } else {
+      result = super.unshift(...(items as unknown as item[]))
+    }
+    this.#onChange?.()
+    return result
+  }
+
+  override splice(start: number, deleteCount?: number, ...items: input[]): item[] {
+    if (arguments.length === 0) return []
+    let removed: item[]
+    if (arguments.length === 1) {
+      removed = super.splice(start)
+    } else {
+      let normalize = this.#normalize
+      if (normalize) {
+        let normalized = new Array<item>(items.length)
+        for (let i = 0; i < items.length; i++) {
+          normalized[i] = normalize(items[i])
+        }
+        removed = super.splice(start, deleteCount as number, ...normalized)
+      } else {
+        removed = super.splice(start, deleteCount as number, ...(items as unknown as item[]))
+      }
+    }
+
+    let detachItem = this.#detachItem
+    if (detachItem) {
+      for (let item of removed) {
+        detachItem(item)
+      }
+    }
+
+    this.#onChange?.()
+    return removed
+  }
+
+  override reverse(): this {
+    super.reverse()
+    this.#onChange?.()
+    return this
+  }
+
+  override sort(compareFn?: (a: item, b: item) => number): this {
+    super.sort(compareFn)
+    this.#onChange?.()
+    return this
+  }
+
+  override fill(value: input, start?: number, end?: number): this {
+    let normalize = this.#normalize
+    let detachItem = this.#detachItem
+    let length = this.length
+    let from =
+      start === undefined
+        ? 0
+        : start < 0
+          ? Math.max(length + Math.trunc(start), 0)
+          : Math.min(Math.trunc(start), length)
+    let to =
+      end === undefined
+        ? length
+        : end < 0
+          ? Math.max(length + Math.trunc(end), 0)
+          : Math.min(Math.trunc(end), length)
+
+    for (let i = from; i < to; i++) {
+      if (detachItem && this[i] !== undefined) {
+        detachItem(this[i])
+      }
+      this[i] = normalize ? normalize(value) : (value as unknown as item)
+    }
+
+    this.#onChange?.()
+    return this
+  }
+
+  override copyWithin(target: number, start: number, end?: number): this {
+    super.copyWithin(target, start, end)
+    this.#onChange?.()
+    return this
+  }
+}
+
+const ObservedCacheControl = createObservedClass(CacheControl, [
+  'maxAge',
+  'maxStale',
+  'minFresh',
+  'sMaxage',
+  'noCache',
+  'noStore',
+  'noTransform',
+  'onlyIfCached',
+  'mustRevalidate',
+  'proxyRevalidate',
+  'mustUnderstand',
+  'private',
+  'public',
+  'immutable',
+  'staleWhileRevalidate',
+  'staleIfError',
+])
+
+const ObservedContentDisposition = createObservedClass(ContentDisposition, [
+  'filename',
+  'filenameSplat',
+  'name',
+  'type',
+])
+
+const ObservedContentRange = createObservedClass(ContentRange, ['unit', 'start', 'end', 'size'])
+
+const ObservedContentType = createObservedClass(ContentType, ['boundary', 'charset', 'mediaType'])
+
+const ObservedIfRange = createObservedClass(IfRange, ['value'])
+
+const ObservedSetCookie = createObservedClass(SetCookie, [
+  'domain',
+  'expires',
+  'httpOnly',
+  'maxAge',
+  'name',
+  'partitioned',
+  'path',
+  'sameSite',
+  'secure',
+  'value',
+])
+
+const ObservedIfMatch = createObservedTagListClass(IfMatch)
+
+const ObservedIfNoneMatch = createObservedTagListClass(IfNoneMatch)
 
 function getNativeSetCookie(headers: Headers): string[] {
   return Headers.prototype.getSetCookie.call(headers)
@@ -1020,13 +1374,6 @@ function getNativeSetCookie(headers: Headers): string[] {
 
 function stringifySetCookieValue(value: SetCookieValue): string {
   return typeof value === 'string' ? value : SetCookie.from(value).toString()
-}
-
-function normalizeSetCookieValues(values: SetCookieValue[]): void {
-  for (let i = 0; i < values.length; i++) {
-    let value = values[i]
-    values[i] = typeof value === 'string' ? SetCookie.from(value) : SetCookie.from(value)
-  }
 }
 
 function arraysEqual(left: readonly string[], right: readonly string[]): boolean {

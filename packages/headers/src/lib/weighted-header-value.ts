@@ -1,4 +1,4 @@
-import { type HeaderValue } from './header-value.ts'
+import { type HeaderValue, type OnChange, attachHeaderObserver } from './header-value.ts'
 import { parseParams } from './param-values.ts'
 import { isIterable, splitList } from './utils.ts'
 
@@ -22,6 +22,13 @@ type RangeMatcher = (range: string, value: string) => number | null
 export class WeightedHeaderValue implements HeaderValue, Iterable<[string, number]> {
   #map = new Map<string, number>()
   #match: RangeMatcher
+  #onChange?: OnChange
+
+  static {
+    attachHeaderObserver<WeightedHeaderValue>(this.prototype, (instance, onChange) => {
+      instance.#onChange = onChange
+    })
+  }
 
   constructor(init: string | WeightedHeaderValueInit | null | undefined, match: RangeMatcher) {
     this.#match = match
@@ -154,6 +161,7 @@ export class WeightedHeaderValue implements HeaderValue, Iterable<[string, numbe
   set(value: string, weight = 1): void {
     this.#map.set(value.toLowerCase(), weight)
     this.#sort()
+    this.#onChange?.()
   }
 
   /**
@@ -163,6 +171,7 @@ export class WeightedHeaderValue implements HeaderValue, Iterable<[string, numbe
    */
   delete(value: string): void {
     this.#map.delete(value.toLowerCase())
+    this.#onChange?.()
   }
 
   /**
@@ -180,6 +189,7 @@ export class WeightedHeaderValue implements HeaderValue, Iterable<[string, numbe
    */
   clear(): void {
     this.#map.clear()
+    this.#onChange?.()
   }
 
   /**
