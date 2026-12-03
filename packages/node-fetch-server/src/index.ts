@@ -7,3 +7,4 @@ export {
   createHeaders,
   sendResponse,
 } from './lib/request-listener.ts'
+export { type FetchServer, type ServeOptions, serve } from './lib/serve.ts'

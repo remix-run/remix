@@ -1,4 +1,4 @@
-import { type HeaderValue } from './header-value.ts'
+import { type HeaderValue, type OnChange, attachHeaderObserver } from './header-value.ts'
 import { quote } from './param-values.ts'
 import { isIterable } from './utils.ts'
 
@@ -18,6 +18,13 @@ export type CookieInit = Iterable<[string, string]> | Record<string, string>
  */
 export class Cookie implements HeaderValue, Iterable<[string, string]> {
   #cookies!: CookiePair[]
+  #onChange?: OnChange
+
+  static {
+    attachHeaderObserver<Cookie>(this.prototype, (instance, onChange) => {
+      instance.#onChange = onChange
+    })
+  }
 
   constructor(init?: string | CookieInit) {
     if (init) return Cookie.from(init)
@@ -83,6 +90,8 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
         ([cookieName], cookieIndex) => cookieName !== name || cookieIndex === index,
       )
     }
+
+    this.#onChange?.()
   }
 
   /**
@@ -93,6 +102,7 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
    */
   append(name: string, value: string): void {
     this.#cookies.push([name, value])
+    this.#onChange?.()
   }
 
   /**
@@ -101,7 +111,9 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
    * @param name The name of the cookie
    */
   delete(name: string): void {
+    if (!this.has(name)) return
     this.#cookies = this.#cookies.filter(([cookieName]) => cookieName !== name)
+    this.#onChange?.()
   }
 
   /**
@@ -118,7 +130,9 @@ export class Cookie implements HeaderValue, Iterable<[string, string]> {
    * Removes all cookies from the header.
    */
   clear(): void {
+    if (this.#cookies.length === 0) return
     this.#cookies = []
+    this.#onChange?.()
   }
 
   /**

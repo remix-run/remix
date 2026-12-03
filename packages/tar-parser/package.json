@@ -41,11 +41,12 @@
   },
   "scripts": {
     "bench": "node ./bench/runner.ts",
+    "bench:update-readme": "node ./bench/update-readme.ts",
     "build": "tsc -p tsconfig.build.json",
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

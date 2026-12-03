@@ -19,8 +19,8 @@
     "!src/**/demos",
     "!src/**/*.demo.ts",
     "!src/**/*.demo.tsx",
-    "!src/**/*.test.ts",
-    "!src/**/*.test.tsx"
+    "!src/**/*.test*.ts",
+    "!src/**/*.test*.tsx"
   ],
   "type": "module",
   "sideEffects": false,
@@ -82,6 +82,7 @@
   },
   "devDependencies": {
     "@remix-run/assert": "workspace:*",
+    "@remix-run/multiple-import-maps-polyfill": "workspace:^",
     "@remix-run/test": "workspace:*",
     "@types/node": "catalog:",
     "playwright": "catalog:",

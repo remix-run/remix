@@ -46,7 +46,6 @@
     "@remix-run/assets": "workspace:^",
     "@remix-run/component": "workspace:^",
     "@remix-run/fetch-router": "workspace:^",
-    "@remix-run/response": "workspace:^",
     "@remix-run/csp-middleware": "workspace:^"
   },
   "scripts": {
@@ -54,7 +53,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

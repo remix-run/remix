@@ -3,7 +3,7 @@ import { SetCookie } from '@remix-run/headers/set-cookie'
 // Original hop-by-hop list: https://www.rfc-editor.org/rfc/rfc2616.html#section-13.5.1
 // Current forwarding rules, including legacy Proxy-Connection:
 // https://www.rfc-editor.org/rfc/rfc9110.html#section-7.6.1
-const hopByHopRequestHeaders = [
+const hopByHopHeaders = [
   'Connection',
   'Keep-Alive',
   'Proxy-Authenticate',
@@ -77,8 +77,8 @@ export interface FetchProxy {
 /**
  * Creates a `fetch` function that forwards requests to another server.
  *
- * Removes connection-specific request headers and incoming `Content-Length` so the outgoing
- * fetch can determine framing for the forwarded body.
+ * Removes connection-specific headers from requests and responses. Incoming request
+ * `Content-Length` is removed so the outgoing fetch can determine framing for the forwarded body.
  *
  * @param target The URL of the server to proxy requests to
  * @param options Options to customize the behavior of the proxy
@@ -107,13 +107,7 @@ export function createFetchProxy(target: string | URL, options?: FetchProxyOptio
     }
 
     let proxyHeaders = new Headers(request.headers)
-    for (let name of (proxyHeaders.get('Connection') ?? '').split(',')) {
-      let headerName = name.trim()
-      if (headerName !== '') proxyHeaders.delete(headerName)
-    }
-    for (let name of hopByHopRequestHeaders) {
-      proxyHeaders.delete(name)
-    }
+    stripHopByHopHeaders(proxyHeaders)
     proxyHeaders.delete('Host')
     proxyHeaders.delete('Accept-Encoding')
     proxyHeaders.delete('Content-Length')
@@ -156,7 +150,7 @@ export function createFetchProxy(target: string | URL, options?: FetchProxyOptio
     let hasTransferEncoding = responseHeaders.has('Transfer-Encoding')
     let hasProxiedResponseBody = request.method !== 'HEAD' && response.body != null
 
-    responseHeaders.delete('Transfer-Encoding')
+    stripHopByHopHeaders(responseHeaders)
     if (hasTransferEncoding || (hasProxiedResponseBody && hasContentEncoding)) {
       responseHeaders.delete('Content-Length')
     }
@@ -194,6 +188,20 @@ export function createFetchProxy(target: string | URL, options?: FetchProxyOptio
       statusText: response.statusText,
       headers: responseHeaders,
     })
+  }
+}
+
+function stripHopByHopHeaders(headers: Headers): void {
+  let connection = headers.get('Connection')
+  if (connection !== null) {
+    for (let name of connection.split(',')) {
+      let headerName = name.trim()
+      // Headers.delete() throws for an invalid field name.
+      if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(headerName)) headers.delete(headerName)
+    }
+  }
+  for (let name of hopByHopHeaders) {
+    headers.delete(name)
   }
 }
 
