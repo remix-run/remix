@@ -18,14 +18,18 @@ type StyleCache = Map<string, StyleEntry>
 type StyleManagerLike = {
   insert(className: string, rule: string): void
   remove(className: string): void
+  has?(className: string): boolean
   getGeneration?(): number
   adoptServerStyles?(source: ServerStyleSource): Set<string>
 }
 
 /**
- * Descriptor produced by `css(...)` for composing generated styles with other host mixins.
+ * Descriptor produced by `css` for composing generated styles with other host mixins. Its
+ * argument is a style object, or the CSS text of a template.
  */
-export type CSSMixinDescriptor = ReturnType<typeof cssObject> | ReturnType<typeof cssText>
+export type CSSMixinDescriptor =
+  | MixinDescriptor<Element, [styles: CSSProps], ElementProps>
+  | MixinDescriptor<Element, [styles: string], ElementProps>
 
 const clientStyleCache: StyleCache = new Map()
 
@@ -33,28 +37,35 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
   handle,
 ) => {
   let activeSelector = ''
+  let activeKey = ''
   let activeGeneration = -1
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    runtime().styleManager?.remove(activeSelector)
+    release()
     activeSelector = ''
     activeGeneration = -1
   })
 
   return (styles, props) => {
     let { styleManager, styleCache = clientStyleCache } = runtime()
-    let { selector, css: cssText } = processStyleClass(styles, styleCache)
+    let key = JSON.stringify(styles)
+    let { selector, css: cssText } = processStyleClass(styles, styleCache, key)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
 
     if (styleManager) {
-      if (activeSelector && activeSelector !== selector) {
-        styleManager.remove(activeSelector)
-      }
+      if (activeSelector && activeSelector !== selector) release()
       if (selector && (activeSelector !== selector || activeGeneration !== styleGeneration)) {
-        styleManager.insert(selector, cssText)
+        try {
+          styleManager.insert(selector, cssText)
+        } catch (error) {
+          // The browser rejects a rule whose text closes a block it never opened, such as a
+          // template with a stray `}`. Report it and keep rendering, as the server does.
+          console.error(new Error(`css mixin rule was rejected:\n${cssText}`, { cause: error }))
+        }
       }
       activeSelector = selector
+      activeKey = key
       activeGeneration = selector ? styleGeneration : -1
     }
 
@@ -66,6 +77,15 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
       ...props,
       className: props?.className ? `${props.className} ${selector}` : selector,
     })
+  }
+
+  function release() {
+    let { styleManager, styleCache = clientStyleCache } = runtime()
+    if (!styleManager) return
+    styleManager.remove(activeSelector)
+    // The cache memoizes a rule's text, so it goes when the last mixin releases the rule.
+    // Otherwise every distinct interpolated value would stay cached for the life of the page.
+    if (!styleManager.has?.(activeSelector)) styleCache.delete(activeKey)
   }
 
   function runtime() {
@@ -87,7 +107,7 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
 }
 
 const cssObject = createMixin<Element, [styles: CSSProps], ElementProps>(cssMixinType)
-export const cssText = createMixin<Element, [styles: string], ElementProps>(cssMixinType)
+export const cssTemplate = createMixin<Element, [styles: string], ElementProps>(cssMixinType)
 
 /**
  * Applies a generated class containing CSS declarations and native nested rules.
@@ -113,7 +133,15 @@ export function css(
   styles: CSSProps | TemplateStringsArray,
   ...values: (string | number)[]
 ): CSSMixinDescriptor {
-  return isStyleObject(styles) ? cssObject(styles) : cssText(String.raw(styles, ...values))
+  if (isStyleObject(styles)) return cssObject(styles)
+  // Indentation follows the template's position in the source, so drop it to give the same CSS
+  // the same class wherever it is written. An escaped newline continues a CSS string, where the
+  // whitespace after it is part of the value.
+  return cssTemplate(
+    String.raw(styles, ...values)
+      .trim()
+      .replace(/(?<!\\)\n\s+/g, '\n'),
+  )
 }
 
 // Generate a hash for style objects to create unique class names.
@@ -222,21 +250,26 @@ function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
   )
 }
 
-export function processStyleClass(styles: CSSProps | string, cache: StyleCache): StyleEntry {
+export function processStyleClass(
+  styles: CSSProps | string,
+  cache: StyleCache,
+  // Key by the serialized styles so a cache hit skips hashing and rule generation.
+  serialized: string = JSON.stringify(styles),
+): StyleEntry {
   if (typeof styles === 'string' ? !styles.trim() : Object.keys(styles).length === 0) {
     return { selector: '', css: '' }
   }
 
-  // Key by the serialized styles so a cache hit skips hashing and rule generation.
-  let serialized = JSON.stringify(styles)
   let entry = cache.get(serialized)
   if (!entry) {
     let selector = `rmxc-${hashStyle(serialized)}`
-    let css =
-      typeof styles === 'string'
-        ? ruleToCss(`.${selector}`, styles)
-        : styleToCss(styles, `.${selector}`)
-    entry = { selector, css }
+    entry = {
+      selector,
+      css:
+        typeof styles === 'string'
+          ? ruleToCss(`.${selector}`, styles)
+          : styleToCss(styles, `.${selector}`),
+    }
     cache.set(serialized, entry)
   }
   return entry

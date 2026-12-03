@@ -8,3 +8,5 @@ let linkStyle = css`
   }
 `
 ```
+
+`CSSMixinDescriptor` now describes both forms, so a descriptor's argument is either a style object or the CSS text of a template.

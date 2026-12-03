@@ -615,7 +615,9 @@ function ShowsLink() {
 }
 ```
 
-The template preserves declaration order and CSS escapes. String and number interpolations become CSS text verbatim, so supply trusted values and include units where CSS requires them. Nested selectors and conditional rules such as `@media` work inside the class. Define standalone rules such as `@font-face` and `@keyframes` in a stylesheet or a style object.
+The template's text becomes the body of the class, with CSS escapes intact and source indentation removed. String and number interpolations become CSS text verbatim, so supply trusted values and include units where CSS requires them. If the browser rejects the resulting rule, such as when a stray `}` closes the class early, the error is logged and rendering continues.
+
+Nested selectors and conditional rules such as `@media` work inside the class. Write declarations before them: Chrome and Edge before 130, Firefox before 132, and Safari before 18.2 apply a declaration that follows a nested rule as if it came first. Define standalone rules such as `@font-face` and `@keyframes` in a stylesheet or a style object.
 
 ### Nested Selectors
 

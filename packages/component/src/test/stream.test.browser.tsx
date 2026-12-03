@@ -1726,6 +1726,32 @@ describe('stream', () => {
       expect(spans[2].className).toBe('')
     })
 
+    it('gives matching template text one class at any indentation', async () => {
+      let html = await renderToString(
+        <div>
+          <span
+            mix={css`
+              color: red;
+            `}
+          />
+          <p>
+            <span
+              mix={css`
+                color: red;
+              `}
+            />
+          </p>
+        </div>,
+      )
+      let shelf = document.createElement('template')
+      shelf.innerHTML = html
+      let styles = shelf.content.querySelectorAll('style[data-rmx-style]')
+      expect(styles).toHaveLength(1)
+      let spans = shelf.content.querySelectorAll('span')
+      expect(spans[0].className).toMatch(/^rmxc-/)
+      expect(spans[1].className).toBe(spans[0].className)
+    })
+
     it('prevents css mixin styles from breaking out of style tags', async () => {
       let html = await renderToString(
         <div mix={[css({ color: '</style><script>globalThis.__xss = true</script><style>' })]} />,
