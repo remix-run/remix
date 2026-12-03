@@ -99,10 +99,12 @@ function isKeyframesAtRule(key: string): boolean {
   return /^@(?:-(?:webkit|moz|o)-)?keyframes/.test(key.toLowerCase())
 }
 
-// These at-rules take descriptors, not style rules. Nesting the element selector
-// inside them is invalid, so browsers drop the rule.
-function isDescriptorAtRule(key: string): boolean {
-  return /^@(?:property|font-face|counter-style|font-palette-values|page)(?![-\w])/i.test(key)
+// These at-rules define descriptors or functions rather than style rules.
+// Nesting the element selector inside them is invalid, so browsers drop the rule.
+function isNonSelectorAtRule(key: string): boolean {
+  return /^@(?:property|font-face|counter-style|font-palette-values|page|position-try|view-transition|font-feature-values|color-profile|function)(?![-\w])/i.test(
+    key,
+  )
 }
 
 // Generate a hash for style objects to create unique class names.
@@ -130,13 +132,11 @@ function styleToCss(styles: StyleObject, selector: string): string {
     if (!key.startsWith('@')) return nestedRuleToCss(key, record, '  ')
 
     // Conditional group rules (for example @media) scope declarations to the selector.
-    // @function, @keyframes, and descriptor at-rules are invalid with that selector
+    // @keyframes and descriptor/function at-rules are invalid with that selector
     // nested inside them, so they are emitted before the class rule.
-    if (key.startsWith('@function')) {
-      preludeAtRules.push(ruleToCss(key, indent(atRuleBodyToCss(record))))
-    } else if (isKeyframesAtRule(key)) {
+    if (isKeyframesAtRule(key)) {
       preludeAtRules.push(ruleToCss(key, indent(keyframesBodyToCss(record))))
-    } else if (isDescriptorAtRule(key)) {
+    } else if (isNonSelectorAtRule(key)) {
       preludeAtRules.push(ruleToCss(key, atRuleBodyToCss(record)))
     } else {
       // Default: keep at-rules nested with the element selector, even when empty
@@ -208,12 +208,15 @@ function keyframesBodyToCss(frames: StyleObject): string {
   return blocks.join('\n')
 }
 
-// Build the body for at-rules that should not include a selector wrapper (e.g., @function).
+// Build the body for at-rules that should not include a selector wrapper (e.g., @property, @function).
 // Nested selectors (&, :, ., [) aren't meaningful there, so only nested at-rules are rendered.
-function atRuleBodyToCss(styles: StyleObject): string {
-  return styleBodyToCss(styles, '  ', (key, record) =>
-    key.startsWith('@') ? ruleToCss(key, indent(atRuleBodyToCss(record))) : undefined,
-  )
+function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
+  let bodyPad = pad + '  '
+  return styleBodyToCss(styles, pad, (key, record) => {
+    if (!key.startsWith('@')) return undefined
+    let body = atRuleBodyToCss(record, bodyPad)
+    return body ? `${pad}${key} {\n${body}\n${pad}}` : `${pad}${key} {\n${pad}}`
+  })
 }
 
 export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
