@@ -152,8 +152,6 @@ describe('Trusted Types enforcement', () => {
       'raw-html',
       'script',
       'script',
-      'script',
-      'script',
     ])
   })
 
@@ -560,6 +558,191 @@ describe('Trusted Types enforcement', () => {
       'raw-html',
       'raw-html',
     ])
+  })
+
+  it('applies policy conversions when switching between strings and native HTML', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', { createHTML: html => html.replace('Value', 'Approved') })
+      let native = trustedTypes.createPolicy('app-html', { createHTML: html => html })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+      root.render(jsx('article', { innerHTML: native.createHTML('<p>Value</p>') }))
+      document.documentElement.dataset.native = document.querySelector('article').textContent
+      root.render(jsx('article', { innerHTML: unsafeHTML('<p>Value</p>') }))
+      document.documentElement.dataset.wrapped = document.querySelector('article').textContent
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.native).toBe('Value')
+    expect(doc.documentElement.dataset.wrapped).toBe('Approved')
+  })
+
+  it('disposes component children when replacing them with script text', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let signal
+      function Data(handle) {
+        return () => { signal = handle.signal; return '{}' }
+      }
+      let root = createRoot(document.body)
+      root.render(jsx('script', { type: 'text/javascript', nonce: 'document-nonce', children: jsx(Data, {}) }))
+      root.render(jsx('script', { type: 'text/javascript', nonce: 'document-nonce', children: 'void 0' }))
+      root.flush()
+      document.documentElement.dataset.disposed = String(signal.aborted)
+      document.documentElement.dataset.text = document.body.querySelector('script').textContent
+      root.dispose()
+    `,
+      { enforce: false },
+    )
+    expect(doc.documentElement.dataset.disposed).toBe('true')
+    expect(doc.documentElement.dataset.text).toBe('void 0')
+  })
+
+  it('preserves state for equivalent newly created native values', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-html', {
+        createHTML: html => html,
+        createScriptURL: url => url,
+      })
+      function content() {
+        return jsx('section', { children: [
+          jsx('article', { innerHTML: policy.createHTML('<input value="initial">') }),
+          jsx('iframe', { srcdoc: policy.createHTML('<p>Frame</p>') }),
+          jsx('script', { type: 'application/json', src: policy.createScriptURL('/assets/data.json') }),
+        ] })
+      }
+      let root = createRoot(document.body)
+      root.render(content())
+      let input = document.querySelector('input')
+      input.value = 'edited'
+      let frame = document.querySelector('iframe')
+      let script = document.body.querySelector('script')
+      let frameSetter = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc')
+      let scriptSetter = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src')
+      let writes = 0
+      Object.defineProperty(frame, 'srcdoc', {
+        get() { return frameSetter.get.call(this) },
+        set(value) { writes++; frameSetter.set.call(this, value) },
+      })
+      Object.defineProperty(script, 'src', {
+        get() { return scriptSetter.get.call(this) },
+        set(value) { writes++; scriptSetter.set.call(this, value) },
+      })
+      root.render(content())
+      document.documentElement.dataset.sameInput = String(document.querySelector('input') === input)
+      document.documentElement.dataset.value = document.querySelector('input').value
+      document.documentElement.dataset.writes = String(writes)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.sameInput).toBe('true')
+    expect(doc.documentElement.dataset.value).toBe('edited')
+    expect(doc.documentElement.dataset.writes).toBe('0')
+  })
+
+  it('retains string behavior with a tinyfill instead of a native factory', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      Object.defineProperty(window, 'trustedTypes', { value: { createPolicy: (_name, rules) => rules } })
+      let root = createRoot(document.body, {
+        trustedTypesPolicy: { createHTML() { throw new Error('must not call a tinyfill policy') } },
+      })
+      root.addEventListener('error', event => { throw event.error })
+      root.render(jsx('div', { id: 'legacy', innerHTML: unsafeHTML('<p>Legacy</p>') }))
+      root.flush()
+      document.documentElement.dataset.legacy = document.querySelector('#legacy p')?.textContent
+      root.dispose()
+    `,
+      { enforce: false },
+    )
+    expect(doc.documentElement.dataset.legacy).toBe('Legacy')
+  })
+
+  it('retains string behavior with a clobbered Trusted Types global', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let clobbered = document.createElement('form')
+      let field = document.createElement('input')
+      field.name = 'isHTML'
+      clobbered.append(field)
+      Object.defineProperty(window, 'trustedTypes', { value: clobbered })
+      let root = createRoot(document.body)
+      root.addEventListener('error', event => { throw event.error })
+      root.render(jsx('div', { id: 'legacy', innerHTML: unsafeHTML('<p>Legacy</p>') }))
+      root.flush()
+      document.documentElement.dataset.legacy = document.querySelector('#legacy p')?.textContent
+      root.dispose()
+    `,
+      { enforce: false },
+    )
+    expect(doc.documentElement.dataset.legacy).toBe('Legacy')
+  })
+
+  it('renders inert JSON script text without executable-script approval', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript() { throw new Error('Executable script text rejected') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('section', { children: [
+        jsx('script', { id: 'json', type: 'application/json', children: '{"ok":true}' }),
+        jsx('script', { id: 'ld', type: 'application/ld+json', children: '{"@type":"Thing"}' }),
+      ] }))
+      if (errors.length) throw new Error(errors.join('; '))
+      document.documentElement.dataset.json = document.querySelector('#json').textContent
+      document.documentElement.dataset.ld = document.querySelector('#ld').textContent
+      root.render(jsx('section', { children: [
+        jsx('script', { id: 'json', type: 'module', children: '{"ok":true}' }),
+        jsx('script', { id: 'ld', type: 'application/ld+json', children: '{"@type":"Thing"}' }),
+      ] }))
+      document.documentElement.dataset.blocked = errors[0]
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.json).toBe('{"ok":true}')
+    expect(doc.documentElement.dataset.ld).toBe('{"@type":"Thing"}')
+    expect(doc.documentElement.dataset.blocked).toContain('Executable script text rejected')
+  })
+
+  it('requires script approval after a mixin changes a data block to an active type', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript() { throw new Error('Executable script text rejected') },
+      })
+      let type = 'application/json'
+      let update
+      let withType = createMixin(handle => {
+        update = () => { type = 'module'; handle.update() }
+        return props => jsx(handle.element, { ...props, type })
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      root.addEventListener('error', event => {
+        document.documentElement.dataset.blocked = String(event.error)
+      })
+      root.render(jsx('script', { mix: withType(), children: '{}' }))
+      update()
+      root.flush()
+      root.render(jsx('script', { mix: withType(), children: '{}' }))
+      root.flush()
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.blocked).toContain('Executable script text rejected')
   })
 
   it('retains legacy behavior when the browser has no Trusted Types API', async (t) => {

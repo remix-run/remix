@@ -6,6 +6,8 @@ import {
   trustedAttribute,
   setTrustedAttribute,
   isScriptElement,
+  isScriptDataBlock,
+  areTrustedValuesEqual,
 } from './trusted-types.ts'
 import type { PortalNodeRenderer, PortalRanges } from './portal.ts'
 import type { NonceManager, ResourceNonces } from './nonce.ts'
@@ -1549,15 +1551,30 @@ function reconcileHost(
     if (reclaimed) syncHostControls(committed, scheduler)
   }
 
-  if (resolved.innerHTML == null && isScriptElement(dom) && typeof resolved.children === 'string') {
+  if (
+    resolved.innerHTML == null &&
+    isScriptElement(dom) &&
+    !isScriptDataBlock(dom, resolved.type) &&
+    typeof resolved.children === 'string'
+  ) {
     if (!hydratedMatch || dom.textContent !== resolved.children) {
-      if (!curr || prevProps.innerHTML != null || prevProps.children !== resolved.children) {
+      if (
+        !curr ||
+        prevProps.innerHTML != null ||
+        prevProps.children !== resolved.children ||
+        curr._children.length > 0 ||
+        isScriptDataBlock(dom, prevProps.type)
+      ) {
         setScriptText(dom, resolved.children, 'script', context.trustedTypesPolicy)
       }
     }
+    for (let child of curr?._children ?? EMPTY_CHILDREN) remove(child, null, context)
     committed._children = EMPTY_CHILDREN
   } else if (curr) {
-    if (prevProps.innerHTML != resolved.innerHTML) {
+    if (
+      prevProps.innerHTML !== resolved.innerHTML &&
+      !areTrustedValuesEqual(prevProps.innerHTML, resolved.innerHTML)
+    ) {
       let html = resolved.innerHTML
       if (portalRanges?.has(dom)) {
         portalRanges.setInnerHTML(
@@ -1570,7 +1587,11 @@ function reconcileHost(
       } else {
         setInnerHTML(dom, html, 'raw-html', context.trustedTypesPolicy)
       }
-    } else if (isScriptElement(dom) && typeof prevProps.children === 'string') {
+    } else if (
+      isScriptElement(dom) &&
+      !isScriptDataBlock(dom, prevProps.type) &&
+      typeof prevProps.children === 'string'
+    ) {
       dom.replaceChildren()
     }
     committed._children = diffChildren(curr._children, childInputs, dom, committed, context)
@@ -2318,7 +2339,7 @@ export function patchHostProps(
     let value = next[name]
     if (value == null) continue
     let prev = curr === EMPTY_PROPS ? undefined : curr[name]
-    if (value !== prev)
+    if (value !== prev && !areTrustedValuesEqual(value, prev))
       patchHostProp(dom, name, value, prev, isSvg, select, hydrating, trustedTypesPolicy)
   }
 

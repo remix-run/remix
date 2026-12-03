@@ -1106,6 +1106,8 @@ Content-Security-Policy: require-trusted-types-for 'script'; trusted-types app-r
 
 The example relies on the [frame content trust contract](#trusted-content-and-module-loading). Same-origin user content still needs validation or sanitization before the resolver returns it. Frame input includes parser chunks and internal inert SVG script shells. A sanitizer that removes scripts, styles, import maps, or streaming markers changes application behavior; applying `setHTML()` to every frame is not a compatible replacement. Initial server HTML is parsed by the browser without calling the policy. Policies do not replace `script-src`, `style-src`, or nonce checks.
 
+Frame updates to iframe `srcdoc` or protected script attributes request the `'raw-html'` or `'script'` purposes too. Extend the example's policy when your trusted frame responses need those updates.
+
 Native trusted values are passed to their sinks without converting them back to strings or asking the configured policy to approve them again. For example, pass a `TrustedHTML` produced by your application's sanitizer policy directly:
 
 ```tsx
@@ -1114,16 +1116,20 @@ function RichText(handle: Handle<{ html: TrustedHTML }>) {
 }
 ```
 
+Equivalent native values of the same trusted type avoid repeated DOM writes. Switching between `unsafeHTML(string)` and native `TrustedHTML` still applies the new value and any required policy conversion.
+
 Raw HTML props also include iframe `srcDoc` and `srcdoc`. `unsafeHTML(string)` remains supported, but under enforcement its string needs approval through `createHTML(value, 'raw-html')`. Native `TrustedScriptURL` values are accepted by a script's `src` prop.
 
-| Method            | Purpose        | Input                                                       |
-| ----------------- | -------------- | ----------------------------------------------------------- |
-| `createHTML`      | `'raw-html'`   | Raw HTML props and reconciled iframe `srcdoc` attributes.   |
-| `createHTML`      | `'frame'`      | Frame/document parser input and inert SVG script shells.    |
-| `createHTML`      | `'prefetch'`   | Inert HTML parsed for prefetch discovery.                   |
-| `createScript`    | `'import-map'` | Import map JSON installed before loading client entries.    |
-| `createScript`    | `'script'`     | Script string children and copied script-valued attributes. |
-| `createScriptURL` | `'script'`     | Script source attributes.                                   |
+HTML script data blocks with a non-JavaScript MIME type, such as `application/json` or `application/ld+json`, keep ordinary text rendering. Active script types still request `createScript` approval, including when a data block changes to an active type without changing its text.
+
+| Method            | Purpose        | Input                                                     |
+| ----------------- | -------------- | --------------------------------------------------------- |
+| `createHTML`      | `'raw-html'`   | Raw HTML props and reconciled iframe `srcdoc` attributes. |
+| `createHTML`      | `'frame'`      | Frame/document parser input and inert SVG script shells.  |
+| `createHTML`      | `'prefetch'`   | Inert HTML parsed for prefetch discovery.                 |
+| `createScript`    | `'import-map'` | Import map JSON installed before loading client entries.  |
+| `createScript`    | `'script'`     | Active script text and copied script-valued attributes.   |
+| `createScriptURL` | `'script'`     | Script source attributes.                                 |
 
 You can pass a native `TrustedTypePolicy` directly or provide a `TrustedTypesPolicy` object whose methods delegate to separate native policies. Every conversion must return the corresponding native trusted value. Exceptions remain effective: rendering or frame loads fail, and speculative prefetching skips a rejected response. Missing optional script conversions leave their sinks subject to the browser's enforcement. Client-entry module imports remain controlled by `loadModule`.
 

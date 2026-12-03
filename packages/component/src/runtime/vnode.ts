@@ -227,8 +227,20 @@ export function invariant(assertion: any, message?: string): asserts assertion {
   throw new Error(message ? `${prefix}: ${message}` : prefix)
 }
 
+export function getTrustedTypesFactory(): TrustedTypePolicyFactory | undefined {
+  let factory = typeof window === 'undefined' ? undefined : window.trustedTypes
+  if (
+    typeof factory?.isHTML === 'function' &&
+    typeof factory.isScript === 'function' &&
+    typeof factory.isScriptURL === 'function' &&
+    typeof factory.getAttributeType === 'function'
+  ) {
+    return factory
+  }
+}
+
 export function isTrustedHTML(value: unknown): value is TrustedHTML {
-  return typeof window !== 'undefined' && window.trustedTypes?.isHTML(value) === true
+  return getTrustedTypesFactory()?.isHTML(value) === true
 }
 
 class UnsafeHTMLValue {
