@@ -26,6 +26,7 @@ const nodeFetchServerImportUrl = pathToFileURL(
 const nodeTsxImportUrl = pathToFileURL(
   path.resolve(workspaceDir, 'packages/node-tsx/src/index.ts'),
 ).href
+const isBun = typeof process.versions.bun === 'string'
 const consoleMessageTimeout = 10_000
 const hmrConnectionTimeout = 15_000
 
@@ -1012,43 +1013,47 @@ describe('asset server HMR', () => {
     await waitForStylesheetLinkCount(page, '/assets/app/inactive.css', 0)
   })
 
-  it('does not refresh stylesheets after server updates from node-hmr', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+  it(
+    'does not refresh stylesheets after server updates from node-hmr',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture()
+      let server: NodeHmrTestServer | undefined
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await navigateToHmrPage(page)
-      await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        await navigateToHmrPage(page)
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
 
-      let stylesheetRequests: string[] = []
-      page.on('request', (request) => {
-        let url = new URL(request.url())
-        if (url.pathname === '/assets/app/styles.css' && url.searchParams.has('t')) {
-          stylesheetRequests.push(request.url())
-        }
-      })
-      let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(
-        fixture.rootDir,
-        'server-side-effect.ts',
-        `export const sideEffect = 'style-test'\n`,
-      )
-      // The runtime handles the server update after any queued browser updates, so a stylesheet
-      // refresh caused by this update would have been requested before the frame reload finished.
-      await serverFrameReloaded
-      await server.waitForReady(1)
+        let stylesheetRequests: string[] = []
+        page.on('request', (request) => {
+          let url = new URL(request.url())
+          if (url.pathname === '/assets/app/styles.css' && url.searchParams.has('t')) {
+            stylesheetRequests.push(request.url())
+          }
+        })
+        let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+        await write(
+          fixture.rootDir,
+          'server-side-effect.ts',
+          `export const sideEffect = 'style-test'\n`,
+        )
+        // The runtime handles the server update after any queued browser updates, so a stylesheet
+        // refresh caused by this update would have been requested before the frame reload finished.
+        await serverFrameReloaded
+        await server.waitForReady(1)
 
-      assert.deepEqual(stylesheetRequests, [])
-      await waitForStylesheetLinkCount(page, '/assets/app/styles.css', 1)
-      await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
-  })
+        assert.deepEqual(stylesheetRequests, [])
+        await waitForStylesheetLinkCount(page, '/assets/app/styles.css', 1)
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
+        assert.equal(server.readyCount, 2)
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
 
   it('recovers failed stylesheet updates after the HMR event stream reconnects', async (t) => {
     let fixture = await createHmrFixture()
@@ -1086,154 +1091,170 @@ describe('asset server HMR', () => {
     await waitForComputedStyle(page, '[data-testid="increment"]', 'color', 'rgb(0, 0, 255)')
   })
 
-  it('handles browser module, stylesheet, and server updates through node-hmr', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+  it(
+    'handles browser module, stylesheet, and server updates through node-hmr',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture()
+      let server: NodeHmrTestServer | undefined
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await navigateToHmrPage(page)
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      await waitForText(page, '[data-testid="client-label"]', 'Client: before')
-      await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+        await waitForText(page, '[data-testid="client-label"]', 'Client: before')
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
 
-      await write(
-        fixture.rootDir,
-        'app/client-message.ts',
-        getClientMessageSource('Client: browser update'),
-      )
-      await waitForText(page, '[data-testid="client-label"]', 'Client: browser update')
-      assert.equal(server.readyCount, 1)
+        await write(
+          fixture.rootDir,
+          'app/client-message.ts',
+          getClientMessageSource('Client: browser update'),
+        )
+        await waitForText(page, '[data-testid="client-label"]', 'Client: browser update')
+        assert.equal(server.readyCount, 1)
 
-      let styleRequest = waitForStylesheetResponse(page, 200)
-      await write(
-        fixture.rootDir,
-        'app/styles.css',
-        '[data-testid="client-label"] { color: blue; }\n',
-      )
-      await styleRequest
-      await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(0, 0, 255)')
-      assert.equal(server.readyCount, 1)
+        let styleRequest = waitForStylesheetResponse(page, 200)
+        await write(
+          fixture.rootDir,
+          'app/styles.css',
+          '[data-testid="client-label"] { color: blue; }\n',
+        )
+        await styleRequest
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(0, 0, 255)')
+        assert.equal(server.readyCount, 1)
 
-      let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
-      await serverFrameReloaded
-      await server.waitForReady(1)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
-  })
+        let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+        await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
+        await serverFrameReloaded
+        await server.waitForReady(1)
+        assert.equal(server.readyCount, 2)
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
 
-  it('reloads server-rendered content after a node-hmr server update', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+  it(
+    'reloads server-rendered content after a node-hmr server update',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture()
+      let server: NodeHmrTestServer | undefined
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      let ready = await server.waitForReady(0)
-      await navigateToHmrPage(page)
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      await page.locator('[data-testid="client-field"]').fill('typed before reload')
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        let ready = await server.waitForReady(0)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+        await page.locator('[data-testid="client-field"]').fill('typed before reload')
 
-      let serverReload = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(
-        fixture.rootDir,
-        'server-message.ts',
-        `export const serverMessage = 'Server: after restart'\n`,
-      )
+        let serverReload = waitForConsoleMessage(page, 'Server frame reload complete')
+        await write(
+          fixture.rootDir,
+          'server-message.ts',
+          `export const serverMessage = 'Server: after restart'\n`,
+        )
 
-      let restarted = await server.waitForReady(1)
-      assert.equal(restarted.pid, ready.pid)
-      await serverReload
-      await waitForText(page, '[data-testid="server-message"]', 'Server: after restart')
-      assert.equal(
-        await page.locator('[data-testid="client-field"]').inputValue(),
-        'typed before reload',
-      )
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
-  })
+        let restarted = await server.waitForReady(1)
+        assert.equal(restarted.pid, ready.pid)
+        await serverReload
+        await waitForText(page, '[data-testid="server-message"]', 'Server: after restart')
+        assert.equal(
+          await page.locator('[data-testid="client-field"]').inputValue(),
+          'typed before reload',
+        )
+        assert.equal(server.readyCount, 2)
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
 
-  it('recovers page reload requests after a failed node-hmr restart is fixed', async (t) => {
-    let fixture = await createNodeHmrFixture({ devProxy: true })
-    let server: NodeHmrTestServer | undefined
+  it(
+    'recovers page reload requests after a failed node-hmr restart is fixed',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture({ devProxy: true })
+      let server: NodeHmrTestServer | undefined
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      let requestFailures = monitorLocalRequestFailures(page, server.baseUrl)
-      await navigateToHmrPage(page)
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        let requestFailures = monitorLocalRequestFailures(page, server.baseUrl)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: before')
 
-      let restartFailed = server.waitForOutput(
-        /Failed running server\.tsx\. Waiting for file changes/,
-      )
-      await write(fixture.rootDir, 'server-message.ts', `export const serverMessage = \n`)
-      await restartFailed
+        let restartFailed = server.waitForOutput(
+          /Failed running server\.tsx\. Waiting for file changes/,
+        )
+        await write(fixture.rootDir, 'server-message.ts', `export const serverMessage = \n`)
+        await restartFailed
 
-      let reloadWhileBroken = page.goto('/')
+        let reloadWhileBroken = page.goto('/')
 
-      await write(
-        fixture.rootDir,
-        'server-message.ts',
-        `export const serverMessage = 'Server: after fix'\n`,
-      )
+        await write(
+          fixture.rootDir,
+          'server-message.ts',
+          `export const serverMessage = 'Server: after fix'\n`,
+        )
 
-      await ignoreAbortedNavigation(reloadWhileBroken)
-      await waitForText(page, '[data-testid="server-message"]', 'Server: after fix')
-      await requestFailures.assertNone(server.output)
-      assert.ok(server.readyCount > 1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
-  })
+        await ignoreAbortedNavigation(reloadWhileBroken)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: after fix')
+        await requestFailures.assertNone(server.output)
+        assert.ok(server.readyCount > 1)
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
 
-  it('keeps page reload requests successful during rapid node-hmr restarts', async (t) => {
-    let gates = await createFixtureGateServer()
-    t.after(gates.close)
-    let fixture = await createNodeHmrFixture({ devProxy: true, gateUrl: gates.url })
-    let server: NodeHmrTestServer | undefined
+  it(
+    'keeps page reload requests successful during rapid node-hmr restarts',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let gates = await createFixtureGateServer()
+      t.after(gates.close)
+      let fixture = await createNodeHmrFixture({ devProxy: true, gateUrl: gates.url })
+      let server: NodeHmrTestServer | undefined
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      let requestFailures = monitorLocalRequestFailures(page, server.baseUrl)
-      await navigateToHmrPage(page)
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        let requestFailures = monitorLocalRequestFailures(page, server.baseUrl)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: before')
 
-      // Hold a reload in the first server, then restart it and keep writing while its disposal is
-      // held. The restart drops the held request, so the proxy must retry it against the server
-      // that loads the last write.
-      let serverMessagePath = path.join(fixture.rootDir, 'server-message.ts')
-      let heldReload = gates.hold('navigate')
-      let reload = ignoreAbortedNavigation(page.goto('/'))
-      void reload.catch(() => {})
-      await heldReload.arrived
-      let disposal = gates.hold('dispose')
-      await writeServerMessage(server, serverMessagePath, 'Server: restart 1')
-      await disposal.arrived
-      await writeServerMessage(server, serverMessagePath, 'Server: restart 2')
-      await writeServerMessage(server, serverMessagePath, 'Server: after rapid restarts')
-      heldReload.release()
-      disposal.release()
-      await reload
+        // Hold a reload in the first server, then restart it and keep writing while its disposal is
+        // held. The restart drops the held request, so the proxy must retry it against the server
+        // that loads the last write.
+        let serverMessagePath = path.join(fixture.rootDir, 'server-message.ts')
+        let heldReload = gates.hold('navigate')
+        let reload = ignoreAbortedNavigation(page.goto('/'))
+        void reload.catch(() => {})
+        await heldReload.arrived
+        let disposal = gates.hold('dispose')
+        await writeServerMessage(server, serverMessagePath, 'Server: restart 1')
+        await disposal.arrived
+        await writeServerMessage(server, serverMessagePath, 'Server: restart 2')
+        await writeServerMessage(server, serverMessagePath, 'Server: after rapid restarts')
+        heldReload.release()
+        disposal.release()
+        await reload
 
-      await waitForText(page, '[data-testid="server-message"]', 'Server: after rapid restarts')
-      await requestFailures.assertNone(server.output)
-      assert.ok(server.readyCount > 1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
-  })
+        await waitForText(page, '[data-testid="server-message"]', 'Server: after rapid restarts')
+        await requestFailures.assertNone(server.output)
+        assert.ok(server.readyCount > 1)
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
 })
 
 async function writeServerMessage(

@@ -45,7 +45,7 @@
     "codegen": "node ./scripts/codegen.ts",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
