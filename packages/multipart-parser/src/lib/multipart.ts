@@ -215,21 +215,21 @@ const defaultMaxTotalSizePartAllowance = 20
 const headerDelimiter = '\r\n\r\n'
 const headerDelimiterBytes = encodeAsciiPattern(headerDelimiter)
 
-export class MultipartHeaderReader {
-  static findDelimiter(chunk: Uint8Array, start: number, end: number): number {
-    // Match the final LF first. A byte other than CR or LF rules out four possible starts.
-    for (let i = start + 3; i < end; ) {
-      let byte = chunk[i]
-      if (byte === 10) {
-        if (chunk[i - 1] === 13 && chunk[i - 2] === 10 && chunk[i - 3] === 13) return i - 3
-        i += 2
-      } else {
-        i += byte === 13 ? 1 : 4
-      }
+function findHeaderDelimiter(chunk: Uint8Array, start: number, end: number): number {
+  // Match the final LF first. A byte other than CR or LF rules out four possible starts.
+  for (let i = start + 3; i < end; ) {
+    let byte = chunk[i]
+    if (byte === 10) {
+      if (chunk[i - 1] === 13 && chunk[i - 2] === 10 && chunk[i - 3] === 13) return i - 3
+      i += 2
+    } else {
+      i += byte === 13 ? 1 : 4
     }
-    return -1
   }
+  return -1
+}
 
+export class MultipartHeaderReader {
   // Position in the input chunk immediately after the last completed header.
   nextIndex = 0
 
@@ -260,7 +260,7 @@ export class MultipartHeaderReader {
       }
     }
 
-    let headerEnd = MultipartHeaderReader.findDelimiter(chunk, start, end)
+    let headerEnd = findHeaderDelimiter(chunk, start, end)
     if (headerEnd !== -1) {
       let header = chunk.subarray(start, headerEnd)
       let nextIndex = headerEnd + headerDelimiter.length

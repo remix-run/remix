@@ -51,47 +51,58 @@ describe('MultipartHeaderReader', () => {
     assert.throws(() => reader.read(Buffer.from('X'), 0), MaxHeaderSizeExceededError)
   })
 
-  it('finds the first complete delimiter within the requested byte range', () => {
+  it('returns the header before the first complete delimiter in a read', () => {
     let bytes = Buffer.from('ab\r\nx\n\r\r\n\r\n\r\nx\r\n\r\n')
     for (let start = 0; start <= bytes.length; start++) {
       for (let end = start; end <= bytes.length; end++) {
+        let reader = new MultipartHeaderReader(bytes.length)
+        let header = reader.read(bytes.subarray(0, end), start)
         let offset = bytes.subarray(start, end).indexOf('\r\n\r\n')
-        assert.equal(
-          MultipartHeaderReader.findDelimiter(bytes, start, end),
-          offset === -1 ? -1 : start + offset,
-        )
+        if (offset === -1) {
+          assert.equal(header, undefined)
+        } else {
+          assert.deepEqual(header, bytes.subarray(start, start + offset))
+          assert.equal(reader.nextIndex, start + offset + 4)
+        }
       }
     }
   })
 
-  it('bounds search and copy work by the header size across reads', (t) => {
+  it('scans no further than the delimiter or the size limit', () => {
+    let reads = 0
+    // Count indexed byte reads while keeping native methods like subarray working.
+    function countReads(bytes: Uint8Array): Uint8Array {
+      return new Proxy(bytes, {
+        get(target, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+          let value = Reflect.get(target, key, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+
     let encoder = new TextEncoder()
     let header = encoder.encode(
       'Content-Disposition: form-data; name="field"\r\nContent-Type: text/plain',
     )
-    let chunks = createChunkedIterable(header.subarray(0, -5), 3)
-    let lastChunk = encoder.encode('plain\r\n\r\n' + 'field content '.repeat(40))
+    let body = 'field content '.repeat(4096)
     let reader = new MultipartHeaderReader(8192)
-
-    let search = t.mock.method(MultipartHeaderReader, 'findDelimiter')
-    let set = t.mock.method(Uint8Array.prototype, 'set')
-
-    // Each search misses until the last read, so its entire search range counts.
-    for (let chunk of chunks) reader.read(chunk, 0)
-    let searched = search.mock.calls.reduce(
-      (sum, { arguments: [, start, end] }) => sum + end - start,
-      0,
-    )
-    assert.ok(searched > 0 && searched <= 4 * header.length, `searched ${searched} bytes`)
-
-    let result = reader.read(lastChunk, 0)
-    let copied = set.mock.calls.reduce((sum, call) => sum + call.arguments[0].length, 0)
-    assert.ok(
-      copied <= 4 * header.length,
-      `copied ${copied} bytes for a ${header.length}-byte header`,
-    )
+    for (let chunk of createChunkedIterable(header.subarray(0, -5), 3)) {
+      assert.equal(reader.read(countReads(chunk), 0), undefined)
+    }
+    let result = reader.read(countReads(encoder.encode(`plain\r\n\r\n${body}`)), 0)
     assert.deepEqual(result, header)
     assert.equal(reader.nextIndex, 'plain\r\n\r\n'.length)
+    assert.ok(reads <= 2 * header.length, `read ${reads} bytes for a ${header.length}-byte header`)
+
+    reads = 0
+    let maxHeaderSize = 64
+    let oversized = new MultipartHeaderReader(maxHeaderSize)
+    assert.throws(
+      () => oversized.read(countReads(encoder.encode(body)), 0),
+      MaxHeaderSizeExceededError,
+    )
+    assert.ok(reads <= 2 * maxHeaderSize, `read ${reads} bytes with a ${maxHeaderSize}-byte limit`)
   })
 })
 
