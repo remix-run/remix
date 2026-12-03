@@ -155,7 +155,7 @@ function styleBodyToCss(
     if (isStyleObject(value)) {
       let rule = renderRule?.(key, value)
       if (rule) rules.push(rule)
-    } else if (!/^[&@:.\[]/.test(key)) {
+    } else if (typeof value !== 'boolean') {
       let normalizedValue = normalizeCssValue(key, value)
       if (normalizedValue !== undefined) {
         declarations.push(`${pad}${camelToKebab(key)}: ${normalizedValue};`)

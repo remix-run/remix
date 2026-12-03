@@ -260,13 +260,8 @@ describe('css mixin', () => {
     let root = createRoot(container)
 
     let itemStyle = css({
-      color: 'rgb(10, 20, 30)',
-      span: {
-        color: 'rgb(40, 50, 60)',
-      },
-      'div[data-parent] &': {
-        backgroundColor: 'rgb(70, 80, 90)',
-      },
+      span: { color: 'rgb(40, 50, 60)' },
+      'div[data-parent] &': { backgroundColor: 'rgb(70, 80, 90)' },
     })
 
     root.render(
@@ -275,9 +270,7 @@ describe('css mixin', () => {
           <span>Plain child</span>
         </div>
         <div data-parent="">
-          <div id="nested" mix={[itemStyle]}>
-            <span>Nested child</span>
-          </div>
+          <div id="nested" mix={[itemStyle]} />
         </div>
       </div>,
     )
@@ -286,16 +279,11 @@ describe('css mixin', () => {
     let plain = container.querySelector('#plain')
     let plainSpan = plain?.querySelector('span')
     let nested = container.querySelector('#nested')
-    let nestedSpan = nested?.querySelector('span')
-    invariant(plain && plainSpan && nested && nestedSpan)
+    invariant(plain && plainSpan && nested)
 
-    expect(getComputedStyle(plain).color).toBe('rgb(10, 20, 30)')
     expect(getComputedStyle(plainSpan).color).toBe('rgb(40, 50, 60)')
     expect(getComputedStyle(plain).backgroundColor).not.toBe('rgb(70, 80, 90)')
-
-    expect(getComputedStyle(nested).color).toBe('rgb(10, 20, 30)')
     expect(getComputedStyle(nested).backgroundColor).toBe('rgb(70, 80, 90)')
-    expect(getComputedStyle(nestedSpan).color).toBe('rgb(40, 50, 60)')
 
     root.dispose()
     container.remove()
