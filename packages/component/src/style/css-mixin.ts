@@ -28,8 +28,6 @@ type StyleManagerLike = {
  */
 export type CSSMixinDescriptor = MixinDescriptor<Element, [styles: CSSProps], ElementProps>
 
-const clientStyleCache: StyleCache = new Map()
-
 export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> = (handle) => {
   let activeSelector = ''
   let activeGeneration = -1
@@ -42,7 +40,7 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
   })
 
   return (styles, props) => {
-    let { styleManager, styleCache = clientStyleCache } = runtime()
+    let { styleManager, styleCache } = runtime()
     let { selector, css: cssText } = processStyleClass(styles, styleCache)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
 
@@ -209,18 +207,19 @@ function atRuleBodyToCss(styles: StyleObject): string {
   )
 }
 
-// Each server render starts with an empty style cache, so keep generated rules across renders.
-// Keying by the serialized styles keeps style objects that are mutated in place correct, and
-// evicting the least recently used rule keeps dynamic styles from growing the cache unbounded.
+// Keep generated rules across renders on both the server (where each render passes a fresh
+// per-render cache to collect its <style> tags) and the client. Keying by the serialized styles
+// keeps style objects that are mutated in place correct, and evicting the least recently used rule
+// keeps dynamic styles from growing the cache unbounded.
 const STYLE_RULE_CACHE_LIMIT = 1000
 const styleRuleCache: StyleCache = new Map()
 
-export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
+export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEntry {
   if (Object.keys(styles).length === 0) return { selector: '', css: '' }
 
   // Key by the serialized styles so a cache hit skips hashing and rule generation.
   let serialized = JSON.stringify(styles)
-  let entry = cache.get(serialized)
+  let entry = cache?.get(serialized)
   if (entry) return entry
 
   entry = styleRuleCache.get(serialized)
@@ -235,7 +234,7 @@ export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEnt
     }
   }
   styleRuleCache.set(serialized, entry)
-  cache.set(serialized, entry)
+  cache?.set(serialized, entry)
 
   return entry
 }

@@ -71,6 +71,24 @@ describe('processStyleClass', () => {
     expect(regenerated).toEqual(evicted)
   })
 
+  it('reuses and evicts rules through the shared cache when called without a per-render cache', () => {
+    let kept = processStyleClass({ color: 'indigo' })
+    let evicted = processStyleClass({ color: 'salmon' })
+
+    expect(processStyleClass({ color: 'indigo' })).toBe(kept)
+    expect(processStyleClass({ color: 'indigo' }, new Map())).toBe(kept)
+
+    for (let index = 0; index < 1000; index++) {
+      processStyleClass({ color: 'indigo' })
+      processStyleClass({ tabSize: index })
+    }
+
+    expect(processStyleClass({ color: 'indigo' })).toBe(kept)
+    let regenerated = processStyleClass({ color: 'salmon' })
+    expect(regenerated).not.toBe(evicted)
+    expect(regenerated).toEqual(evicted)
+  })
+
   it('keeps declaration order for the same properties written in a different order', () => {
     let cache = new Map<string, { selector: string; css: string }>()
     processStyleClass({ margin: 0, marginTop: '5px' }, cache)
