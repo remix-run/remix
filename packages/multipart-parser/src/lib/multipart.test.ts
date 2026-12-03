@@ -10,6 +10,7 @@ import {
   MultipartHeaderReader,
   MultipartParseError,
   MultipartParser,
+  MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
   parseMultipart,
@@ -44,6 +45,12 @@ function createChunkedStream(body: Uint8Array, chunkSize: number): ReadableStrea
 }
 
 describe('MultipartHeaderReader', () => {
+  it('rejects the next header line as soon as it exceeds the size limit', () => {
+    let reader = new MultipartHeaderReader('X-A: a'.length)
+    assert.equal(reader.read(Buffer.from('X-A: a\r\n'), 0), undefined)
+    assert.throws(() => reader.read(Buffer.from('X'), 0), MaxHeaderSizeExceededError)
+  })
+
   it('finds the first complete delimiter within the requested byte range', () => {
     let bytes = Buffer.from('ab\r\nx\n\r\r\n\r\n\r\nx\r\n\r\n')
     for (let start = 0; start <= bytes.length; start++) {
@@ -479,21 +486,25 @@ describe('parseMultipart', async () => {
     assert.equal(parts[0].text, 'hello')
   })
 
-  it('accepts headers at maxHeaderSize when their delimiters span chunks', () => {
+  it('enforces maxHeaderSize at every chunk size', () => {
     let message = createMultipartMessage(boundary, { first: 'hello', other: 'world' })
-    let maxHeaderSize = 'Content-Disposition: form-data; name="first"'.length
+    let maxHeaderSize = 'Content-Disposition: form-data; name=first'.length
 
-    let parts = Array.from(
-      parseMultipart(createChunkedIterable(message, 1), { boundary, maxHeaderSize }),
-    )
-
-    assert.deepEqual(
-      parts.map((part) => [part.name, part.text]),
-      [
-        ['first', 'hello'],
-        ['other', 'world'],
-      ],
-    )
+    for (let size = 1; size <= message.length; size++) {
+      let chunks = createChunkedIterable(message, size)
+      let parts = Array.from(parseMultipart(chunks, { boundary, maxHeaderSize }))
+      assert.deepEqual(
+        parts.map((part) => [part.name, part.text]),
+        [
+          ['first', 'hello'],
+          ['other', 'world'],
+        ],
+      )
+      assert.throws(
+        () => Array.from(parseMultipart(chunks, { boundary, maxHeaderSize: maxHeaderSize - 1 })),
+        MaxHeaderSizeExceededError,
+      )
+    }
   })
 
   it('throws when the number of parts exceeds maxParts', () => {
