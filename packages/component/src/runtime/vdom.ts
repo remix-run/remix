@@ -2268,7 +2268,17 @@ export function patchHostProps(
     for (let name in curr) {
       if (skipHostProp(name, select)) continue
       let value = next[name]
-      if (value == null) patchHostProp(dom, name, value, curr[name], isSvg, select, false)
+      if (value == null) {
+        let prev = curr[name]
+        if (
+          prev != null ||
+          (value === null &&
+            prev === undefined &&
+            (name === 'checked' || (name === 'value' && select === null)))
+        ) {
+          patchHostProp(dom, name, value, prev, isSvg, select, false)
+        }
+      }
     }
   }
   for (let name in next) {
@@ -2360,13 +2370,6 @@ function patchHostProp(
   let attr = name === 'style' ? 'style' : normalizeAttributeName(name, isSvg)
 
   if (value == null) {
-    if (
-      (name === 'value' || name === 'checked') &&
-      prev === undefined &&
-      (value === undefined || (name === 'value' && select !== null))
-    ) {
-      return
-    }
     if (canUseProperty(dom, name, isSvg, attr)) {
       try {
         if (name === 'value' || name === 'defaultValue') dom[name] = ''
