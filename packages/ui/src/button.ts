@@ -98,7 +98,6 @@ const buttonMixin: MixinFactory<HTMLElement, [options?: ButtonOptions], ElementP
     let nextProps: ElementProps = {
       ...props,
       role: isNativeButton ? props.role : (props.role ?? 'button'),
-      type: isNativeButton && props.type === undefined ? 'button' : props.type,
       disabled: isNativeButton
         ? disabled && !focusableWhenDisabled
           ? true

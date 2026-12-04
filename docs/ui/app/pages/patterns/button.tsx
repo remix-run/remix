@@ -51,12 +51,6 @@ const nonButtonAnatomyCode = await highlightSource(`
   </div>
 `)
 
-const submitCode = await highlightSource(`
-  <button type="submit" disabled={isPending} mix={button({ focusableWhenDisabled: true })}>
-    {isPending ? 'Saving…' : 'Save'}
-  </button>
-`)
-
 const accessibilityCode = await highlightSource(`
   <>
     <button
@@ -97,16 +91,6 @@ export default function ButtonPage(handle: Handle<PageProps>) {
       <Section id="anatomy" title="Anatomy">
         <CodeBlock html={anatomyCode} />
         <CodeBlock html={nonButtonAnatomyCode} />
-      </Section>
-      <Section id="submit-buttons" title="Submit buttons">
-        <p>
-          Unlike a plain HTML <code>&lt;button&gt;</code>, <code>button()</code> defaults{' '}
-          <code>type</code> to <code>&quot;button&quot;</code> when omitted so buttons inside forms
-          do not submit accidentally. Pass <code>type=&quot;submit&quot;</code> explicitly when a
-          button should submit a form. When combined with <code>focusableWhenDisabled: true</code>,
-          implicit form submission targeting the disabled button is also blocked.
-        </p>
-        <CodeBlock html={submitCode} />
       </Section>
       <Section id="focusable-when-disabled" title="Focusable when disabled">
         <p>
@@ -175,9 +159,6 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           </ApiEntry>
         </ApiTable>
         <ApiTable id="button-attributes" label="Attribute" typeLabel="Value">
-          <ApiEntry name="type" type="button">
-            Defaulted on <code>&lt;button&gt;</code> elements when <code>type</code> is omitted.
-          </ApiEntry>
           <ApiEntry name="role" type="button">
             Applied to non-button elements when <code>role</code> is not provided.
           </ApiEntry>

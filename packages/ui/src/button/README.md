@@ -60,7 +60,7 @@ export function InstallCommand() {
 
 ## Behavior Notes
 
-- Native `<button>` elements default `type` to `'button'` when `type` is omitted. Specify `type="submit"` explicitly for submit buttons.
+- Native `<button>` elements keep their standard HTML `type` behavior (defaulting to `'submit'` inside forms unless `type="button"` is set).
 - When disabled with `focusableWhenDisabled: false` (default), native `<button>` elements keep the native `disabled` attribute and omit `aria-disabled`; non-button elements set `aria-disabled="true"` and omit `tabindex` (or set `tabindex="-1"` on `<a href>`).
 - When a native `<button>` sets `aria-disabled="true"` directly without `disabled`, `focusableWhenDisabled` defaults to `true` unless `focusableWhenDisabled: false` is passed.
 - When disabled with `focusableWhenDisabled: true`, native `<button>` elements strip the native `disabled` attribute and set `aria-disabled="true"`, so keyboard focus (`:focus-visible`) and pointer hover (`pointerenter` / `pointerleave`) continue to work.

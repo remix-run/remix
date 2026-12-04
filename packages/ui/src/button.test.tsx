@@ -28,10 +28,13 @@ afterEach(() => {
 })
 
 describe('button', () => {
-  it('defaults native button type to button and preserves explicit types', () => {
+  it('preserves native button type without overriding it', () => {
     let { container } = renderApp(
       <>
         <button mix={button()}>Default</button>
+        <button type="button" mix={button()}>
+          Button
+        </button>
         <button type="submit" mix={button()}>
           Submit
         </button>
@@ -39,10 +42,11 @@ describe('button', () => {
     )
 
     let buttons = container.querySelectorAll('button')
-    expect(buttons[0].getAttribute('type')).toBe('button')
+    expect(buttons[0].getAttribute('type')).toBe(null)
     expect(buttons[0].getAttribute('role')).toBe(null)
     expect(buttons[0].hasAttribute('data-disabled')).toBe(false)
-    expect(buttons[1].getAttribute('type')).toBe('submit')
+    expect(buttons[1].getAttribute('type')).toBe('button')
+    expect(buttons[2].getAttribute('type')).toBe('submit')
   })
 
   it('uses native disabled and data-disabled on disabled native buttons by default', () => {
@@ -566,9 +570,7 @@ describe('button', () => {
       </>,
     )
 
-    expect(html).toContain(
-      '<button type="button" aria-disabled="true" data-disabled="">Publish</button>',
-    )
+    expect(html).toContain('<button aria-disabled="true" data-disabled="">Publish</button>')
     expect(html).toContain('<span role="button" tabindex="0">Custom</span>')
   })
 })
