@@ -1,7 +1,7 @@
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
 
-import { scriptEntry } from '../actions/assets/controller.ts'
+import { getScriptEntry } from '../actions/assets/controller.ts'
 
 export interface DocumentProps {
   children?: RemixNode
@@ -13,7 +13,7 @@ const DEFAULT_TITLE = 'Timeboxer'
 export function Document(handle: Handle<DocumentProps>) {
   return () => {
     let { title = DEFAULT_TITLE, children } = handle.props
-    let { href, importMap, preloads } = scriptEntry
+    let { href, importMap, preloads } = getScriptEntry()
 
     return (
       <html lang="en">
