@@ -126,7 +126,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           preventing page scroll on <code>keydown</code>) by dispatching a bubbling{' '}
           <code>click</code> event that preserves modifier keys.
         </p>
-        <Example id="custom-host-example" example={customHost} title="Non-native host" />
+        <Example id="custom-host-example" example={customHost} />
       </Section>
       <Section id="accessibility" title="Accessibility">
         <p>
