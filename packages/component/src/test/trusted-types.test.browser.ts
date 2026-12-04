@@ -26,6 +26,38 @@ describe('Trusted Types enforcement', () => {
     expect(doc.documentElement.dataset.defaultPolicy).toBe('null')
   })
 
+  it('reports a single CSP violation when rejecting property-backed trusted attributes', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let violations = []
+      let sentinel = Promise.withResolvers()
+      document.addEventListener('securitypolicyviolation', event => {
+        if (event.effectiveDirective !== 'require-trusted-types-for') return
+        violations.push(event.sample)
+        if (event.sample.includes('sentinel')) sentinel.resolve()
+      })
+      let errors = []
+      let root = createRoot(document.body)
+      root.addEventListener('error', event => errors.push(event.error.name))
+      root.render(jsx('script', { src: '/blocked.js' }))
+      root.flush()
+      root.render(jsx('iframe', { srcdoc: unsafeHTML('<p>Blocked</p>') }))
+      root.flush()
+      try { document.createElement('div').innerHTML = 'sentinel' } catch {}
+      await sentinel.promise
+      document.documentElement.dataset.errors = JSON.stringify(errors)
+      document.documentElement.dataset.violations = String(violations.length)
+      root.dispose()
+    `,
+    )
+    expect(JSON.parse(doc.documentElement.dataset.errors ?? '[]')).toEqual([
+      'TypeError',
+      'TypeError',
+    ])
+    expect(doc.documentElement.dataset.violations).toBe('3')
+  })
+
   it('rejects frame parsing without an application policy', async (t) => {
     let doc = await renderTrustedTypesDocument(
       t,

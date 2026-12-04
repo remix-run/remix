@@ -2538,7 +2538,17 @@ function patchHostProp(
     try {
       dom[name] = value
       return
-    } catch {}
+    } catch (error) {
+      if (
+        getTrustedTypesFactory()?.getPropertyType(
+          dom.localName,
+          name,
+          dom.namespaceURI ?? undefined,
+        )
+      ) {
+        throw error
+      }
+    }
   }
 
   if (typeof value === 'function') return

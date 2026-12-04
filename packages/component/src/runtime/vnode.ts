@@ -233,7 +233,8 @@ export function getTrustedTypesFactory(): TrustedTypePolicyFactory | undefined {
     typeof factory?.isHTML === 'function' &&
     typeof factory.isScript === 'function' &&
     typeof factory.isScriptURL === 'function' &&
-    typeof factory.getAttributeType === 'function'
+    typeof factory.getAttributeType === 'function' &&
+    typeof factory.getPropertyType === 'function'
   ) {
     return factory
   }
