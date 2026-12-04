@@ -85,9 +85,9 @@ export default function ButtonPage(handle: Handle<PageProps>) {
       <p>
         Use a plain native <code>&lt;button&gt;</code> by default. Reach for <code>button()</code>{' '}
         when a disabled button needs to stay focusable and hoverable (such as loading states or
-        disabled actions paired with tooltips), or when another element needs button semantics and
-        keyboard activation. Activate the example above with <code>Tab</code> and <code>Enter</code>{' '}
-        to see focus stay on the button while saving.
+        disabled actions paired with tooltips), or when a non-button element needs button semantics
+        and keyboard activation. Activate the example above with <code>Tab</code> and{' '}
+        <code>Enter</code> to see focus stay on the button while saving.
       </p>
       <Section id="anatomy" title="Anatomy">
         <p>
@@ -117,7 +117,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           states.
         </p>
       </Section>
-      <Section id="other-elements" title="Other elements">
+      <Section id="non-button-elements" title="Non-button elements">
         <p>
           When applied to an element other than <code>&lt;button&gt;</code>, <code>button()</code>{' '}
           adds <code>role=&quot;button&quot;</code>, manages <code>tabIndex</code>, and activates on{' '}
