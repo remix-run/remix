@@ -6,11 +6,17 @@
 
 .docs-markdown p {
   margin: 0 0 var(--rmx-space-lg);
+  text-wrap: pretty;
+}
+
+.docs-markdown :is(blockquote, li) {
+  text-wrap: pretty;
 }
 
 .docs-markdown :is(h1, h2, h3, h4, h5, h6) {
   position: relative;
   scroll-margin-top: calc(var(--site-header-height) + var(--rmx-space-xl));
+  text-wrap: balance;
 }
 
 .docs-markdown :is(h1, h2, h3, h4, h5, h6)::before {
@@ -300,16 +306,6 @@ pre code {
 @media (hover: none) {
   [data-code-block-copy] {
     opacity: 1;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .shiki {
-    color: var(--shiki-dark) !important;
-  }
-
-  .shiki span {
-    color: var(--shiki-dark) !important;
   }
 }
 

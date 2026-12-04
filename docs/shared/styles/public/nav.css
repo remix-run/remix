@@ -47,5 +47,4 @@ a.docs-nav-item:hover {
 a.docs-nav-item[aria-current] {
   color: var(--rmx-color-text-primary);
   background: var(--docs-nav-selected-background);
-  font-weight: var(--rmx-font-weight-medium);
 }
