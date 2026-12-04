@@ -1,1 +1,0 @@
-Popovers no longer move focus back to the `focusOnHide()` target when another control outside the popover and its nested surfaces already holds focus, including when focus moves during exit animations.
