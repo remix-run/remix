@@ -3783,7 +3783,14 @@ describe('run', () => {
         <Tabs
           panels={[
             <p mix={css({ color: 'rgb(1, 2, 3)' })}>One</p>,
-            <article mix={[css({ color: 'rgb(4, 5, 6)' }), css({ paddingTop: 7 })]}>
+            <article
+              mix={[
+                css`
+                  color: rgb(4, 5, 6);
+                `,
+                css({ paddingTop: 7 }),
+              ]}
+            >
               <span mix={css({ fontWeight: 700 })}>Two</span>
             </article>,
           ]}

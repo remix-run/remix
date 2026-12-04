@@ -46,6 +46,47 @@ describe('hydration', () => {
       expect(getComputedStyle(existingDiv).color).toBe('rgb(255, 0, 0)')
     })
 
+    it('hydrates and updates a tagged template with nested rules and interpolated values', async () => {
+      function panel(width: number, accent: string) {
+        return (
+          <div
+            mix={css`
+              width: ${width}px;
+              @media (min-width: 0px) {
+                & > span {
+                  color: red;
+                  color: ${accent};
+                }
+              }
+            `}
+          >
+            <span>Featured</span>
+          </div>
+        )
+      }
+
+      container.innerHTML = await renderToString(panel(12, 'blue'))
+      let div = container.querySelector('div')
+      let span = container.querySelector('span')
+      invariant(div && span)
+      let serverClass = div.className
+      expect(serverClass).toMatch(/^rmxc-/)
+      expect(getComputedStyle(span).color).toBe('rgb(0, 0, 255)')
+
+      let root = createRoot(container)
+      root.render(panel(12, 'blue'))
+      root.flush()
+      expect(container.querySelector('div')).toBe(div)
+      expect(div.className).toBe(serverClass)
+
+      root.render(panel(24, 'green'))
+      root.flush()
+      expect(div.className).not.toBe(serverClass)
+      expect(getComputedStyle(div).width).toBe('24px')
+      expect(getComputedStyle(span).color).toBe('rgb(0, 128, 0)')
+      root.dispose()
+    })
+
     it('updates css mixin after hydration', async () => {
       let html = await renderToString(<div mix={[css({ color: 'red' })]}>Hello</div>)
       container.innerHTML = html

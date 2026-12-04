@@ -1,11 +1,12 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { createRoot } from '../runtime/vdom.ts'
+import { createFrameHandle, createRoot } from '../runtime/vdom.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { createMixin } from '../runtime/mixins/mixin.ts'
 import type { MixinBeforeRemoveEvent } from '../runtime/mixins/mixin.ts'
 import { css } from './css-mixin.ts'
 import type { CSSMixinDescriptor } from './css-mixin.ts'
+import { getDefaultStyleManager } from './stylesheet.ts'
 
 describe('css mixin', () => {
   it('styles select elements', () => {
@@ -204,6 +205,92 @@ describe('css mixin', () => {
 
     root.dispose()
     container.remove()
+  })
+
+  it('drops cached rule text when a client-only rule is released', () => {
+    let styleCache = new Map<string, { selector: string; css: string }>()
+    let frame = createFrameHandle({
+      $runtime: { styleManager: getDefaultStyleManager(), styleCache },
+    })
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container, { frame })
+
+    root.render(
+      <div
+        mix={css`
+          width: ${11}px;
+        `}
+      />,
+    )
+    root.flush()
+    root.render(
+      <div
+        mix={css`
+          width: ${22}px;
+        `}
+      />,
+    )
+    root.flush()
+    expect(styleCache.size).toBe(1)
+
+    root.render(null)
+    root.flush()
+    expect(styleCache.size).toBe(0)
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('reports a rule the browser rejects and keeps rendering', (t) => {
+    let errorSpy = t.mock.method(console, 'error', () => {})
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let baseline = countAdoptedRules()
+
+    // The interpolated brace closes the class rule early.
+    root.render(
+      <div
+        mix={css`
+          color: red;
+          ${'}'}
+        `}
+      >
+        Rejected
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(div.textContent).toBe('Rejected')
+    expect(div.className).toMatch(/^rmxc-/)
+    expect(countAdoptedRules()).toBe(baseline)
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+    let error = errorSpy.mock.calls[0]?.arguments[0]
+    invariant(error instanceof Error)
+    expect(error.message).toContain('css mixin rule was rejected')
+
+    root.render(null)
+    root.flush()
+    expect(countAdoptedRules()).toBe(baseline)
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('drops template indentation and keeps whitespace after an escaped newline', () => {
+    let descriptor = css`
+      color: red;
+
+      &::after {
+        content: 'a\
+          b';
+      }
+    `
+
+    expect(descriptor.args[0]).toBe("color: red;\n&::after {\ncontent: 'a\\\n          b';\n}")
   })
 
   it('keeps a dynamic rule alive while a mixin persists the node for an exit transition', async () => {

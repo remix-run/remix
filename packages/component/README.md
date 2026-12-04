@@ -383,7 +383,7 @@ Lowercase JSX tags render host elements. Props become attributes, with a few con
 </label>
 ```
 
-`style` and `css()` use the same numeric conventions. When a property accepts both a number and a length, numbers select the unitless meaning: `tabSize: 4` means four spaces and `maskBorderWidth: 2` means twice the border width; use `'4px'` or `'2px'` for lengths. Numeric shorthands follow their CSS grammar: `animation: 2` sets the iteration count, and `borderImage: 2` sets the slice. Use strings with units for times and angles, such as `animationDuration: '200ms'` and `rotate: '45deg'`, and strings for multi-part values such as `hyphenateLimitChars: '6 3 2'`.
+`style` and the object form of `css()` use the same numeric conventions. When a property accepts both a number and a length, numbers select the unitless meaning: `tabSize: 4` means four spaces and `maskBorderWidth: 2` means twice the border width; use `'4px'` or `'2px'` for lengths. Numeric shorthands follow their CSS grammar: `animation: 2` sets the iteration count, and `borderImage: 2` sets the slice. Use strings with units for times and angles, such as `animationDuration: '200ms'` and `rotate: '45deg'`, and strings for multi-part values such as `hyphenateLimitChars: '6 3 2'`.
 
 The unitless list includes standard, draft, and legacy properties; serializing a value does not add browser support or validate its allowed range. `null`, `undefined`, `NaN`, and infinite numbers are omitted.
 
@@ -589,6 +589,36 @@ function FavoriteToggle(handle: Handle) {
 }
 ```
 
+### Tagged Templates
+
+Use `css` as a template tag to write the body of the generated class in CSS syntax. This mixin changes a link's underline on hover.
+
+```tsx
+import { css } from 'remix/component'
+
+function ShowsLink() {
+  let offset = 3
+  return () => (
+    <a
+      href="/shows"
+      mix={css`
+        text-underline-offset: ${offset}px;
+
+        &:hover {
+          text-decoration-thickness: 2px;
+        }
+      `}
+    >
+      Upcoming shows
+    </a>
+  )
+}
+```
+
+The template's text becomes the body of the class, with CSS escapes intact and source indentation removed. String and number interpolations become CSS text verbatim, so supply trusted values and include units where CSS requires them. If the browser rejects the resulting rule, such as when a stray `}` closes the class early, the error is logged and rendering continues.
+
+Nested selectors and conditional rules such as `@media` work inside the class. Write declarations before them: Chrome and Edge before 130, Firefox before 132, and Safari before 18.2 apply a declaration that follows a nested rule as if it came first. Define standalone rules such as `@font-face` and `@keyframes` in a stylesheet or a style object.
+
 ### Nested Selectors
 
 - `&` refers to the element itself, as in `'&:hover'`, `'&::before'`, `'&[aria-pressed="true"]'`, and `'& h2'`.
@@ -602,7 +632,7 @@ Prefer state selectors such as `'&:hover .label'` or `'&[aria-expanded="true"]'`
 
 ### Dynamic Values
 
-Each distinct style object becomes its own class and rule. Use `css(...)` for styles that come from a small set of states, and the `style` prop for values that change continuously, such as progress, coordinates, or transforms:
+Each distinct style object or template result becomes its own class and rule. Use `css` for styles that come from a small set of states, and the `style` prop for values that change continuously, such as progress, coordinates, or transforms:
 
 ```tsx
 import { css } from 'remix/component'
