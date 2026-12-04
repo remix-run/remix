@@ -40,11 +40,11 @@ For non-button elements, `button()` automatically detects the element type and a
 import { on } from 'remix/component'
 import { button } from '@remix-run/ui/button'
 
-export function ReleaseCard() {
+export function InstallCommand() {
   return () => (
-    <div mix={[button(), on('click', createDraft)]}>
-      <h3>Create release draft</h3>
-      <p>Start a new draft from the latest tag</p>
+    <div mix={[button(), on('click', copyCommand)]}>
+      <code>npm i remix</code>
+      <span>Copy</span>
     </div>
   )
 }

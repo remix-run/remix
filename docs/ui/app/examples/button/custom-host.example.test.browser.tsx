@@ -4,14 +4,14 @@ import Example from './custom-host.example.tsx'
 import { element, mount } from '../test-helpers.ts'
 
 describe('Button custom host example', () => {
-  it('adds button semantics and keyboard activation to a block-level host', async (t) => {
+  it('adds button semantics and keyboard activation to a non-button element', async (t) => {
     let timers = t.useFakeTimers()
     let result = await mount(t, <Example />)
     let control = element(result.container, '[role="button"]')
 
     assert.equal(control.tagName, 'DIV')
     assert.equal(control.tabIndex, 0)
-    assert.equal(element(control, 'h3').textContent?.trim(), 'Create release draft')
+    assert.equal(control.lastElementChild?.textContent?.trim(), 'Copy')
 
     await result.act(() => {
       control.dispatchEvent(
@@ -22,9 +22,9 @@ describe('Button custom host example', () => {
       )
     })
 
-    assert.equal(element(control, 'h3').textContent?.trim(), 'Draft created')
+    assert.equal(control.lastElementChild?.textContent?.trim(), 'Copied')
 
     await result.act(() => timers.advance(1500))
-    assert.equal(element(control, 'h3').textContent?.trim(), 'Create release draft')
+    assert.equal(control.lastElementChild?.textContent?.trim(), 'Copy')
   })
 })

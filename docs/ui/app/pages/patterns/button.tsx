@@ -39,15 +39,15 @@ const customHostAnatomyCode = await highlightSource(`
   <div
     mix={[
       button({ disabled: isDisabled }),
-      on('click', handleAction),
+      on('click', copyCommand),
       css({
         '&[data-disabled]': {},
         '&:focus-visible': {},
       }),
     ]}
   >
-    <h3>Create release draft</h3>
-    <p>Start a new draft from the latest tag</p>
+    <code>npm i remix</code>
+    <span>Copy</span>
   </div>
 `)
 
@@ -123,7 +123,10 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           adds <code>role=&quot;button&quot;</code>, manages <code>tabIndex</code>, and activates on{' '}
           <code>Enter</code> (<code>keydown</code>) and <code>Space</code> (<code>keyup</code>,
           preventing page scroll on <code>keydown</code>) by dispatching a bubbling{' '}
-          <code>click</code> event that preserves modifier keys.
+          <code>click</code> event that preserves modifier keys. In the example below, using a{' '}
+          <code>&lt;div&gt;</code> lets users click or press <code>Enter</code> to copy the full
+          command while still allowing them to drag-select part of the text, which native{' '}
+          <code>&lt;button&gt;</code> elements block.
         </p>
         <Example id="custom-host-example" example={customHost} />
       </Section>
