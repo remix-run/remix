@@ -713,7 +713,7 @@ export class Database<dialect extends string = string> {
   ): Promise<Array<TableRowWith<table, LoadedRelationMap<relations>>>> {
     let query: QueryForTable<table> = this.query(asQueryTableInput(table))
 
-    if (options?.where) {
+    if (options?.where !== undefined) {
       query = query.where(options.where)
     }
 
@@ -745,7 +745,7 @@ export class Database<dialect extends string = string> {
   ): Promise<number> {
     let query: QueryForTable<table> = this.query(asQueryTableInput(table))
 
-    if (options?.where) {
+    if (options?.where !== undefined) {
       query = query.where(options.where)
     }
 
