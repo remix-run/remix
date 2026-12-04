@@ -383,6 +383,9 @@ export class Database<dialect extends string = string> {
       get capabilities() {
         return database.capabilities
       },
+      get inTransaction() {
+        return database.#token !== undefined
+      },
       now() {
         return database.now()
       },

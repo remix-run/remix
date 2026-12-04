@@ -26,11 +26,11 @@ export async function loadRelationsForRows(
 ): Promise<Record<string, unknown>[]> {
   let output = rows.map((row) => ({ ...row }))
 
-  let relationNames = Object.keys(relationMap)
+  let relations = Object.entries(relationMap)
 
-  for (let relationName of relationNames) {
-    let relation = relationMap[relationName]
-
+  // Checked for every relation before any of them loads, so naming a relation of another table
+  // rejects before a query has started for its siblings.
+  for (let [relationName, relation] of relations) {
     if (relation.sourceTable !== sourceTable) {
       throw new DataTableQueryError(
         'Relation "' +
@@ -40,15 +40,31 @@ export async function loadRelationsForRows(
           '"',
       )
     }
+  }
 
-    let values = await resolveRelationValues(database, output, relation)
+  let values: unknown[][]
+
+  // A transaction's queries share one connection, which runs them one at a time.
+  if (database.capabilities.concurrentQueries && !database.inTransaction) {
+    values = await Promise.all(
+      relations.map(([, relation]) => resolveRelationValues(database, output, relation)),
+    )
+  } else {
+    values = []
+
+    for (let [, relation] of relations) {
+      values.push(await resolveRelationValues(database, output, relation))
+    }
+  }
+
+  relations.forEach(([relationName], relationIndex) => {
     let index = 0
 
     while (index < output.length) {
-      output[index][relationName] = values[index]
+      output[index][relationName] = values[relationIndex][index]
       index += 1
     }
-  }
+  })
 
   return output
 }

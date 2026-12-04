@@ -1,0 +1,1 @@
+Databases backed by a pool now load the relations of one `with()` at the same time, each on its own connection, instead of one after another. Relations still load one after another inside a transaction and on a database created from a single `mysql2` connection. `db.capabilities.concurrentQueries` reports which applies.
