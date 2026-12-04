@@ -1,6 +1,6 @@
-Added `@remix-run/ui/button` with the `button()` mixin for accessible button behavior on native `<button>` elements and non-native hosts.
+Added `@remix-run/ui/button` with the `button()` mixin for accessible button behavior on native `<button>` elements and other elements.
 
-`button()` detects the host element type to apply the right semantics and keyboard activation automatically, adds `data-disabled` for consistent styling, and supports `focusableWhenDisabled` so disabled buttons can stay in the tab order and receive hover events (such as during loading states or alongside tooltips) while blocking interaction.
+`button()` detects the element type to apply the right semantics and keyboard activation automatically, adds `data-disabled` for consistent styling, and supports `focusableWhenDisabled` so disabled buttons can stay in the tab order and receive hover events (such as during loading states or alongside tooltips) while blocking interaction.
 
 ```tsx
 import { css, on } from 'remix/component'

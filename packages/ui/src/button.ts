@@ -186,6 +186,6 @@ const buttonMixin: MixinFactory<HTMLElement, [options?: ButtonOptions], ElementP
 
 /**
  * Adds accessible button behavior, `data-disabled`, and optional `focusableWhenDisabled`
- * support to native `<button>` elements and non-native hosts.
+ * support to native `<button>` elements and other elements.
  */
 export const button = buttonMixin
