@@ -1,9 +1,9 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
-import Example from './custom-host.example.tsx'
+import Example from './non-button.example.tsx'
 import { element, mount } from '../test-helpers.ts'
 
-describe('Button custom host example', () => {
+describe('Button non-button element example', () => {
   it('adds button semantics and keyboard activation to a non-button element', async (t) => {
     let timers = t.useFakeTimers()
     let result = await mount(t, <Example />)

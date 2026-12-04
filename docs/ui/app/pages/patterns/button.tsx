@@ -14,7 +14,7 @@ export const meta = {
 } satisfies PageMeta
 
 const basic = await loadExample('button/basic')
-const customHost = await loadExample('button/custom-host')
+const nonButton = await loadExample('button/non-button')
 
 const anatomyCode = await highlightSource(`
   import { button } from '@remix-run/ui/button'
@@ -35,7 +35,7 @@ const anatomyCode = await highlightSource(`
   </button>
 `)
 
-const customHostAnatomyCode = await highlightSource(`
+const nonButtonAnatomyCode = await highlightSource(`
   <div
     mix={[
       button({ disabled: isDisabled }),
@@ -96,7 +96,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           activation automatically.
         </p>
         <CodeBlock html={anatomyCode} />
-        <CodeBlock html={customHostAnatomyCode} />
+        <CodeBlock html={nonButtonAnatomyCode} />
       </Section>
       <Section id="focusable-when-disabled" title="Focusable when disabled">
         <p>
@@ -128,7 +128,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           command while still allowing them to drag-select part of the text, which native{' '}
           <code>&lt;button&gt;</code> elements block.
         </p>
-        <Example id="custom-host-example" example={customHost} />
+        <Example id="non-button-example" example={nonButton} />
       </Section>
       <Section id="accessibility" title="Accessibility">
         <p>

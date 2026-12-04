@@ -4,7 +4,7 @@ import type { Handle } from 'remix/component'
 
 const command = 'npm i remix'
 
-export default function ExampleCustomHostButton(handle: Handle) {
+export default function ExampleNonButton(handle: Handle) {
   let copied = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
