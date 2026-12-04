@@ -1,3 +1,5 @@
+/// <reference types="trusted-types" preserve="true" />
+
 import type * as dom from './dom.d.ts'
 import type { FragmentProps, Handle, PortalProps, RenderFn } from './component.ts'
 
@@ -225,6 +227,23 @@ export function invariant(assertion: any, message?: string): asserts assertion {
   throw new Error(message ? `${prefix}: ${message}` : prefix)
 }
 
+export function getTrustedTypesFactory(): TrustedTypePolicyFactory | undefined {
+  let factory = typeof window === 'undefined' ? undefined : window.trustedTypes
+  if (
+    typeof factory?.isHTML === 'function' &&
+    typeof factory.isScript === 'function' &&
+    typeof factory.isScriptURL === 'function' &&
+    typeof factory.getAttributeType === 'function' &&
+    typeof factory.getPropertyType === 'function'
+  ) {
+    return factory
+  }
+}
+
+export function isTrustedHTML(value: unknown): value is TrustedHTML {
+  return getTrustedTypesFactory()?.isHTML(value) === true
+}
+
 class UnsafeHTMLValue {
   #value: string
 
@@ -247,7 +266,7 @@ export type UnsafeHTML = UnsafeHTMLValue
 /**
  * Explicitly allows a string to be inserted into an element as raw HTML.
  *
- * This function does not sanitize or otherwise modify the HTML. Only pass trusted content or
+ * This function does not create native `TrustedHTML`, sanitize, or otherwise modify the HTML. Only pass trusted content or
  * content that your application has already sanitized.
  *
  * @param value The raw HTML string to allow.
@@ -261,16 +280,16 @@ export function unsafeHTML(value: string): UnsafeHTML {
 }
 
 interface NormalizedUnsafeHTMLProps extends Record<string, unknown> {
-  innerHTML?: string
-  srcDoc?: string
-  srcdoc?: string
+  innerHTML?: string | TrustedHTML
+  srcDoc?: string | TrustedHTML
+  srcdoc?: string | TrustedHTML
 }
 
 /**
  * Validates and unwraps every host prop that can cause the browser to parse raw HTML.
  *
  * @param props The authored host props to normalize.
- * @returns Host props with opaque raw-HTML values replaced by their strings.
+ * @returns Host props with opaque wrappers replaced by strings and native trusted values preserved.
  * @internal
  */
 const UNSAFE_HTML_PROPS = ['innerHTML', 'srcDoc', 'srcdoc'] as const
@@ -291,10 +310,10 @@ export function normalizeUnsafeHTMLProps(
   for (let name of UNSAFE_HTML_PROPS) {
     let value = props[name]
     if (value === undefined) continue
-    let html = UnsafeHTMLValue.read(value)
+    let html = isTrustedHTML(value) ? value : UnsafeHTMLValue.read(value)
     invariant(
       html !== undefined,
-      `Invalid ${name} prop: expected a value created with unsafeHTML()`,
+      `Invalid ${name} prop: expected a value created with unsafeHTML() or native TrustedHTML`,
     )
     normalized[name] = html
   }

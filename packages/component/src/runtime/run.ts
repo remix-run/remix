@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
 import { getNonceManager } from './nonce.ts'
 import {
   createFrame,
@@ -43,6 +44,14 @@ import { TypedEventTarget } from './vnode.ts'
  * Options for starting the client runtime with {@link run}.
  */
 export interface RunInit {
+  /**
+   * Application policy for HTML parsing and script sinks in this runtime, its hydrated roots,
+   * nested frames, and default prefetching. Accepts a native policy or an adapter returning native
+   * trusted values. Without a policy, string writes remain subject to the document's CSP.
+   * Browsers without Trusted Types keep their existing string behavior.
+   */
+  trustedTypesPolicy?: TrustedTypesPolicy | undefined
+
   /**
    * Loads the named browser module export for a hydrated `clientEntry()`.
    *
@@ -200,6 +209,7 @@ export function run(init: RunInit): AppRuntime {
     data: {},
     registry,
     processClientEntryPreloads: init.processClientEntryPreloads,
+    trustedTypesPolicy: init.trustedTypesPolicy,
   })
 
   let appController = new AbortController()
@@ -225,7 +235,7 @@ export function run(init: RunInit): AppRuntime {
     })
   }
   startNavigationListener(signal, frames)
-  startPrefetching(signal, init.prefetch)
+  startPrefetching(signal, init.prefetch, init.trustedTypesPolicy)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
     throw error

@@ -1008,7 +1008,7 @@ function buildSelectedOptionSegment(
   if (props.innerHTML === undefined) {
     buildSegment(props.children, context, childBuf)
   } else {
-    childBuf.html = props.innerHTML
+    childBuf.html = String(props.innerHTML)
   }
   context.elementDepth--
   // Native options without a value use their text with ASCII whitespace collapsed.

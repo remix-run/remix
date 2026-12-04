@@ -1,3 +1,5 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
+import { setTrustedAttribute } from './trusted-types.ts'
 import { invariant } from './vnode.ts'
 import { excludePortalRanges, getStableIndexes, placeNodeBefore } from './vdom.ts'
 import {
@@ -47,7 +49,7 @@ function diffMatchedNode(current: Node, next: Node, context: FrameContext): void
       current.toggleAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE, true)
       return
     }
-    diffElementAttributes(current, next)
+    diffElementAttributes(current, next, context.trustedTypesPolicy)
     if (
       current instanceof HTMLTextAreaElement &&
       next instanceof HTMLTextAreaElement &&
@@ -60,7 +62,11 @@ function diffMatchedNode(current: Node, next: Node, context: FrameContext): void
   }
 }
 
-export function diffElementAttributes(current: Element, next: Element): void {
+export function diffElementAttributes(
+  current: Element,
+  next: Element,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): void {
   if (!current.hasAttributes() && !next.hasAttributes()) return
   let prevAttrNames = current.getAttributeNames()
   let nextAttrNames = next.getAttributeNames()
@@ -85,7 +91,13 @@ export function diffElementAttributes(current: Element, next: Element): void {
     let nextVal = readAttribute(next, name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
-      current.setAttribute(name, nextVal == null ? '' : String(nextVal))
+      setTrustedAttribute(
+        current,
+        name,
+        nextVal == null ? '' : String(nextVal),
+        next.getAttributeNode(name)?.namespaceURI ?? undefined,
+        trustedTypesPolicy,
+      )
     }
   }
 }

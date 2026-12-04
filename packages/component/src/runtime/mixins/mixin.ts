@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from '../trusted-types.ts'
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
@@ -450,6 +451,7 @@ function createMixinRuntime(
   let boundNode: Element | undefined
   let boundParent: ParentNode | undefined
   let boundTarget: CommittedHostNode | undefined
+  let trustedTypesPolicy: TrustedTypesPolicy | undefined
   let controller: AbortController | undefined
   let removal: 'active' | 'removing' | 'removed' | PersistedMixinRemoval = 'active'
   let phases: Set<SchedulerPhaseType> | undefined
@@ -559,7 +561,7 @@ function createMixinRuntime(
             next = target._mp = nm
               ? nm.resolveResourceNonce(target.type, next, target._parent)
               : next
-            patchHostProps(prev, next, node)
+            patchHostProps(prev, next, node, undefined, false, trustedTypesPolicy)
             syncHostControls(target, scheduler)
             if (node.parentNode) restoreAncestorSelect(node.parentNode)
             runtime.dispatchUpdate('commit')
@@ -641,7 +643,8 @@ function createMixinRuntime(
       runners.length = count
       return mixed
     },
-    bind(target, _context, reclaimed = false, parent) {
+    bind(target, context, reclaimed = false, parent) {
+      trustedTypesPolicy = context.trustedTypesPolicy
       let domParent = parent ?? target._dom.parentNode
       invariant(domParent, 'Expected mounted host node to have a DOM parent')
       let prevNode = boundNode
