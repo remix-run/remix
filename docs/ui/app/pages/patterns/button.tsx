@@ -9,8 +9,7 @@ export const meta = {
   title: 'Button',
   slug: 'button',
   category: 'patterns',
-  description:
-    'Keep disabled buttons focusable and hoverable, or give non-native hosts accessible button behavior.',
+  description: 'Accessible button behavior for native buttons and other elements.',
   importPath: '@remix-run/ui/button',
 } satisfies PageMeta
 
@@ -86,15 +85,15 @@ export default function ButtonPage(handle: Handle<PageProps>) {
       <p>
         Use a plain native <code>&lt;button&gt;</code> by default. Reach for <code>button()</code>{' '}
         when a disabled button needs to stay focusable and hoverable (such as loading states or
-        disabled actions paired with tooltips), or when a non-<code>&lt;button&gt;</code> host needs
-        button semantics and keyboard activation. Activate the example above with <code>Tab</code>{' '}
-        and <code>Enter</code> to see focus stay on the button while saving.
+        disabled actions paired with tooltips), or when another element needs button semantics and
+        keyboard activation. Activate the example above with <code>Tab</code> and <code>Enter</code>{' '}
+        to see focus stay on the button while saving.
       </p>
       <Section id="anatomy" title="Anatomy">
         <p>
-          Attach <code>button()</code> directly to a native <code>&lt;button&gt;</code> or a
-          non-native host. The mixin detects the host element type to apply native or custom-host
-          button behavior automatically.
+          Attach <code>button()</code> directly to a native <code>&lt;button&gt;</code> or another
+          element. The mixin detects the element type to apply the right semantics and keyboard
+          activation automatically.
         </p>
         <CodeBlock html={anatomyCode} />
         <CodeBlock html={customHostAnatomyCode} />
@@ -118,7 +117,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
           states.
         </p>
       </Section>
-      <Section id="custom-host" title="Non-native hosts">
+      <Section id="other-elements" title="Other elements">
         <p>
           When applied to an element other than <code>&lt;button&gt;</code>, <code>button()</code>{' '}
           adds <code>role=&quot;button&quot;</code>, manages <code>tabIndex</code>, and activates on{' '}
@@ -130,7 +129,7 @@ export default function ButtonPage(handle: Handle<PageProps>) {
       </Section>
       <Section id="accessibility" title="Accessibility">
         <p>
-          Native <code>&lt;button&gt;</code> hosts default <code>type</code> to{' '}
+          Native <code>&lt;button&gt;</code> elements default <code>type</code> to{' '}
           <code>&quot;button&quot;</code> when omitted so buttons inside forms do not submit
           accidentally. Pass <code>type=&quot;submit&quot;</code> explicitly for form submission.
         </p>
@@ -148,13 +147,13 @@ export default function ButtonPage(handle: Handle<PageProps>) {
         <h3 id="button-reference">button(options?)</h3>
         <p>
           Adds button semantics, <code>data-disabled</code>, disabled interaction blocking, and
-          non-native keyboard activation. Disabled state can be set via{' '}
-          <code>options.disabled</code>, the host&apos;s <code>disabled</code> prop, or{' '}
+          keyboard activation for non-button elements. Disabled state can be set via{' '}
+          <code>options.disabled</code>, the element&apos;s <code>disabled</code> prop, or{' '}
           <code>aria-disabled</code>.
         </p>
         <ApiTable id="button-options" label="Option" defaults>
           <ApiEntry name="disabled" type="boolean">
-            Disables the button and blocks user interaction. Also respects host{' '}
+            Disables the button and blocks user interaction. Also respects the element&apos;s{' '}
             <code>disabled</code> and <code>aria-disabled</code> props.
           </ApiEntry>
           <ApiEntry name="focusableWhenDisabled" type="boolean" defaultValue="false">
@@ -164,28 +163,28 @@ export default function ButtonPage(handle: Handle<PageProps>) {
             <code>aria-disabled=&quot;true&quot;</code> directly without <code>disabled</code>.
           </ApiEntry>
           <ApiEntry name="tabIndex" type="number">
-            Overrides the resolved <code>tabIndex</code> when the button is focusable. Non-native
-            hosts default to <code>0</code> when enabled or focusable while disabled.
+            Overrides the resolved <code>tabIndex</code> when the button is focusable. Non-button
+            elements default to <code>0</code> when enabled or focusable while disabled.
           </ApiEntry>
         </ApiTable>
         <ApiTable id="button-attributes" label="Attribute" typeLabel="Value">
           <ApiEntry name="type" type="button">
-            Defaulted on native <code>&lt;button&gt;</code> hosts when <code>type</code> is omitted.
+            Defaulted on <code>&lt;button&gt;</code> elements when <code>type</code> is omitted.
           </ApiEntry>
           <ApiEntry name="role" type="button">
-            Applied to non-native hosts when <code>role</code> is not provided.
+            Applied to non-button elements when <code>role</code> is not provided.
           </ApiEntry>
           <ApiEntry name="disabled" type="true | absent">
-            Applied to native <code>&lt;button&gt;</code> hosts when disabled and{' '}
+            Applied to <code>&lt;button&gt;</code> elements when disabled and{' '}
             <code>focusableWhenDisabled</code> is false. Stripped when{' '}
             <code>focusableWhenDisabled</code> is true.
           </ApiEntry>
           <ApiEntry name="aria-disabled" type="true | absent">
-            Applied when disabled on non-native hosts, or on native <code>&lt;button&gt;</code>{' '}
-            hosts with <code>focusableWhenDisabled: true</code>.
+            Applied when disabled on non-button elements, or on <code>&lt;button&gt;</code> elements
+            with <code>focusableWhenDisabled: true</code>.
           </ApiEntry>
           <ApiEntry name="data-disabled" type="present | absent">
-            Present whenever the button is disabled, regardless of host type or{' '}
+            Present whenever the button is disabled, regardless of element type or{' '}
             <code>focusableWhenDisabled</code>.
           </ApiEntry>
         </ApiTable>
