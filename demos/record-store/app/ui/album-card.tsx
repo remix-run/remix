@@ -36,12 +36,14 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
 
     return (
       <div
+        // Match this card to its live element when frame reloads reorder the grid.
+        data-rmx-key={album.slug}
         data-test-slug={album.slug}
         data-album-id={album.id}
         mix={css({
           display: 'flex',
           flexDirection: 'column',
-          background: 'white',
+          background: 'var(--surface)',
           borderRadius: '8px',
           overflow: 'hidden',
           boxShadow: '0 2px 4px rgba(0, 0, 0, 0.1)',
