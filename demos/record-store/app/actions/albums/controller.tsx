@@ -1,52 +1,20 @@
-import { createController } from 'remix/router'
-import { and, eq, ilike, ne } from 'remix/data-table'
+import { createController, type RouterTypes } from 'remix/router'
+import { and, eq, ilike, ne, type OrderByTuple } from 'remix/data-table'
 import * as s from 'remix/data-schema'
 
 import { albums, albumTracks } from '../../data/schema.ts'
 import { routes } from '../../routes.ts'
 import { getAlbumImage, resolveAlbumCover } from '../../utils/album-images.ts'
 import { browsingResponseInit } from '../browsing-response.ts'
-import { IndexPage } from './index-page.tsx'
-import { GenreNotFoundPage, GenrePage } from './genre-page.tsx'
+import { Catalog, GenreNotFoundPage, IndexPage } from './index-page.tsx'
 import { AlbumNotFoundPage, ShowPage } from './show-page.tsx'
 import { RelatedAlbums } from './related-albums.tsx'
+import { albumSorts, type AlbumSort } from './public/sort-select.tsx'
 
 export default createController(routes.albums, {
   actions: {
-    async index({ db, render, request }) {
-      let allAlbums = await db.findMany(albums, { orderBy: ['id', 'asc'] })
-      allAlbums = await Promise.all(allAlbums.map(resolveAlbumCover))
-      let genreRows = await db
-        .query(albums)
-        .select('genre')
-        .distinct()
-        .orderBy('genre', 'asc')
-        .all()
-
-      return render(
-        <IndexPage allAlbums={allAlbums} genres={genreRows.map((row) => row.genre)} />,
-        browsingResponseInit(request),
-      )
-    },
-
-    async genre({ db, params, render, request }) {
-      let genre = params.genre
-      let matchingAlbums = await db.findMany(albums, {
-        where: ilike('genre', genre),
-        orderBy: ['id', 'asc'],
-      })
-
-      if (matchingAlbums.length === 0) {
-        return render(<GenreNotFoundPage genre={genre} />, { status: 404 })
-      }
-
-      matchingAlbums = await Promise.all(matchingAlbums.map(resolveAlbumCover))
-
-      return render(
-        <GenrePage genre={genre} matchingAlbums={matchingAlbums} />,
-        browsingResponseInit(request),
-      )
-    },
+    index: (context) => renderBrowse(context),
+    genre: (context) => renderBrowse(context, context.params.genre),
 
     async show({ db, params, render, request }) {
       let rows = await db
@@ -110,3 +78,61 @@ export default createController(routes.albums, {
     },
   },
 })
+
+const albumOrder: Record<AlbumSort, OrderByTuple<typeof albums>> = {
+  featured: ['id', 'asc'],
+  title: ['title', 'asc'],
+  artist: ['artist', 'asc'],
+  price: ['price', 'asc'],
+  year: ['release_year', 'desc'],
+}
+
+// One URL, two representations: the whole page, or just the catalog frame it targets.
+async function renderBrowse(
+  { db, render, request, url }: RouterTypes['context'],
+  genre?: string,
+): Promise<Response> {
+  let isCatalogFrame = request.headers.get('X-Remix-Target') === 'catalog'
+  let sortParam = s.parseSafe(s.enum_(albumSorts), url.searchParams.get('sort'))
+  let sort = sortParam.success ? sortParam.value : 'featured'
+  let matchingAlbums = await db.findMany(albums, {
+    where: genre ? ilike('genre', genre) : undefined,
+    orderBy: albumOrder[sort],
+  })
+
+  if (genre && matchingAlbums.length === 0) {
+    return isCatalogFrame
+      ? render(<p>No records found in the "{genre}" category.</p>, { status: 404 })
+      : render(<GenreNotFoundPage genre={genre} />, { status: 404 })
+  }
+
+  matchingAlbums = await Promise.all(matchingAlbums.map(resolveAlbumCover))
+
+  if (isCatalogFrame) {
+    let sortHrefs = Object.fromEntries(
+      albumSorts.map((value) => {
+        let options = { searchParams: { sort: value } }
+        let href = genre
+          ? routes.albums.genre.href({ genre }, options)
+          : routes.albums.index.href(null, options)
+        return [value, href]
+      }),
+    ) as Record<AlbumSort, string>
+
+    return render(
+      <Catalog albums={matchingAlbums} genre={genre} sort={sort} sortHrefs={sortHrefs} />,
+      browsingResponseInit(request),
+    )
+  }
+
+  let genreRows = await db.query(albums).select('genre').distinct().orderBy('genre', 'asc').all()
+
+  return render(
+    <IndexPage
+      catalogSrc={url.pathname + url.search}
+      firstAlbum={matchingAlbums[0]}
+      genres={genreRows.map((row) => row.genre)}
+    />,
+    browsingResponseInit(request),
+  )
+}
