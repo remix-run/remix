@@ -1,6 +1,6 @@
 # button
 
-`button` provides headless button behavior for native `<button>` elements and other elements. Use it when a button needs to stay focusable and hoverable while disabled (such as loading states or disabled actions paired with a tooltip), or when a non-button element must behave like an accessible button.
+`button` provides accessible button behavior for native `<button>` elements and other elements. Use it when a button needs to stay focusable and hoverable while disabled (such as loading states or disabled actions paired with a tooltip), or when a non-button element must behave like an accessible button.
 
 ## Usage
 

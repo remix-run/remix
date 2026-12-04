@@ -4,7 +4,7 @@ import { button } from '@remix-run/ui/button'
 
 /**
  * @name Button Primitive
- * @description Headless button behavior for native buttons, focusable disabled states, and other elements.
+ * @description Accessible button behavior for native buttons, focusable disabled states, and other elements.
  * @layout center
  */
 export default function Example(handle: Handle) {
