@@ -10,7 +10,7 @@ export const meta = {
   slug: 'button',
   category: 'patterns',
   description:
-    'Accessible button behavior with focusable disabled states and non-native host support.',
+    'Keep disabled buttons focusable and hoverable, or give non-native hosts accessible button behavior.',
   importPath: '@remix-run/ui/button',
 } satisfies PageMeta
 
@@ -83,11 +83,18 @@ export default function ButtonPage(handle: Handle<PageProps>) {
   return () => (
     <PageLayout page={meta} pages={handle.props.pages}>
       <Example id="basic" example={basic} hero />
+      <p>
+        Use a plain native <code>&lt;button&gt;</code> by default. Reach for <code>button()</code>{' '}
+        when a disabled button needs to stay focusable and hoverable (such as loading states or
+        disabled actions paired with tooltips), or when a non-<code>&lt;button&gt;</code> host needs
+        button semantics and keyboard activation. Activate the example above with <code>Tab</code>{' '}
+        and <code>Enter</code> to see focus stay on the button while saving.
+      </p>
       <Section id="anatomy" title="Anatomy">
         <p>
           Attach <code>button()</code> directly to a native <code>&lt;button&gt;</code> or a
-          non-native host. The mixin inspects the host element automatically so no extra flag is
-          required to distinguish native buttons from custom elements.
+          non-native host. The mixin detects the host element type to apply native or custom-host
+          button behavior automatically.
         </p>
         <CodeBlock html={anatomyCode} />
         <CodeBlock html={customHostAnatomyCode} />
