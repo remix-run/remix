@@ -55,7 +55,6 @@ export function InstallCommand() {
 - `button(options?)`: wires button semantics, `data-disabled`, disabled event suppression, and keyboard activation.
   - `disabled`: disables the button. Also respects the element's `disabled` and `aria-disabled` props.
   - `focusableWhenDisabled`: keeps the button in the tab order and hoverable when disabled by using `aria-disabled="true"` instead of the native `disabled` attribute (default `false`).
-  - `tabIndex`: overrides the resolved `tabIndex` when focusable.
 - `ButtonOptions`: option type for `button()`.
 
 ## Behavior Notes

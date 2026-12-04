@@ -16,10 +16,6 @@ export interface ButtonOptions {
    * @default false
    */
   focusableWhenDisabled?: boolean
-  /**
-   * Overrides the resolved `tabIndex` when the button is focusable.
-   */
-  tabIndex?: number
 }
 
 function propIsTrue(value: unknown): boolean {
@@ -88,12 +84,12 @@ const buttonMixin: MixinFactory<HTMLElement, [options?: ButtonOptions], ElementP
 
     let hostTabIndex = props.tabIndex ?? props.tabindex
     let tabIndex = isNativeButton
-      ? (options.tabIndex ?? hostTabIndex)
+      ? hostTabIndex
       : disabled && !focusableWhenDisabled
         ? isAnchor && Boolean(props.href)
           ? -1
           : undefined
-        : (options.tabIndex ?? hostTabIndex ?? 0)
+        : (hostTabIndex ?? 0)
 
     let nextProps: ElementProps = {
       ...props,

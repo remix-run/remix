@@ -68,7 +68,6 @@ const typeDefinitions = {
   ButtonOptions: await highlightSource(`export interface ButtonOptions {
   disabled?: boolean
   focusableWhenDisabled?: boolean
-  tabIndex?: number
 }`),
 }
 
@@ -152,10 +151,6 @@ export default function ButtonPage(handle: Handle<PageProps>) {
             <code>aria-disabled=&quot;true&quot;</code> instead of the native <code>disabled</code>{' '}
             attribute. Defaults to <code>true</code> when a native <code>&lt;button&gt;</code> sets{' '}
             <code>aria-disabled=&quot;true&quot;</code> directly without <code>disabled</code>.
-          </ApiEntry>
-          <ApiEntry name="tabIndex" type="number">
-            Overrides the resolved <code>tabIndex</code> when the button is focusable. Non-button
-            elements default to <code>0</code> when enabled or focusable while disabled.
           </ApiEntry>
         </ApiTable>
         <ApiTable id="button-attributes" label="Attribute" typeLabel="Value">
