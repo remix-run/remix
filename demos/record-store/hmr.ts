@@ -2,12 +2,15 @@ import { once } from 'node:events'
 import * as http from 'node:http'
 
 import { createFetchProxy } from 'remix/fetch-proxy'
-import { createHmrReadyFetch, run } from 'remix/node-hmr'
 import { createRequestListener } from 'remix/node-fetch-server'
 
 const hmrProxyPort = process.env.PORT ? parseInt(process.env.PORT, 10) : 44100
 const hmrEventPort = process.env.HMR_PORT ? parseInt(process.env.HMR_PORT, 10) : hmrProxyPort + 1
 const appPort = process.env.APP_PORT ? parseInt(process.env.APP_PORT, 10) : hmrEventPort + 1
+
+const { createHmrReadyFetch, run } = process.versions.bun
+  ? await import('remix/bun-hmr')
+  : await import('remix/node-hmr')
 
 const server = http.createServer()
 
@@ -28,7 +31,9 @@ try {
         PORT: String(appPort),
         HMR_PROXY_PORT: String(hmrProxyPort),
       },
-      nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'],
+      ...(process.versions.bun
+        ? { transforms: ['./hmr-transform.ts'] }
+        : { nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'] }),
       browserHmrChannel: { port: hmrEventPort },
     })
 

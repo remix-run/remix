@@ -113,6 +113,18 @@ pnpm db:reset
 
 `db:rollback` reverts the latest migration, while `db:reset` recreates the database from scratch. The other commands let you inspect or update it without discarding your local changes.
 
+## Hot module replacement
+
+Run `pnpm hmr` to develop with HMR on Node. You can run the same script with Bun:
+
+```sh
+NODE_ENV=development bun hmr.ts
+```
+
+The shared `hmr.ts` script selects `remix/node-hmr` on Node and `remix/bun-hmr` on Bun. Node preloads `remix/node-tsx` and `remix/component-hmr/node`. Bun passes `transforms: ['./hmr-transform.ts']` to its runner. That module default-exports a function that calls `transformComponentsForServer` from `remix/component-hmr`. The runner handles plugin registration internally.
+
+The app's [HMR adapter](https://github.com/remix-run/remix/blob/main/demos/record-store/app/utils/hmr-runtime.ts) selects the corresponding browser channel and server readiness functions. The rest of the app uses that adapter, and production does not import either HMR runtime. Run the servers on different ports to compare them side by side. Both runtimes and the transform module use the same application TypeScript check.
+
 ## Explore the Code
 
 - [Routes](https://github.com/remix-run/remix/blob/main/demos/record-store/app/routes.ts) and [router](https://github.com/remix-run/remix/blob/main/demos/record-store/app/router.ts): URL definitions and middleware.

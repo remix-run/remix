@@ -642,6 +642,43 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  packages/bun-hmr:
+    dependencies:
+      '@remix-run/terminal':
+        specifier: workspace:^
+        version: link:../terminal
+      '@typescript-eslint/scope-manager':
+        specifier: ^8.72.2
+        version: 8.72.2
+      chokidar:
+        specifier: ^5.0.0
+        version: 5.0.0
+      magic-string:
+        specifier: ^0.30.21
+        version: 0.30.21
+      oxc-parser:
+        specifier: ^0.121.0
+        version: 0.121.0
+      source-map-js:
+        specifier: ^1.2.1
+        version: 1.2.1
+    devDependencies:
+      '@remix-run/assert':
+        specifier: workspace:^
+        version: link:../assert
+      '@remix-run/test':
+        specifier: workspace:^
+        version: link:../test
+      '@types/bun':
+        specifier: 1.4.5
+        version: 1.4.5
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.10.4
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   packages/cli:
     dependencies:
       '@remix-run/assets':
@@ -1886,6 +1923,9 @@ importers:
       '@remix-run/auth-middleware':
         specifier: workspace:^
         version: link:../auth-middleware
+      '@remix-run/bun-hmr':
+        specifier: workspace:^
+        version: link:../bun-hmr
       '@remix-run/cli':
         specifier: workspace:^
         version: link:../cli
@@ -4615,6 +4655,9 @@ packages:
   '@types/bun@1.1.8':
     resolution: {integrity: sha512-PIwVFQKPviksiibobyvcWtMvMFMTj91T8dQEh9l1P3Ypr3ZuVn9w7HSr+5mTNrPqD1xpdDLEErzZPU8gqHBu6g==}
 
+  '@types/bun@1.4.5':
+    resolution: {integrity: sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q==}
+
   '@types/busboy@1.5.4':
     resolution: {integrity: sha512-kG7WrUuAKK0NoyxfQHsVE6j1m01s6kMma64E+OZenQABMQyTJop1DumUWcLwAQ2JzpefU7PDYoRDKl8uZosFjw==}
 
@@ -5024,6 +5067,9 @@ packages:
 
   bun-types@1.1.26:
     resolution: {integrity: sha512-n7jDe62LsB2+WE8Q8/mT3azkPaatKlj/2MyP6hi3mKvPz9oPpB6JW/Ll6JHtNLudasFFuvfgklYSE+rreGvBjw==}
+
+  bun-types@1.4.5:
+    resolution: {integrity: sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg==}
 
   busboy@1.6.0:
     resolution: {integrity: sha512-8SFQbg/0hQ9xy3UNTB0YEnsNBbWfhf7RtnzpL7TkBiTBRfrQ9Fxcnz7VJsleJpyp6rVLvXiuORqjlHi5q+PYuA==}
@@ -8069,6 +8115,10 @@ snapshots:
     dependencies:
       bun-types: 1.1.26
 
+  '@types/bun@1.4.5':
+    dependencies:
+      bun-types: 1.4.5
+
   '@types/busboy@1.5.4':
     dependencies:
       '@types/node': 24.10.4
@@ -8470,6 +8520,11 @@ snapshots:
     dependencies:
       '@types/node': 20.12.14
       '@types/ws': 8.5.12
+
+  bun-types@1.4.5:
+    dependencies:
+      '@types/node': 24.10.4
+      undici-types: 7.16.0
 
   busboy@1.6.0:
     dependencies:
