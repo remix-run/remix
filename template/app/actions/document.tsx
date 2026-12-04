@@ -2,7 +2,7 @@ import type { Handle, RemixNode } from 'remix/component'
 import { css } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
 
-import { scriptEntry } from '../assets.ts'
+import { getScriptEntry } from '../assets.ts'
 
 export interface DocumentProps {
   children?: RemixNode
@@ -15,7 +15,7 @@ const DEFAULT_TITLE = readAppDisplayName('%%RMX_APP_DISPLAY_NAME_URI_COMPONENT%%
 export function Document(handle: Handle<DocumentProps>) {
   return () => {
     let { children, head, title = DEFAULT_TITLE } = handle.props
-    let { href, importMap, preloads } = scriptEntry
+    let { href, importMap, preloads } = getScriptEntry()
 
     return (
       <html lang="en">

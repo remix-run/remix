@@ -915,7 +915,7 @@ Only prefetch links whose GET requests are safe to make speculatively. See the [
 
 Once [`run()`](#browser-entry-with-run) boots the runtime, Remix already submits forms as
 [frame navigations](/streaming-ui-with-frames/#navigate-a-frame-with-a-form) without a full page
-reload. Write your own submit handler when you need behavior that doesn't provide, such as handling
+reload. Write your own submit handler when you need behavior that frame navigation doesn't provide, such as handling
 an error response inside the component.
 
 You can do that without adding a second mutation API. The submit handler sends the form's existing
