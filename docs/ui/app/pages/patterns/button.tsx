@@ -80,23 +80,33 @@ const typeDefinitions = {
 
 export default function ButtonPage(handle: Handle<PageProps>) {
   return () => (
-    <PageLayout page={meta} pages={handle.props.pages}>
-      <Example id="basic" example={basic} hero />
-      <p>
-        Use a plain native <code>&lt;button&gt;</code> by default. Reach for <code>button()</code>{' '}
-        when a disabled button needs to stay focusable and hoverable (such as loading states or
-        disabled actions paired with tooltips), or when a non-button element needs button semantics
-        and keyboard activation. Activate the example above with <code>Tab</code> and{' '}
-        <code>Enter</code> to see focus stay on the button while saving.
-      </p>
-      <Section id="anatomy" title="Anatomy">
+    <PageLayout
+      page={meta}
+      pages={handle.props.pages}
+      intro={
         <p>
-          Attach <code>button()</code> directly to a native <code>&lt;button&gt;</code> or another
-          element. The mixin detects the element type to apply the right semantics and keyboard
-          activation automatically.
+          Use a plain native <code>&lt;button&gt;</code> by default. Reach for <code>button()</code>{' '}
+          when a disabled button needs to stay focusable and hoverable (such as loading states or
+          disabled actions paired with tooltips), or when a non-button element needs button
+          semantics and keyboard activation. Activate the example below with <code>Tab</code> and{' '}
+          <code>Enter</code> to see focus stay on the button while saving.
         </p>
+      }
+    >
+      <Example id="basic" example={basic} hero />
+      <Section id="anatomy" title="Anatomy">
         <CodeBlock html={anatomyCode} />
         <CodeBlock html={nonButtonAnatomyCode} />
+      </Section>
+      <Section id="submit-buttons" title="Submit buttons">
+        <p>
+          Unlike a plain HTML <code>&lt;button&gt;</code>, <code>button()</code> defaults{' '}
+          <code>type</code> to <code>&quot;button&quot;</code> when omitted so buttons inside forms
+          do not submit accidentally. Pass <code>type=&quot;submit&quot;</code> explicitly when a
+          button should submit a form. When combined with <code>focusableWhenDisabled: true</code>,
+          implicit form submission targeting the disabled button is also blocked.
+        </p>
+        <CodeBlock html={submitCode} />
       </Section>
       <Section id="focusable-when-disabled" title="Focusable when disabled">
         <p>
@@ -131,12 +141,6 @@ export default function ButtonPage(handle: Handle<PageProps>) {
         <Example id="non-button-example" example={nonButton} />
       </Section>
       <Section id="accessibility" title="Accessibility">
-        <p>
-          Native <code>&lt;button&gt;</code> elements default <code>type</code> to{' '}
-          <code>&quot;button&quot;</code> when omitted so buttons inside forms do not submit
-          accidentally. Pass <code>type=&quot;submit&quot;</code> explicitly for form submission.
-        </p>
-        <CodeBlock html={submitCode} />
         <p>
           Keep navigation on native <code>&lt;a&gt;</code> elements rather than turning links into
           buttons. When a focusable disabled button changes label text while focused (such as a
