@@ -63,19 +63,42 @@ function streamFile(
   start = 0,
   end = Infinity,
 ): ReadableStream<Uint8Array<ArrayBuffer>> {
-  let readStream = fs.createReadStream(filename, { start, end: end - 1 }).iterator()
+  let readStream: fs.ReadStream | undefined
+  let iterator: ReturnType<fs.ReadStream['iterator']> | undefined
 
-  return new ReadableStream({
-    async pull(controller) {
-      let { done, value } = await readStream.next()
+  return new ReadableStream(
+    {
+      async pull(controller) {
+        // Open the file on the first read so a stream that is discarded without being read or
+        // canceled, such as the body of a response that is replaced, never holds a descriptor.
+        if (iterator == null) {
+          readStream = fs.createReadStream(filename, { start, end: end - 1 })
+          iterator = readStream.iterator()
+        }
 
-      if (done) {
-        controller.close()
-      } else {
-        controller.enqueue(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
-      }
+        let { done, value } = await iterator.next()
+
+        if (done) {
+          controller.close()
+        } else {
+          controller.enqueue(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+        }
+      },
+      cancel() {
+        if (readStream == null || readStream.closed) return
+
+        // Destroy the fs.ReadStream directly and wait for it to close so the descriptor is released
+        // by the time cancel() resolves, even while a read is still pending.
+        let stream = readStream
+        return new Promise<void>((resolve) => {
+          stream.once('close', resolve)
+          stream.destroy()
+        })
+      },
     },
-  })
+    // Without this, the stream calls pull() as soon as it is created, which opens the file.
+    { highWaterMark: 0 },
+  )
 }
 
 /**
