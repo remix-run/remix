@@ -40,12 +40,32 @@ export async function prerender<context extends RequestContext<any, any>>(
       await fs.cp(publicDir, outputDir, { recursive: true })
     }
 
+    let concurrency = crawlOptions?.concurrency ?? 16
+    let createdDirs = new Map<string, Promise<unknown>>()
+    let pendingWrites = new Set<Promise<void>>()
+    let writeError: unknown
+
     for await (let { pathname, filepath, response } of crawl(router, {
       ...crawlOptions,
+      concurrency,
       paths,
     })) {
-      await writeResult(outputDir, pathname, filepath, response)
+      if (writeError) break
+      let write = writeResult(outputDir, pathname, filepath, response, createdDirs)
+        .catch((error) => {
+          writeError ??= error
+        })
+        .finally(() => {
+          pendingWrites.delete(write)
+        })
+      pendingWrites.add(write)
+      if (pendingWrites.size >= concurrency) {
+        await Promise.race(pendingWrites)
+      }
     }
+
+    await Promise.all(pendingWrites)
+    if (writeError) throw writeError
 
     if (pagefindSiteDir != null) {
       await runPagefind(pagefindSiteDir, assetsDir)
