@@ -685,6 +685,47 @@ describe('Trusted Types enforcement', () => {
     expect(doc.documentElement.dataset.legacy).toBe('Legacy')
   })
 
+  it('warns when active script children cannot be approved as script text', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let warnings = []
+      let approved = []
+      let warn = console.warn
+      console.warn = message => warnings.push(String(message))
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript(script) {
+          approved.push(script)
+          return script
+        },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      root.render(jsx('section', { children: [
+        jsx('script', { nonce: 'document-nonce', children: 'document.documentElement.dataset.stringRan = "true"' }),
+        jsx('script', { type: 'application/json', children: ['{"ok":', 'true}'] }),
+      ] }))
+      root.flush()
+      document.documentElement.dataset.stringWarnings = String(warnings.length)
+      root.render(jsx('div', { children: [jsx('script', { children: ['void ', '"array"'] })] }))
+      root.flush()
+      console.warn = warn
+      document.documentElement.dataset.approved = JSON.stringify(approved)
+      document.documentElement.dataset.warnings = JSON.stringify(warnings)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.stringWarnings).toBe('0')
+    // The nonce lets approved inline scripts run, so inert-type tests can observe execution.
+    expect(doc.documentElement.dataset.stringRan).toBe('true')
+    expect(JSON.parse(doc.documentElement.dataset.approved ?? '[]')).toEqual([
+      'document.documentElement.dataset.stringRan = "true"',
+    ])
+    let warnings: string[] = JSON.parse(doc.documentElement.dataset.warnings ?? '[]')
+    expect(warnings.length).toBe(1)
+    expect(warnings[0]).toContain('must be a single string')
+  })
+
   it('renders inert JSON script text without executable-script approval', async (t) => {
     let doc = await renderTrustedTypesDocument(
       t,
@@ -699,7 +740,7 @@ describe('Trusted Types enforcement', () => {
       root.render(jsx('section', { children: [
         jsx('script', { id: 'json', type: 'application/json', children: '{"ok":true}' }),
         jsx('script', { id: 'ld', type: 'application/ld+json', children: '{"@type":"Thing"}' }),
-        jsx('script', { id: 'parameters', type: 'text/javascript; charset=utf-8', children: 'document.documentElement.dataset.parameterRan = "true"' }),
+        jsx('script', { id: 'parameters', nonce: 'document-nonce', type: 'text/javascript; charset=utf-8', children: 'document.documentElement.dataset.parameterRan = "true"' }),
       ] }))
       if (errors.length) throw new Error(errors.join('; '))
       document.documentElement.dataset.json = document.querySelector('#json').textContent

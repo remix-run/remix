@@ -34,6 +34,7 @@ import {
   DIRECT_EVENT,
   Fragment,
   FRAME_NODE,
+  getTrustedTypesFactory,
   invariant,
   isEmptyChild,
   isMixinDescriptor,
@@ -1559,6 +1560,22 @@ function reconcileHost(
   if (patchBeforeChildren) {
     patchHostProps(prevProps, patchTargetProps, dom, svg, hydratedMatch, context.trustedTypesPolicy)
     if (reclaimed) syncHostControls(committed, scheduler)
+  }
+
+  // Only a single string child is converted with createScript; other children would be blocked.
+  if (
+    !curr &&
+    context.trustedTypesPolicy &&
+    childInputs.length > 0 &&
+    typeof resolved.children !== 'string' &&
+    resolved.innerHTML == null &&
+    isScriptElement(dom) &&
+    !isScriptDataBlock(dom, resolved.type) &&
+    getTrustedTypesFactory()
+  ) {
+    console.warn(
+      'Active <script> children must be a single string for the Trusted Types policy to approve them with createScript. Combine the script text into one string child.',
+    )
   }
 
   if (

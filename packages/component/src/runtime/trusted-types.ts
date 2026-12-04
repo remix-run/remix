@@ -1,6 +1,6 @@
 /// <reference types="trusted-types" preserve="true" />
 
-import { getTrustedTypesFactory, invariant, isTrustedHTML } from './vnode.ts'
+import { getTrustedTypesFactory, isTrustedHTML } from './vnode.ts'
 
 /** The operation for which Remix requests a native trusted value. */
 export type TrustedTypesPurpose = 'raw-html' | 'frame' | 'prefetch' | 'import-map' | 'script'
@@ -50,7 +50,9 @@ export function trustedHTML(
   let factory = getTrustedTypesFactory()
   if (!factory || !policy) return value
   let result = policy.createHTML(String(value), purpose)
-  invariant(factory.isHTML(result), 'Trusted Types createHTML must return native TrustedHTML')
+  if (!factory.isHTML(result)) {
+    throw new TypeError('Trusted Types policy createHTML must return native TrustedHTML')
+  }
   return result
 }
 
@@ -63,7 +65,9 @@ function trustedScript(
   if (factory?.isScript(value)) return value
   if (!factory || !policy?.createScript) return value
   let result = policy.createScript(String(value), purpose)
-  invariant(factory.isScript(result), 'Trusted Types createScript must return native TrustedScript')
+  if (!factory.isScript(result)) {
+    throw new TypeError('Trusted Types policy createScript must return native TrustedScript')
+  }
   return result
 }
 
@@ -75,10 +79,9 @@ function trustedScriptURL(
   if (factory?.isScriptURL(value)) return value
   if (!factory || !policy?.createScriptURL) return value
   let result = policy.createScriptURL(String(value), 'script')
-  invariant(
-    factory.isScriptURL(result),
-    'Trusted Types createScriptURL must return native TrustedScriptURL',
-  )
+  if (!factory.isScriptURL(result)) {
+    throw new TypeError('Trusted Types policy createScriptURL must return native TrustedScriptURL')
+  }
   return result
 }
 
