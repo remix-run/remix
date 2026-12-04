@@ -10,7 +10,11 @@ import * as url from 'node:url'
 import { buildSpecifierToRemixPath, readRemixManifest } from '../../scripts/utils/manifest.ts'
 import { getPackageExportSideEffects } from '../../scripts/utils/package-side-effects.ts'
 import { getRemixGuideCopies, syncRemixGuides } from '../../scripts/utils/remix-guides.ts'
-import { createRemixIndex, getRemixIndexEntries } from '../../scripts/utils/remix-index.ts'
+import {
+  createRemixIndex,
+  getRemixIndexEntries,
+  remixIndexPath,
+} from '../../scripts/utils/remix-index.ts'
 import {
   getRemixReadmeCopies,
   getRemixReadmeMappings,
@@ -158,7 +162,7 @@ describe('manifest', () => {
     }
   })
 
-  it('all exports of every referenced package are covered', () => {
+  it('maps non-internal exports of every referenced package', () => {
     for (let pkgName of referencedPackages) {
       let short = shortName(pkgName)
       let pkgJsonPath = path.join(packagesDir, short, 'package.json')
@@ -171,10 +175,14 @@ describe('manifest', () => {
 
         let specifier = exportSpecifier(pkgName, exportPath)
 
-        // Every export of a package that appears anywhere in the manifest must
-        // itself appear as a value in the manifest. There is no mechanical
-        // fallback: once a package is referenced by a canonical remix path,
-        // all its exports must be explicitly mapped.
+        if (exportPath.startsWith('./internal/')) {
+          assert.ok(
+            !specifierToRemixPaths.has(specifier),
+            `Internal export "${specifier}" is mapped`,
+          )
+          continue
+        }
+
         assert.ok(
           specifierToRemixPaths.has(specifier),
           `Export "${exportPath}" of ${pkgName} (specifier "${specifier}") is not covered by ` +
@@ -423,22 +431,30 @@ describe('manifest', () => {
     }
   })
 
-  it('groups package index exports by README', () => {
-    let manifestExports = Object.keys(manifest)
-      .filter((exportName) => !exportName.startsWith('_'))
+  it('groups public package index exports by README', () => {
+    function packageRows(markdown: string): string[] {
+      return markdown.split(/\r?\n/).filter((line) => line.startsWith('| `remix/'))
+    }
+
+    let publicExports = getRemixReadmeMappings()
+      .map((mapping) => mapping.remixPath)
+      .filter((exportName) => Object.hasOwn(manifest, exportName))
       .sort()
     let indexExports = remixIndexEntries.flatMap((entry) => entry.exportNames).sort()
-    let markdownRows = createRemixIndex()
-      .split('\n')
-      .filter((line) => line.startsWith('| `remix/'))
+    let generatedRows = packageRows(createRemixIndex())
 
-    assert.deepEqual(indexExports, manifestExports)
-    assert.equal(markdownRows.length, remixIndexEntries.length)
+    assert.deepEqual(
+      packageRows(fs.readFileSync(remixIndexPath, 'utf-8')),
+      generatedRows,
+      'Package API rows in packages/remix/INDEX.md are stale. Run `pnpm generate-remix`.',
+    )
+    assert.deepEqual(indexExports, publicExports)
+    assert.equal(generatedRows.length, remixIndexEntries.length)
     assert.equal(
       new Set(remixIndexEntries.map((entry) => entry.docsPath)).size,
       remixIndexEntries.length,
     )
-    assert.ok(remixIndexEntries.length < manifestExports.length)
+    assert.ok(remixIndexEntries.length < publicExports.length)
   })
 
   it('generates package index links to README mirrors', () => {
@@ -452,6 +468,7 @@ describe('manifest', () => {
     assert.equal(entriesByExport.get('remix/headers/cache-control'), 'src/headers/README.md')
     assert.equal(entriesByExport.get('remix/assets/types/hmr'), 'src/assets/README.md')
     assert.equal(entriesByExport.get('remix/response/file'), 'src/response/README.md')
+    assert.ok(!entriesByExport.has('remix/data-table/sql-helpers'))
 
     let readmeCopiesByPath = new Map(
       readmeCopies.map((copy) => [

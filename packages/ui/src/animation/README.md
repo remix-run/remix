@@ -88,6 +88,20 @@ Passing `true` uses the default opacity animation. Passing `false`, `null`, or `
 <div mix={[animateEntrance(true), animateExit(false)]} />
 ```
 
+`animateExit` also accepts a callback `(node) => config` evaluated lazily when removal begins. Use this when an exiting keyed element needs the latest parent state or DOM measurements at exit time, or return `false`, `null`, or `undefined` to skip the exit animation.
+
+```tsx
+<div
+  key={activeTab}
+  mix={animateExit((node) => ({
+    opacity: 0,
+    translate: `${direction * node.offsetWidth}px 0`,
+    duration: 200,
+    easing: 'ease-in',
+  }))}
+/>
+```
+
 Animation configs combine WAAPI timing options with style properties for the animated keyframe.
 
 ```ts

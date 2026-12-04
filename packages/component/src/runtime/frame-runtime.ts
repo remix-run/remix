@@ -1,5 +1,6 @@
 import type { FrameHandle, FrameResolution, ReloadOrigin } from './component.ts'
-import { invariant, type ElementFunction, type RemixElement, type RemixNode } from './vnode.ts'
+import type { EntryComponent } from './client-entries.ts'
+import { invariant, jsx, type ElementFunction, type RemixElement, type RemixNode } from './vnode.ts'
 import type { FrameInstance, ProcessClientEntryPreloads } from './frame.ts'
 import type { StyleManager } from '../style/stylesheet.ts'
 import { getNonceManager, type NonceManager, type ResourceNonces } from './nonce.ts'
@@ -72,7 +73,10 @@ export interface ResolveFrameOptions {
   signal?: AbortSignal
 }
 
-type PendingClientEntries = Map<Comment, [Comment, RemixElement | undefined, ResourceNonces?]>
+type PendingClientEntries = Map<
+  Comment,
+  [Comment, RemixElement | undefined, ResourceNonces?, string?]
+>
 
 export type FrameNavigationOptions = Omit<ResolveFrameOptions, 'target'> & {
   [navigationRequest]?: true
@@ -114,6 +118,7 @@ export type FrameMountState = {
 export class FrameRegistry {
   entries: PendingClientEntries = new Map()
   modules = new Map<string, ElementFunction | Promise<ElementFunction | undefined>>()
+  serializedEntries = new Map<string, { entry: EntryComponent; identity: ClientEntryIdentity }>()
   instances = new WeakMap<Comment, FrameInstance>()
 
   #framesByName = new Map<string, FrameHandle[]>()
@@ -158,7 +163,7 @@ export type SharedFrameRuntime = {
 }
 
 export type ClientEntryBoundaryRuntime = {
-  getEnd(marker: Comment): Comment | undefined
+  getEnd(marker: Comment, type: ElementFunction): Comment | undefined
   render(marker: Comment, end: Comment, element: RemixElement, parent: VNodeParent): void
   dispose(marker: Comment): boolean
 }
@@ -220,14 +225,32 @@ export function createFrameRuntime(
       return getNonceManager()
     },
     clientEntries: {
-      getEnd(marker: Comment) {
-        return init.registry.entries.get(marker)?.[0] ?? getClientEntryBoundaryOwner(marker)?.end
+      getEnd(marker: Comment, type: ElementFunction) {
+        let pending = init.registry.entries.get(marker)
+        let owner = pending ? undefined : getClientEntryBoundaryOwner(marker)
+        let end = pending?.[0] ?? owner?.end
+        if (!end) return undefined
+        if (isSerializedClientEntry(type)) {
+          let expectedKey = pending ? pending[3] : getClientEntryKey(owner!.identity)
+          if (expectedKey !== undefined && type.$entryId !== expectedKey) return undefined
+        }
+        return end
       },
       render(marker: Comment, end: Comment, element: RemixElement, parent: VNodeParent) {
         let owner = getClientEntryBoundaryOwner(marker)
         if (owner) {
           getNonceManager().inheritRootResourceNonces(owner.root, parent)
-          owner.root.render(element)
+          let nextElement = element
+          if (
+            isSerializedClientEntry(element.type) &&
+            element.type.$entryId === getClientEntryKey(owner.identity)
+          ) {
+            let loaded = init.registry.modules.get(element.type.$entryId)
+            if (typeof loaded === 'function') {
+              nextElement = jsx(loaded, element.props, element.key)
+            }
+          }
+          owner.root.render(nextElement)
           return
         }
         let pending = init.registry.entries.get(marker)
@@ -236,6 +259,7 @@ export function createFrameRuntime(
           end,
           element,
           getNonceManager().getResourceNonces(parent),
+          pending[3],
         ])
       },
       dispose(marker: Comment) {
@@ -253,6 +277,21 @@ export type ClientEntryIdentity = {
   exportName: string
 }
 
+const HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN = /^t=\d{13}$/
+
+export function getClientEntryKey(identity: ClientEntryIdentity): string {
+  return JSON.stringify([getClientEntryComparisonUrl(identity.moduleUrl), identity.exportName])
+}
+
+function getClientEntryComparisonUrl(moduleUrl: string): string {
+  return moduleUrl.replace(/^([^?#]*)\?([^#]*)/, (prefix: string, path: string, query: string) => {
+    let segments = query.split('&')
+    let kept = segments.filter((segment) => !HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN.test(segment))
+    if (kept.length !== segments.length - 1) return prefix
+    return kept.length ? path + '?' + kept.join('&') : path
+  })
+}
+
 type ClientEntryRoot = Pick<VirtualRoot, 'dispose' | 'render'>
 
 export type ClientEntryBoundaryOwner = {
@@ -262,6 +301,16 @@ export type ClientEntryBoundaryOwner = {
 }
 
 const CLIENT_ENTRY_BOUNDARY_OWNER = Symbol('ClientEntryBoundaryOwner')
+const SERIALIZED_CLIENT_ENTRY = Symbol('SerializedClientEntry')
+
+export function markSerializedClientEntry(component: EntryComponent): EntryComponent {
+  Object.defineProperty(component, SERIALIZED_CLIENT_ENTRY, { value: true })
+  return component
+}
+
+export function isSerializedClientEntry(component: unknown): component is EntryComponent {
+  return typeof component === 'function' && Reflect.get(component, SERIALIZED_CLIENT_ENTRY) === true
+}
 
 type ClientEntryBoundaryMarker = Comment & {
   [CLIENT_ENTRY_BOUNDARY_OWNER]?: ClientEntryBoundaryOwner

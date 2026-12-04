@@ -1228,7 +1228,12 @@ export function reconcileVNodes(
 ): CommittedVNode {
   let anchor = fragmentEnd ?? undefined
   if (curr) {
-    if (curr.kind === 'client-entry' && node.kind === 'component' && isEntryType(node.type)) {
+    if (
+      curr.kind === 'client-entry' &&
+      node.kind === 'component' &&
+      curr.type === node.type &&
+      isEntryType(node.type)
+    ) {
       return renderClientEntryBoundary(
         node,
         vParent,
@@ -1284,20 +1289,25 @@ export function reconcileVNodes(
         isEntryType(node.type) &&
         hydrationNode?.nodeType === 8
       ) {
-        let end = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries?.getEnd(
-          hydrationNode as Comment,
-        )
-        if (end) {
-          let committed = renderClientEntryBoundary(
-            node,
-            vParent,
-            svg,
-            hydrationNode as Comment,
-            end,
-            context,
-          )
-          cursor.current = end.nextSibling
-          return committed
+        let clientEntries = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries
+        if (clientEntries) {
+          let end = clientEntries.getEnd(hydrationNode as Comment, node.type)
+          if (end) {
+            let committed = renderClientEntryBoundary(
+              node,
+              vParent,
+              svg,
+              hydrationNode as Comment,
+              end,
+              context,
+            )
+            cursor.current = end.nextSibling
+            return committed
+          }
+          if ((hydrationNode as Comment).data.trim().startsWith('rmx:h:')) {
+            fragmentEnd = hydrationNode
+            cursor = undefined
+          }
         }
       }
     }
@@ -2204,7 +2214,7 @@ const BLOCKED_JS_URL =
 const VENDOR_STYLE_PREFIX = /^(?:-?(?:webkit|moz|ms|o)-|(?:[Ww]ebkit|[Mm]oz|[Mm]s|[Oo])(?=[A-Z]))/
 // Properties whose grammar accepts a standalone number, including shorthands and number/length unions.
 const NUMERIC_CSS_PROP =
-  /^(?:animation(?:iterationcount)?|aspectratio|bookmarklevel|(?:borderimage|mask(?:border|boximage))(?:outset|slice|width)?|box(?:flex(?:group)?|ordinalgroup)|column(?:s|count|span)|flex(?:grow|linecount|negative|order|positive|shrink)?|floatdefer|font(?:sizeadjust|weight)|forcebrokenimageicon|grid(?:area|(?:column|row)(?:end|span|start)?)|hyphenatelimit(?:chars|lines)|initialletter|line(?:clamp|height)|mathdepth|maxlines|(?:fill|flood|stop|stroke)?opacity|order|orphans|readingorder|scale|shapeimagethreshold|tabsize|voicebalance|widows|zindex|zoom|stroke(?:dash(?:array|offset)|miterlimit|width))$/i
+  /^(?:animation(?:iterationcount)?|aspectratio|basepalette|bookmarklevel|(?:borderimage|mask(?:border|boximage))(?:outset|slice|width)?|box(?:flex(?:group)?|ordinalgroup)|column(?:s|count|span)|flex(?:grow|linecount|negative|order|positive|shrink)?|floatdefer|font(?:sizeadjust|weight)|forcebrokenimageicon|grid(?:area|(?:column|row)(?:end|span|start)?)|hyphenatelimit(?:chars|lines)|initialletter|line(?:clamp|height)|mathdepth|maxlines|(?:fill|flood|stop|stroke)?opacity|order|orphans|readingorder|scale|shapeimagethreshold|tabsize|voicebalance|widows|zindex|zoom|stroke(?:dash(?:array|offset)|miterlimit|width))$/i
 
 function skipHostProp(name: string, select: HTMLSelectElement | null): boolean {
   if (

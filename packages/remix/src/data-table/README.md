@@ -711,6 +711,8 @@ run its callback with a `DatabaseDriver` bound to the connection that owns the l
 from `remix/data-table`. Transaction callbacks receive a transaction-scoped `Database`, so custom
 subclass methods are intentionally unavailable inside the callback.
 
+The `remix/data-table/sql-helpers` import path is deprecated and will be removed in the next major release of Data Table. Data Table reserves `/internal/*` import paths for implementation code shared with the built-in database adapters.
+
 ## Related Packages
 
 - [`data-schema`](../data-schema/README.md) - Optional schema parsing you can use inside table-level `validate(...)` hooks

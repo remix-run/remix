@@ -2,6 +2,12 @@
 
 This is the changelog for [`data-table`](https://github.com/remix-run/remix/tree/main/packages/data-table). It follows [semantic versioning](https://semver.org/).
 
+## v1.2.0
+
+### Minor Changes
+
+- Deprecated `@remix-run/data-table/sql-helpers`. Custom adapters can continue importing from this path until Data Table removes it in its next major release. The new `@remix-run/data-table/internal/sql-helpers` entry point is reserved for the built-in adapters. ([#12497](https://github.com/remix-run/remix/pull/12497))
+
 ## v1.1.0
 
 ### Minor Changes

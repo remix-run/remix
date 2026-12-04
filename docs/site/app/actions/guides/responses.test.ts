@@ -40,10 +40,12 @@ describe('docs responses', () => {
     let html = await response.text()
 
     assert.match(html, /<main[^>]*data-pagefind-body/)
+    assert.match(html, /data-pagefind-filter="section:Guides"/)
     assert.match(html, /href="\/_assets\/pagefind\/pagefind-component-ui\.css"/)
     assert.match(html, /src="\/_assets\/pagefind\/pagefind-component-ui\.js"/)
     assert.match(html, /<pagefind-config base-url="\/" bundle-path="\/_assets\/pagefind\/">/)
     assert.match(html, /<pagefind-modal[^>]*data-rmx-preserve-dom[^>]*reset-on-close/)
+    assert.match(html, /<div data-docs-search-results/)
     assert.match(html, /\/_assets\/docs-shared\/ui\/public\/docs-shell\.tsx/)
   })
 
