@@ -593,9 +593,10 @@ function FavoriteToggle(handle: Handle) {
 
 - `&` refers to the element itself, as in `'&:hover'`, `'&::before'`, `'&[aria-pressed="true"]'`, and `'& h2'`.
 - Class names nest directly. `'.label'` styles descendants with the `label` class.
-- Nested keys must start with `&`, `.`, `:`, `[`, or `@`. A bare element selector such as `h2` isn't treated as a selector, so write `'& h2'`.
+- Any key with an object value is emitted as a nested rule, including bare element selectors such as `h2` and selectors that place `&` later such as `'ul:hover &'`.
 - Keys are emitted as written and follow native CSS nesting, so a key without `&` applies to descendants. `':hover'` matches hovered descendants, while `'&:hover'` matches the element itself.
-- `@media`, `@supports`, and other at-rules can nest at any level.
+- Conditional and scoping at-rules (`@media`, `@supports`, `@container`, `@layer`, `@scope`, `@starting-style`) nest at any level and keep the element selector inside them.
+- Other at-rules such as `@keyframes`, `@property`, `@font-face`, and `@page` are emitted before the class rule without wrapping the selector.
 
 Prefer state selectors such as `'&:hover .label'` or `'&[aria-expanded="true"]'` over tracking hover or focus in JavaScript and rendering again. The browser applies them without a render, and they work before the page hydrates.
 

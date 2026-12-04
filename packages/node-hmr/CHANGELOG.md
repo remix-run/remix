@@ -2,6 +2,12 @@
 
 This is the changelog for [`node-hmr`](https://github.com/remix-run/remix/tree/main/packages/node-hmr). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.2
+
+### Patch Changes
+
+- Prevent idle browser HMR streams from timing out in HTTP clients and proxies by sending an SSE comment every 30 seconds. ([#12471](https://github.com/remix-run/remix/pull/12471))
+
 ## v1.0.1
 
 ### Patch Changes

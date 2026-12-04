@@ -1,1 +1,0 @@
-Apps created with `remix new` now report HMR port conflicts without starting the app server. See the [`@remix-run/cli` changelog](https://github.com/remix-run/remix/blob/main/packages/cli/CHANGELOG.md) to apply the same fix to an existing app.

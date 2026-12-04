@@ -15,23 +15,9 @@ import type { FrameContext } from './frame.ts'
 import {
   disposeClientEntryBoundary,
   getClientEntryBoundaryOwner,
+  getClientEntryKey,
   type ClientEntryIdentity,
 } from './frame-runtime.ts'
-
-const HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN = /^t=\d{13}$/
-
-export function getClientEntryKey(identity: ClientEntryIdentity): string {
-  return JSON.stringify([getClientEntryComparisonUrl(identity.moduleUrl), identity.exportName])
-}
-
-function getClientEntryComparisonUrl(moduleUrl: string): string {
-  return moduleUrl.replace(/^([^?#]*)\?([^#]*)/, (prefix: string, path: string, query: string) => {
-    let segments = query.split('&')
-    let kept = segments.filter((segment) => !HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN.test(segment))
-    if (kept.length !== segments.length - 1) return prefix
-    return kept.length ? path + '?' + kept.join('&') : path
-  })
-}
 
 type NodeSiblingUnit = {
   kind?: never

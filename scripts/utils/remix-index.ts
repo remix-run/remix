@@ -18,28 +18,19 @@ export interface RemixIndexEntry {
 }
 
 export function getRemixIndexEntries(): RemixIndexEntry[] {
-  let manifest = readRemixManifest(packagesDir).exports
+  let { exports: manifest } = readRemixManifest(packagesDir)
   let packageDescriptions = readPackageDescriptions()
-  let readmePaths = new Map(
-    getRemixReadmeMappings().map((copy) => [
-      copy.specifier,
-      toPosixPath(path.relative(remixDir, copy.remixReadmePath)),
-    ]),
-  )
   let entriesByDocsPath = new Map<string, RemixIndexEntry>()
 
-  for (let [exportName, specifier] of Object.entries(manifest)) {
+  for (let { remixPath: exportName, specifier, remixReadmePath } of getRemixReadmeMappings()) {
+    if (!Object.hasOwn(manifest, exportName)) continue
     let packageName = getPackageName(specifier)
     let description = packageDescriptions.get(packageName)
     if (!description) {
       throw new Error(`${packageName} must have a non-empty package.json description`)
     }
 
-    let docsPath = readmePaths.get(specifier)
-    if (!docsPath) {
-      throw new Error(`Could not find README documentation for ${exportName}`)
-    }
-
+    let docsPath = toPosixPath(path.relative(remixDir, remixReadmePath))
     let existing = entriesByDocsPath.get(docsPath)
     if (existing) {
       if (existing.description !== description) {
