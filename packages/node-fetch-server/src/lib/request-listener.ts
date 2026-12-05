@@ -1,26 +1,39 @@
-import type * as http from 'node:http'
+import * as http from 'node:http'
 import type * as http2 from 'node:http2'
 import * as net from 'node:net'
 
+import type { FastResponsePayload } from './fast-response.ts'
 import {
+  DEFAULT_JSON_HEADERS,
   DEFAULT_TEXT_CONTENT_TYPE,
-  DEFAULT_TEXT_HEADERS,
-  type FastResponsePayload,
+  getFastDefaultContentType,
   getFastResponsePayload,
+  isPlainHeadersRecord,
 } from './fast-response.ts'
 import type { ClientAddress, ErrorHandler, FetchHandler } from './fetch-handler.ts'
-import {
-  RequestBodySource,
-  attachDirectBodyReaders,
-  hasRequestBody,
-  isFastIncomingMessage,
-} from './node-request.ts'
+import { createNodeRequest, isFastIncomingMessage } from './node-request.ts'
 import type { NodeServerRequest, NodeServerResponse } from './request-abort.ts'
-import {
-  RequestLifecycle,
-  isRequestAbortReason,
-  observeResponseForRequestLifecycle,
-} from './request-abort.ts'
+import { RequestLifecycle, isRequestAbortReason } from './request-abort.ts'
+
+const DEFAULT_TEXT_HEADERS: Record<string, string> = { 'Content-Type': DEFAULT_TEXT_CONTENT_TYPE }
+
+// Node stores headers set via `res.setHeader()` under an internal `kOutHeaders` symbol, which
+// stays `null` until a header is explicitly queued. Inspecting it once avoids 3 `hasHeader()`
+// calls on the common path where no middleware set headers before `writeHead()`.
+const kOutHeaders: symbol | undefined = (() => {
+  try {
+    let sample = new http.ServerResponse({
+      method: 'GET',
+      httpVersionMajor: 1,
+      httpVersionMinor: 1,
+    } as http.IncomingMessage)
+    return Object.getOwnPropertySymbols(sample).find(
+      (symbol) => symbol.description === 'kOutHeaders',
+    )
+  } catch {
+    return undefined
+  }
+})()
 
 // RFC 9113 § 8.2.2 allows TE: trailers only on requests. Node also rejects legacy HTTP2-Settings.
 const http2ConnectionSpecificHeaders = [
@@ -73,7 +86,7 @@ export interface RequestListenerOptions {
   trustProxy?: boolean
 }
 
-export interface InternalRequestListenerHooks {
+interface InternalRequestListenerHooks {
   onRequestStart?: () => void
   onRequestEnd?: (res: NodeServerResponse) => void
 }
@@ -145,13 +158,14 @@ export function createInternalRequestListener(
       onRequestStart()
     }
 
-    let lifecycle = new RequestLifecycle(onRequestEnd, res)
+    let lifecycle =
+      onRequestEnd !== undefined ? new RequestLifecycle(onRequestEnd, res) : new RequestLifecycle()
 
     let request: Request
     try {
       request = createRequestWithLifecycle(req, hostOption, protocolOption, trustProxy, lifecycle)
     } catch (error) {
-      lifecycle.observeResponse(res, true)
+      lifecycle.observeResponse(res)
       return sendErrorResponse(res, onError, error, lifecycle)
     }
 
@@ -165,16 +179,19 @@ export function createInternalRequestListener(
         lifecycle.complete()
         return Promise.resolve()
       }
-      lifecycle.observeResponse(res, true)
+      lifecycle.observeResponse(res)
       return sendErrorResponse(res, onError, error, lifecycle, request)
     }
 
     if (isPromiseLike(response)) {
-      lifecycle.observeResponse(res, true)
+      lifecycle.observeResponse(res)
       return response.then(
         (resolved) => sendResponseForRequest(res, resolved, request, onError, lifecycle),
         (error) => {
-          if (isRequestAbortError(request, error)) return
+          if (isRequestAbortError(request, error)) {
+            lifecycle.complete()
+            return
+          }
           return sendErrorResponse(res, onError, error, lifecycle, request)
         },
       )
@@ -228,87 +245,20 @@ function sendResponseForRequest(
     return
   }
 
-  let fastPayload = getFastResponsePayload(response)
-  if (fastPayload !== undefined) {
-    return sendFastResponseForRequest(res, fastPayload, request, onError, lifecycle)
-  }
-
-  let contentLength: number | undefined
+  let pending: PendingResponseBody | undefined
   try {
-    contentLength = writeResponseHead(res, response)
-    if (response.body == null || res.req.method === 'HEAD') {
-      res.end()
-      lifecycle.complete()
-      return
-    }
+    pending = startResponseWrite(res, response, lifecycle)
   } catch (error) {
-    lifecycle.observeResponse(res, true)
+    lifecycle.observeResponse(res)
     return handleResponseSendError(res, request, onError, error, lifecycle)
   }
 
-  lifecycle.observeResponse(res, true)
-  return writeResponseBodyForRequest(res, response.body, request, onError, lifecycle, contentLength)
-}
+  if (pending === undefined) return
 
-function sendFastResponseForRequest(
-  res: NodeServerResponse,
-  payload: FastResponsePayload,
-  request: Request,
-  onError: ErrorHandler,
-  lifecycle: RequestLifecycle,
-): Promise<void> | void {
-  let body = payload.body
-  let contentLength: number | undefined
-
-  try {
-    contentLength = writeFastResponseHead(res, payload)
-    if (body === null || res.req.method === 'HEAD') {
-      if (body instanceof ReadableStream) {
-        void body.cancel().catch(() => undefined)
-      }
-      res.end()
-      lifecycle.complete()
-      return
-    }
-    if (typeof body === 'string' || body instanceof Uint8Array) {
-      res.end(body)
-      lifecycle.complete()
-      return
-    }
-    if (body instanceof ArrayBuffer) {
-      res.end(new Uint8Array(body))
-      lifecycle.complete()
-      return
-    }
-    if (ArrayBuffer.isView(body)) {
-      res.end(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
-      lifecycle.complete()
-      return
-    }
-  } catch (error) {
-    resetHttp1ContentLength(res)
-    lifecycle.observeResponse(res, true)
-    return handleResponseSendError(res, request, onError, error, lifecycle)
-  }
-
-  let stream = body instanceof Blob ? body.stream() : body
-  lifecycle.observeResponse(res, true)
-  return writeResponseBodyForRequest(res, stream, request, onError, lifecycle, contentLength)
-}
-
-async function writeResponseBodyForRequest(
-  res: NodeServerResponse,
-  body: ReadableStream<Uint8Array>,
-  request: Request,
-  onError: ErrorHandler,
-  lifecycle: RequestLifecycle,
-  contentLength?: number,
-): Promise<void> {
-  try {
-    await writeResponseBody(res, body, lifecycle, contentLength)
-  } catch (error) {
-    await handleResponseSendError(res, request, onError, error, lifecycle)
-  }
+  lifecycle.observeResponse(res)
+  return writeResponseBody(res, pending.body, lifecycle, pending.contentLength).catch((error) =>
+    handleResponseSendError(res, request, onError, error, lifecycle),
+  )
 }
 
 async function handleResponseSendError(
@@ -318,8 +268,10 @@ async function handleResponseSendError(
   error: unknown,
   lifecycle: RequestLifecycle,
 ): Promise<void> {
-  if (isResponseClosed(res, lifecycle)) return
-  if (isRequestAbortError(request, error)) return
+  if (isResponseClosed(res, lifecycle) || isRequestAbortError(request, error)) {
+    lifecycle.complete()
+    return
+  }
   if (hasResponseStarted(res)) {
     destroyResponse(res, error)
     lifecycle.complete()
@@ -407,13 +359,13 @@ export function createRequest(
     options?.trustProxy === true,
     lifecycle,
   )
-  observeResponseForRequestLifecycle(res, lifecycle)
+  lifecycle.observeResponse(res)
   return request
 }
 
 let lastOriginProtocol: string | undefined
 let lastOriginHost: string | undefined
-let lastOrigin: string | undefined
+let lastOrigin = ''
 
 function createRequestWithLifecycle(
   req: NodeServerRequest,
@@ -432,34 +384,14 @@ function createRequestWithLifecycle(
     lastOriginHost = host
     lastOrigin = `${protocol}//${host}`
   }
-  let url = lastOrigin! + (req.url ?? '')
 
-  let init: RequestInit = {
+  return createNodeRequest(
+    lastOrigin + (req.url ?? ''),
     method,
-    headers: createHeadersInit(req),
-    signal: lifecycle.signal,
-  }
-
-  let source: RequestBodySource | undefined
-  let stream: ReadableStream<Uint8Array> | undefined
-  if (hasRequestBody(req, method)) {
-    source = new RequestBodySource(req, lifecycle)
-    stream = new ReadableStream(source)
-    init.body = stream
-
-    // init.duplex = 'half' must be set when body is a ReadableStream, and Node follows the spec.
-    // However, this property is not defined in the TypeScript types for RequestInit, so we have
-    // to cast it here in order to set it without a type error.
-    // See https://fetch.spec.whatwg.org/#dom-requestinit-duplex
-    ;(init as { duplex: 'half' }).duplex = 'half'
-  }
-
-  let request = new Request(url, init)
-  if (source !== undefined && stream !== undefined) {
-    attachDirectBodyReaders(request, source, stream)
-  }
-
-  return request
+    createHeadersInit(req),
+    req,
+    lifecycle,
+  )
 }
 
 class RequestTargetError extends Error {}
@@ -484,7 +416,7 @@ function getRequestProtocol(
   return (
     protocolOption ??
     (trustProxy ? getForwardedProtocol(req.headers) : undefined) ??
-    ('encrypted' in req.socket && req.socket.encrypted ? 'https:' : 'http:')
+    ((req.socket as { encrypted?: boolean }).encrypted === true ? 'https:' : 'http:')
   )
 }
 
@@ -503,13 +435,18 @@ function getRequestHost(
   hostOption: string | undefined,
   trustProxy: boolean,
 ): string {
-  let authority = getRequestAuthority(req)
+  let hostHeader = req.headers.host
+  let authority = getRequestAuthority(req, hostHeader)
 
   let host =
     hostOption ??
     (trustProxy ? getForwardedHost(req.headers) : undefined) ??
     authority ??
-    getHeaderValue(req.headers, 'host') ??
+    (hostHeader != null
+      ? Array.isArray(hostHeader)
+        ? hostHeader.join(', ')
+        : hostHeader
+      : undefined) ??
     'localhost'
 
   validateRequestAuthority(host)
@@ -632,19 +569,22 @@ function parseRequestAuthority(authority: string, protocol = 'http:'): URL {
   return url
 }
 
-function getRequestAuthority(req: NodeServerRequest): string | undefined {
+function getRequestAuthority(
+  req: NodeServerRequest,
+  host: string | string[] | undefined,
+): string | undefined {
   let value = req.headers[':authority']
   let authority = Array.isArray(value) ? value[0] : value
-  let host = req.headers.host
 
   if (authority != null && host != null) {
+    let hostValue = Array.isArray(host) ? host.join(', ') : host
     // Compare using the incoming scheme, before deployment overrides are applied.
     let scheme = req.headers[':scheme']
     let protocol =
       (Array.isArray(scheme) ? scheme[0] : scheme) ??
-      ('encrypted' in req.socket && req.socket.encrypted ? 'https' : 'http')
+      ((req.socket as { encrypted?: boolean }).encrypted === true ? 'https' : 'http')
     let authorityUrl = parseRequestAuthority(authority, `${protocol}:`)
-    let hostUrl = parseRequestAuthority(host, `${protocol}:`)
+    let hostUrl = parseRequestAuthority(hostValue, `${protocol}:`)
 
     if (authorityUrl.host !== hostUrl.host) {
       throw new RequestAuthorityError('Host header does not match :authority')
@@ -897,56 +837,71 @@ export async function sendResponse(res: NodeServerResponse, response: Response):
   await writeResponse(res, response)
 }
 
-async function writeResponse(
+interface PendingResponseBody {
+  body: ReadableStream<Uint8Array>
+  contentLength: number | undefined
+}
+
+function startResponseWrite(
   res: NodeServerResponse,
   response: Response,
   lifecycle?: RequestLifecycle,
-): Promise<void> {
+): PendingResponseBody | undefined {
   let fastPayload = getFastResponsePayload(response)
   if (fastPayload !== undefined) {
     let body = fastPayload.body
-    let contentLength: number | undefined
     try {
-      contentLength = writeFastResponseHead(res, fastPayload)
+      let contentLength = writeFastResponseHead(res, fastPayload)
       if (body === null || res.req.method === 'HEAD') {
         if (body instanceof ReadableStream) {
           void body.cancel().catch(() => undefined)
         }
         res.end()
         lifecycle?.complete()
-        return
+        return undefined
       }
       if (typeof body === 'string' || body instanceof Uint8Array) {
         res.end(body)
         lifecycle?.complete()
-        return
+        return undefined
       }
       if (body instanceof ArrayBuffer) {
         res.end(new Uint8Array(body))
         lifecycle?.complete()
-        return
+        return undefined
       }
       if (ArrayBuffer.isView(body)) {
         res.end(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
         lifecycle?.complete()
-        return
+        return undefined
+      }
+      return {
+        body: body instanceof Blob ? body.stream() : body,
+        contentLength,
       }
     } catch (error) {
       resetHttp1ContentLength(res)
       throw error
     }
-
-    let stream = body instanceof Blob ? body.stream() : body
-    await writeResponseBody(res, stream, lifecycle, contentLength)
-    return
   }
 
   let contentLength = writeResponseHead(res, response)
-  if (response.body != null && res.req.method !== 'HEAD') {
-    await writeResponseBody(res, response.body, lifecycle, contentLength)
-  } else {
+  if (response.body == null || res.req.method === 'HEAD') {
     res.end()
     lifecycle?.complete()
+    return undefined
+  }
+  return { body: response.body, contentLength }
+}
+
+async function writeResponse(
+  res: NodeServerResponse,
+  response: Response,
+  lifecycle?: RequestLifecycle,
+): Promise<void> {
+  let pending = startResponseWrite(res, response, lifecycle)
+  if (pending !== undefined) {
+    await writeResponseBody(res, pending.body, lifecycle, pending.contentLength)
   }
 }
 
@@ -956,23 +911,35 @@ interface Http1ServerResponseInternals extends http.ServerResponse {
   _removedContLen: boolean
 }
 
-function trySetHttp1ContentLength(
-  res: NodeServerResponse,
+function isHttp1Response(res: NodeServerResponse): res is http.ServerResponse {
+  return res.req.httpVersionMajor === 1
+}
+
+function canAutoSetHttp1ContentLength(
+  http1: Http1ServerResponseInternals,
   status: number,
-  length: number,
 ): boolean {
-  let http1 = res as Http1ServerResponseInternals
+  if (status < 200 || status === 204 || status === 304 || http1._removedContLen) {
+    return false
+  }
   if (
-    http1._contentLength === null &&
-    http1._hasBody === true &&
-    http1.useChunkedEncodingByDefault === true &&
-    !http1._removedContLen &&
-    status >= 200 &&
-    status !== 204 &&
-    status !== 304 &&
+    kOutHeaders !== undefined &&
+    (http1 as unknown as Record<symbol, unknown>)[kOutHeaders] == null
+  ) {
+    return true
+  }
+  return (
     !http1.hasHeader('content-length') &&
     !http1.hasHeader('transfer-encoding') &&
     !http1.hasHeader('trailer')
+  )
+}
+
+function trySetHttp1ContentLength(http1: Http1ServerResponseInternals, length: number): boolean {
+  if (
+    http1._contentLength === null &&
+    http1._hasBody === true &&
+    http1.useChunkedEncodingByDefault === true
   ) {
     http1._contentLength = length
     return true
@@ -981,7 +948,7 @@ function trySetHttp1ContentLength(
 }
 
 function resetHttp1ContentLength(res: NodeServerResponse): void {
-  if (res.req.httpVersionMajor === 1 && !res.headersSent) {
+  if (isHttp1Response(res) && !res.headersSent) {
     ;(res as Http1ServerResponseInternals)._contentLength = null
   }
 }
@@ -992,12 +959,6 @@ function getFastBodyByteLength(body: FastResponsePayload['body']): number | unde
     return body.byteLength
   }
   if (body instanceof Blob) return body.size
-  return undefined
-}
-
-function getFastDefaultContentType(body: FastResponsePayload['body']): string | undefined {
-  if (typeof body === 'string') return DEFAULT_TEXT_CONTENT_TYPE
-  if (body instanceof Blob && body.type !== '') return body.type
   return undefined
 }
 
@@ -1013,11 +974,38 @@ function headersToRecord(source: Headers): Record<string, string | string[]> {
       } else {
         headers['set-cookie'] = [existing, value]
       }
+    } else if (key === '__proto__') {
+      Object.defineProperty(headers, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     } else {
       headers[key] = value
     }
   }
   return headers
+}
+
+function writeHttp2Head(
+  res: http2.Http2ServerResponse,
+  status: number,
+  headers: Record<string, string | string[]>,
+): void {
+  removeConnectionSpecificHeaders(headers.connection, (name) => {
+    delete headers[name]
+  })
+  // Node merges headers from writeHead() with headers already set by middleware.
+  removeConnectionSpecificHeaders(res.getHeader('connection'), (name) => res.removeHeader(name))
+
+  // HTTP/2 doesn't support status messages
+  // https://datatracker.ietf.org/doc/html/rfc7540#section-8.1.2.4
+  //
+  // HTTP2 `res.writeHead()` will safely ignore the statusText parameter, but
+  // it will emit a warning which we want to avoid.
+  // https://nodejs.org/docs/latest-v22.x/api/http2.html#responsewriteheadstatuscode-statusmessage-headers
+  res.writeHead(status, headers)
 }
 
 function writeFastResponseHead(
@@ -1026,22 +1014,24 @@ function writeFastResponseHead(
 ): number | undefined {
   let { status, statusText, body, headers, headersInit } = payload
   let bodyByteLength = getFastBodyByteLength(body)
-  let defaultContentType = getFastDefaultContentType(body)
+  let isStreamingBody =
+    body !== null &&
+    res.req.method !== 'HEAD' &&
+    (body instanceof Blob || body instanceof ReadableStream)
+  // If `headers` is already materialized, `FastResponse` already applied the default Content-Type;
+  // its absence means the caller explicitly deleted it.
+  let defaultContentType = headers === undefined ? getFastDefaultContentType(body) : undefined
 
-  if (res.req.httpVersionMajor === 1) {
-    let http1 = res as http.ServerResponse
+  if (isHttp1Response(res)) {
+    let http1 = res as Http1ServerResponseInternals
 
     if (headers === undefined && headersInit === undefined) {
-      if (bodyByteLength !== undefined) {
-        if (trySetHttp1ContentLength(http1, status, bodyByteLength)) {
-          if (defaultContentType !== undefined) {
-            http1.writeHead(
-              status,
-              statusText,
-              defaultContentType === DEFAULT_TEXT_CONTENT_TYPE
-                ? DEFAULT_TEXT_HEADERS
-                : { 'Content-Type': defaultContentType },
-            )
+      if (bodyByteLength !== undefined && canAutoSetHttp1ContentLength(http1, status)) {
+        if (trySetHttp1ContentLength(http1, bodyByteLength)) {
+          if (defaultContentType === DEFAULT_TEXT_CONTENT_TYPE) {
+            http1.writeHead(status, statusText, DEFAULT_TEXT_HEADERS)
+          } else if (defaultContentType !== undefined) {
+            http1.writeHead(status, statusText, { 'Content-Type': defaultContentType })
           } else {
             http1.writeHead(status, statusText)
           }
@@ -1052,60 +1042,80 @@ function writeFastResponseHead(
               : { 'Content-Length': String(bodyByteLength) }
           http1.writeHead(status, statusText, outHeaders)
         }
-        return bodyByteLength
-      }
-
-      if (defaultContentType !== undefined) {
+      } else if (defaultContentType === DEFAULT_TEXT_CONTENT_TYPE) {
+        http1.writeHead(status, statusText, DEFAULT_TEXT_HEADERS)
+      } else if (defaultContentType !== undefined) {
         http1.writeHead(status, statusText, { 'Content-Type': defaultContentType })
       } else {
         http1.writeHead(status, statusText)
       }
-      return undefined
+      return isStreamingBody ? bodyByteLength : undefined
     }
 
-    if (headers === undefined && headersInit !== undefined && !Array.isArray(headersInit)) {
-      let plain = headersInit as Record<string, string>
+    if (headers === undefined && isPlainHeadersRecord(headersInit)) {
       let hasContentLength = false
       let explicitContentLength: string | undefined
       let hasContentType = false
-      let canAutoLength = true
+      let allowAutoLength = true
 
-      for (let key in plain) {
-        if (!Object.hasOwn(plain, key)) continue
-        let len = key.length
-        if (len === 14 && key.toLowerCase() === 'content-length') {
-          hasContentLength = true
-          explicitContentLength = plain[key]
-        } else if (len === 12 && key.toLowerCase() === 'content-type') {
-          hasContentType = true
-        } else if (
-          (len === 17 && key.toLowerCase() === 'transfer-encoding') ||
-          (len === 7 && key.toLowerCase() === 'trailer')
-        ) {
-          canAutoLength = false
+      if (headersInit === DEFAULT_JSON_HEADERS) {
+        hasContentType = true
+      } else {
+        for (let key in headersInit) {
+          if (!Object.hasOwn(headersInit, key)) continue
+          let len = key.length
+          if (
+            key === 'content-type' ||
+            key === 'Content-Type' ||
+            (len === 12 && key.toLowerCase() === 'content-type')
+          ) {
+            hasContentType = true
+          } else if (
+            key === 'content-length' ||
+            key === 'Content-Length' ||
+            (len === 14 && key.toLowerCase() === 'content-length')
+          ) {
+            hasContentLength = true
+            explicitContentLength = headersInit[key]
+          } else if (
+            (len === 17 && key.toLowerCase() === 'transfer-encoding') ||
+            (len === 7 && key.toLowerCase() === 'trailer')
+          ) {
+            allowAutoLength = false
+          }
         }
       }
 
-      let needContentType = defaultContentType !== undefined && !hasContentType
-      let needContentLength = bodyByteLength !== undefined && !hasContentLength
+      let autoContentType =
+        defaultContentType !== undefined && !hasContentType ? defaultContentType : undefined
+      let autoContentLength =
+        bodyByteLength !== undefined &&
+        !hasContentLength &&
+        allowAutoLength &&
+        canAutoSetHttp1ContentLength(http1, status)
+          ? bodyByteLength
+          : undefined
 
       if (
-        !needContentType &&
-        (!needContentLength ||
-          (canAutoLength && trySetHttp1ContentLength(http1, status, bodyByteLength!)))
+        autoContentType === undefined &&
+        (autoContentLength === undefined || trySetHttp1ContentLength(http1, autoContentLength))
       ) {
-        http1.writeHead(status, statusText, plain)
+        http1.writeHead(status, statusText, headersInit)
       } else {
-        let outHeaders: Record<string, string> = { ...plain }
-        if (needContentType) outHeaders['Content-Type'] = defaultContentType!
-        if (needContentLength) {
-          if (!canAutoLength || !trySetHttp1ContentLength(http1, status, bodyByteLength!)) {
-            outHeaders['Content-Length'] = String(bodyByteLength!)
-          }
+        let outHeaders: Record<string, string> = { ...headersInit }
+        if (autoContentType !== undefined) {
+          outHeaders['Content-Type'] = autoContentType
+        }
+        if (
+          autoContentLength !== undefined &&
+          !trySetHttp1ContentLength(http1, autoContentLength)
+        ) {
+          outHeaders['Content-Length'] = String(autoContentLength)
         }
         http1.writeHead(status, statusText, outHeaders)
       }
 
+      if (!isStreamingBody) return undefined
       return hasContentLength ? parseContentLength(explicitContentLength) : bodyByteLength
     }
 
@@ -1117,35 +1127,40 @@ function writeFastResponseHead(
       bodyByteLength !== undefined &&
       headersObj['content-length'] === undefined &&
       headersObj['transfer-encoding'] === undefined &&
-      headersObj.trailer === undefined
+      headersObj.trailer === undefined &&
+      canAutoSetHttp1ContentLength(http1, status)
     ) {
-      if (!trySetHttp1ContentLength(http1, status, bodyByteLength)) {
+      if (!trySetHttp1ContentLength(http1, bodyByteLength)) {
         headersObj['content-length'] = String(bodyByteLength)
       }
     }
     http1.writeHead(status, statusText, headersObj)
+    if (!isStreamingBody) return undefined
     return headersObj['content-length'] !== undefined
       ? parseContentLength(headersObj['content-length'])
       : bodyByteLength
   }
 
-  // HTTP/2 path: normalize to lowercase record and strip connection-specific headers.
-  let headersObj = headersToRecord(
-    headers ?? (headersInit !== undefined ? new Headers(headersInit) : new Headers()),
-  )
+  let headersObj = headersToRecord(headers ?? new Headers(headersInit))
   if (defaultContentType !== undefined && headersObj['content-type'] === undefined) {
     headersObj['content-type'] = defaultContentType
   }
-  if (bodyByteLength !== undefined && headersObj['content-length'] === undefined) {
+  if (
+    bodyByteLength !== undefined &&
+    headersObj['content-length'] === undefined &&
+    status >= 200 &&
+    status !== 204 &&
+    status !== 304 &&
+    !res.hasHeader('content-length')
+  ) {
     headersObj['content-length'] = String(bodyByteLength)
   }
 
-  removeConnectionSpecificHeaders(headersObj.connection, (name) => {
-    delete headersObj[name]
-  })
-  removeConnectionSpecificHeaders(res.getHeader('connection'), (name) => res.removeHeader(name))
-  ;(res as http2.Http2ServerResponse).writeHead(status, headersObj)
-  return parseContentLength(headersObj['content-length'])
+  writeHttp2Head(res, status, headersObj)
+  if (!isStreamingBody) return undefined
+  return headersObj['content-length'] !== undefined
+    ? parseContentLength(headersObj['content-length'])
+    : bodyByteLength
 }
 
 function parseContentLength(value: string | string[] | undefined): number | undefined {
@@ -1157,25 +1172,15 @@ function parseContentLength(value: string | string[] | undefined): number | unde
 function writeResponseHead(res: NodeServerResponse, response: Response): number | undefined {
   let headers = headersToRecord(response.headers)
 
-  if (res.req.httpVersionMajor === 1) {
-    ;(res as http.ServerResponse).writeHead(response.status, response.statusText, headers)
+  if (isHttp1Response(res)) {
+    res.writeHead(response.status, response.statusText, headers)
   } else {
-    removeConnectionSpecificHeaders(headers.connection, (name) => {
-      delete headers[name]
-    })
-    // Node merges headers from writeHead() with headers already set by middleware.
-    removeConnectionSpecificHeaders(res.getHeader('connection'), (name) => res.removeHeader(name))
-
-    // HTTP/2 doesn't support status messages
-    // https://datatracker.ietf.org/doc/html/rfc7540#section-8.1.2.4
-    //
-    // HTTP2 `res.writeHead()` will safely ignore the statusText parameter, but
-    // it will emit a warning which we want to avoid.
-    // https://nodejs.org/docs/latest-v22.x/api/http2.html#responsewriteheadstatuscode-statusmessage-headers
-    ;(res as http2.Http2ServerResponse).writeHead(response.status, headers)
+    writeHttp2Head(res, response.status, headers)
   }
 
-  return parseContentLength(headers['content-length'])
+  return response.body != null && res.req.method !== 'HEAD'
+    ? parseContentLength(headers['content-length'])
+    : undefined
 }
 
 function removeConnectionSpecificHeaders(

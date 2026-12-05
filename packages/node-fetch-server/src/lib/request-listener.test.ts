@@ -781,14 +781,14 @@ describe('createRequestListener', () => {
     })
   })
 
-  it('does not attach data listeners when the handler does not read the body', () => {
+  it('does not attach data listeners when the handler does not read the body', async () => {
     let handler: FetchHandler = async (_request) => new Response('ok')
     let listener = createRequestListener(handler)
 
     let req = createPendingMockRequest()
     let res = createMockResponse({ req })
 
-    listener(req, res)
+    await listener(req, res)
 
     assert.equal(req.listenerCount('data'), 0)
   })
@@ -805,9 +805,9 @@ describe('createRequestListener', () => {
     let pause = t.mock.method(req, 'pause')
     let res = createMockResponse({ req })
 
-    listener(req, res)
+    let handled = listener(req, res)
 
-    // Once `pull()` resumes the request, emit more chunks than the stream's default queue holds.
+    // Once `pull()` resumes the request, emit more chunks than the stream's queue holds.
     req.once('resume', () => {
       req.emit('data', Buffer.alloc(1024))
       req.emit('data', Buffer.alloc(1024))
@@ -815,6 +815,7 @@ describe('createRequestListener', () => {
     })
 
     await reader.read()
+    await handled
 
     assert.ok(
       pause.mock.calls.length >= 1,

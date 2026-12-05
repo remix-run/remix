@@ -10,12 +10,13 @@ export class RequestLifecycle {
   #controller = new AbortController()
   #finished = false
   #closed = false
-  #observingClose = false
-  #observingFinish = false
+  #observing = false
   #onEnd: ((res: NodeServerResponse) => void) | undefined
   #res: NodeServerResponse | undefined
   responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
+  constructor()
+  constructor(onEnd: (res: NodeServerResponse) => void, res: NodeServerResponse)
   constructor(onEnd?: (res: NodeServerResponse) => void, res?: NodeServerResponse) {
     this.#onEnd = onEnd
     this.#res = res
@@ -29,17 +30,18 @@ export class RequestLifecycle {
     return this.#closed
   }
 
-  observeResponse(res: NodeServerResponse, observeFinish = false): void {
-    if (!this.#observingClose) {
-      this.#observingClose = true
-      res.on('close', () => this.close())
-      if (res.destroyed) {
-        this.close()
-      }
-    }
-    if (observeFinish && !this.#observingFinish) {
-      this.#observingFinish = true
-      res.on('finish', () => this.finish())
+  observeResponse(res: NodeServerResponse): void {
+    if (this.#observing) return
+    this.#observing = true
+
+    // Abort once we can no longer write a response if we have not yet sent a response
+    // (`close` without `finish`).
+    res.once('finish', () => {
+      this.#finished = true
+    })
+    res.once('close', () => this.close())
+    if (res.destroyed) {
+      this.close()
     }
   }
 
@@ -54,24 +56,18 @@ export class RequestLifecycle {
     if (this.responseReader !== undefined) {
       void this.responseReader.cancel().catch(() => undefined)
     }
-    if (this.#onEnd !== undefined) {
-      let onEnd = this.#onEnd
-      let res = this.#res!
-      this.#onEnd = undefined
-      this.#res = undefined
-      onEnd(res)
-    }
-  }
-
-  finish(): void {
-    this.#finished = true
+    this.#notifyEnd()
   }
 
   complete(): void {
     this.#finished = true
-    if (this.#onEnd !== undefined) {
+    this.#notifyEnd()
+  }
+
+  #notifyEnd(): void {
+    if (this.#onEnd !== undefined && this.#res !== undefined) {
       let onEnd = this.#onEnd
-      let res = this.#res!
+      let res = this.#res
       this.#onEnd = undefined
       this.#res = undefined
       onEnd(res)
@@ -79,26 +75,10 @@ export class RequestLifecycle {
   }
 }
 
-export function observeResponseForRequestLifecycle(
-  res: NodeServerResponse,
-  lifecycle: RequestLifecycle,
-): void {
-  // Abort once we can no longer write a response if we have
-  // not yet sent a response (i.e., `close` without `finish`)
-  // `finish` -> done rendering the response
-  // `close` -> response can no longer be written to
-  lifecycle.observeResponse(res, true)
-}
-
 export function isRequestAlreadyAborted(req: NodeServerRequest): boolean {
-  if ('aborted' in req && req.aborted === true) return true
-  if ('readableAborted' in req && req.readableAborted === true) return true
-  return req.destroyed && !isRequestComplete(req)
-}
-
-function isRequestComplete(req: NodeServerRequest): boolean {
-  if ('complete' in req && req.complete === true) return true
-  return req.readableEnded
+  if ((req as http.IncomingMessage).aborted === true) return true
+  if (req.readableAborted === true) return true
+  return req.destroyed && !((req as http.IncomingMessage).complete === true || req.readableEnded)
 }
 
 export function createRequestAbortError(): DOMException {

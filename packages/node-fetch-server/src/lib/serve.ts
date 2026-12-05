@@ -5,7 +5,8 @@ import type * as tls from 'node:tls'
 
 import type { FetchHandler } from './fetch-handler.ts'
 import { FastIncomingMessage } from './node-request.ts'
-import { type RequestListenerOptions, createInternalRequestListener } from './request-listener.ts'
+import type { RequestListenerOptions } from './request-listener.ts'
+import { createInternalRequestListener } from './request-listener.ts'
 
 type RequestOnlyHandler = (request: Request) => Response | Promise<Response>
 
@@ -171,14 +172,17 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
   let forceStopping = false
   let stopped = false
 
-  let isHttps = options.tls !== undefined
+  let tlsOptions = options.tls
+  let isHttps = tlsOptions !== undefined
   let server: http.Server | https.Server
 
   let requestListener = createInternalRequestListener(
     options.fetch as FetchHandler,
     {
       onError: options.onError,
-      protocol: normalizeProtocol(options.protocol),
+      protocol:
+        normalizeProtocol(options.protocol) ??
+        (options.trustProxy ? undefined : isHttps ? 'https:' : 'http:'),
       trustProxy: options.trustProxy,
     },
     {
@@ -188,8 +192,9 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
       onRequestEnd(res) {
         pendingRequests--
         if (stopPromise !== undefined && !stopped) {
-          server.closeIdleConnections()
-          if (!res.writableFinished && !res.destroyed) {
+          if (res.writableFinished || res.destroyed) {
+            server.closeIdleConnections()
+          } else {
             res.once('close', () => {
               if (!stopped) server.closeIdleConnections()
             })
@@ -199,10 +204,14 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
     },
   )
 
-  let httpOptions = mergeHttpOptions(options.serverOptions)
-  server = isHttps
-    ? https.createServer(mergeHttpsOptions(httpOptions, options.tls!), requestListener)
-    : http.createServer(httpOptions, requestListener)
+  let httpOptions: http.ServerOptions = {
+    IncomingMessage: FastIncomingMessage,
+    ...options.serverOptions,
+  }
+  server =
+    tlsOptions !== undefined
+      ? https.createServer(mergeHttpsOptions(httpOptions, tlsOptions), requestListener)
+      : http.createServer(httpOptions, requestListener)
 
   function trackSocket(socket: net.Socket): void {
     if (forceStopping || (stopPromise !== undefined && socket.bytesRead === 0)) {
@@ -344,13 +353,6 @@ function normalizeHostname(hostname: string | undefined): string | undefined {
 function normalizeProtocol(protocol: string | undefined): string | undefined {
   if (protocol === undefined || protocol === '') return undefined
   return protocol.endsWith(':') ? protocol : `${protocol}:`
-}
-
-function mergeHttpOptions(serverOptions: http.ServerOptions | undefined): http.ServerOptions {
-  return {
-    IncomingMessage: FastIncomingMessage,
-    ...serverOptions,
-  }
 }
 
 function mergeHttpsOptions(

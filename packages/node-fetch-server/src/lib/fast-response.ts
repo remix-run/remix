@@ -1,25 +1,18 @@
 const NativeResponse = globalThis.Response
 
-const DEFAULT_TEXT_CONTENT_TYPE = 'text/plain;charset=UTF-8'
-const DEFAULT_JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' }
-const DEFAULT_TEXT_HEADERS: Record<string, string> = { 'Content-Type': DEFAULT_TEXT_CONTENT_TYPE }
+export const DEFAULT_TEXT_CONTENT_TYPE = 'text/plain;charset=UTF-8'
+export const DEFAULT_JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' }
+const DEFAULT_JSON_INIT: ResponseInit = { headers: DEFAULT_JSON_HEADERS }
 
 // RFC 9110 reason-phrase characters accepted by WHATWG Fetch `ResponseInit.statusText`.
 const validStatusTextRE = /^[\t\x20-\x7e\x80-\xff]*$/
-
-// Fast path for already-normalized http(s) redirect URLs (RFC 3986 allowed chars + `%`).
-const validRedirectUrlRE = /^https?:\/\/[!#-;=?-[\]_a-z~A-Z]+$/
-
 const validRedirectStatuses = new Set([301, 302, 303, 307, 308])
 
-/**
- * Well-known symbol identifying a {@link FastResponse} payload for direct Node.js serialization.
- */
-export const fastResponseSymbol = Symbol.for('remix.fastResponse')
+type ResponseBodyInit = ConstructorParameters<typeof Response>[0]
+type ResponseHeadersInit = ResponseInit['headers']
 
 export type FastResponseBody =
   | string
-  | Uint8Array<ArrayBuffer>
   | ArrayBuffer
   | ArrayBufferView<ArrayBuffer>
   | Blob
@@ -31,45 +24,25 @@ export interface FastResponsePayload {
   statusText: string
   body: FastResponseBody
   headers: Headers | undefined
-  headersInit: HeadersInit | undefined
+  headersInit: ResponseHeadersInit | undefined
 }
 
-function isNullBodyStatus(status: number): boolean {
-  return status === 204 || status === 205 || status === 304
-}
-
-function isSupportedFastBody(body: BodyInit | null | undefined): body is FastResponseBody {
+export function isPlainHeadersRecord(value: unknown): value is Record<string, string> {
   return (
-    body == null ||
-    typeof body === 'string' ||
-    body instanceof Uint8Array ||
-    body instanceof ArrayBuffer ||
-    ArrayBuffer.isView(body) ||
-    body instanceof ReadableStream ||
-    body instanceof Blob
+    typeof value === 'object' &&
+    value !== null &&
+    !(value instanceof Headers) &&
+    typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function'
   )
 }
 
-function parseRedirectUrl(url: string | URL): string {
-  if (url instanceof URL) return url.href
-  if (validRedirectUrlRE.test(url)) return url
-  return new URL(url).href
+export function getFastDefaultContentType(body: FastResponseBody): string | undefined {
+  if (typeof body === 'string') return DEFAULT_TEXT_CONTENT_TYPE
+  if (body instanceof Blob && body.type !== '') return body.type
+  return undefined
 }
 
-function buildHeadersWithDefaultContentType(
-  headersInit: HeadersInit | undefined,
-  body: FastResponseBody,
-): Headers {
-  let headers = new Headers(headersInit)
-  if (!headers.has('Content-Type')) {
-    if (typeof body === 'string') {
-      headers.set('Content-Type', DEFAULT_TEXT_CONTENT_TYPE)
-    } else if (body instanceof Blob && body.type !== '') {
-      headers.set('Content-Type', body.type)
-    }
-  }
-  return headers
-}
+let readFastResponsePayload: (response: FastResponse) => FastResponsePayload | undefined
 
 /**
  * A drop-in `Response` implementation optimized for Node.js fetch servers.
@@ -85,11 +58,11 @@ function buildHeadersWithDefaultContentType(
 export class FastResponse implements Response {
   #status: number
   #statusText: string
-  #body: BodyInit | null | undefined
+  #body: FastResponseBody
+  #fallbackBody: ResponseBodyInit | undefined
   #headers: Headers | undefined
-  #headersInit: HeadersInit | undefined
+  #headersInit: ResponseHeadersInit | undefined
   #nativeResponse: Response | undefined
-  #isFast: boolean
 
   /**
    * Creates a new `FastResponse`.
@@ -97,7 +70,7 @@ export class FastResponse implements Response {
    * @param body The response body
    * @param init Status, status text, and headers for the response
    */
-  constructor(body?: BodyInit | null, init?: ResponseInit) {
+  constructor(body?: ResponseBodyInit | null, init?: ResponseInit) {
     let status = init?.status === undefined ? 200 : init.status
     if (!Number.isInteger(status) || status < 200 || status > 599) {
       throw new RangeError(`The status provided (${status}) is outside the range [200, 599].`)
@@ -108,23 +81,47 @@ export class FastResponse implements Response {
       throw new TypeError(`Invalid statusText: "${statusText}"`)
     }
 
-    if (body != null && isNullBodyStatus(status)) {
+    if (body != null && (status === 204 || status === 205 || status === 304)) {
       throw new TypeError('Response with null body status cannot have body')
     }
 
     this.#status = status
     this.#statusText = statusText
-    this.#body = body ?? null
 
-    let initHeaders = init?.headers
-    if (initHeaders instanceof Headers) {
-      // Snapshot caller-owned Headers instances so later mutations do not leak into this response.
-      this.#headers = new Headers(initHeaders)
+    if (
+      body == null ||
+      typeof body === 'string' ||
+      body instanceof ArrayBuffer ||
+      ArrayBuffer.isView(body) ||
+      body instanceof ReadableStream ||
+      body instanceof Blob
+    ) {
+      this.#body = body ?? null
     } else {
-      this.#headersInit = initHeaders
+      this.#body = null
+      this.#fallbackBody = body
     }
 
-    this.#isFast = isSupportedFastBody(body)
+    let initHeaders = init?.headers
+    if (initHeaders !== undefined) {
+      if (initHeaders === null || typeof initHeaders !== 'object') {
+        // Delegate invalid header init values to native `Headers` for spec-compliant TypeError.
+        new Headers(initHeaders as ResponseHeadersInit)
+      }
+      if (initHeaders instanceof Headers) {
+        // Snapshot caller-owned Headers instances so later mutations do not leak into this response.
+        let headers = new Headers(initHeaders)
+        if (this.#fallbackBody === undefined) {
+          let defaultContentType = getFastDefaultContentType(this.#body)
+          if (defaultContentType !== undefined && !headers.has('Content-Type')) {
+            headers.set('Content-Type', defaultContentType)
+          }
+        }
+        this.#headers = headers
+      } else {
+        this.#headersInit = initHeaders
+      }
+    }
   }
 
   /**
@@ -140,41 +137,51 @@ export class FastResponse implements Response {
       throw new TypeError('The data is not JSON serializable')
     }
 
-    let initHeaders = init?.headers
-    if (initHeaders == null) {
-      return new FastResponse(
-        body,
-        init !== undefined
-          ? { status: init.status, statusText: init.statusText, headers: DEFAULT_JSON_HEADERS }
-          : { headers: DEFAULT_JSON_HEADERS },
-      )
+    if (init === undefined) {
+      return new FastResponse(body, DEFAULT_JSON_INIT)
     }
 
-    let headers: HeadersInit
-    if (!(initHeaders instanceof Headers) && !Array.isArray(initHeaders)) {
+    let initHeaders = init.headers
+    if (initHeaders === undefined) {
+      return new FastResponse(body, {
+        status: init.status,
+        statusText: init.statusText,
+        headers: DEFAULT_JSON_HEADERS,
+      })
+    }
+
+    if (isPlainHeadersRecord(initHeaders)) {
       let hasContentType = false
       for (let key in initHeaders) {
-        if (key.length === 12 && key.toLowerCase() === 'content-type') {
+        if (!Object.hasOwn(initHeaders, key)) continue
+        if (
+          key === 'content-type' ||
+          key === 'Content-Type' ||
+          (key.length === 12 && key.toLowerCase() === 'content-type')
+        ) {
           hasContentType = true
           break
         }
       }
-      headers = hasContentType
-        ? initHeaders
-        : { ...initHeaders, 'Content-Type': 'application/json' }
-    } else {
-      let merged = new Headers(initHeaders)
-      if (!merged.has('Content-Type')) {
-        merged.set('Content-Type', 'application/json')
-      }
-      headers = merged
+      return new FastResponse(body, {
+        status: init.status,
+        statusText: init.statusText,
+        headers: hasContentType
+          ? initHeaders
+          : { ...initHeaders, 'Content-Type': 'application/json' },
+      })
     }
 
-    return new FastResponse(body, {
-      status: init?.status,
-      statusText: init?.statusText,
-      headers,
+    let merged = new Headers(initHeaders)
+    if (!merged.has('Content-Type')) {
+      merged.set('Content-Type', 'application/json')
+    }
+    let response = new FastResponse(body, {
+      status: init.status,
+      statusText: init.statusText,
     })
+    response.#headers = merged
+    return response
   }
 
   /**
@@ -189,9 +196,10 @@ export class FastResponse implements Response {
       throw new RangeError(`Invalid redirect status code: ${status}`)
     }
 
+    let location = url instanceof URL ? url.href : new URL(url).href
     return new FastResponse(null, {
       status,
-      headers: { Location: parseRedirectUrl(url) },
+      headers: { Location: location },
     })
   }
 
@@ -233,14 +241,16 @@ export class FastResponse implements Response {
     if (this.#nativeResponse !== undefined) {
       return this.#nativeResponse.headers
     }
-    if (!this.#isFast) {
+    if (this.#fallbackBody !== undefined) {
       return this.#materialize().headers
     }
     if (this.#headers === undefined) {
-      this.#headers = buildHeadersWithDefaultContentType(
-        this.#headersInit,
-        this.#body as FastResponseBody,
-      )
+      let headers = new Headers(this.#headersInit)
+      let defaultContentType = getFastDefaultContentType(this.#body)
+      if (defaultContentType !== undefined && !headers.has('Content-Type')) {
+        headers.set('Content-Type', defaultContentType)
+      }
+      this.#headers = headers
       this.#headersInit = undefined
     }
     return this.#headers
@@ -249,7 +259,7 @@ export class FastResponse implements Response {
   /**
    * The response type (`'default'` for constructed responses).
    */
-  get type(): ResponseType {
+  get type(): Response['type'] {
     return this.#nativeResponse !== undefined ? this.#nativeResponse.type : 'default'
   }
 
@@ -271,7 +281,11 @@ export class FastResponse implements Response {
    * The response body as a `ReadableStream`, or `null` when bodyless.
    */
   get body(): ReadableStream<Uint8Array<ArrayBuffer>> | null {
-    if (this.#nativeResponse === undefined && this.#body === null) {
+    if (
+      this.#nativeResponse === undefined &&
+      this.#fallbackBody === undefined &&
+      this.#body === null
+    ) {
       return null
     }
     return this.#materialize().body
@@ -347,31 +361,41 @@ export class FastResponse implements Response {
     return this.#materialize().text()
   }
 
-  [fastResponseSymbol](): FastResponsePayload | undefined {
-    if (this.#nativeResponse !== undefined || !this.#isFast) {
-      return undefined
-    }
-    return {
-      status: this.#status,
-      statusText: this.#statusText,
-      body: this.#body as FastResponseBody,
-      headers: this.#headers,
-      headersInit: this.#headersInit,
-    }
-  }
-
   #materialize(): Response {
     if (this.#nativeResponse === undefined) {
-      this.#nativeResponse = new NativeResponse(this.#body, {
+      let deletedContentType = this.#headers !== undefined && !this.#headers.has('Content-Type')
+      let nativeResponse = new NativeResponse(this.#fallbackBody ?? this.#body, {
         status: this.#status,
         statusText: this.#statusText,
         headers: this.#headers ?? this.#headersInit,
       })
-      this.#body = undefined
+      if (deletedContentType) {
+        nativeResponse.headers.delete('Content-Type')
+      }
+      this.#nativeResponse = nativeResponse
+      this.#body = null
+      this.#fallbackBody = undefined
       this.#headers = undefined
       this.#headersInit = undefined
     }
     return this.#nativeResponse
+  }
+
+  static #readPayload(response: FastResponse): FastResponsePayload | undefined {
+    if (response.#nativeResponse !== undefined || response.#fallbackBody !== undefined) {
+      return undefined
+    }
+    return {
+      status: response.#status,
+      statusText: response.#statusText,
+      body: response.#body,
+      headers: response.#headers,
+      headersInit: response.#headersInit,
+    }
+  }
+
+  static {
+    readFastResponsePayload = FastResponse.#readPayload
   }
 }
 
@@ -379,10 +403,8 @@ Object.setPrototypeOf(FastResponse.prototype, NativeResponse.prototype)
 Object.setPrototypeOf(FastResponse, NativeResponse)
 
 export function getFastResponsePayload(response: Response): FastResponsePayload | undefined {
-  let getPayload = (
-    response as unknown as { [fastResponseSymbol]?: () => FastResponsePayload | undefined }
-  )[fastResponseSymbol]
-  return getPayload !== undefined ? getPayload.call(response) : undefined
+  if (response == null || response.constructor === NativeResponse) {
+    return undefined
+  }
+  return response instanceof FastResponse ? readFastResponsePayload(response) : undefined
 }
-
-export { DEFAULT_TEXT_CONTENT_TYPE, DEFAULT_TEXT_HEADERS }

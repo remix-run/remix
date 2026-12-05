@@ -1,9 +1,11 @@
 import * as assert from 'node:assert/strict'
+import * as http from 'node:http'
 import * as http2 from 'node:http2'
+import * as net from 'node:net'
 import { describe, it } from 'node:test'
 
 import { FastResponse } from './fast-response.ts'
-import { createRequestListener } from './request-listener.ts'
+import { createRequestListener, sendResponse } from './request-listener.ts'
 import { serve } from './serve.ts'
 
 describe('FastResponse', () => {
@@ -43,14 +45,65 @@ describe('FastResponse', () => {
     assert.throws(() => new FastResponse('ok', { statusText: 'Bad\r\nLine' }), TypeError)
     assert.throws(() => FastResponse.json(undefined), TypeError)
     assert.throws(() => FastResponse.redirect('https://example.com', 200), RangeError)
+    assert.throws(() => FastResponse.redirect('https://example.com:99999/a'), TypeError)
+    assert.throws(() => FastResponse.redirect('https://[invalid]/a'), TypeError)
+    assert.throws(() => FastResponse.redirect('/relative'), TypeError)
+    assert.throws(
+      () => new FastResponse('hi', { headers: null as unknown as HeadersInit }),
+      TypeError,
+    )
+    assert.throws(
+      () => FastResponse.json({}, { headers: null as unknown as HeadersInit }),
+      TypeError,
+    )
   })
 
-  it('snapshots caller-owned Headers instances at construction time', () => {
+  it('snapshots caller-owned Headers instances and applies default Content-Type', () => {
     let headers = new Headers({ 'X-One': '1' })
     let response = new FastResponse('ok', { headers })
     headers.set('X-One', 'mutated')
 
     assert.equal(response.headers.get('X-One'), '1')
+    assert.equal(response.headers.get('Content-Type'), 'text/plain;charset=UTF-8')
+
+    let source = new Response(null, { status: 201, headers: { 'X-From': 'response' } })
+    let clonedInit = new FastResponse('copied', source)
+    assert.equal(clonedInit.status, 201)
+    assert.equal(clonedInit.headers.get('X-From'), 'response')
+    assert.equal(clonedInit.headers.get('Content-Type'), 'text/plain;charset=UTF-8')
+
+    let blobRes = new FastResponse(new Blob(['abc'], { type: 'text/csv' }), {
+      headers: new Headers({ 'X-Blob': '1' }),
+    })
+    assert.equal(blobRes.headers.get('Content-Type'), 'text/csv')
+  })
+
+  it('accepts non-array iterable headers and respects deleted Content-Type', async () => {
+    let fromMap = new FastResponse('hello', {
+      headers: new Map([['X-Map', 'yes']]) as unknown as HeadersInit,
+    })
+    assert.equal(fromMap.headers.get('X-Map'), 'yes')
+    assert.equal(fromMap.headers.get('Content-Type'), 'text/plain;charset=UTF-8')
+
+    let jsonFromMap = FastResponse.json(
+      { ok: true },
+      { headers: new Map([['X-Map', 'json']]) as unknown as HeadersInit },
+    )
+    assert.equal(jsonFromMap.headers.get('X-Map'), 'json')
+    assert.equal(jsonFromMap.headers.get('Content-Type'), 'application/json')
+
+    let jsonFromHeaders = FastResponse.json(
+      { ok: true },
+      { headers: new Headers({ 'Content-Type': 'application/vnd.api+json', 'X-Keep': '1' }) },
+    )
+    assert.equal(jsonFromHeaders.headers.get('Content-Type'), 'application/vnd.api+json')
+    assert.equal(jsonFromHeaders.headers.get('X-Keep'), '1')
+
+    let withoutContentType = new FastResponse('plain')
+    withoutContentType.headers.delete('Content-Type')
+    assert.equal(withoutContentType.headers.get('Content-Type'), null)
+    assert.equal(await withoutContentType.text(), 'plain')
+    assert.equal(withoutContentType.headers.get('Content-Type'), null)
   })
 
   it('preserves lazy body inspection methods and header mutations', async () => {
@@ -81,7 +134,7 @@ describe('FastResponse', () => {
   })
 
   it('creates redirect and error responses matching native Response', () => {
-    let redirect = FastResponse.redirect('https://example.com/next', 301)
+    let redirect = FastResponse.redirect('https://EXAMPLE.COM:443/a/../next', 301)
     assert.equal(redirect.status, 301)
     assert.equal(redirect.ok, false)
     assert.equal(redirect.body, null)
@@ -153,6 +206,18 @@ describe('FastResponse', () => {
           return FastResponse.redirect('https://example.com/done', 307)
         }
 
+        if (pathname === '/deleted-ct') {
+          let res = new FastResponse('no-ct')
+          res.headers.delete('Content-Type')
+          return res
+        }
+
+        if (pathname === '/map-headers') {
+          return new FastResponse('from-map', {
+            headers: new Map([['X-Map', '1']]) as unknown as HeadersInit,
+          })
+        }
+
         return new FastResponse('Not Found', { status: 404 })
       },
     })
@@ -208,6 +273,107 @@ describe('FastResponse', () => {
     let redirectRes = await fetch(new URL('/redirect', server.url), { redirect: 'manual' })
     assert.equal(redirectRes.status, 307)
     assert.equal(redirectRes.headers.get('Location'), 'https://example.com/done')
+
+    let deletedCtRes = await fetch(new URL('/deleted-ct', server.url))
+    assert.equal(deletedCtRes.headers.get('Content-Type'), null)
+    assert.equal(await deletedCtRes.text(), 'no-ct')
+
+    let mapRes = await fetch(new URL('/map-headers', server.url))
+    assert.equal(mapRes.headers.get('X-Map'), '1')
+    assert.equal(mapRes.headers.get('Content-Type'), 'text/plain;charset=UTF-8')
+    assert.equal(await mapRes.text(), 'from-map')
+  })
+
+  it('does not emit Content-Length alongside Transfer-Encoding or Trailer (RFC 9112)', async (t) => {
+    let server = http.createServer((req, res) => {
+      if (req.url === '/preset-te') {
+        res.setHeader('Transfer-Encoding', 'chunked')
+        void sendResponse(res, new FastResponse('chunked-body'))
+        return
+      }
+      if (req.url === '/plain-te') {
+        void sendResponse(
+          res,
+          new FastResponse('chunked-plain', {
+            headers: { 'Transfer-Encoding': 'chunked' },
+          }),
+        )
+        return
+      }
+      void sendResponse(
+        res,
+        new FastResponse('trailer-body', {
+          headers: { Trailer: 'X-Checksum' },
+        }),
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    let { port } = address
+
+    function readRawHead(path: string): Promise<string> {
+      return new Promise((resolve, reject) => {
+        let socket = net.connect({ host: '127.0.0.1', port })
+        let data = ''
+        socket.on('connect', () => {
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`)
+        })
+        socket.on('data', (chunk) => {
+          data += chunk.toString('latin1')
+        })
+        socket.on('end', () => resolve(data.split('\r\n\r\n')[0].toLowerCase()))
+        socket.on('error', reject)
+      })
+    }
+
+    for (let path of ['/preset-te', '/plain-te', '/trailer']) {
+      let head = await readRawHead(path)
+      assert.equal(
+        head.includes('content-length:'),
+        false,
+        `Expected no Content-Length for ${path}, got:\n${head}`,
+      )
+    }
+  })
+
+  it('cancels ReadableStream bodies on HEAD requests via sendResponse()', async (t) => {
+    let cancelled = false
+    let server = http.createServer((_req, res) => {
+      let stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true
+        },
+      })
+      void sendResponse(
+        res,
+        new FastResponse(stream, { headers: { 'Content-Type': 'text/plain' } }),
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+
+    let res = await fetch(`http://127.0.0.1:${address.port}/`, { method: 'HEAD' })
+    assert.equal(res.status, 200)
+    assert.equal(await res.text(), '')
+    assert.equal(cancelled, true)
   })
 
   it('recovers cleanly when writeHead throws on invalid plain headers', async (t) => {
@@ -247,15 +413,18 @@ describe('FastResponse', () => {
       ),
     )
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
     let address = server.address()
     assert.ok(address && typeof address !== 'string')
 
     let client = http2.connect(`http://127.0.0.1:${address.port}`)
-    t.after(async () => {
+    t.after(() => {
       client.destroy()
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-      })
     })
 
     let req = client.request({ ':method': 'GET', ':scheme': 'http', ':path': '/' })

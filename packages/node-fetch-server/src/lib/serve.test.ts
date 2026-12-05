@@ -8,7 +8,11 @@ import * as tls from 'node:tls'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { type ServeOptions, serve } from './serve.ts'
+import { FastResponse } from './fast-response.ts'
+import { FastIncomingMessage } from './node-request.ts'
+import { createRequestListener } from './request-listener.ts'
+import type { ServeOptions } from './serve.ts'
+import { serve } from './serve.ts'
 import { createTestServer } from './test-server.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -858,12 +862,14 @@ describe('serve()', () => {
   })
 
   it('reads request bodies after an async boundary and across keep-alive requests', async (t) => {
+    let handlerEntered = createDeferred()
     let releaseRead = createDeferred()
     let server = await serve({
       port: 0,
       hostname: '127.0.0.1',
       async fetch(request) {
         if (new URL(request.url).pathname === '/delayed') {
+          handlerEntered.resolve()
           await releaseRead.promise
         }
         return new Response(await request.text())
@@ -898,6 +904,7 @@ describe('serve()', () => {
     }
 
     let delayed = postKeepAlive('/delayed', 'buffered-before-read')
+    await handlerEntered.promise
     releaseRead.resolve()
     assert.equal(await delayed, 'buffered-before-read')
     assert.equal(
@@ -944,6 +951,209 @@ describe('serve()', () => {
 
     await bodyRejected.promise
     assert.equal(signalAborted, true)
+    await server.stop()
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('supports request.clone() before direct reads and marks body disturbed after direct reads', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        let pathname = new URL(request.url).pathname
+
+        if (pathname === '/clone-before') {
+          let cloned = request.clone()
+          let [a, b] = await Promise.all([request.text(), cloned.text()])
+          return FastResponse.json({ a, b })
+        }
+
+        let bodyPromise = request.text()
+        let syncBodyUsed = request.bodyUsed
+        let text = await bodyPromise
+
+        let cloneThrew = false
+        try {
+          request.clone()
+        } catch (error) {
+          cloneThrew = error instanceof TypeError
+        }
+
+        let newRequestThrew = false
+        try {
+          new Request(request)
+        } catch (error) {
+          newRequestThrew = error instanceof TypeError
+        }
+
+        let formDataRejected = false
+        try {
+          await request.formData()
+        } catch (error) {
+          formDataRejected = error instanceof TypeError
+        }
+
+        return FastResponse.json({
+          text,
+          syncBodyUsed,
+          bodyUsed: request.bodyUsed,
+          cloneThrew,
+          newRequestThrew,
+          formDataRejected,
+        })
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let cloneBeforeRes = await fetch(new URL('/clone-before', server.url), {
+      method: 'POST',
+      body: 'clone-me',
+    })
+    assert.deepEqual(await cloneBeforeRes.json(), { a: 'clone-me', b: 'clone-me' })
+
+    let afterReadRes = await fetch(new URL('/after-read', server.url), {
+      method: 'POST',
+      body: 'consumed-once',
+    })
+    assert.deepEqual(await afterReadRes.json(), {
+      text: 'consumed-once',
+      syncBodyUsed: true,
+      bodyUsed: true,
+      cloneThrew: true,
+      newRequestThrew: true,
+      formDataRejected: true,
+    })
+  })
+
+  it('routes non-Response handler return values to onError without leaking pendingRequests', async (t) => {
+    let onError = t.mock.fn(() => new FastResponse('Invalid response', { status: 500 }))
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      onError,
+      fetch() {
+        return undefined as unknown as Response
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let res = await fetch(server.url)
+    assert.equal(res.status, 500)
+    assert.equal(await res.text(), 'Invalid response')
+    assert.equal(onError.mock.callCount(), 1)
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('flushes large buffered FastResponse bodies completely during graceful stop()', async (t) => {
+    let payload = 'x'.repeat(2 * 1024 * 1024)
+    let requestReceived = createDeferred()
+    let allowRespond = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch() {
+        requestReceived.resolve()
+        await allowRespond.promise
+        return new FastResponse(payload)
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let responsePromise = fetch(server.url)
+    await requestReceived.promise
+
+    let stopPromise = server.stop()
+    allowRespond.resolve()
+
+    let response = await responsePromise
+    assert.equal(response.status, 200)
+    assert.equal((await response.text()).length, payload.length)
+    await stopPromise
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('resolves empty chunked POST bodies even when async middleware runs before createRequestListener', async (t) => {
+    let listener = createRequestListener(async (request) => {
+      let text = await request.text()
+      return new FastResponse(`len:${text.length}`)
+    })
+    let server = http.createServer({ IncomingMessage: FastIncomingMessage }, (req, res) => {
+      // Wait until the empty chunked body completes before handing off to the fetch listener.
+      req.once('end', () => {
+        listener(req, res)
+      })
+      req.resume()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+
+    let result = await new Promise<string>((resolve, reject) => {
+      let req = http.request(
+        {
+          host: '127.0.0.1',
+          port: address.port,
+          method: 'POST',
+          path: '/',
+          headers: { 'Transfer-Encoding': 'chunked' },
+        },
+        (res) => {
+          let chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+          res.on('error', reject)
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+
+    assert.equal(result, 'len:0')
+  })
+
+  it('rejects FastIncomingMessage direct reads when aborted or error is emitted without destroy', async () => {
+    let socket1 = new net.Socket()
+    let req1 = new FastIncomingMessage(socket1)
+    let res1 = new http.ServerResponse(req1)
+    let listener1 = createRequestListener(async (request) => {
+      let pending = request.text()
+      req1.emit('aborted')
+      await assert.rejects(pending, { name: 'AbortError' })
+      assert.equal(request.signal.aborted, true)
+      return new FastResponse('ok')
+    })
+    req1.method = 'POST'
+    req1.url = '/'
+    req1.headers = { host: 'localhost', 'content-length': '10' }
+    await listener1(req1, res1)
+    socket1.destroy()
+
+    let socket2 = new net.Socket()
+    let req2 = new FastIncomingMessage(socket2)
+    let res2 = new http.ServerResponse(req2)
+    let boom = new Error('boom')
+    let listener2 = createRequestListener(async (request) => {
+      let pending = request.text()
+      req2.emit('error', boom)
+      await assert.rejects(pending, (error) => error === boom)
+      assert.equal(request.signal.aborted, true)
+      assert.equal(request.signal.reason, boom)
+      return new FastResponse('ok')
+    })
+    req2.method = 'POST'
+    req2.url = '/'
+    req2.headers = { host: 'localhost', 'content-length': '10' }
+    await listener2(req2, res2)
+    socket2.destroy()
   })
 })
 
