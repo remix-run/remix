@@ -1,0 +1,1 @@
+Speed up server rendering of `css()` styles by reusing generated rules across renders, and share the same bounded cache on the client. Generated rules are kept by serialized style content up to the 1,000 most recently used, so rendered HTML is unchanged, dynamic styles stay bounded in memory, and style objects mutated in place still render their current values.
