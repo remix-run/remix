@@ -2,6 +2,26 @@
 
 This is the changelog for [`remix`](https://github.com/remix-run/remix/tree/main/packages/remix). It follows [semantic versioning](https://semver.org/).
 
+## v3.4.1
+
+### Patch Changes
+
+- Predicate inputs in `remix/data-table` now require predicates created by the operator helpers from the same loaded copy of the package. Plain, copied, or deserialized objects are treated as column equality filters, non-plain-object `where` inputs are rejected, and `join()`/`leftJoin()`/`rightJoin()` reject non-predicate objects. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for details and migration examples. ([#12508](https://github.com/remix-run/remix/pull/12508))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.5`](https://github.com/remix-run/remix/releases/tag/assets@1.0.5)
+  - [`cli@1.0.5`](https://github.com/remix-run/remix/releases/tag/cli@1.0.5)
+  - [`data-table@1.2.1`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.1)
+  - [`data-table-mysql@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-mysql@1.1.2)
+  - [`data-table-postgres@1.0.3`](https://github.com/remix-run/remix/releases/tag/data-table-postgres@1.0.3)
+  - [`data-table-sqlite@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-sqlite@1.1.2)
+  - [`file-storage@1.0.3`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.3)
+  - [`file-storage-s3@1.1.3`](https://github.com/remix-run/remix/releases/tag/file-storage-s3@1.1.3)
+  - [`fs@1.0.2`](https://github.com/remix-run/remix/releases/tag/fs@1.0.2)
+  - [`render-middleware@1.1.3`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.3)
+  - [`spa@1.0.5`](https://github.com/remix-run/remix/releases/tag/spa@1.0.5)
+  - [`static-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.5)
+
 ## v3.4.0
 
 ### Minor Changes
