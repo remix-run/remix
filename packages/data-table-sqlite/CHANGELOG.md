@@ -2,6 +2,13 @@
 
 This is the changelog for [`data-table-sqlite`](https://github.com/remix-run/remix/tree/main/packages/data-table-sqlite). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.2
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`data-table@1.2.1`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.1)
+
 ## v1.1.1
 
 ### Patch Changes
