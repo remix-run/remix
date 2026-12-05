@@ -39,7 +39,6 @@ interface DirectBodyResultMap {
   [DirectBodyMode.Blob]: Blob
 }
 
-// Single-entry memo for `blob()` MIME type extraction (pure function of Content-Type).
 let lastBlobContentType: string | undefined
 let lastBlobType = ''
 
@@ -64,26 +63,22 @@ function decodeUtf8(buf: Buffer | null): string {
   return buf.toString('utf8')
 }
 
+function allocBytes(size: number): Uint8Array<ArrayBuffer> {
+  return size >= 65_536
+    ? new Uint8Array(Buffer.allocUnsafeSlow(size).buffer, 0, size)
+    : new Uint8Array(size)
+}
+
 function copyBytes(first: Buffer | null, chunks: Buffer[] | null): Uint8Array<ArrayBuffer> {
   if (first === null) return new Uint8Array(0)
   if (chunks === null) {
-    let size = first.byteLength
-    let bytes =
-      size >= 65_536
-        ? new Uint8Array(Buffer.allocUnsafeSlow(size).buffer, 0, size)
-        : new Uint8Array(size)
+    let bytes = allocBytes(first.byteLength)
     bytes.set(first, 0)
     return bytes
   }
-
   let size = 0
-  for (let i = 0; i < chunks.length; i++) {
-    size += chunks[i].byteLength
-  }
-  let bytes =
-    size >= 65_536
-      ? new Uint8Array(Buffer.allocUnsafeSlow(size).buffer, 0, size)
-      : new Uint8Array(size)
+  for (let i = 0; i < chunks.length; i++) size += chunks[i].byteLength
+  let bytes = allocBytes(size)
   let offset = 0
   for (let i = 0; i < chunks.length; i++) {
     let chunk = chunks[i]
@@ -104,12 +99,8 @@ function createBlobFromChunks(
       : first !== null
         ? [first as unknown as BlobPart]
         : []
-  if (contentType === null) {
-    return new Blob(parts)
-  }
-  if (contentType === lastBlobContentType) {
-    return new Blob(parts, { type: lastBlobType })
-  }
+  if (contentType === null) return new Blob(parts)
+  if (contentType === lastBlobContentType) return new Blob(parts, { type: lastBlobType })
   return new NativeResponse(null, { headers: { 'Content-Type': contentType } })
     .blob()
     .then(({ type }) => {
@@ -129,11 +120,9 @@ function resolveDirectBody(
 ): void {
   try {
     if (mode === DirectBodyMode.Text) {
-      let buf = chunks !== null ? Buffer.concat(chunks) : first
-      resolve(decodeUtf8(buf))
+      resolve(decodeUtf8(chunks !== null ? Buffer.concat(chunks) : first))
     } else if (mode === DirectBodyMode.Json) {
-      let buf = chunks !== null ? Buffer.concat(chunks) : first
-      resolve(JSON.parse(decodeUtf8(buf)))
+      resolve(JSON.parse(decodeUtf8(chunks !== null ? Buffer.concat(chunks) : first)))
     } else if (mode === DirectBodyMode.Bytes) {
       resolve(copyBytes(first, chunks))
     } else if (mode === DirectBodyMode.ArrayBuffer) {
@@ -146,13 +135,14 @@ function resolveDirectBody(
   }
 }
 
-interface RequestBodyHandlers {
-  onData(chunk: unknown): void
-  onEnd(): void
-  onAbort(error: unknown): void
-}
-
-function listenToRequestBody(req: NodeServerRequest, handlers: RequestBodyHandlers): () => void {
+function listenToRequestBody(
+  req: NodeServerRequest,
+  handlers: {
+    onData(chunk: unknown): void
+    onEnd(): void
+    onAbort(error: unknown): void
+  },
+): () => void {
   let ended = false
   let done = false
 
@@ -200,9 +190,7 @@ function listenToRequestBody(req: NodeServerRequest, handlers: RequestBodyHandle
   req.on('aborted', onAborted)
   req.on('close', onClose)
 
-  if (isRequestAlreadyAborted(req)) {
-    finishAbort(createRequestAbortError(), true)
-  }
+  if (isRequestAlreadyAborted(req)) finishAbort(createRequestAbortError(), true)
 
   return () => {
     if (done) return
@@ -260,35 +248,8 @@ export class FastIncomingMessage extends http.IncomingMessage {
 
   push(chunk: unknown, encoding?: BufferEncoding): boolean {
     let direct = this.#directBody
-    if (direct !== null) {
-      return this.#handleDirectPush(direct, chunk, encoding)
-    }
-    return super.push(chunk, encoding)
-  }
+    if (direct === null) return super.push(chunk, encoding)
 
-  emit(event: string | symbol, ...args: unknown[]): boolean {
-    let direct = this.#directBody
-    if (direct !== null) {
-      if (event === 'aborted') {
-        this.#failDirect(direct, null)
-      } else if (event === 'error') {
-        this.#failDirect(direct, args[0] instanceof Error ? args[0] : null)
-        if (this.listenerCount('error') === 0) return false
-      }
-    }
-    return super.emit(event, ...args)
-  }
-
-  _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
-    let direct = this.#directBody
-    if (direct !== null) {
-      this.#failDirect(direct, error)
-    }
-
-    super._destroy(error, callback)
-  }
-
-  #handleDirectPush(direct: DirectBodyRead, chunk: unknown, encoding?: BufferEncoding): boolean {
     if (chunk === null) {
       this.#directBody = null
       // Mark dumped so Node's `resOnFinish` skips `read(0)` / `resume()` cleanup.
@@ -313,6 +274,25 @@ export class FastIncomingMessage extends http.IncomingMessage {
       direct.chunks.push(buf)
     }
     return true
+  }
+
+  emit(event: string | symbol, ...args: unknown[]): boolean {
+    let direct = this.#directBody
+    if (direct !== null) {
+      if (event === 'aborted') {
+        this.#failDirect(direct, null)
+      } else if (event === 'error') {
+        this.#failDirect(direct, args[0] instanceof Error ? args[0] : null)
+        if (this.listenerCount('error') === 0) return false
+      }
+    }
+    return super.emit(event, ...args)
+  }
+
+  _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    let direct = this.#directBody
+    if (direct !== null) this.#failDirect(direct, error)
+    super._destroy(error, callback)
   }
 
   #failDirect(direct: DirectBodyRead, error: Error | null): void {
@@ -344,9 +324,7 @@ function readIncomingBodyDirect<mode extends DirectBodyMode>(
   if (isRequestAlreadyAborted(req)) {
     req.on('error', absorbError)
     let error = lifecycle.aborted ? lifecycle.signal.reason : createRequestAbortError()
-    if (!lifecycle.aborted) {
-      lifecycle.abort(error)
-    }
+    if (!lifecycle.aborted) lifecycle.abort(error)
     return Promise.reject(error)
   }
 
@@ -407,7 +385,6 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
   usedDirectly = false
   #controller: ReadableStreamDefaultController<Uint8Array> | undefined
   #stopListening: (() => void) | undefined
-  #listening = false
   #bodyClosed = false
 
   constructor(req: NodeServerRequest, lifecycle: RequestLifecycle) {
@@ -416,15 +393,12 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
   }
 
   get started(): boolean {
-    return this.#listening
+    return this.#stopListening !== undefined
   }
 
   markConsumedDirectly(): void {
     this.usedDirectly = true
-    if (!this.#bodyClosed) {
-      this.#bodyClosed = true
-      this.#stopListening?.()
-    }
+    this.cancel()
     // Cancel the stream so WHATWG's `[[disturbed]]` flag is set synchronously, making
     // `request.bodyUsed` true and subsequent `clone()`, `new Request(request)`, and `formData()` fail.
     void this.stream?.cancel().catch(absorbError)
@@ -432,9 +406,7 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
 
   start(controller: ReadableStreamDefaultController<Uint8Array>): void {
     this.#controller = controller
-
     if (isRequestAlreadyAborted(this.req)) {
-      // Keep an error listener attached so late socket errors after an abort are absorbed.
       this.req.on('error', absorbError)
       this.#abort(createRequestAbortError())
     }
@@ -442,37 +414,25 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
 
   pull(): void {
     if (this.#bodyClosed || this.usedDirectly) return
-
     if (this.req.readableEnded) {
       this.#close()
       return
     }
-
-    if (!this.#listening) {
-      this.#listening = true
+    if (this.#stopListening === undefined) {
       let req = this.req
-
       this.#stopListening = listenToRequestBody(req, {
         onData: (chunk) => {
           if (this.#controller == null) return
           let buf = toBufferChunk(chunk, req)
           this.#controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
-
-          // Apply backpressure: once the stream's queue is full, stop pulling data off the socket
-          // until the consumer reads.
           if (this.#controller.desiredSize != null && this.#controller.desiredSize <= 0) {
             req.pause()
           }
         },
-        onEnd: () => {
-          this.#close()
-        },
-        onAbort: (error) => {
-          this.#abort(error)
-        },
+        onEnd: () => this.#close(),
+        onAbort: (error) => this.#abort(error),
       })
     }
-
     this.req.resume()
   }
 
@@ -537,9 +497,7 @@ function runDirectRead<mode extends DirectBodyMode>(
   if (source.usedDirectly || body?.locked || request.bodyUsed) {
     return Promise.reject(new TypeError('Body is unusable: Body has already been read'))
   }
-  if (source.started || body !== source.stream) {
-    return nativeMethod.call(request)
-  }
+  if (source.started || body !== source.stream) return nativeMethod.call(request)
   source.markConsumedDirectly()
   return readIncomingBodyDirect(
     source.req,
@@ -575,9 +533,7 @@ function hasRequestBody(req: NodeServerRequest, method: string): boolean {
   // Content-Length: 0 carries no body per RFC 9112.
   if (req.httpVersionMajor === 1 && req.headers['transfer-encoding'] === undefined) {
     let contentLength = req.headers['content-length']
-    if (contentLength === undefined || contentLength === '0') {
-      return false
-    }
+    if (contentLength === undefined || contentLength === '0') return false
   }
   return true
 }
@@ -589,31 +545,21 @@ export function createNodeRequest(
   req: NodeServerRequest,
   lifecycle: RequestLifecycle,
 ): Request {
-  let init: RequestInit = {
-    method,
-    headers,
-  }
-
+  let init: RequestInit = { method, headers }
   let source: RequestBodySource | undefined
   let stream: ReadableStream<Uint8Array> | undefined
+
   if (hasRequestBody(req, method)) {
     source = new RequestBodySource(req, lifecycle)
     stream = new ReadableStream(source, zeroHighWaterMark)
     init.body = stream
-
-    // init.duplex = 'half' must be set when body is a ReadableStream, and Node follows the spec.
-    // However, this property is not defined in the TypeScript types for RequestInit, so we have
-    // to cast it here in order to set it without a type error.
-    // See https://fetch.spec.whatwg.org/#dom-requestinit-duplex
+    // `duplex: 'half'` is required by Node/Fetch when body is a ReadableStream.
     ;(init as { duplex: 'half' }).duplex = 'half'
   }
 
   let request = new NativeRequest(url, init)
   attachLazySignal(request, lifecycle)
   if (source !== undefined && stream !== undefined) {
-    // Attach direct body readers onto the native `Request` while preserving
-    // `Object.getPrototypeOf(request) === Request.prototype` and full compatibility with
-    // `new Request(request, init)` and `fetch(request)`.
     source.stream = stream
     let target = request as RequestWithDirectBody
     target[kDirectBody] = source
