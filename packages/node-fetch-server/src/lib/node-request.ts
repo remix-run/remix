@@ -1,5 +1,4 @@
 import * as http from 'node:http'
-import type * as net from 'node:net'
 
 import type { NodeServerRequest, RequestLifecycle } from './request-abort.ts'
 import {
@@ -227,10 +226,6 @@ export class FastIncomingMessage extends http.IncomingMessage {
   declare _isFastIncoming: true
   declare _dumped: boolean
   #directBody: DirectBodyRead | null = null
-
-  constructor(socket: net.Socket) {
-    super(socket)
-  }
 
   canReadDirect(): boolean {
     return (
