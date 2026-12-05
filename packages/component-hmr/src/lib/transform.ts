@@ -361,6 +361,8 @@ export function transformComponentsForServer(
     previousExports: getUnusedName('__remixComponentHmrPreviousExports__', names),
     invalidationMessage: getUnusedName('__remixComponentHmrInvalidationMessage__', names),
   }
+  let componentStabilizers: string[] = []
+  let stableComponentIdentity = !hasTopLevelAwait(ast)
   let importSpecifiers = getComponentHmrImportSpecifiers(options.importSource)
   let edits: SourceEdit[] = []
   let componentNames: string[] = []
@@ -398,7 +400,34 @@ export function transformComponentsForServer(
       `  return ${componentIdentifiers.componentHmr}.getCurrentComponentForHmr(${JSON.stringify(options.moduleUrl)}, ${JSON.stringify(match.name)}, ${componentIdentifiers.wrapper}).apply(void 0, arguments);`,
       `}`,
     ].join('\n')
-    let registrationSource = `${componentIdentifiers.wrapper} = ${match.name};\n${createSelfBindingSource(selfBindings, componentIdentifiers.self, componentIdentifiers.wrapper)}\n${componentIdentifiers.componentHmr}.registerComponentForHmr(${JSON.stringify(options.moduleUrl)}, ${JSON.stringify(match.name)}, ${componentIdentifiers.implementation}, ${componentIdentifiers.wrapper});`
+    let selfBindingSource = createSelfBindingSource(
+      selfBindings,
+      componentIdentifiers.self,
+      componentIdentifiers.wrapper,
+    )
+    let registerCall = `${componentIdentifiers.componentHmr}.registerComponentForHmr(${JSON.stringify(
+      options.moduleUrl,
+    )}, ${JSON.stringify(match.name)}, ${componentIdentifiers.implementation}, ${componentIdentifiers.wrapper});`
+    let registrationSource: string
+    // Stable identity is only emitted for hoisted function declarations
+    // (`export function Name`); variable-bound function expressions are in the
+    // temporal dead zone at the preamble and keep the original wrapper path.
+    let useStableIdentity = stableComponentIdentity && match.statementStart === null
+    if (useStableIdentity) {
+      // Capture this evaluation's fresh publication wrapper before the exported
+      // name is rebound to the cross-evaluation stable identity (#12157). The
+      // fresh wrapper stays the WeakMap publication key; the stable identity is
+      // what exports, aliases and identity-keyed context lookups share.
+      componentStabilizers.push(
+        `${componentIdentifiers.wrapper} = ${match.name};`,
+        `${match.name} = ${componentIdentifiers.componentHmr}.getStableComponentForHmr(${JSON.stringify(
+          options.moduleUrl,
+        )}, ${JSON.stringify(match.name)}, ${match.name});`,
+      )
+      registrationSource = `${selfBindingSource ? `${selfBindingSource}\n` : ''}${registerCall}`
+    } else {
+      registrationSource = `${componentIdentifiers.wrapper} = ${match.name};\n${selfBindingSource}\n${registerCall}`
+    }
     rewriteComponentMatch(edits, match, implementationSource, wrapperSource, registrationSource)
   }
 
@@ -471,6 +500,7 @@ export function transformComponentsForServer(
       importSpecifiers.serverRuntimeSpecifier,
     )};`,
     `let ${componentWrappers.join(', ')};`,
+    ...componentStabilizers,
     ``,
   ].join('\n')
   let footer = [
@@ -651,6 +681,47 @@ function parseModule(source: string): AstNode | null {
   } catch {
     return null
   }
+}
+
+// Stable wrapper identity (#12157) is only applied to modules that evaluate
+// synchronously. A module with a top-level await participates in the new
+// publication protocol's pending-private wrapper semantics, so leave its
+// generated code on the per-evaluation wrapper path.
+function hasTopLevelAwait(program: AstNode): boolean {
+  let body = (program as { body?: AstNode[] }).body
+  if (!Array.isArray(body)) return false
+  for (let statement of body) {
+    if (statement.type === 'ForOfStatement' && (statement as { await?: boolean }).await) {
+      return true
+    }
+    if (containsAwaitOutsideFunction(statement)) return true
+  }
+  return false
+}
+
+function containsAwaitOutsideFunction(node: AstNode | null | undefined): boolean {
+  if (!node || typeof node !== 'object') return false
+  if (node.type === 'AwaitExpression') return true
+  if (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  ) {
+    return false
+  }
+  for (let key of visitorKeys[node.type] ?? []) {
+    let value = (node as Record<string, unknown>)[key]
+    if (Array.isArray(value)) {
+      for (let child of value) {
+        if (child && typeof child === 'object' && containsAwaitOutsideFunction(child as AstNode)) {
+          return true
+        }
+      }
+    } else if (value && typeof value === 'object') {
+      if (containsAwaitOutsideFunction(value as AstNode)) return true
+    }
+  }
+  return false
 }
 
 function createUnchangedResult(source: string): ComponentsHmrTransformResult {

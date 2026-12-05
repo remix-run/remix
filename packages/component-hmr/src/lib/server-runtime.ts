@@ -45,3 +45,24 @@ export function getCurrentComponentForHmr(
 function getComponentKey(moduleUrl: string, componentName: string): string {
   return `${moduleUrl}:${componentName}`
 }
+
+// Wrapper identity cache for #12157. HMR re-evaluates a module and would
+// otherwise create a fresh wrapper function for every evaluation. Identity-keyed
+// context lookups (for example `handle.context.get(Picker)`) compare the
+// component function held by the live tree against the one the re-evaluated
+// consumer passes, so the wrapper for a component key must survive updates.
+// This cache holds wrapper functions only; implementation publication still
+// goes through registerComponentForHmr and commitComponentModuleForHmr.
+const stableWrappers = new Map<string, ComponentFunction>()
+
+export function getStableComponentForHmr(
+  moduleUrl: string,
+  componentName: string,
+  wrapper: ComponentFunction,
+): ComponentFunction {
+  let key = getComponentKey(moduleUrl, componentName)
+  let stable = stableWrappers.get(key)
+  if (stable) return stable
+  stableWrappers.set(key, wrapper)
+  return wrapper
+}
