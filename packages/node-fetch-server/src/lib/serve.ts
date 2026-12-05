@@ -4,7 +4,9 @@ import type * as net from 'node:net'
 import type * as tls from 'node:tls'
 
 import type { FetchHandler } from './fetch-handler.ts'
-import { type RequestListenerOptions, createRequestListener } from './request-listener.ts'
+import { FastIncomingMessage } from './node-request.ts'
+import type { RequestListenerOptions } from './request-listener.ts'
+import { createInternalRequestListener } from './request-listener.ts'
 
 type RequestOnlyHandler = (request: Request) => Response | Promise<Response>
 
@@ -164,24 +166,52 @@ export function serve(options: ServeOptionsFor<FetchHandler>): Promise<FetchServ
 export function serve(options: ServeOptionsFor<RequestOnlyHandler>): Promise<FetchServer>
 export function serve(options: ServeOptions): Promise<FetchServer>
 export function serve(options: ServeOptions): Promise<FetchServer> {
-  let requestListener = createRequestListener(options.fetch as FetchHandler, {
-    onError: options.onError,
-    protocol: normalizeProtocol(options.protocol),
-    trustProxy: options.trustProxy,
-  })
-
-  let isHttps = options.tls !== undefined
-  let server = isHttps
-    ? https.createServer(mergeHttpsOptions(options.serverOptions, options.tls!), requestListener)
-    : options.serverOptions !== undefined
-      ? http.createServer(options.serverOptions, requestListener)
-      : http.createServer(requestListener)
-
   let sockets = new Set<net.Socket>()
   let pendingRequests = 0
   let stopPromise: Promise<void> | undefined
   let forceStopping = false
   let stopped = false
+
+  let tlsOptions = options.tls
+  let isHttps = tlsOptions !== undefined
+  let server: http.Server | https.Server
+
+  let requestListener = createInternalRequestListener(
+    options.fetch as FetchHandler,
+    {
+      onError: options.onError,
+      protocol:
+        normalizeProtocol(options.protocol) ??
+        (options.trustProxy ? undefined : isHttps ? 'https:' : 'http:'),
+      trustProxy: options.trustProxy,
+    },
+    {
+      onRequestStart() {
+        pendingRequests++
+      },
+      onRequestEnd(res) {
+        pendingRequests--
+        if (stopPromise !== undefined && !stopped) {
+          if (res.writableFinished || res.destroyed) {
+            server.closeIdleConnections()
+          } else {
+            res.once('close', () => {
+              if (!stopped) server.closeIdleConnections()
+            })
+          }
+        }
+      },
+    },
+  )
+
+  let httpOptions: http.ServerOptions = {
+    IncomingMessage: FastIncomingMessage,
+    ...options.serverOptions,
+  }
+  server =
+    tlsOptions !== undefined
+      ? https.createServer(mergeHttpsOptions(httpOptions, tlsOptions), requestListener)
+      : http.createServer(httpOptions, requestListener)
 
   function trackSocket(socket: net.Socket): void {
     if (forceStopping || (stopPromise !== undefined && socket.bytesRead === 0)) {
@@ -202,17 +232,6 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
     // that completed the TLS handshake without sending an HTTP request (`bytesRead === 0`).
     server.on('secureConnection', trackSocket)
   }
-
-  // Prepend so `pendingRequests` already reflects the active request when `options.fetch` runs.
-  server.prependListener('request', (_req: http.IncomingMessage, res: http.ServerResponse) => {
-    pendingRequests++
-    res.once('close', () => {
-      pendingRequests--
-      if (stopPromise !== undefined && !stopped) {
-        server.closeIdleConnections()
-      }
-    })
-  })
 
   let port = options.port ?? 3000
   let listenHostname = normalizeHostname(options.hostname)
@@ -337,10 +356,10 @@ function normalizeProtocol(protocol: string | undefined): string | undefined {
 }
 
 function mergeHttpsOptions(
-  serverOptions: http.ServerOptions | undefined,
+  serverOptions: http.ServerOptions,
   tlsOptions: tls.TlsOptions,
 ): https.ServerOptions {
-  let merged: https.ServerOptions = serverOptions !== undefined ? { ...serverOptions } : {}
+  let merged: https.ServerOptions = { ...serverOptions }
   for (let [key, value] of Object.entries(tlsOptions)) {
     if (value !== undefined) {
       ;(merged as Record<string, unknown>)[key] = value

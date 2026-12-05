@@ -781,21 +781,41 @@ describe('createRequestListener', () => {
     })
   })
 
-  it('applies backpressure and pauses the request when the body is not read', (t) => {
-    // Takes the request argument (but never reads its body) so a body stream is created.
+  it('does not attach data listeners when the handler does not read the body', async () => {
     let handler: FetchHandler = async (_request) => new Response('ok')
     let listener = createRequestListener(handler)
 
-    let req = createPendingMockRequest() // method 'POST', so a body stream is created
+    let req = createPendingMockRequest()
+    let res = createMockResponse({ req })
+
+    await listener(req, res)
+
+    assert.equal(req.listenerCount('data'), 0)
+  })
+
+  it('applies backpressure and pauses the request when the body stream queue fills', async (t) => {
+    let reader!: ReadableStreamDefaultReader<Uint8Array>
+    let handler: FetchHandler = async (request) => {
+      reader = request.body!.getReader()
+      return new Response('ok')
+    }
+    let listener = createRequestListener(handler)
+
+    let req = createPendingMockRequest()
     let pause = t.mock.method(req, 'pause')
     let res = createMockResponse({ req })
 
-    listener(req, res)
+    let handled = listener(req, res)
 
-    // The handler never reads the body, so once the stream's queue fills the request should be
-    // paused rather than buffering every chunk in memory.
-    req.emit('data', Buffer.alloc(1024))
-    req.emit('data', Buffer.alloc(1024))
+    // Once `pull()` resumes the request, emit more chunks than the stream's queue holds.
+    req.once('resume', () => {
+      req.emit('data', Buffer.alloc(1024))
+      req.emit('data', Buffer.alloc(1024))
+      req.emit('data', Buffer.alloc(1024))
+    })
+
+    await reader.read()
+    await handled
 
     assert.ok(
       pause.mock.calls.length >= 1,
@@ -1859,6 +1879,58 @@ describe('createRequest abort behavior', () => {
 
     assert.equal(request.signal.aborted, true)
     assert.doesNotThrow(() => req.emit('error', new Error('late socket error')))
+  })
+
+  it('returns an already-aborted stable signal when accessed after response close', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+
+    res.emit('close')
+
+    let signal = request.signal
+    assert.equal(signal.aborted, true)
+    assert.equal((signal.reason as DOMException).name, 'AbortError')
+    assert.equal(request.signal, signal)
+  })
+
+  it('propagates disconnect aborts to cloned request signals', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+    let cloned = request.clone()
+    let chainedClone = cloned.clone()
+
+    let abortEvents = 0
+    cloned.signal.addEventListener('abort', () => {
+      abortEvents++
+    })
+
+    assert.equal(cloned.signal.aborted, false)
+    assert.equal(chainedClone.signal.aborted, false)
+
+    res.emit('close')
+
+    assert.equal(abortEvents, 1)
+    assert.equal(request.signal.aborted, true)
+    assert.equal(cloned.signal.aborted, true)
+    assert.equal(chainedClone.signal.aborted, true)
+    assert.equal(cloned.signal.reason, request.signal.reason)
+  })
+
+  it('propagates aborts when forwarding with new Request(request, { signal: request.signal })', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+
+    assert.equal(Object.getPrototypeOf(request), Request.prototype)
+    let forwarded = new Request(request, { signal: request.signal })
+    assert.equal(forwarded.signal.aborted, false)
+
+    res.emit('close')
+
+    assert.equal(forwarded.signal.aborted, true)
+    assert.equal(forwarded.signal.reason, request.signal.reason)
   })
 })
 
