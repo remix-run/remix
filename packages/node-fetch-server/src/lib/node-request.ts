@@ -14,8 +14,10 @@ const nativeJson = NativeRequest.prototype.json
 const nativeArrayBuffer = NativeRequest.prototype.arrayBuffer
 const nativeBytes = NativeRequest.prototype.bytes
 const nativeBlob = NativeRequest.prototype.blob
+const nativeClone = NativeRequest.prototype.clone
 
 const kDirectBody = Symbol('directBody')
+const kLifecycle = Symbol('lifecycle')
 const absorbError = (): void => {}
 const zeroHighWaterMark: QueuingStrategy<Uint8Array> = { highWaterMark: 0 }
 
@@ -341,8 +343,8 @@ function readIncomingBodyDirect<mode extends DirectBodyMode>(
 ): Promise<DirectBodyResultMap[mode]> {
   if (isRequestAlreadyAborted(req)) {
     req.on('error', absorbError)
-    let error = lifecycle.signal.aborted ? lifecycle.signal.reason : createRequestAbortError()
-    if (!lifecycle.signal.aborted) {
+    let error = lifecycle.aborted ? lifecycle.signal.reason : createRequestAbortError()
+    if (!lifecycle.aborted) {
       lifecycle.abort(error)
     }
     return Promise.reject(error)
@@ -496,8 +498,33 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
   }
 }
 
-type RequestWithDirectBody = Request & {
+type RequestWithLifecycle = Request & {
+  [kLifecycle]: RequestLifecycle
+}
+
+type RequestWithDirectBody = RequestWithLifecycle & {
   [kDirectBody]: RequestBodySource
+}
+
+const lazySignalDescriptor: PropertyDescriptor = {
+  configurable: true,
+  enumerable: true,
+  get(this: RequestWithLifecycle): AbortSignal {
+    return this[kLifecycle].signal
+  },
+}
+
+function attachLazySignal(request: Request, lifecycle: RequestLifecycle): void {
+  let target = request as RequestWithLifecycle
+  target[kLifecycle] = lifecycle
+  target.clone = directClone
+  Object.defineProperty(target, 'signal', lazySignalDescriptor)
+}
+
+function directClone(this: RequestWithLifecycle): Request {
+  let cloned = nativeClone.call(this)
+  attachLazySignal(cloned, this[kLifecycle])
+  return cloned
 }
 
 function runDirectRead<mode extends DirectBodyMode>(
@@ -565,7 +592,6 @@ export function createNodeRequest(
   let init: RequestInit = {
     method,
     headers,
-    signal: lifecycle.signal,
   }
 
   let source: RequestBodySource | undefined
@@ -583,6 +609,7 @@ export function createNodeRequest(
   }
 
   let request = new NativeRequest(url, init)
+  attachLazySignal(request, lifecycle)
   if (source !== undefined && stream !== undefined) {
     // Attach direct body readers onto the native `Request` while preserving
     // `Object.getPrototypeOf(request) === Request.prototype` and full compatibility with

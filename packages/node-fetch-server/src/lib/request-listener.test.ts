@@ -1880,6 +1880,58 @@ describe('createRequest abort behavior', () => {
     assert.equal(request.signal.aborted, true)
     assert.doesNotThrow(() => req.emit('error', new Error('late socket error')))
   })
+
+  it('returns an already-aborted stable signal when accessed after response close', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+
+    res.emit('close')
+
+    let signal = request.signal
+    assert.equal(signal.aborted, true)
+    assert.equal((signal.reason as DOMException).name, 'AbortError')
+    assert.equal(request.signal, signal)
+  })
+
+  it('propagates disconnect aborts to cloned request signals', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+    let cloned = request.clone()
+    let chainedClone = cloned.clone()
+
+    let abortEvents = 0
+    cloned.signal.addEventListener('abort', () => {
+      abortEvents++
+    })
+
+    assert.equal(cloned.signal.aborted, false)
+    assert.equal(chainedClone.signal.aborted, false)
+
+    res.emit('close')
+
+    assert.equal(abortEvents, 1)
+    assert.equal(request.signal.aborted, true)
+    assert.equal(cloned.signal.aborted, true)
+    assert.equal(chainedClone.signal.aborted, true)
+    assert.equal(cloned.signal.reason, request.signal.reason)
+  })
+
+  it('propagates aborts when forwarding with new Request(request, { signal: request.signal })', () => {
+    let req = createMockRequest()
+    let res = createMockResponse({ req })
+    let request = createRequest(req, res)
+
+    assert.equal(Object.getPrototypeOf(request), Request.prototype)
+    let forwarded = new Request(request, { signal: request.signal })
+    assert.equal(forwarded.signal.aborted, false)
+
+    res.emit('close')
+
+    assert.equal(forwarded.signal.aborted, true)
+    assert.equal(forwarded.signal.reason, request.signal.reason)
+  })
 })
 
 async function assertListenerRequestBodyReadRejects(

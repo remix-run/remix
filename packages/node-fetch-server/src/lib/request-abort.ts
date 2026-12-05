@@ -7,7 +7,10 @@ export type NodeServerResponse = http.ServerResponse | http2.Http2ServerResponse
 export type NodeServerRequest = http.IncomingMessage | http2.Http2ServerRequest
 
 export class RequestLifecycle {
-  #controller = new AbortController()
+  #controller: AbortController | undefined
+  #aborted = false
+  #abortReason: unknown
+  #hasAbortReason = false
   #finished = false
   #closed = false
   #observing = false
@@ -22,7 +25,21 @@ export class RequestLifecycle {
     this.#res = res
   }
 
+  get aborted(): boolean {
+    return this.#aborted
+  }
+
   get signal(): AbortSignal {
+    if (this.#controller === undefined) {
+      this.#controller = new AbortController()
+      if (this.#aborted) {
+        if (this.#hasAbortReason) {
+          this.#controller.abort(this.#abortReason)
+        } else {
+          this.#controller.abort()
+        }
+      }
+    }
     return this.#controller.signal
   }
 
@@ -46,13 +63,32 @@ export class RequestLifecycle {
   }
 
   abort(reason?: unknown): void {
-    if (!this.#finished) this.#controller.abort(reason)
+    if (this.#finished || this.#aborted) return
+    this.#aborted = true
+    if (reason !== undefined) {
+      this.#abortReason = reason
+      this.#hasAbortReason = true
+    }
+    if (this.#controller !== undefined) {
+      if (this.#hasAbortReason) {
+        this.#controller.abort(this.#abortReason)
+      } else {
+        this.#controller.abort()
+      }
+    }
+  }
+
+  isAbortError(error: unknown): boolean {
+    if (isRequestAbortReason(error)) return true
+    if (!this.#aborted) return false
+    if (this.#controller !== undefined) return error === this.#controller.signal.reason
+    return this.#hasAbortReason && error === this.#abortReason
   }
 
   close(): void {
     if (this.#closed) return
     this.#closed = true
-    if (!this.#finished) this.#controller.abort()
+    if (!this.#finished) this.abort()
     if (this.responseReader !== undefined) {
       void this.responseReader.cancel().catch(() => undefined)
     }

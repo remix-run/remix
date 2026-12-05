@@ -13,7 +13,7 @@ import {
 import type { ClientAddress, ErrorHandler, FetchHandler } from './fetch-handler.ts'
 import { createNodeRequest, isFastIncomingMessage } from './node-request.ts'
 import type { NodeServerRequest, NodeServerResponse } from './request-abort.ts'
-import { RequestLifecycle, isRequestAbortReason } from './request-abort.ts'
+import { RequestLifecycle } from './request-abort.ts'
 
 const DEFAULT_TEXT_HEADERS: Record<string, string> = { 'Content-Type': DEFAULT_TEXT_CONTENT_TYPE }
 
@@ -175,29 +175,29 @@ export function createInternalRequestListener(
         ? handler(request, createClientAddress(req, trustProxy))
         : (handler as (request: Request) => Response | Promise<Response>)(request)
     } catch (error) {
-      if (isRequestAbortError(request, error)) {
+      if (lifecycle.isAbortError(error)) {
         lifecycle.complete()
         return Promise.resolve()
       }
       lifecycle.observeResponse(res)
-      return sendErrorResponse(res, onError, error, lifecycle, request)
+      return sendErrorResponse(res, onError, error, lifecycle)
     }
 
     if (isPromiseLike(response)) {
       lifecycle.observeResponse(res)
       return response.then(
-        (resolved) => sendResponseForRequest(res, resolved, request, onError, lifecycle),
+        (resolved) => sendResponseForRequest(res, resolved, onError, lifecycle),
         (error) => {
-          if (isRequestAbortError(request, error)) {
+          if (lifecycle.isAbortError(error)) {
             lifecycle.complete()
             return
           }
-          return sendErrorResponse(res, onError, error, lifecycle, request)
+          return sendErrorResponse(res, onError, error, lifecycle)
         },
       )
     }
 
-    return sendResponseForRequest(res, response, request, onError, lifecycle)
+    return sendResponseForRequest(res, response, onError, lifecycle)
   }
 }
 
@@ -210,10 +210,9 @@ async function sendErrorResponse(
   onError: ErrorHandler,
   error: unknown,
   lifecycle: RequestLifecycle,
-  request?: Request,
 ): Promise<void> {
   let response = await createErrorResponse(onError, error)
-  if (isResponseClosed(res, lifecycle) || request?.signal.aborted || hasResponseStarted(res)) {
+  if (isResponseClosed(res, lifecycle) || lifecycle.aborted || hasResponseStarted(res)) {
     lifecycle.complete()
     return
   }
@@ -221,7 +220,7 @@ async function sendErrorResponse(
   try {
     await writeResponse(res, response, lifecycle)
   } catch (error) {
-    if (isResponseClosed(res, lifecycle) || (request && isRequestAbortError(request, error))) {
+    if (isResponseClosed(res, lifecycle) || lifecycle.isAbortError(error)) {
       lifecycle.complete()
       return
     }
@@ -236,11 +235,10 @@ async function sendErrorResponse(
 function sendResponseForRequest(
   res: NodeServerResponse,
   response: Response,
-  request: Request,
   onError: ErrorHandler,
   lifecycle: RequestLifecycle,
 ): Promise<void> | void {
-  if (isResponseClosed(res, lifecycle) || request.signal.aborted) {
+  if (isResponseClosed(res, lifecycle) || lifecycle.aborted) {
     lifecycle.complete()
     return
   }
@@ -250,25 +248,24 @@ function sendResponseForRequest(
     pending = startResponseWrite(res, response, lifecycle)
   } catch (error) {
     lifecycle.observeResponse(res)
-    return handleResponseSendError(res, request, onError, error, lifecycle)
+    return handleResponseSendError(res, onError, error, lifecycle)
   }
 
   if (pending === undefined) return
 
   lifecycle.observeResponse(res)
   return writeResponseBody(res, pending.body, lifecycle, pending.contentLength).catch((error) =>
-    handleResponseSendError(res, request, onError, error, lifecycle),
+    handleResponseSendError(res, onError, error, lifecycle),
   )
 }
 
 async function handleResponseSendError(
   res: NodeServerResponse,
-  request: Request,
   onError: ErrorHandler,
   error: unknown,
   lifecycle: RequestLifecycle,
 ): Promise<void> {
-  if (isResponseClosed(res, lifecycle) || isRequestAbortError(request, error)) {
+  if (isResponseClosed(res, lifecycle) || lifecycle.isAbortError(error)) {
     lifecycle.complete()
     return
   }
@@ -278,7 +275,7 @@ async function handleResponseSendError(
     void createErrorResponse(onError, error)
     return
   }
-  await sendErrorResponse(res, onError, error, lifecycle, request)
+  await sendErrorResponse(res, onError, error, lifecycle)
 }
 
 async function createErrorResponse(onError: ErrorHandler, error: unknown): Promise<Response> {
@@ -309,10 +306,6 @@ function internalServerError(): Response {
 
 function isPromiseLike<value>(value: value | PromiseLike<value>): value is PromiseLike<value> {
   return value != null && typeof (value as { then?: unknown }).then === 'function'
-}
-
-function isRequestAbortError(request: Request, error: unknown): boolean {
-  return isRequestAbortReason(error) || (request.signal.aborted && error === request.signal.reason)
 }
 
 function hasResponseStarted(res: NodeServerResponse): boolean {
