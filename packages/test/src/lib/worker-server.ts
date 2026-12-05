@@ -5,7 +5,7 @@ import type { CoverageConfig } from './coverage.ts'
 import type { TestResults } from './reporters/results.ts'
 import { runTests } from './executor.ts'
 import { IS_BUN } from './runtime.ts'
-import { createFailedResults } from './worker-results.ts'
+import { createFailedResults, formatAssertion } from './worker-results.ts'
 
 export interface ServerTestWorkerData {
   file: string
@@ -30,7 +30,7 @@ export async function runServerTestFile(value: unknown): Promise<TestResults> {
       await importModule(workerData.file, import.meta)
     }
 
-    let results = await runTests({ only: workerData.only })
+    let results = await runTests({ only: workerData.only, formatAssertion })
     await takeCoverage(workerData.coverage)
     return results
   } catch (error) {
