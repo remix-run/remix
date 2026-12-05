@@ -9,8 +9,8 @@ import {
   compileOrderByClause,
   compileWhereClause,
   quotePath,
-} from '@remix-run/data-table/sql-helpers'
-import type { SqlCompileContext } from '@remix-run/data-table/sql-helpers'
+} from '@remix-run/data-table/internal/sql-helpers'
+import type { SqlCompileContext } from '@remix-run/data-table/internal/sql-helpers'
 
 type UpsertOperation = Extract<DataManipulationOperation, { kind: 'upsert' }>
 type OperationTable = Extract<DataManipulationOperation, { kind: 'select' }>['table']

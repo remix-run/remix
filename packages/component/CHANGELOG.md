@@ -2,6 +2,181 @@
 
 This is the changelog for [`component`](https://github.com/remix-run/remix/tree/main/packages/component). It follows [semantic versioning](https://semver.org/).
 
+## v1.4.0
+
+### Minor Changes
+
+- Added the `Portal` component for rendering children into the document body or a custom container. In server-rendered apps, portals must be nested within a client entry to render their content. Standalone `createRoot()` apps that don't use `Portal` or `Frame` don't download its renderer. ([#12344](https://github.com/remix-run/remix/pull/12344))
+
+### Patch Changes
+
+- Fix components nested inside `clientEntry()` props being unable to read context from a provider in the same props or from `handle.context.set()` on the client entry itself during server rendering. Consumers nested inside host elements, fragments, frames, portals, or arrays within client entry props previously received `undefined` from `handle.context.get()`, which could throw or serialize mismatched hydration props. ([#12487](https://github.com/remix-run/remix/pull/12487))
+
+- The browser runtime is smaller and does less work, with no changes to app code. In our measurements, a minimal `createRoot()` app is about 40% smaller minified and gzipped, an app that also uses `on()` and `css()` is about 20% smaller, and an app that hydrates with `run()` is about 10% smaller. Apps served as unbundled ESM by `remix/assets` also make fewer module requests. ([#12398](https://github.com/remix-run/remix/pull/12398))
+  - Standalone `createRoot()` apps only load the code for the features they import. Stylesheet management and class-name generation load with `css()`, the mixin engine loads with `createMixin()`, and CSP nonce tracking and the frame runtime load only with `Frame` or `run()`.
+  - Standalone calls to `navigate()`, `updateUrl()`, `defaultPrefetch()`, and `spaResponse`, and components that use the `link()` mixin, no longer load the frame renderer.
+  - Updates to lists that mix keyed and unkeyed children skip repeated searches for child types with no match, and appending keyed children skips a pass over the old children.
+  - Frame updates that reorder client entries or nested frames no longer search the same sibling list for each entry, and frame responses that add import map entries no longer copy the mappings the page already installed.
+  - Hydration finds frames and client entries in one pass and only waits on DOM branches that contain frames.
+  - Focus, text selection, and scroll positions are only saved and restored when moving an element drops focus, instead of on every update.
+
+- Fix `css()` dropping descriptor and definition at-rules such as `@property`, `@font-face`, `@counter-style`, `@font-palette-values`, `@page`, and `@position-try` by emitting them before the generated class instead of nesting the class selector inside them. Conditional and scoping rules (`@media`, `@supports`, `@container`, `@layer`, `@scope`, `@starting-style`) still wrap the class. ([#12458](https://github.com/remix-run/remix/pull/12458))
+
+- Fix `css()` emitting nested selector keys that do not start with `&`, `@`, `:`, `.`, or `[` (such as `h2` or `'ul:hover &'`) as invalid `[object Object]` declarations instead of nested rules. ([#12474](https://github.com/remix-run/remix/pull/12474))
+
+- Fix a boolean attribute given an empty string, such as `disabled: ""` from an untyped attribute object, being removed at hydration. The server rendered `disabled=""`, but the browser set the `disabled` property to `""`, which is false, so a control disabled in the server HTML became enabled without a warning. ([#12385](https://github.com/remix-run/remix/pull/12385))
+
+- Fix an element rendering at the end of its parent when it replaces a hydrated empty string, such as `{text && <p>{text}</p>}` after `text` changes from `''`. The server renders nothing for an empty string, so hydration had appended the empty text node after the parent's other children, and the new element took that position. ([#12348](https://github.com/remix-run/remix/pull/12348))
+
+- Preserve the form data and submit button of intercepted form submissions in Firefox, including when the submit button is removed before the navigation event, so frame navigations receive the submitter's overrides and the native form data. ([#12391](https://github.com/remix-run/remix/pull/12391))
+
+- Fix a frame that is still waiting for its preloads staying on its server HTML when a sibling frame finishes hydrating first. ([#12410](https://github.com/remix-run/remix/pull/12410))
+
+- Fix a retried frame response appending an import map again after the browser had already installed it. When a later import map in the same response failed to install, Remix discarded its record of the maps that succeeded. ([#12411](https://github.com/remix-run/remix/pull/12411))
+
+- Preserve the submit button's name and value in a frame POST when the button is disabled after the browser collects the form data. ([#12388](https://github.com/remix-run/remix/pull/12388))
+
+- Preserve input focus and selection when a frame reload reorders surviving client entries or nested frames. ([#12461](https://github.com/remix-run/remix/pull/12461))
+
+- Show streamed child frame content as soon as its template arrives, even when the opening `<template>` tag is split across two network chunks. Previously the content could wait until the parent response finished. ([#12407](https://github.com/remix-run/remix/pull/12407))
+
+- Client hydration and rendering are faster, with no changes to app code. In our 4x CPU-throttled Chromium benchmarks, hydration is 2.1x–2.8x faster (table hydration 27.6 ms → 13.3 ms total, dashboard hydration 24.2 ms → 8.6 ms total) and client list and dashboard updates do 15%–30% less scripting work. ([#12465](https://github.com/remix-run/remix/pull/12465))
+  - Hydrating matched server-rendered elements skips redundant DOM attribute and inline `style` writes (avoiding unnecessary style recalculation) while still patching mismatched attributes, styles, and property-only props.
+  - All-primitive interpolated text children consolidate into a single text node so hydration adopts the server text node without calling `splitText()`.
+  - `jsx()`, host reconciliation, and child diffing allocate fewer objects and avoid unnecessary DOM `instanceof` checks and ancestor `<select>` traversals.
+
+- Send the page being left as the `Referer` of a client navigation's request. Previously the request carried its own destination as the `Referer`, because the Navigation API commits the destination URL before Remix fetches it. A server that redirects back after a form post, such as a cart endpoint that returns to the referring page, redirected to the form's action instead. ([#12384](https://github.com/remix-run/remix/pull/12384))
+
+  Nested frame loads keep the document's default referrer. Links with an explicit `referrerpolicy`, and links or forms with `rel="noreferrer"`, now use native document navigation so the browser enforces their referrer restrictions, and these links are no longer prefetched.
+
+- Fix `clientEntry()` components passed as props or children to another `clientEntry()` failing to hydrate. Previously, serializing the outer entry's props rendered the nested entry into static markup and dropped its client mixins; nested entries now hydrate as independent client boundaries, keep their state and event handlers across outer updates and frame reloads, and load dynamically when rendered later on the client (such as inside closed dialogs or portals). ([#12233](https://github.com/remix-run/remix/pull/12233))
+
+- Rendering and hydration fixes: ([#12441](https://github.com/remix-run/remix/pull/12441))
+  - A mixin can read its own `handle.signal` in `beforeUpdate` and `commit` listeners when its component schedules an update.
+  - A client entry whose loader throws synchronously can load again on a later render instead of staying failed.
+  - A keyed element that returns during its exit animation reuses its existing mixins without running setup again and picks up changes to its `innerHTML`.
+  - Range roots created with `createRangeRoot()` keep hydration inside their boundaries when a server-rendered tag differs from the client tag or text spans several DOM nodes. Content outside the range is no longer changed or removed when the root is disposed.
+
+- Server rendering with `renderToString()` and `renderToStream()` is faster and uses less memory, with no changes to app code. In our measurements on Node 24, `renderToString()` throughput improves 2.4x–6.7x across representative page, table, dashboard, deep component tree, and escaping-heavy benchmarks, and `renderToStream()` improves 1.1x–5.4x. ([#12454](https://github.com/remix-run/remix/pull/12454))
+  - `renderToString()` renders directly to an HTML string without going through a `ReadableStream` or UTF-8 encode/decode round-trip.
+  - Large component trees, inline `style` objects, `class`/`className` attributes, and HTML escaping allocate less per render while producing identical HTML output.
+
+- Keep focus, iframe documents, running CSS animations, and open dialogs and popovers intact when keyed rendering or a frame reload reorders elements, in browsers that support `moveBefore()`. Custom elements that define `connectedMoveCallback()` receive it for these moves instead of `disconnectedCallback()` and `connectedCallback()`. Other browsers keep using `insertBefore()` and restore focus and selection after the move. ([#12416](https://github.com/remix-run/remix/pull/12416))
+
+- SVG `xlinkHref` and `xlink:href` props now render as the SVG2 `href` attribute on the server and in the browser, so `<use xlinkHref="#icon-star" />` renders `<use href="#icon-star">` instead of `<use xlink:href="#icon-star">`. All supported browsers resolve `href` on SVG elements. Other xlink props, such as `xlinkTitle`, still render with the `xlink:` prefix. Update any CSS selectors, tests, or scripts that look for `xlink:href` in rendered SVG. ([#12441](https://github.com/remix-run/remix/pull/12441))
+
+- Skip allocating an `AbortController` and registering request abort listeners in `renderToStream()` when a tree finishes synchronously without streaming frames or async client entries, return an empty stream immediately for pre-aborted signals, and resolve synchronous `resolveClientEntry` results without extra promise wrapping. ([#12463](https://github.com/remix-run/remix/pull/12463))
+
+- Improve Back and Forward scroll restoration in Safari and Firefox when the destination takes time to load, while honoring manual restoration and visitor input during navigation. Positions saved after completed visits are restored once the destination renders. Entries left during an interrupted, failed, or superseded navigation fall back to browser restoration until a later navigation completes, so an older saved position does not override the browser. ([#12295](https://github.com/remix-run/remix/pull/12295))
+
+- Preserve typed text and checkbox changes when an input renders again with `value={undefined}` or `checked={undefined}`. ([#12405](https://github.com/remix-run/remix/pull/12405))
+
+## v1.3.0
+
+### Minor Changes
+
+- Customize frame requests and rendering with `defaultResolveFrame` and its `{ fetch, commit }` overrides ([#12249](https://github.com/remix-run/remix/pull/12249))
+  - Previously, adding a custom `resolveFrame` required you to take _full_ control and re-implement core logic from the default `resolveFrame` implementation
+  - `defaultResolveFrame` provides the internal default implementation with targeted `fetch` and `commit` hooks
+  - `fetch` allows you to override just the `fetch` call for the frame (set custom fetch options/headers, implement an in-memory cache, etc.)
+  - `commit` allows you to control the DOM update (trigger a view transition, etc.)
+  - `resolveFrame` now receives `options.navigationType` and `options.from` describing the original navigation for navigation-driven frame reloads, allowing you to differentiate navigation versus imperative `frame.reload()` calls
+  - See [Resolving Frames](https://github.com/remix-run/remix/tree/main/packages/component#resolving-frames) for more information and the [record store demo](https://github.com/remix-run/remix/tree/main/demos/record-store#frames) for examples
+
+- Follow navigations with the typed `rmx:navigation` event to show pending or optimistic UI. See [following a navigation](https://github.com/remix-run/remix/tree/main/packages/component#following-a-navigation) for details. ([#12183](https://github.com/remix-run/remix/pull/12183))
+
+  ```tsx
+  // Inside a hydrated component:
+  <button
+    type="submit"
+    mix={on('rmx:navigation', async (event, signal) => {
+      saving = true
+      handle.update()
+      await event.finished.catch(console.error)
+      if (signal.aborted) return
+      saving = false
+      handle.update()
+    })}
+  >
+    {saving ? 'Saving…' : 'Save'}
+  </button>
+  ```
+
+- Defer below-the-fold frame requests with `<Frame loading="lazy" fallback={<p>Loading…</p>} />` ([#12229](https://github.com/remix-run/remix/pull/12229))
+  - The server renders only the fallback, and the browser loads the frame when it approaches the viewport
+  - The fallback must be a DOM element to drive the intersection observer; the frame will default to eager loading without a valid fallback element
+
+- Enhance the frame `reloadStart` event with `src`, `method`, `encType`, `formData`, `element`, `submitter`, and `finished` fields for pending and optimistic UI. See [following a reload](https://github.com/remix-run/remix/tree/main/packages/component#following-a-reload) for details. ([#12183](https://github.com/remix-run/remix/pull/12183))
+
+- Multiple selects accept arrays in `value` and `defaultValue`. Use `value={[]}` to clear the current selection, or `defaultValue={[]}` to initialize a select with no selections. ([#12204](https://github.com/remix-run/remix/pull/12204))
+
+- Pass a DOM anchor element to `prefetch()` to use its navigation source and frame target and expose it to custom hooks ([#12277](https://github.com/remix-run/remix/pull/12277))
+
+- Customize prefetching with `defaultPrefetch` and its `{ fetch, processFrame }` overrides ([#12277](https://github.com/remix-run/remix/pull/12277))
+  - Previously, adding a custom `prefetch` required you to take _full_ control and re-implement core logic from the default `prefetch` implementation
+  - `defaultPrefetch` provides the internal default implementation with targeted `fetch` and `processFrame` hooks
+  - `fetch` allows you to override just the `fetch` call for the prefetched frame (set custom fetch options/headers, implement an in-memory cache, etc.)
+  - `processFrame` allows you to control subsequent asset prefetching - allowing Remix to discover, but you own control of what gets prefetched and in what order (includes scripts, stylesheets, images, and even nested frames based on their `fallback`/`loading` behaviors)
+  - The incoming frame `fragment` allows you to query the inert DOM of the prefetched frame to discover additional assets and implement your own custom prefetching behaviors
+  - See [Prefetching](https://github.com/remix-run/remix/blob/main/packages/component/README.md#prefetching) for usage
+
+- Reflect locally rendered state in the URL with `updateUrl(href, options?)`, without fetching, rendering, or changing scroll and focus: ([#12110](https://github.com/remix-run/remix/pull/12110))
+
+  ```ts
+  import { updateUrl } from 'remix/component'
+
+  let signal = await updateUrl('/products/shirt?color=blue')
+  await updateUrl('/products/shirt?color=red', { history: 'push' })
+  ```
+
+### Patch Changes
+
+- Fix `clientEntry()` failing with "Type instantiation is excessively deep and possibly infinite" when a component's props include a `SerializableObject` (or another `SerializableValue` type) alongside a prop that is serializable but not assignable to `SerializableObject`, such as a `FormSubmission` from `@remix-run/data-schema/experimental/form` with its readonly arrays and records. ([#12219](https://github.com/remix-run/remix/pull/12219))
+
+- The browser runtime loads fewer modules, with no behavior changes. Pages that hydrate with `run()` load 23 component modules instead of 35. Apps that only use `createRoot()` or `createRangeRoot()` load 16 instead of 23 and about 6% less gzipped code, and code that only uses `clientEntry`, `css`, `on` and `ref` loads 9 instead of 13 and about 19% less. `updateUrl()` and `spaResponse` now load only in apps that import them. ([#12314](https://github.com/remix-run/remix/pull/12314))
+
+- Fix a client-rendered `<Frame>` remounting with its `fallback` when its `src` changed after its content appeared but while frames or client entries inside it were still loading. Once a frame's content is visible, changing `src` now always reloads the frame in place, keeping the current content until the new source resolves. ([#12274](https://github.com/remix-run/remix/pull/12274))
+
+- Fix server-rendered `<Frame>` content corrupting multibyte characters when `resolveFrame` returns a stream whose chunks split a UTF-8 character. The first renderable chunk was decoded twice, and a character cut off at the end of that chunk, or starting in an earlier whitespace-only chunk, was replaced with `U+FFFD`. Whitespace-only chunks before the first renderable chunk are also no longer dropped. ([#12300](https://github.com/remix-run/remix/pull/12300))
+
+- Pending viewport prefetches pause while the document is hidden and resume with fresh visibility and eligibility checks when it becomes visible. Intent and imperative triggers keep their existing timing. ([#12286](https://github.com/remix-run/remix/pull/12286))
+
+  Default prefetching waits for idle time before parsing downloaded HTML and discovering assets. The idle callback has a one-second timeout so busy pages can still make progress; browsers without idle callbacks yield through a timer. Runtime disposal cancels pending viewport work and HTML discovery.
+
+- Fix focus moving to `<body>` when a frame navigation fails, such as a form submission whose response is a 5xx page. The page stays as it was, so focus now stays where the visitor left it. Navigations that succeed still reset focus unless they opt out with `data-rmx-reset-focus="manual"` or `resetFocus: 'manual'`. ([#12208](https://github.com/remix-run/remix/pull/12208))
+
+- Keep text typed and checkboxes or radios toggled before a form control hydrates. Hydration used to overwrite those edits with the server-rendered `value` or `checked`, so text typed into a field that streamed in with a frame was lost if its client entry hydrated a moment later. The edit is now kept and replayed as `input` and `change` events once the control's handlers are attached, so app state such as a live search query catches up with what the user sees. ([#12294](https://github.com/remix-run/remix/pull/12294))
+
+  Replayed events are dispatched by the runtime, so `event.isTrusted` is `false`, and handlers run at hydration time rather than in response to a new user action. A handler that submits a form, saves a draft, or starts a request does so as soon as the control hydrates. Values the browser restores into a form, such as Firefox restoring fields on reload or a back/forward navigation that isn't served from the back/forward cache, count as edits too: they are now kept and replayed instead of being reset to the server-rendered values. Add `autocomplete="off"` to a control to opt it out of browser form restoration.
+
+- Fix list updates that put DOM in the wrong place, removed siblings, or threw: ([#12303](https://github.com/remix-run/remix/pull/12303))
+  - A keyed `<Fragment>` that gains children now inserts them inside the fragment. Before, they were appended after the fragment's later siblings, at the end of the list.
+  - A component that switches from rendering `null` to rendering DOM is now placed correctly when siblings move in the same update, including when it is nested inside a `<Fragment>`. Before, its DOM could land inside another sibling's fragment. If a sibling after it was removed in the same update, `insertBefore` threw `NotFoundError` and the list was left half-updated.
+  - A `<Fragment>` at the end of its parent that loses all its children no longer clears the siblings rendered before it.
+
+- Insert new keyed children once, directly at their final position. Before, a keyed list that gained children while other children kept their places (for example, restoring filtered-out rows) appended each new child to the end of the list and then moved it into place. Custom elements in those rows ran `connectedCallback`, `disconnectedCallback`, and `connectedCallback` again. ([#12301](https://github.com/remix-run/remix/pull/12301))
+
+- Mixins that listen for `beforeUpdate` or `commit`, such as `animateLayout()` from `@remix-run/ui`, no longer get quadratically slower as more elements use them. Mounting or removing one used to scan every other mounted mixin with a phase listener, so rendering 20,000 such elements took about 1.4 seconds in Chromium. It now takes about 220 ms and grows linearly with the element count. ([#12308](https://github.com/remix-run/remix/pull/12308))
+
+- Avoid starting a stale frame reload when a `currententrychange` listener starts another navigation while Remix updates the current history entry state. ([#12248](https://github.com/remix-run/remix/pull/12248))
+
+- Keep inherited frame reloads in one lifecycle, without extra `reloadStart` events or `reloadComplete` before rendering finishes. Replaying cached HTML with unchanged frame markers now completes descendant reloads after their content renders. Report streamed child render failures, preserve initial streams on cancellation, and preserve reloads started by synchronous completion or abort listeners. ([#12200](https://github.com/remix-run/remix/pull/12200))
+
+- `createScheduler()` no longer accepts a third `styles` argument. The argument was never used: each root takes its style manager from its frame context, so passing one had no effect. Runtime behavior is unchanged, but TypeScript projects that pass three arguments now get a type error ("Expected 2 arguments, but got 3"). Remove the argument to fix it: ([#12310](https://github.com/remix-run/remix/pull/12310))
+
+  ```diff
+  - let scheduler = createScheduler(document, errorTarget, styleManager)
+  + let scheduler = createScheduler(document, errorTarget)
+  ```
+
+- Fix a link click, form submission or `navigate()` call that interrupts a navigation before its page renders leaving a history entry for the page that never rendered. The new navigation now replaces that entry, so Back returns to the page the visitor saw, including when a `currententrychange` listener starts it before rendering begins. Links and GET forms with `data-rmx-history="replace"` also replace the entry before their navigation commits in browsers that support it, as POST forms already did, instead of cancelling the navigation and starting a replacement. ([#12240](https://github.com/remix-run/remix/pull/12240))
+
+- Fix Safari restoring the wrong scroll position on a back or forward navigation whose frames render without waiting on the network, for example when `resolveFrame` returns content that is already available. Safari applied the scroll position of the page being left, usually the top, instead of the position saved for the destination. Remix now restores scroll once Safari has moved its history to the destination entry. ([#12274](https://github.com/remix-run/remix/pull/12274))
+
+- Align `<select>` initialization across server rendering, client mounting, and hydration with explicit precedence: `value`, then initial `defaultValue`, then option `selected`. This resolves previously ambiguous combinations of select and option selection props. ([#12204](https://github.com/remix-run/remix/pull/12204))
+
+- Add a 150ms scroll delay to viewport-driven prefetching, to avoid unnecessary prefetches during scrolls through a list of prefetch-eligible links. Links the visitor stops on are prefetched as before, and links that enter the viewport without a scroll, such as on page load, still prefetch right away. ([#12256](https://github.com/remix-run/remix/pull/12256))
+
 ## v1.2.0
 
 ### Minor Changes

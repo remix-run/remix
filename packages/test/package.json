@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/test",
-  "version": "1.1.0",
+  "version": "1.2.1",
   "description": "Server, browser, and end-to-end test framework for JavaScript and TypeScript projects",
   "author": "Shopify Inc.",
   "license": "MIT",
@@ -40,7 +40,8 @@
     "./dist/test/coverage/test-unit.js"
   ],
   "engines": {
-    "node": ">=24.3.0"
+    "node": ">=24.3.0",
+    "bun": ">=1.4.3"
   },
   "exports": {
     ".": "./src/index.ts",
@@ -65,7 +66,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test --type server",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

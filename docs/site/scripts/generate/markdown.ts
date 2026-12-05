@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   type DocumentedAPI,
@@ -15,26 +16,44 @@ import { formatWithOxfmt } from '../../app/utils/format.ts'
 import { debug, info, verbose, warn } from './utils.ts'
 
 export async function writeMarkdownFiles(comments: DocumentedAPI[], docsDir: string) {
-  for (let comment of comments) {
-    let mdPath = path.join(docsDir, comment.path)
-    await fs.mkdir(path.dirname(mdPath), { recursive: true })
-    debug('Writing markdown file:', mdPath)
-    if (comment.type === 'function') {
-      await fs.writeFile(mdPath, await getFunctionMarkdown(comment))
-    } else if (comment.type === 'class') {
-      await fs.writeFile(mdPath, await getClassMarkdown(comment))
-    } else if (comment.type === 'interface') {
-      await fs.writeFile(mdPath, await getInterfaceMarkdown(comment))
-    } else if (comment.type === 'interface-function') {
-      await fs.writeFile(mdPath, await getInterfaceFunctionMarkdown(comment))
-    } else if (comment.type === 'type') {
-      await fs.writeFile(mdPath, await getTypeMarkdown(comment))
-    } else if (comment.type === 'variable') {
-      await fs.writeFile(mdPath, await getVariableMarkdown(comment))
-    } else if (comment.type === 'variable-function') {
-      await fs.writeFile(mdPath, await getVariableFunctionMarkdown(comment))
-    }
+  let dirs = new Set(comments.map((comment) => path.dirname(path.join(docsDir, comment.path))))
+  await Promise.all([...dirs].map((dir) => fs.mkdir(dir, { recursive: true })))
+
+  let index = 0
+  let concurrency = Math.max(4, os.availableParallelism())
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, comments.length) }, async () => {
+      while (index < comments.length) {
+        let comment = comments[index++]!
+        let mdPath = path.join(docsDir, comment.path)
+        debug('Writing markdown file:', mdPath)
+        await fs.writeFile(mdPath, await getCommentMarkdown(comment))
+      }
+    }),
+  )
+}
+
+async function getCommentMarkdown(comment: DocumentedAPI): Promise<string> {
+  if (comment.type === 'function') {
+    return getFunctionMarkdown(comment)
   }
+  if (comment.type === 'class') {
+    return getClassMarkdown(comment)
+  }
+  if (comment.type === 'interface') {
+    return getInterfaceMarkdown(comment)
+  }
+  if (comment.type === 'interface-function') {
+    return getInterfaceFunctionMarkdown(comment)
+  }
+  if (comment.type === 'type') {
+    return getTypeMarkdown(comment)
+  }
+  if (comment.type === 'variable') {
+    return getVariableMarkdown(comment)
+  }
+  return getVariableFunctionMarkdown(comment)
 }
 
 const h = (level: number, heading: string, body?: string) =>

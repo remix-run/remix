@@ -760,7 +760,7 @@ export const AlbumEditForm = clientEntry(
 
 When the form submits, we flip the `pending` variable from `false` to `true` and call `handle.update()`. `handle.update()` tells the component runtime to render this component again with the new local state. To listen for the submit, we add an event listener with the [`on` helper](/interactivity/#events-with-on) and pass an array into the `mix` prop.
 
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,25,27-31,34-36]
+```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,25-29,38,41-43]
 import { clientEntry, css, on } from "remix/component";
 import type { Handle } from "remix/component";
 
@@ -790,7 +790,14 @@ export const AlbumEditForm = clientEntry(
               pending = true;
               handle.update();
             }),
-            css({ display: "grid", gap: "0.75rem", maxWidth: "fit-content" }),
+            css({
+              display: "grid",
+              gap: "0.75rem",
+              maxWidth: "fit-content",
+              "& input": {
+                marginLeft: "0.5rem",
+              },
+            }),
           ]}
         >
           {/* ... */}
@@ -808,6 +815,6 @@ Now when you submit the form, the button is disabled and the button text changes
 
 ![Submit button saying "Saving..." while being disabled](/images/app/actions/docs/chapters/01-start-here/pending-submit.png)
 
-Because `entry.ts` [boots the browser runtime with `run()`](/interactivity/#browser-entry-with-run), Remix already submits this form without a full page reload. It posts the form, follows the redirect, and updates the page in place, with no submit handler of your own. If you later render validation errors back into the form, [follow the frame's reload events](/forms-and-mutations/#add-pending-feedback) instead so the pending state resets when the response renders.
+Because `entry.ts` [boots the browser runtime with `run()`](/interactivity/#browser-entry-with-run), Remix already submits this form without a full page reload. It posts the form, follows the redirect, and updates the page in place, with no submit handler of your own. If you later render validation errors back into the form, [follow the submission's `rmx:navigation` event](/forms-and-mutations/#add-pending-feedback) instead so the pending state resets when the response renders.
 
 Next, take a closer look at the [route maps](/routing-and-controllers/#routes-as-the-url-contract) and [controllers](/routing-and-controllers/#controllers-and-actions) we started using here.

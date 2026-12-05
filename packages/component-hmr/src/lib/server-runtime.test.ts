@@ -1,9 +1,9 @@
-import * as assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import * as assert from '@remix-run/assert'
+import { describe, it } from '@remix-run/test'
 
 import {
+  commitComponentModuleForHmr,
   getCurrentComponentForHmr,
-  getStableComponentForHmr,
   registerComponentForHmr,
 } from './server-runtime.ts'
 
@@ -16,29 +16,12 @@ describe('server component HMR runtime', () => {
       return () => 'second'
     }
 
-    registerComponentForHmr('/app/component.tsx', 'Component', first)
-    registerComponentForHmr('/app/component.tsx', 'Component', second)
+    registerComponentForHmr('/app/component.tsx', 'Component', first, first)
+    commitComponentModuleForHmr([first])
+    registerComponentForHmr('/app/component.tsx', 'Component', second, second)
+    commitComponentModuleForHmr([second])
 
     assert.equal(getCurrentComponentForHmr('/app/component.tsx', 'Component'), second)
-  })
-
-  it('keeps the public wrapper stable while updating its implementation', () => {
-    function firstWrapper() {}
-    function secondWrapper() {}
-    function firstImplementation() {
-      return () => 'first'
-    }
-    function secondImplementation() {
-      return () => 'second'
-    }
-
-    let stable = getStableComponentForHmr('/app/component.tsx', 'Component', firstWrapper)
-    registerComponentForHmr('/app/component.tsx', 'Component', firstImplementation)
-    let updated = getStableComponentForHmr('/app/component.tsx', 'Component', secondWrapper)
-    registerComponentForHmr('/app/component.tsx', 'Component', secondImplementation)
-
-    assert.equal(updated, stable)
-    assert.equal(getCurrentComponentForHmr('/app/component.tsx', 'Component'), secondImplementation)
   })
 
   it('throws when a component has not been registered', () => {
@@ -46,5 +29,24 @@ describe('server component HMR runtime', () => {
       () => getCurrentComponentForHmr('/app/missing.tsx', 'Missing'),
       /Missing HMR component registration for \/app\/missing\.tsx:Missing/,
     )
+  })
+})
+
+describe('server component HMR publication', () => {
+  it('only exposes unpublished implementations to their own wrappers', () => {
+    let url = '/app/publication.tsx'
+    function first() {}
+    function second() {}
+    registerComponentForHmr(url, 'Component', first, first)
+    assert.throws(() => getCurrentComponentForHmr(url, 'Component'), /Missing HMR component/)
+    assert.equal(getCurrentComponentForHmr(url, 'Component', first), first)
+    commitComponentModuleForHmr([first])
+    registerComponentForHmr(url, 'Component', second, second)
+    assert.equal(getCurrentComponentForHmr(url, 'Component', first), first)
+    assert.equal(getCurrentComponentForHmr(url, 'Component', second), second)
+    commitComponentModuleForHmr([second])
+    assert.equal(getCurrentComponentForHmr(url, 'Component', first), second)
+    commitComponentModuleForHmr([first])
+    assert.equal(getCurrentComponentForHmr(url, 'Component'), second)
   })
 })

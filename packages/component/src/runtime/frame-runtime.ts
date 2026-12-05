@@ -1,12 +1,13 @@
-import type { FrameHandle, FrameResolution } from './component.ts'
-import type { RemixElement, RemixNode } from './core/vnode.ts'
-import type { ElementFunction } from './element-function.ts'
-import type { FrameInstance } from './frame.ts'
-import type { ProcessClientEntryPreloads } from './module-preloader.ts'
-import type { Scheduler } from './scheduler.ts'
+import type { FrameHandle, FrameResolution, ReloadOrigin } from './component.ts'
+import type { EntryComponent } from './client-entries.ts'
+import { invariant, jsx, type ElementFunction, type RemixElement, type RemixNode } from './vnode.ts'
+import type { FrameInstance, ProcessClientEntryPreloads } from './frame.ts'
 import type { StyleManager } from '../style/stylesheet.ts'
-import type { ResourceNonces } from './nonce.ts'
-import type { VirtualRoot } from './vdom.ts'
+import { getNonceManager, type NonceManager, type ResourceNonces } from './nonce.ts'
+import type { Scheduler, VirtualRoot, VNodeParent } from './vdom.ts'
+
+// Unlike `from`, this marker must not propagate to nested frame loads.
+export const navigationRequest = Symbol('navigationRequest')
 
 /**
  * Loads a named client-entry export for hydration.
@@ -50,6 +51,16 @@ export type ResolveFrame = (
  * Information available while resolving browser-loaded frame content.
  */
 export interface ResolveFrameOptions {
+  /**
+   * Effective history behavior of the navigation that caused this load.
+   * Inherited by client frames within its response; absent for independent loads and reloads.
+   */
+  navigationType?: NavigationType
+  /**
+   * Original history entry being left, inherited by client frames within the response.
+   * Absent for independent loads and reloads. Redirects preserve the original entry.
+   */
+  from?: NavigationHistoryEntry
   /** Frame name, absent for both the top-level document and unnamed `<Frame>` loads. */
   target?: string
   /** Form values submitted to the frame source for a POST reload or navigation. */
@@ -62,12 +73,20 @@ export interface ResolveFrameOptions {
   signal?: AbortSignal
 }
 
-export type PendingClientEntries = Map<
+type PendingClientEntries = Map<
   Comment,
-  [Comment, RemixElement | undefined, ResourceNonces?]
+  [Comment, RemixElement | undefined, ResourceNonces?, string?]
 >
 
-export type FrameNavigationOptions = Omit<ResolveFrameOptions, 'target'>
+export type FrameNavigationOptions = Omit<ResolveFrameOptions, 'target'> & {
+  [navigationRequest]?: true
+  /** The initiating anchor, area, or owning form. */
+  element?: HTMLAnchorElement | HTMLAreaElement | SVGAElement | HTMLFormElement
+  /** The actual submitter captured by the native submit event. */
+  submitter?: HTMLElement | null
+  /** The owning form for a submission, even when its submitter has been detached. */
+  form?: HTMLFormElement
+}
 
 export type FrameReloadResult = {
   signal: AbortSignal
@@ -81,10 +100,8 @@ export type FrameReloadTransition = {
 }
 
 export type ReconciliationTracker = {
-  track: () => () => void
   waitFor: (task: Promise<void>) => void
-  finalize: () => void
-  ready: () => Promise<void>
+  finish: () => Promise<void>
 }
 
 export interface FrameFallbackRoot {
@@ -94,17 +111,16 @@ export interface FrameFallbackRoot {
 
 export type FrameMountState = {
   instance: FrameInstance
-  // A client-inserted frame shows its fallback until its first resolution starts rendering, and it
-  // resolves once that render finishes. Server-rendered frames start resolved.
-  content:
-    | { status: 'fallback'; fallbackRoot: FrameFallbackRoot }
-    | { status: 'rendering' }
-    | { status: 'resolved' }
-  // Aborted when a newer resolution starts or the frame is disposed.
-  resolveController?: AbortController
+  // Only client-inserted frames own a fallback root, until replacement content starts rendering.
+  fallbackRoot?: FrameFallbackRoot
 }
 
-export class NamedFrameRegistry {
+export class FrameRegistry {
+  entries: PendingClientEntries = new Map()
+  modules = new Map<string, ElementFunction | Promise<ElementFunction | undefined>>()
+  serializedEntries = new Map<string, { entry: EntryComponent; identity: ClientEntryIdentity }>()
+  instances = new WeakMap<Comment, FrameInstance>()
+
   #framesByName = new Map<string, FrameHandle[]>()
 
   register(name: string, frame: FrameHandle): void {
@@ -136,25 +152,34 @@ export class NamedFrameRegistry {
 
 const FRAME_RUNTIME = Symbol('FrameRuntime')
 
-export type FrameRuntime = {
-  [FRAME_RUNTIME]: true
-  canResolveFrames?: boolean
-  getContext?: (type: ElementFunction) => unknown
-  topFrame?: FrameHandle
+export type SharedFrameRuntime = {
   errorTarget: EventTarget
   loadModule: LoadModule
   resolveFrame: ResolveFrame
-  pendingClientEntries: PendingClientEntries
   scheduler: Scheduler
   styleManager: StyleManager
-  moduleCache: Map<string, ElementFunction>
-  moduleLoads: Map<string, Promise<ElementFunction | undefined>>
-  frameInstances: WeakMap<Comment, FrameInstance>
-  namedFrames: NamedFrameRegistry
+  registry: FrameRegistry
   processClientEntryPreloads?: ProcessClientEntryPreloads
+}
+
+export type ClientEntryBoundaryRuntime = {
+  getEnd(marker: Comment, type: ElementFunction): Comment | undefined
+  render(marker: Comment, end: Comment, element: RemixElement, parent: VNodeParent): void
+  dispose(marker: Comment): boolean
+}
+
+export type FrameRuntime = SharedFrameRuntime & {
+  [FRAME_RUNTIME]: true
+  getContext?: (type: ElementFunction) => unknown
+  topFrame?: FrameHandle
+  readonly nonceManager: NonceManager
+  clientEntries: ClientEntryBoundaryRuntime
   serverFrameReload:
     | {
         signal: AbortSignal
+        origin?: ReloadOrigin
+        navigationType?: NavigationType
+        from?: NavigationHistoryEntry
         reconciliationTracker?: ReconciliationTracker
         blockingFrameTracker?: ReconciliationTracker
       }
@@ -162,33 +187,14 @@ export type FrameRuntime = {
   reloadForNavigation?: (options?: FrameNavigationOptions) => FrameReloadTransition
 }
 
-export type SharedFrameRuntime = Pick<
-  FrameRuntime,
-  | 'errorTarget'
-  | 'loadModule'
-  | 'resolveFrame'
-  | 'pendingClientEntries'
-  | 'scheduler'
-  | 'styleManager'
-  | 'moduleCache'
-  | 'moduleLoads'
-  | 'frameInstances'
-  | 'namedFrames'
-  | 'processClientEntryPreloads'
->
-
 export function getSharedFrameRuntime(source: SharedFrameRuntime): SharedFrameRuntime {
   return {
     errorTarget: source.errorTarget,
     loadModule: source.loadModule,
     resolveFrame: source.resolveFrame,
-    pendingClientEntries: source.pendingClientEntries,
     scheduler: source.scheduler,
     styleManager: source.styleManager,
-    moduleCache: source.moduleCache,
-    moduleLoads: source.moduleLoads,
-    frameInstances: source.frameInstances,
-    namedFrames: source.namedFrames,
+    registry: source.registry,
     processClientEntryPreloads: source.processClientEntryPreloads,
   }
 }
@@ -207,27 +213,60 @@ export function getFrameRuntime(frame: FrameHandle): FrameRuntime | undefined {
   return isFrameRuntime(runtime) ? runtime : undefined
 }
 
-export function createFrameRuntime(init: {
-  topFrame?: FrameHandle
-  getContext?: (type: ElementFunction) => unknown
-  errorTarget: EventTarget
-  loadModule: LoadModule
-  resolveFrame: ResolveFrame
-  pendingClientEntries: PendingClientEntries
-  scheduler: Scheduler
-  styleManager: StyleManager
-  moduleCache: Map<string, ElementFunction>
-  moduleLoads: Map<string, Promise<ElementFunction | undefined>>
-  frameInstances: WeakMap<Comment, FrameInstance>
-  namedFrames: NamedFrameRegistry
-  processClientEntryPreloads?: ProcessClientEntryPreloads
-  reloadForNavigation?: (options?: FrameNavigationOptions) => FrameReloadTransition
-}): FrameRuntime {
+export function createFrameRuntime(
+  init: SharedFrameRuntime & Pick<FrameRuntime, 'topFrame' | 'getContext' | 'reloadForNavigation'>,
+): FrameRuntime {
   return {
     [FRAME_RUNTIME]: true,
     topFrame: init.topFrame,
     getContext: init.getContext,
     ...getSharedFrameRuntime(init),
+    get nonceManager() {
+      return getNonceManager()
+    },
+    clientEntries: {
+      getEnd(marker: Comment, type: ElementFunction) {
+        let pending = init.registry.entries.get(marker)
+        let owner = pending ? undefined : getClientEntryBoundaryOwner(marker)
+        let end = pending?.[0] ?? owner?.end
+        if (!end) return undefined
+        if (isSerializedClientEntry(type)) {
+          let expectedKey = pending ? pending[3] : getClientEntryKey(owner!.identity)
+          if (expectedKey !== undefined && type.$entryId !== expectedKey) return undefined
+        }
+        return end
+      },
+      render(marker: Comment, end: Comment, element: RemixElement, parent: VNodeParent) {
+        let owner = getClientEntryBoundaryOwner(marker)
+        if (owner) {
+          getNonceManager().inheritRootResourceNonces(owner.root, parent)
+          let nextElement = element
+          if (
+            isSerializedClientEntry(element.type) &&
+            element.type.$entryId === getClientEntryKey(owner.identity)
+          ) {
+            let loaded = init.registry.modules.get(element.type.$entryId)
+            if (typeof loaded === 'function') {
+              nextElement = jsx(loaded, element.props, element.key)
+            }
+          }
+          owner.root.render(nextElement)
+          return
+        }
+        let pending = init.registry.entries.get(marker)
+        invariant(pending?.[0] === end, 'Expected pending client entry boundary')
+        init.registry.entries.set(marker, [
+          end,
+          element,
+          getNonceManager().getResourceNonces(parent),
+          pending[3],
+        ])
+      },
+      dispose(marker: Comment) {
+        init.registry.entries.delete(marker)
+        return disposeClientEntryBoundary(marker)
+      },
+    },
     serverFrameReload: undefined,
     reloadForNavigation: init.reloadForNavigation,
   }
@@ -236,6 +275,21 @@ export function createFrameRuntime(init: {
 export type ClientEntryIdentity = {
   moduleUrl: string
   exportName: string
+}
+
+const HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN = /^t=\d{13}$/
+
+export function getClientEntryKey(identity: ClientEntryIdentity): string {
+  return JSON.stringify([getClientEntryComparisonUrl(identity.moduleUrl), identity.exportName])
+}
+
+function getClientEntryComparisonUrl(moduleUrl: string): string {
+  return moduleUrl.replace(/^([^?#]*)\?([^#]*)/, (prefix: string, path: string, query: string) => {
+    let segments = query.split('&')
+    let kept = segments.filter((segment) => !HMR_TIMESTAMP_QUERY_SEGMENT_PATTERN.test(segment))
+    if (kept.length !== segments.length - 1) return prefix
+    return kept.length ? path + '?' + kept.join('&') : path
+  })
 }
 
 type ClientEntryRoot = Pick<VirtualRoot, 'dispose' | 'render'>
@@ -247,6 +301,16 @@ export type ClientEntryBoundaryOwner = {
 }
 
 const CLIENT_ENTRY_BOUNDARY_OWNER = Symbol('ClientEntryBoundaryOwner')
+const SERIALIZED_CLIENT_ENTRY = Symbol('SerializedClientEntry')
+
+export function markSerializedClientEntry(component: EntryComponent): EntryComponent {
+  Object.defineProperty(component, SERIALIZED_CLIENT_ENTRY, { value: true })
+  return component
+}
+
+export function isSerializedClientEntry(component: unknown): component is EntryComponent {
+  return typeof component === 'function' && Reflect.get(component, SERIALIZED_CLIENT_ENTRY) === true
+}
 
 type ClientEntryBoundaryMarker = Comment & {
   [CLIENT_ENTRY_BOUNDARY_OWNER]?: ClientEntryBoundaryOwner
@@ -287,3 +351,12 @@ export function disposeClientEntryBoundary(marker: Comment): boolean {
   owner.root.dispose()
   return true
 }
+
+export const pendingPrefetchLinks = new WeakSet<Node>()
+
+type SPAResponseData = {
+  node: RemixNode
+  redirectedTo?: string
+}
+
+export const spaResponses = new WeakMap<Response, SPAResponseData>()

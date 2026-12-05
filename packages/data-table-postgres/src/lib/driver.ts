@@ -11,7 +11,7 @@ import type {
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getTablePrimaryKey } from '@remix-run/data-table'
-import { quoteTableRef } from '@remix-run/data-table/sql-helpers'
+import { quoteTableRef } from '@remix-run/data-table/internal/sql-helpers'
 import pg from 'pg'
 import type {
   Client as PostgresClient,

@@ -105,8 +105,8 @@ export interface SchemaMetadata {
 
 const schemaMetadata = Symbol('schemaMetadata')
 
-type SchemaWithMetadata<metadata extends SchemaMetadata = SchemaMetadata> = {
-  [schemaMetadata]: metadata
+type SchemaWithMetadata = {
+  [schemaMetadata]: SchemaMetadata
 }
 
 /**
@@ -134,7 +134,7 @@ export function getSchemaMetadata(schema: object): SchemaMetadata {
 /**
  * A sync, Standard Schema v1-compatible schema with a small chainable API.
  */
-export type Schema<input, output = input> = SyncStandardSchema<input, output> & {
+export interface Schema<input, output = input> extends SyncStandardSchema<input, output> {
   /**
    * Compose one or more reusable checks onto this schema.
    *
@@ -184,8 +184,10 @@ type ObjectShape = Record<string, Schema<any, any>>
 type ObjectSchema<shape extends ObjectShape> = Schema<
   unknown,
   { [key in keyof shape]: InferOutput<shape[key]> }
-> &
-  SchemaWithMetadata<SchemaMetadata & { readonly shape: shape }>
+> & {
+  // Compile-time channel for getSchemaMetadata(); runtime metadata stays behind schemaMetadata.
+  readonly '~shape': shape | undefined
+}
 
 /**
  * Infers the input type of a schema-like value.
@@ -382,10 +384,7 @@ function readSchemaMetadata(schema: object): SchemaMetadata | undefined {
   return hasSchemaMetadata(schema) ? schema[schemaMetadata] : undefined
 }
 
-function setSchemaMetadata<metadata extends SchemaMetadata>(
-  schema: object,
-  metadata: metadata,
-): asserts schema is SchemaWithMetadata<metadata> {
+function setSchemaMetadata(schema: object, metadata: SchemaMetadata): void {
   if (hasSchemaMetadata(schema)) {
     schema[schemaMetadata] = metadata
     return
@@ -873,6 +872,25 @@ export function number(): Schema<unknown, number> {
   })
 }
 
+function setOutputProperty<value>(
+  output: Record<PropertyKey, value>,
+  key: PropertyKey,
+  value: value,
+) {
+  if (typeof key === 'string' && key !== '__proto__') {
+    output[key] = value
+    return
+  }
+
+  // Define the property directly with the same attributes as an ordinary assignment.
+  Object.defineProperty(output, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 type ObjectOptions = {
   unknownKeys?: 'strip' | 'passthrough' | 'error'
 }
@@ -916,7 +934,7 @@ export function object<shape extends ObjectShape>(
         issues.push(...result.issues)
       } else {
         if (Object.prototype.hasOwnProperty.call(input, key) || result.value !== undefined) {
-          outputValues[key] = result.value
+          setOutputProperty(outputValues, key, result.value)
         }
       }
     }
@@ -932,7 +950,7 @@ export function object<shape extends ObjectShape>(
         }
 
         if (unknownKeys === 'passthrough') {
-          outputValues[key] = input[key]
+          setOutputProperty(outputValues, key, input[key])
         } else {
           let issue = createIssueFromContext(context, {
             code: 'object.unknown_key',
@@ -959,7 +977,7 @@ export function object<shape extends ObjectShape>(
   })
 
   setSchemaMetadata(objectSchema, { ...getSchemaMetadata(objectSchema), shape })
-  return objectSchema
+  return objectSchema as ObjectSchema<shape>
 }
 
 /**
@@ -1037,7 +1055,7 @@ export function record<keyInput, keyOutput extends PropertyKey, valueInput, valu
         continue
       }
 
-      outputValues[keyResult.value] = valueResult.value
+      setOutputProperty(outputValues, keyResult.value, valueResult.value)
     }
 
     if (issues.length > 0) {

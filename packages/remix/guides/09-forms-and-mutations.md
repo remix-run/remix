@@ -137,7 +137,7 @@ export const albumForm = f.object({
 
 In the POST action, pass `context.formData` to `s.parseSafe(albumForm, context.formData)`. When `parsed.success` is false, validation errors are available in `parsed.issues`. On success, `parsed.value` contains the validated fields, with trimmed text and a numeric year.
 
-```tsx filename=app/actions/albums/edit/controller.tsx lines=[5,19-20,30-33,36-43]
+```tsx filename=app/actions/albums/edit/controller.tsx lines=[8,19-23,30-33,36-43]
 import * as s from "remix/data-schema";
 import { redirect } from "remix/response/redirect";
 import { createController } from "remix/router";
@@ -156,11 +156,11 @@ export default createController(routes.albums.edit, {
       return context.render(<AlbumEditPage album={album} />);
     },
     async action(context) {
+      let album = await context.db.find(albums, context.params.albumId);
+      if (album === null) return new Response("Album not found", { status: 404 });
+
       let parsed = s.parseSafe(albumForm, context.formData);
       if (!parsed.success) {
-        let album = await context.db.find(albums, context.params.albumId);
-        if (album === null) return new Response("Album not found", { status: 404 });
-
         let values = {
           title: readText(context.formData, "title"),
           artist: readText(context.formData, "artist"),
@@ -174,13 +174,13 @@ export default createController(routes.albums.edit, {
       }
 
       try {
-        await context.db.update(albums, context.params.albumId, parsed.value);
+        await context.db.update(albums, album.id, parsed.value);
       } catch (error) {
         console.error("Failed to save album:", error);
         return new Response("Unable to save album", { status: 500 });
       }
 
-      return redirect(routes.albums.show.href({ albumId: context.params.albumId }), 303);
+      return redirect(routes.albums.show.href({ albumId: album.id }), 303);
     },
   },
 });
@@ -199,7 +199,7 @@ Validation only checks the shape of the input. Before saving, also check that th
 
 ## Redirect after saving
 
-After parsing succeeds, `db.update(...)` saves `parsed.value` to the album selected by the route's `albumId`. If the update fails, the action logs the error on the server and returns `500` without exposing database details to the browser. The [`remix/data-table`](../src/data-table/README.md) overview covers the other read and write helpers and their error behavior.
+After checking that the album exists and parsing succeeds, `db.update(...)` saves `parsed.value` to the album selected by the route's `albumId`. If the update fails, the action logs the error on the server and returns `500` without exposing database details to the browser. The [`remix/data-table`](../src/data-table/README.md) overview covers the other read and write helpers and their error behavior.
 
 After a successful save, the action returns [`303 See Other`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/303) with the album page's URL. A `303` tells the browser to request the `Location` URL with GET, whatever method the original request used. This pattern is often called POST-redirect-GET:
 
@@ -219,41 +219,45 @@ To show "Album saved" on the destination page, store the message as [session fla
 
 Once the page [boots the browser runtime with `run()`](/interactivity/#browser-entry-with-run), Remix handles the form submission as a [frame navigation](/streaming-ui-with-frames/#navigate-a-frame-with-a-form). It renders validation responses into the page and follows redirects after a successful save.
 
-To show that a save is in progress, hydrate only the submit button and follow the containing frame's `reloadStart` and `reloadComplete` events. The rest of the form stays server-rendered, and the pending state resets whenever the response renders, including a validation error that keeps the form on the page.
-
-Setting pending state from a hydrated form's `submit` handler, as the [hydrated album form](/start-here/#add-your-first-hydrated-component) does, only resets when the page replaces the form. A validation response can re-render the same form component in place, leaving it stuck on "Saving…". Use a `submit` handler when you [send the request yourself with `fetch()`](/interactivity/#enhancing-forms-with-fetch-and-navigation) and can reset the state when the response arrives.
+Hydrate the submit button and use
+[`on('rmx:navigation', handler)`](../src/component/README.md#following-a-form-submission) to show when its save is in progress.
+The rest of the form stays server-rendered. The handler runs for submissions using that button,
+including Enter when it is the form's default button. Links and other forms don't start its pending
+state. Following the event's `finished` promise allows validation responses that keep the same
+component mounted.
 
 Put the button in the edit action's `public/` directory so the [asset server can serve it to the browser](/files-and-assets/#control-what-the-browser-can-reach):
 
 ```tsx filename=app/actions/albums/edit/public/save-button.tsx
-import { clientEntry } from "remix/component";
+import { clientEntry, on } from "remix/component";
 import type { Handle } from "remix/component";
 
 export const SaveButton = clientEntry(import.meta.url, function SaveButton(handle: Handle) {
-  let pending = false;
-
-  handle.frame.addEventListener(
-    "reloadStart",
-    () => {
-      pending = true;
-      handle.update();
-    },
-    { signal: handle.signal },
-  );
-
-  handle.frame.addEventListener(
-    "reloadComplete",
-    () => {
-      pending = false;
-      handle.update();
-    },
-    { signal: handle.signal },
-  );
+  let saving = false;
+  let failed = false;
 
   return () => (
-    <button type="submit" disabled={pending}>
-      {pending ? "Saving…" : "Save album"}
-    </button>
+    <>
+      <button
+        type="submit"
+        mix={on("rmx:navigation", async (event, signal) => {
+          saving = true;
+          failed = false;
+          handle.update();
+          try {
+            await event.finished;
+          } catch {
+            if (!signal.aborted) failed = true;
+          }
+          if (signal.aborted) return;
+          saving = false;
+          handle.update();
+        })}
+      >
+        {saving ? "Saving…" : "Save album"}
+      </button>
+      <span role="status">{failed ? "Couldn’t save the album. Try again." : ""}</span>
+    </>
   );
 });
 ```
@@ -270,7 +274,16 @@ import { SaveButton } from "./public/save-button.tsx";
 </form>;
 ```
 
-`reloadStart` disables the button and shows "Saving…", and `reloadComplete` restores it after the navigation settles, including a validation response or request failure. `handle.signal` is an [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) that aborts when the component is removed, which also removes the listeners.
+`finished` resolves with an `AbortSignal` after the response renders and navigation completes,
+including redirects, scroll, and focus handling. Rendering a validation response counts as completion.
+Failures reject. Cancellation resolves with an aborted signal, so it clears “Saving…” without showing a
+failure. Before showing success feedback such as “Saved!”, check the returned signal's `aborted` flag.
+
+The button stays enabled so the visitor can submit again. The next submission, or removal of the
+button, aborts the earlier handler's signal and prevents it from overwriting newer state.
+
+`rmx:navigation` reports a navigation Remix has accepted. Cancel a submission in native `submit`.
+For submitted values and optimistic rendering, see [pending and optimistic UI](/interactivity/#optimistic-ui).
 
 ## Use other HTTP methods when the route calls for them
 

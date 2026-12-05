@@ -7,6 +7,7 @@ import AccordionPage, {
   preview as accordionPreview,
 } from '../pages/patterns/accordion.tsx'
 import AnchorPage, { meta as anchor } from '../pages/patterns/anchor.tsx'
+import ButtonPage, { meta as button } from '../pages/patterns/button.tsx'
 import EntranceExitPage, {
   meta as entranceExit,
   preview as entranceExitPreview,
@@ -16,6 +17,7 @@ import ReducedMotionPage, { meta as reducedMotion } from '../pages/animation/red
 import SpringPage, { meta as spring } from '../pages/animation/spring.tsx'
 import TweenPage, { meta as tween } from '../pages/animation/tween.tsx'
 import ComboboxPage, { meta as combobox } from '../pages/patterns/combobox.tsx'
+import DialogPage, { meta as dialog } from '../pages/patterns/dialog.tsx'
 import FormPage, { meta as form } from '../pages/patterns/form.tsx'
 import ListboxPage, { meta as listbox } from '../pages/patterns/listbox.tsx'
 import MenuPage, { meta as menu } from '../pages/patterns/menu.tsx'
@@ -45,12 +47,14 @@ export interface UiPage extends PageMeta {
 export const pages: UiPage[] = [
   { ...accordion, Component: AccordionPage, preview: accordionPreview },
   { ...anchor, Component: AnchorPage },
+  { ...button, Component: ButtonPage },
   { ...entranceExit, Component: EntranceExitPage, preview: entranceExitPreview },
   { ...layout, Component: LayoutPage },
   { ...reducedMotion, Component: ReducedMotionPage },
   { ...spring, Component: SpringPage },
   { ...tween, Component: TweenPage },
   { ...combobox, Component: ComboboxPage },
+  { ...dialog, Component: DialogPage },
   { ...form, Component: FormPage },
   { ...listbox, Component: ListboxPage },
   { ...menu, Component: MenuPage },

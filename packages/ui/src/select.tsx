@@ -1,3 +1,5 @@
+import { SurfacePortalOwner } from './lib/focus-boundary.tsx'
+import { FocusPortal, leaveFocusPortal } from './lib/focus-portal.tsx'
 import {
   attrs,
   createMixin,
@@ -14,12 +16,10 @@ import * as listbox from './listbox.ts'
 import * as popover from './popover.ts'
 import { hiddenTypeahead } from './lib/typeahead.ts'
 import { waitForCssTransition } from './lib/wait-for-css-transition.ts'
-import { wait } from './lib/wait.ts'
 import { onKeyDown } from './lib/keydown.ts'
 import type { AnchorOptions } from './anchor.ts'
 
 const SELECT_CHANGE_EVENT = 'rmx:select-change' as const
-const DEFAULT_LABEL_SWAP_DELAY_MS = 75
 
 type SelectChangeHandler<target extends HTMLElement> = (
   event: Dispatched<SelectChangeEvent, target>,
@@ -58,7 +58,6 @@ export interface SelectContextProps {
   defaultLabel: string
   defaultValue?: string | null
   disabled?: boolean
-  labelSwapDelayMs?: number
   name?: string
 }
 
@@ -75,12 +74,15 @@ interface SelectContextValue {
   readonly disabled: boolean
   readonly displayedLabel: string
   readonly isExpanded: boolean
+  readonly triggerNode: HTMLButtonElement | undefined
   readonly isOpen: boolean
   readonly listId: string
   readonly name: string | undefined
   readonly selectedId: string | undefined
   readonly value: listbox.ListboxValue
+  readonly restoreFocusOnHide: boolean
   close: () => void
+  closeForTab: () => void
   open: () => void
   registerPopoverContext: (context: popover.PopoverContext) => void
   registerSurface: (node: HTMLElement) => void
@@ -104,14 +106,14 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
   let activeValue: listbox.ListboxValue = null
   let activeId: string | undefined = undefined
   let selectedId: string | undefined = undefined
-  let selectedLabel = ''
   let displayedLabel = ''
-  let pendingChange: PendingChange = null
+  let restoreFocusOnHide = true
 
   let listId = `${handle.id}-list`
 
   function open() {
     if (state !== 'closed' || handle.props.disabled) return
+    restoreFocusOnHide = true
     state = 'open'
     activeValue = value
     handle.update()
@@ -156,18 +158,13 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
   function setSelectedOption(
     nextValue: listbox.ListboxValue,
     option: listbox.ListboxOption | undefined,
-    syncDisplayedLabel = false,
   ) {
     value = nextValue
     activeValue = nextValue
     activeId = option?.id
     selectedId = option?.id
-    selectedLabel = option ? option.label : handle.props.defaultLabel
+    displayedLabel = option ? option.label : handle.props.defaultLabel
     syncPopoverContext()
-
-    if (syncDisplayedLabel) {
-      displayedLabel = selectedLabel
-    }
   }
 
   function getPendingChange(
@@ -194,40 +191,36 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
     target?.dispatchEvent(new SelectChangeEvent(change))
   }
 
+  function commitOption(
+    nextValue: listbox.ListboxValue,
+    option: listbox.ListboxOption | undefined,
+  ) {
+    let change = getPendingChange(nextValue, option)
+    setSelectedOption(nextValue, option)
+    void handle.update().then((signal) => {
+      if (signal.aborted) return
+      dispatchChange(change)
+    })
+  }
+
   function selectOption(
     nextValue: listbox.ListboxValue,
     option: listbox.ListboxOption | undefined,
   ) {
     if (state !== 'open') return
-    pendingChange = getPendingChange(nextValue, option)
-    setSelectedOption(nextValue, option)
-    handle.update()
+    commitOption(nextValue, option)
+    void closeSelected()
   }
 
-  async function settleSelectedOption() {
-    if (state !== 'open') return
-
-    let change = pendingChange
-    pendingChange = null
+  async function closeSelected() {
     state = 'selecting'
-
-    if (!surfaceRef) {
-      displayedLabel = selectedLabel
-      state = 'closed'
-      let signal = await handle.update()
-      if (signal.aborted) return
-      dispatchChange(change)
-      return
-    }
-
-    await Promise.all([handle.update(), waitForCssTransition(surfaceRef, handle.signal)])
-    await wait(handle.props.labelSwapDelayMs ?? DEFAULT_LABEL_SWAP_DELAY_MS)
+    await Promise.all([
+      handle.update(),
+      surfaceRef && waitForCssTransition(surfaceRef, handle.signal),
+    ])
     if (handle.signal.aborted) return
-    displayedLabel = selectedLabel
     state = 'closed'
-    let signal = await handle.update()
-    if (signal.aborted) return
-    dispatchChange(change)
+    await handle.update()
   }
 
   function selectTypeaheadMatch(text: string) {
@@ -236,13 +229,7 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
     let option = listboxRef?.matchSearchText(text, value)
     if (!option) return
 
-    let change = getPendingChange(option.value, option)
-    pendingChange = null
-    setSelectedOption(option.value, option, true)
-    void handle.update().then((signal) => {
-      if (signal.aborted) return
-      dispatchChange(change)
-    })
+    commitOption(option.value, option)
   }
 
   function highlightOption(
@@ -272,6 +259,9 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
       return state === 'open' || state === 'selecting'
     },
 
+    get triggerNode() {
+      return triggerRef
+    },
     get isOpen() {
       return state === 'open'
     },
@@ -293,6 +283,13 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
     },
 
     close,
+    closeForTab() {
+      restoreFocusOnHide = false
+      close()
+    },
+    get restoreFocusOnHide() {
+      return restoreFocusOnHide
+    },
 
     open,
 
@@ -340,7 +337,7 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
 
   return () => {
     if (state === 'initializing') {
-      selectedLabel = displayedLabel = handle.props.defaultLabel
+      displayedLabel = handle.props.defaultLabel
       value = handle.props.defaultValue ?? null
       activeValue = value
       state = 'closed'
@@ -361,16 +358,13 @@ function SelectProvider(handle: Handle<SelectContextProps, SelectContextValue>):
 
     return (
       <listbox.Context
-        flashSelection
         ref={(nextListboxRef: listbox.ListboxRef) => {
           listboxRef = nextListboxRef
         }}
         value={value}
         activeValue={activeValue}
-        onSelectSettled={settleSelectedOption}
         onSelect={selectOption}
         onHighlight={highlightOption}
-        selectionFlashAttribute="data-select-flash"
       >
         {handle.props.children}
       </listbox.Context>
@@ -424,27 +418,29 @@ const popoverMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
   ElementProps
 >((handle) => {
   let context = getSelectContext(handle)
+  let scoped = handle.context.get(PopoverContext)
+  if (!context || scoped?.owner !== context)
+    throw new Error('select.popover() requires a matching select.PopoverContext ancestor')
   let popoverState = handle.context.get(popover.Context)
 
-  return () => [
-    ref((node: HTMLElement, signal) => {
-      context.registerSurface(node)
-      context.registerPopoverContext(popoverState)
-      signal.addEventListener('abort', () => {
-        context.unregisterSurface(node)
-        context.unregisterPopoverContext(popoverState)
-      })
-    }),
-    popover.surface({
-      open: context.isOpen,
-      onHide: context.close,
-    }),
-    on('beforetoggle', (event) => {
-      if (event.newState === 'open') {
-        context.syncPopoverMinWidth()
-      }
-    }),
-  ]
+  return () => {
+    handle.queueTask(() => context.syncPopoverMinWidth())
+    return [
+      ref((node: HTMLElement, signal) => {
+        context.registerSurface(node)
+        context.registerPopoverContext(popoverState)
+        signal.addEventListener('abort', () => {
+          context.unregisterSurface(node)
+          context.unregisterPopoverContext(popoverState)
+        })
+      }),
+      popover.surface({
+        open: context.isOpen,
+        onHide: context.close,
+        restoreFocusOnHide: context.restoreFocusOnHide,
+      }),
+    ]
+  }
 })
 
 const listMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
@@ -458,6 +454,26 @@ const listMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
     attrs({
       id: context.listId,
       'aria-activedescendant': context.activeId,
+    }),
+    ref((node: HTMLElement, signal) => {
+      node.addEventListener(
+        'keydown',
+        (event) => {
+          if (
+            event.target !== node ||
+            !context.isOpen ||
+            event.key !== 'Tab' ||
+            event.defaultPrevented ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey
+          )
+            return
+          if (!leaveFocusPortal(context, event, context.closeForTab)) context.closeForTab()
+          event.stopImmediatePropagation()
+        },
+        { capture: true, signal },
+      )
     }),
     popover.focusOnShow(),
     listbox.list(),
@@ -481,6 +497,32 @@ const hiddenInputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = creat
 })
 
 export const Context = SelectProvider
+
+/** Content and focus boundaries for one select popup. */
+export interface SelectPopoverContextProps {
+  /** One element with `select.popover()` and its content. */
+  children?: RemixNode
+}
+
+/**
+ * Provides the popup context and renders focus guards beside a select surface.
+ * Required around `select.popover()` within the same `select.Context` instance.
+ * Place it inside `select.Portal` when the popup is portaled.
+ * @param handle Popup content and the owning select context.
+ * @returns The popup content with declarative focus boundaries.
+ */
+export function PopoverContext(
+  handle: Handle<SelectPopoverContextProps, { owner: SelectContextValue }>,
+): () => RemixNode {
+  let owner = handle.context.get(SelectProvider)
+  if (!owner) throw new Error('select.PopoverContext requires a select.Context ancestor')
+  handle.context.set({ owner })
+  return () => (
+    <popover.Context>
+      <SelectSurfaceBoundary>{handle.props.children}</SelectSurfaceBoundary>
+    </popover.Context>
+  )
+}
 export const hiddenInput = hiddenInputMixin
 export const list = listMixin
 export const option = listbox.option
@@ -492,4 +534,48 @@ export function onSelectChange<target extends HTMLElement>(
   captureBoolean?: boolean,
 ): ReturnType<typeof on<target, typeof SELECT_CHANGE_EVENT>> {
   return on(SELECT_CHANGE_EVENT, handler, captureBoolean)
+}
+
+function SelectSurfaceBoundary(handle: Handle<{ children?: RemixNode }>): () => RemixNode {
+  let owner = handle.context.get(SelectProvider)
+  let surfaceOwner = handle.context.get(popover.Context)
+  return () => (
+    <SurfacePortalOwner owner={owner} surfaceOwner={surfaceOwner}>
+      <popover.SurfaceContext>{handle.props.children}</popover.SurfaceContext>
+    </SurfacePortalOwner>
+  )
+}
+
+/** Options for rendering the select surface outside its authored DOM ancestors. */
+export interface SelectPortalProps {
+  /** Surface content rendered at the destination. */
+  children?: RemixNode
+  /** Destination in the same document. Defaults to its body. Changing it remounts the content. */
+  container?: HTMLElement | null
+}
+
+/**
+ * Portals one select surface while coordinating its focus navigation.
+ * Keep its matching surface context inside this component. Omit it for inline rendering.
+ * The origin and container must be in the document light DOM.
+ * Non-modal Tab order follows this component's declaration position. Place it beside
+ * the trigger when popup content should follow the trigger in sequential navigation.
+ * @param handle Surface content, destination, and the owning select context.
+ * @returns The transported content with its origin focus boundaries.
+ */
+export function Portal(handle: Handle<SelectPortalProps>): () => RemixNode {
+  let owner = handle.context.get(SelectProvider)
+  if (!owner) throw new Error('select.Portal requires a select.Context ancestor')
+  return () => (
+    <FocusPortal
+      componentName="select.Portal"
+      owner={owner}
+      open={() => owner.isOpen}
+      reference={() => owner.triggerNode}
+      mode={'navigate'}
+      container={handle.props.container}
+    >
+      {handle.props.children}
+    </FocusPortal>
+  )
 }

@@ -1,6 +1,7 @@
+import { getComponentModuleInvalidationMessage } from '../lib/module-boundary.ts'
 import {
+  commitComponentModuleForHmr,
   getCurrentComponentForHmr,
-  getStableComponentForHmr,
   registerComponentForHmr,
 } from '../lib/server-runtime.ts'
 
@@ -10,7 +11,8 @@ import {
  * This is an internal protocol surface for transformed modules, not an application API.
  */
 export const __componentHmrServerRuntime__ = {
+  getComponentModuleInvalidationMessage,
+  commitComponentModuleForHmr,
   getCurrentComponentForHmr,
-  getStableComponentForHmr,
   registerComponentForHmr,
 }
