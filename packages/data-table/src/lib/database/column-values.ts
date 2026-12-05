@@ -5,6 +5,7 @@ import type {
   DatabaseDriver,
 } from '../driver.ts'
 import type { Predicate } from '../operators.ts'
+import { createPredicate } from '../operators.ts'
 import type { AnyTable } from '../table.ts'
 import { getTableColumnDefinitions, getTableName } from '../table.ts'
 
@@ -187,19 +188,28 @@ function encodeRow(
 
 function encodePredicate(predicate: Predicate, resolve: ColumnResolver): Predicate {
   switch (predicate.type) {
-    case 'logical':
-      return {
+    case 'logical': {
+      let changed = false
+      let encodedPredicates = predicate.predicates.map((child) => {
+        let encoded = encodePredicate(child, resolve)
+        if (encoded !== child) changed = true
+        return encoded
+      })
+
+      if (!changed) return predicate
+      return createPredicate({
         ...predicate,
-        predicates: predicate.predicates.map((child) => encodePredicate(child, resolve)),
-      }
+        predicates: encodedPredicates,
+      })
+    }
     case 'between': {
       let column = resolve(predicate.column)
       if (column?.type !== 'json') return predicate
-      return {
+      return createPredicate({
         ...predicate,
         lower: encodeValue(column, predicate.lower),
         upper: encodeValue(column, predicate.upper),
-      }
+      })
     }
     case 'comparison': {
       // Pattern operands are matched against stored text rather than bound as column values.
@@ -219,10 +229,13 @@ function encodePredicate(predicate: Predicate, resolve: ColumnResolver): Predica
         (predicate.operator === 'in' || predicate.operator === 'notIn') &&
         Array.isArray(predicate.value)
       ) {
-        return { ...predicate, value: predicate.value.map((value) => encodeValue(column, value)) }
+        return createPredicate({
+          ...predicate,
+          value: predicate.value.map((value) => encodeValue(column, value)),
+        })
       }
 
-      return { ...predicate, value: encodeValue(column, predicate.value) }
+      return createPredicate({ ...predicate, value: encodeValue(column, predicate.value) })
     }
     default:
       return predicate

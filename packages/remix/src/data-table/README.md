@@ -168,6 +168,8 @@ let page = await db.findMany(orders, {
 - `['column', 'asc' | 'desc']`
 - `[['columnA', 'asc'], ['columnB', 'desc']]`
 
+Predicates passed to `where()`, `having()`, `join()`, `leftJoin()`, `rightJoin()`, `and()`, `or()`, and relation `where()` modifiers must be created with the operator helpers (`eq()`, `and()`, `or()`, `isNull()`, `notNull()`, etc.) from the same loaded copy of the package. Plain objects (including copied or deserialized predicates and objects with a `type` property) are treated as column equality filters, non-plain-object inputs throw `DataTableQueryError`, and `join()`/`leftJoin()`/`rightJoin()` reject non-predicate objects.
+
 ### Create helpers
 
 ```ts

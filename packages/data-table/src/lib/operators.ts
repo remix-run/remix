@@ -1,3 +1,4 @@
+import { DataTableQueryError } from './errors.ts'
 import { isColumnReference, normalizeColumnInput } from './references.ts'
 import type { ColumnInput, ColumnReferenceLike, NormalizeColumnInput } from './references.ts'
 
@@ -23,6 +24,10 @@ type PredicateColumn<input extends string | ColumnReferenceLike> = NormalizeColu
 
 /**
  * Normalized predicate representation consumed by drivers.
+ *
+ * Predicates passed to query and relation builders must be created with the
+ * operator helpers (such as {@link eq}, {@link and}, {@link or}, {@link isNull},
+ * and {@link notNull}) from the same loaded copy of the package.
  */
 export type Predicate<column extends string = string> =
   | {
@@ -56,13 +61,37 @@ export type Predicate<column extends string = string> =
       predicates: Predicate<column>[]
     }
 
+// Track operator-created predicates separately from plain where-object inputs.
+const predicateObjects = new WeakSet<object>()
+
+export function createPredicate<predicate extends Predicate>(predicate: predicate): predicate {
+  if (predicate.type === 'logical') {
+    Object.freeze(predicate.predicates)
+  } else if (
+    predicate.type === 'comparison' &&
+    (predicate.operator === 'in' || predicate.operator === 'notIn') &&
+    Array.isArray(predicate.value)
+  ) {
+    Object.freeze(predicate.value)
+  }
+
+  Object.freeze(predicate)
+  predicateObjects.add(predicate)
+  return predicate
+}
+
 /**
  * Object shorthand accepted in `where` clauses.
  */
 export type WhereObject<column extends string = string> = Partial<Record<column, unknown>>
 
 /**
- * User-facing where input accepted by `query.where()` and relation modifiers.
+ * User-facing where input accepted by `query.where()`, `query.having()`,
+ * logical operators, and relation `where()` modifiers.
+ *
+ * Plain objects (including those with a `type` property) are normalized as
+ * {@link WhereObject} column equality filters. Only values created by this
+ * module's operator helpers are treated as {@link Predicate} objects.
  */
 export type WhereInput<column extends string = string> = Predicate<column> | WhereObject<column>
 
@@ -169,13 +198,13 @@ export function inList<column extends string | ColumnReferenceLike>(
   column: column,
   values: readonly unknown[],
 ): Predicate<PredicateColumn<column>> {
-  return {
+  return createPredicate({
     type: 'comparison',
     operator: 'in',
     column: resolvePredicateColumn(column),
     value: [...values],
     valueType: 'value',
-  }
+  })
 }
 
 /**
@@ -188,13 +217,13 @@ export function notInList<column extends string | ColumnReferenceLike>(
   column: column,
   values: readonly unknown[],
 ): Predicate<PredicateColumn<column>> {
-  return {
+  return createPredicate({
     type: 'comparison',
     operator: 'notIn',
     column: resolvePredicateColumn(column),
     value: [...values],
     valueType: 'value',
-  }
+  })
 }
 
 /**
@@ -207,13 +236,13 @@ export function like<column extends string | ColumnReferenceLike>(
   column: column,
   value: string,
 ): Predicate<PredicateColumn<column>> {
-  return {
+  return createPredicate({
     type: 'comparison',
     operator: 'like',
     column: resolvePredicateColumn(column),
     value,
     valueType: 'value',
-  }
+  })
 }
 
 /**
@@ -226,13 +255,13 @@ export function ilike<column extends string | ColumnReferenceLike>(
   column: column,
   value: string,
 ): Predicate<PredicateColumn<column>> {
-  return {
+  return createPredicate({
     type: 'comparison',
     operator: 'ilike',
     column: resolvePredicateColumn(column),
     value,
     valueType: 'value',
-  }
+  })
 }
 
 /**
@@ -247,12 +276,12 @@ export function between<column extends string | ColumnReferenceLike>(
   lower: unknown,
   upper: unknown,
 ): Predicate<PredicateColumn<column>> {
-  return {
+  return createPredicate({
     type: 'between',
     column: resolvePredicateColumn(column),
     lower,
     upper,
-  }
+  })
 }
 
 /**
@@ -263,7 +292,11 @@ export function between<column extends string | ColumnReferenceLike>(
 export function isNull<column extends string | ColumnReferenceLike>(
   column: column,
 ): Predicate<PredicateColumn<column>> {
-  return { type: 'null', operator: 'isNull', column: resolvePredicateColumn(column) }
+  return createPredicate({
+    type: 'null',
+    operator: 'isNull',
+    column: resolvePredicateColumn(column),
+  })
 }
 
 /**
@@ -274,7 +307,11 @@ export function isNull<column extends string | ColumnReferenceLike>(
 export function notNull<column extends string | ColumnReferenceLike>(
   column: column,
 ): Predicate<PredicateColumn<column>> {
-  return { type: 'null', operator: 'notNull', column: resolvePredicateColumn(column) }
+  return createPredicate({
+    type: 'null',
+    operator: 'notNull',
+    column: resolvePredicateColumn(column),
+  })
 }
 
 /**
@@ -289,7 +326,7 @@ export function and<inputs extends WhereInput[]>(
   let predicates = inputs
     .filter(Boolean)
     .map((input) => normalizeWhereInput(input) as Predicate<column>)
-  return { type: 'logical', operator: 'and', predicates }
+  return createPredicate({ type: 'logical', operator: 'and', predicates })
 }
 
 /**
@@ -304,32 +341,18 @@ export function or<inputs extends WhereInput[]>(
   let predicates = inputs
     .filter(Boolean)
     .map((input) => normalizeWhereInput(input) as Predicate<column>)
-  return { type: 'logical', operator: 'or', predicates }
+  return createPredicate({ type: 'logical', operator: 'or', predicates })
 }
 
 /**
- * Returns `true` when a value is a normalized predicate object.
+ * Returns `true` when a value is a predicate created by this module's operator helpers.
  * @param value Value to inspect.
  * @returns Whether the value is a predicate.
  */
 export function isPredicate<column extends string = string>(
   value: unknown,
 ): value is Predicate<column> {
-  if (typeof value !== 'object' || value === null) {
-    return false
-  }
-
-  if (!('type' in value)) {
-    return false
-  }
-
-  let input = value as { type?: unknown }
-  return (
-    input.type === 'comparison' ||
-    input.type === 'between' ||
-    input.type === 'null' ||
-    input.type === 'logical'
-  )
+  return typeof value === 'object' && value !== null && predicateObjects.has(value)
 }
 
 /**
@@ -344,10 +367,23 @@ export function normalizeWhereInput<column extends string>(
     return input
   }
 
+  if (!isPlainObject(input)) {
+    throw new DataTableQueryError('Where input must be a predicate or plain object')
+  }
+
   let keys = Object.keys(input) as column[]
   let predicates = keys.map((column) => eq(column, input[column]) as Predicate<column>)
 
   return and(...predicates)
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+
+  let prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
 }
 
 /**
@@ -412,20 +448,20 @@ function createComparisonPredicate(
   let normalizedValue = resolveComparisonValue(value)
 
   if (isQualifiedColumnReference(normalizedColumn) && isColumnReference(value)) {
-    return {
+    return createPredicate({
       type: 'comparison',
       operator,
       column: normalizedColumn,
       value: normalizeColumnInput(value),
       valueType: 'column',
-    }
+    })
   }
 
-  return {
+  return createPredicate({
     type: 'comparison',
     operator,
     column: normalizedColumn,
     value: normalizedValue,
     valueType: 'value',
-  }
+  })
 }
