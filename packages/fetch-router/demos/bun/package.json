@@ -15,7 +15,7 @@
     "@remix-run/session-middleware": "workspace:*"
   },
   "devDependencies": {
-    "@types/bun": "^1.1.8",
+    "@types/bun": "1.4.5",
     "typescript": "catalog:"
   },
   "scripts": {

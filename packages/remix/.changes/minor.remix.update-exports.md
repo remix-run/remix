@@ -1,0 +1,1 @@
+Run Bun applications with module HMR using `remix/bun-hmr`, and connect browser assets through `remix/bun-hmr/runtime`. Configure source transforms as an ordered array of modules with default function exports. The runner loads them in the application process and handles Bun plugin registration internally.

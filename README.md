@@ -30,7 +30,7 @@ To add Remix to an existing project, install the package.
 npm i remix
 ```
 
-Follow the [Getting Started tutorial](https://docs.remix.run/start-here/) to build a page with an editable form. Explore the [record store demo](https://github.com/remix-run/remix/tree/main/demos/record-store) to see how sign-in, a shopping cart, and checkout fit together.
+Follow the [Getting Started tutorial](https://docs.remix.run/start-here/) to build a page with an editable form.
 
 ### Install from `main`
 
@@ -62,6 +62,7 @@ For the ideas behind these principles, read [Wake up, Remix!](https://remix.run/
 - [async-context-middleware](packages/async-context-middleware): Middleware for storing request context in AsyncLocalStorage
 - [auth](packages/auth): Browser login, OAuth, and OIDC helpers for Remix
 - [auth-middleware](packages/auth-middleware): Pluggable authentication middleware for Remix
+- [bun-hmr](packages/bun-hmr): Run Bun applications with hot module reloading
 - [cli](packages/cli): Command-line interface for Remix
 - [component](packages/component): Component runtime with server rendering and browser hydration
 - [component-hmr](packages/component-hmr): Hot module replacement runtime and transforms for Remix components

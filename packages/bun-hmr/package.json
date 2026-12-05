@@ -1,0 +1,91 @@
+{
+  "name": "@remix-run/bun-hmr",
+  "version": "0.0.0",
+  "description": "Run Bun applications with Hot Module Replacement",
+  "author": "Michael Jackson <mjijackson@gmail.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/remix-run/remix.git",
+    "directory": "packages/bun-hmr"
+  },
+  "homepage": "https://github.com/remix-run/remix/tree/main/packages/bun-hmr#readme",
+  "files": [
+    "LICENSE",
+    "README.md",
+    "dist",
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./src/register.ts",
+    "./dist/register.js",
+    "./src/runtime.ts",
+    "./dist/runtime.js",
+    "./src/runtime.bun-hmr.ts",
+    "./dist/runtime.bun-hmr.js"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": {
+      "bun-hmr": "./src/runtime.bun-hmr.ts",
+      "default": "./src/runtime.ts"
+    },
+    "./types": {
+      "types": "./src/types.d.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./runtime": {
+        "bun-hmr": {
+          "types": "./dist/runtime.bun-hmr.d.ts",
+          "default": "./dist/runtime.bun-hmr.js"
+        },
+        "types": "./dist/runtime.d.ts",
+        "default": "./dist/runtime.js"
+      },
+      "./types": {
+        "types": "./dist/types.d.ts"
+      },
+      "./package.json": "./package.json"
+    }
+  },
+  "dependencies": {
+    "@remix-run/terminal": "workspace:^",
+    "chokidar": "^5.0.0",
+    "oxc-parser": "^0.121.0",
+    "source-map-js": "^1.2.1",
+    "magic-string": "^0.30.21",
+    "@typescript-eslint/scope-manager": "^8.72.2"
+  },
+  "devDependencies": {
+    "@remix-run/assert": "workspace:^",
+    "@remix-run/test": "workspace:^",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "@types/bun": "1.4.5"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-type-only-exports.ts .",
+    "clean": "git clean -fdX",
+    "prepublishOnly": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "test:bun": "bun x --bun remix test"
+  },
+  "keywords": [
+    "remix",
+    "bun",
+    "hmr",
+    "watch"
+  ],
+  "engines": {
+    "bun": ">=1.4.3"
+  }
+}
