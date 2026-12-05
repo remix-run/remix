@@ -253,7 +253,7 @@ console.log(`HTTPS Server running at ${server.url.origin}`)
 
 ### High-Throughput Responses (`FastResponse`)
 
-For latency- or throughput-sensitive endpoints on Node.js, use `FastResponse` as a drop-in `Response` replacement without modifying `globalThis.Response`. When returned to `serve()`, `createRequestListener()`, or `sendResponse()`, `FastResponse` writes string and binary bodies directly with `Content-Length` instead of allocating a native `Response`, `Headers`, and `ReadableStream`:
+For latency- or throughput-sensitive endpoints on Node.js, use `FastResponse` as a drop-in `Response` replacement without modifying `globalThis.Response`. When returned to `serve()`, `createRequestListener()`, or `sendResponse()`, `FastResponse` writes string and binary (`Uint8Array`, `ArrayBuffer`, `ArrayBufferView`) bodies directly with `Content-Length`, and streams `Blob` and `ReadableStream` bodies directly without allocating a native `Response` or `Headers`:
 
 ```ts
 import { FastResponse, serve } from 'remix/node-fetch-server'
@@ -271,7 +271,7 @@ let server = await serve({
 })
 ```
 
-`FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true`, `new Response(res.body, res)` works natively) and lazily materializes a native `Response` if `.body`, `.clone()`, `.text()`, or `.json()` are accessed.
+`FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true`, `new Response(res.body, res)` works natively) and lazily materializes a native `Response` if body inspection or cloning methods (`.body`, `.clone()`, `.text()`, `.json()`, `.arrayBuffer()`, `.bytes()`, `.blob()`, `.formData()`) are accessed.
 
 ### Custom Node.js Servers (`createRequestListener`)
 
