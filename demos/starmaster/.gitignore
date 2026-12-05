@@ -1,0 +1,8 @@
+node_modules
+tmp
+db/*.sqlite
+db/*.sqlite-*
+dist
+.wrangler
+playwright-report
+test-results
