@@ -702,6 +702,10 @@ function hasTopLevelAwait(program: AstNode): boolean {
 function containsAwaitOutsideFunction(node: AstNode | null | undefined): boolean {
   if (!node || typeof node !== 'object') return false
   if (node.type === 'AwaitExpression') return true
+  // `for await (...)` carries its asynchrony on the ForOfStatement.await flag
+  // rather than an AwaitExpression; it may be nested inside a block/if/try at
+  // module scope and still makes the whole module evaluation asynchronous.
+  if (node.type === 'ForOfStatement' && (node as { await?: boolean }).await) return true
   if (
     node.type === 'FunctionDeclaration' ||
     node.type === 'FunctionExpression' ||

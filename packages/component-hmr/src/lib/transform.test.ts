@@ -2273,6 +2273,28 @@ export function PickerTrigger(handle) {
     assert.doesNotMatch(triggerOutputSecond, /missing/)
   })
 
+  it('keeps the per-evaluation wrapper path for nested block-level for-await modules (#12157 review)', () => {
+    let source = `export function Picker(handle) {
+  return () => <div>{handle.props.children}</div>
+}
+if (globalThis.pickerItems) {
+  for await (const item of globalThis.pickerItems) {
+    console.log(item)
+  }
+}
+`
+    let result = transformComponentsForServer(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/nested-for-await.tsx',
+    })
+    assert.match(result.code, /registerComponentForHmr/, 'the server transform must still apply')
+    assert.doesNotMatch(
+      result.code,
+      /getStableComponentForHmr/,
+      'a block-nested for-await outside functions makes the module asynchronous; it must keep the original per-evaluation wrapper path',
+    )
+  })
+
   it('keeps a successful dependency update when its importer rejects', async (t) => {
     let dependency = createModuleHost(t)
     let source = `export function Component() {
