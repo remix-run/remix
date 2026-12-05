@@ -734,6 +734,217 @@ describe('serve()', () => {
     await Promise.all([server.stop(true), reqError.promise])
     assert.equal(server.pendingRequests, 0)
   })
+
+  it('reads request bodies directly across text, json, arrayBuffer, bytes, blob, and formData', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        assert.equal(Object.getPrototypeOf(request), Request.prototype)
+        let pathname = new URL(request.url).pathname
+
+        if (pathname === '/text') {
+          assert.equal(request.bodyUsed, false)
+          let text = await request.text()
+          assert.equal(request.bodyUsed, true)
+          await assert.rejects(request.text(), TypeError)
+          return new Response(text)
+        }
+
+        if (pathname === '/json') {
+          let data = await request.json()
+          return Response.json(data)
+        }
+
+        if (pathname === '/bytes') {
+          let bytes = await request.bytes()
+          assert.equal(bytes.constructor, Uint8Array)
+          assert.equal(bytes.byteOffset, 0)
+          assert.equal(bytes.buffer.byteLength, bytes.byteLength)
+          return new Response(bytes)
+        }
+
+        if (pathname === '/arrayBuffer') {
+          let buffer = await request.arrayBuffer()
+          assert.ok(buffer instanceof ArrayBuffer)
+          return new Response(new Uint8Array(buffer))
+        }
+
+        if (pathname === '/blob') {
+          let blob = await request.blob()
+          return Response.json({ type: blob.type, text: await blob.text() })
+        }
+
+        if (pathname === '/formData') {
+          let formData = await request.formData()
+          return Response.json({ name: formData.get('name') })
+        }
+
+        if (pathname === '/locked') {
+          let reader = request.body!.getReader()
+          await assert.rejects(request.text(), TypeError)
+          await reader.cancel()
+          return new Response('locked-ok')
+        }
+
+        if (pathname === '/forward') {
+          let forwarded = new Request(request, { headers: { 'X-Forwarded': 'yes' } })
+          return Response.json({
+            header: forwarded.headers.get('X-Forwarded'),
+            body: await forwarded.text(),
+          })
+        }
+
+        return new Response('not found', { status: 404 })
+      },
+    })
+    t.after(() => server.stop(true))
+
+    // UTF-8 BOM stripping in text()
+    let bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('hello-bom')])
+    let textRes = await fetch(new URL('/text', server.url), { method: 'POST', body: bomBytes })
+    assert.equal(await textRes.text(), 'hello-bom')
+
+    // JSON round-trip
+    let jsonRes = await fetch(new URL('/json', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hello: 'world', count: 42 }),
+    })
+    assert.deepEqual(await jsonRes.json(), { hello: 'world', count: 42 })
+
+    // Large (>64 KiB) multi-chunk payload for bytes() and arrayBuffer()
+    let largePayload = new Uint8Array(96 * 1024)
+    for (let i = 0; i < largePayload.length; i++) largePayload[i] = i & 0xff
+    let bytesRes = await fetch(new URL('/bytes', server.url), {
+      method: 'POST',
+      body: largePayload,
+    })
+    assert.deepEqual(new Uint8Array(await bytesRes.arrayBuffer()), largePayload)
+
+    let abRes = await fetch(new URL('/arrayBuffer', server.url), {
+      method: 'POST',
+      body: largePayload,
+    })
+    assert.deepEqual(new Uint8Array(await abRes.arrayBuffer()), largePayload)
+
+    // Blob MIME type normalization
+    let blobRes = await fetch(new URL('/blob', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'Text/Plain; Charset=UTF-8' },
+      body: 'blob-body',
+    })
+    assert.deepEqual(await blobRes.json(), {
+      type: 'text/plain;charset=utf-8',
+      text: 'blob-body',
+    })
+
+    // FormData via native fallback
+    let form = new FormData()
+    form.set('name', 'remix')
+    let formRes = await fetch(new URL('/formData', server.url), { method: 'POST', body: form })
+    assert.deepEqual(await formRes.json(), { name: 'remix' })
+
+    // Locked body stream rejects direct read
+    let lockedRes = await fetch(new URL('/locked', server.url), { method: 'POST', body: 'data' })
+    assert.equal(await lockedRes.text(), 'locked-ok')
+
+    // Native Request forwarding (`new Request(request, init)`) preserves body
+    let forwardRes = await fetch(new URL('/forward', server.url), {
+      method: 'POST',
+      body: 'forwarded-payload',
+    })
+    assert.deepEqual(await forwardRes.json(), { header: 'yes', body: 'forwarded-payload' })
+  })
+
+  it('reads request bodies after an async boundary and across keep-alive requests', async (t) => {
+    let releaseRead = createDeferred()
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        if (new URL(request.url).pathname === '/delayed') {
+          await releaseRead.promise
+        }
+        return new Response(await request.text())
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    t.after(() => agent.destroy())
+
+    function postKeepAlive(path: string, payload: string): Promise<string> {
+      return new Promise((resolve, reject) => {
+        let req = http.request(
+          {
+            host: '127.0.0.1',
+            port: server.port,
+            path,
+            method: 'POST',
+            agent,
+            headers: { 'Content-Length': Buffer.byteLength(payload) },
+          },
+          (res) => {
+            let chunks: Buffer[] = []
+            res.on('data', (chunk: Buffer) => chunks.push(chunk))
+            res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+            res.on('error', reject)
+          },
+        )
+        req.on('error', reject)
+        req.end(payload)
+      })
+    }
+
+    let delayed = postKeepAlive('/delayed', 'buffered-before-read')
+    releaseRead.resolve()
+    assert.equal(await delayed, 'buffered-before-read')
+    assert.equal(
+      await postKeepAlive('/immediate', 'second-on-same-socket'),
+      'second-on-same-socket',
+    )
+    assert.equal(await postKeepAlive('/immediate', 'third-on-same-socket'), 'third-on-same-socket')
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('aborts request.signal and rejects direct body reads when the client disconnects mid-body', async (t) => {
+    let readingStarted = createDeferred()
+    let bodyRejected = createDeferred()
+    let signalAborted = false
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        let pending = request.text()
+        readingStarted.resolve()
+        try {
+          await pending
+          return new Response('unexpected')
+        } catch (error) {
+          signalAborted = request.signal.aborted
+          bodyRejected.resolve()
+          throw error
+        }
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let socket = net.connect({ host: '127.0.0.1', port: server.port })
+    t.after(() => socket.destroy())
+
+    let connected = createDeferred()
+    socket.once('connect', () => connected.resolve())
+    await connected.promise
+
+    socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\npartial')
+    await readingStarted.promise
+    socket.destroy()
+
+    await bodyRejected.promise
+    assert.equal(signalAborted, true)
+  })
 })
 
 describe('createTestServer()', () => {

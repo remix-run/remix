@@ -2,13 +2,23 @@ import type * as http from 'node:http'
 import type * as http2 from 'node:http2'
 import * as net from 'node:net'
 
+import {
+  DEFAULT_TEXT_CONTENT_TYPE,
+  DEFAULT_TEXT_HEADERS,
+  type FastResponsePayload,
+  getFastResponsePayload,
+} from './fast-response.ts'
 import type { ClientAddress, ErrorHandler, FetchHandler } from './fetch-handler.ts'
 import {
+  RequestBodySource,
+  attachDirectBodyReaders,
+  hasRequestBody,
+  isFastIncomingMessage,
+} from './node-request.ts'
+import type { NodeServerRequest, NodeServerResponse } from './request-abort.ts'
+import {
   RequestLifecycle,
-  createRequestAbortError,
-  isRequestAlreadyAborted,
   isRequestAbortReason,
-  markRequestAbortReason,
   observeResponseForRequestLifecycle,
 } from './request-abort.ts'
 
@@ -63,6 +73,11 @@ export interface RequestListenerOptions {
   trustProxy?: boolean
 }
 
+export interface InternalRequestListenerHooks {
+  onRequestStart?: () => void
+  onRequestEnd?: (res: NodeServerResponse) => void
+}
+
 /**
  * Wraps a fetch handler in a Node.js request listener that can be used with:
  *
@@ -109,33 +124,55 @@ export function createRequestListener(
   handler: FetchHandler,
   options?: RequestListenerOptions,
 ): http.RequestListener {
+  return createInternalRequestListener(handler, options)
+}
+
+export function createInternalRequestListener(
+  handler: FetchHandler,
+  options?: RequestListenerOptions,
+  hooks?: InternalRequestListenerHooks,
+): http.RequestListener {
   let onError = options?.onError ?? defaultErrorHandler
+  let hostOption = options?.host
+  let protocolOption = options?.protocol
+  let trustProxy = options?.trustProxy === true
   let expectsClient = handler.length >= 2
+  let onRequestStart = hooks?.onRequestStart
+  let onRequestEnd = hooks?.onRequestEnd
 
   return (req, res) => {
-    let lifecycle = new RequestLifecycle()
-    observeResponseForRequestLifecycle(res, lifecycle)
+    if (onRequestStart !== undefined) {
+      onRequestStart()
+    }
+
+    let lifecycle = new RequestLifecycle(onRequestEnd, res)
 
     let request: Request
     try {
-      request = createRequestWithLifecycle(req, options, lifecycle)
+      request = createRequestWithLifecycle(req, hostOption, protocolOption, trustProxy, lifecycle)
     } catch (error) {
+      lifecycle.observeResponse(res, true)
       return sendErrorResponse(res, onError, error, lifecycle)
     }
 
     let response: Response | Promise<Response>
     try {
       response = expectsClient
-        ? handler(request, createClientAddress(req, options))
+        ? handler(request, createClientAddress(req, trustProxy))
         : (handler as (request: Request) => Response | Promise<Response>)(request)
     } catch (error) {
-      if (isRequestAbortError(request, error)) return Promise.resolve()
+      if (isRequestAbortError(request, error)) {
+        lifecycle.complete()
+        return Promise.resolve()
+      }
+      lifecycle.observeResponse(res, true)
       return sendErrorResponse(res, onError, error, lifecycle, request)
     }
 
     if (isPromiseLike(response)) {
+      lifecycle.observeResponse(res, true)
       return response.then(
-        (response) => sendResponseForRequest(res, response, request, onError, lifecycle),
+        (resolved) => sendResponseForRequest(res, resolved, request, onError, lifecycle),
         (error) => {
           if (isRequestAbortError(request, error)) return
           return sendErrorResponse(res, onError, error, lifecycle, request)
@@ -147,61 +184,135 @@ export function createRequestListener(
   }
 }
 
-function isResponseClosed(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  lifecycle: RequestLifecycle,
-): boolean {
+function isResponseClosed(res: NodeServerResponse, lifecycle: RequestLifecycle): boolean {
   return lifecycle.closed || res.destroyed
 }
 
 async function sendErrorResponse(
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  res: NodeServerResponse,
   onError: ErrorHandler,
   error: unknown,
   lifecycle: RequestLifecycle,
   request?: Request,
 ): Promise<void> {
   let response = await createErrorResponse(onError, error)
-  if (isResponseClosed(res, lifecycle) || request?.signal.aborted || hasResponseStarted(res)) return
+  if (isResponseClosed(res, lifecycle) || request?.signal.aborted || hasResponseStarted(res)) {
+    lifecycle.complete()
+    return
+  }
 
   try {
     await writeResponse(res, response, lifecycle)
   } catch (error) {
-    if (isResponseClosed(res, lifecycle) || (request && isRequestAbortError(request, error))) return
+    if (isResponseClosed(res, lifecycle) || (request && isRequestAbortError(request, error))) {
+      lifecycle.complete()
+      return
+    }
 
     // Passing the write failure to destroy() can emit another error.
     res.destroy()
+    lifecycle.complete()
     console.error('Failed to write the error response', error)
   }
 }
 
 function sendResponseForRequest(
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  res: NodeServerResponse,
   response: Response,
   request: Request,
   onError: ErrorHandler,
   lifecycle: RequestLifecycle,
 ): Promise<void> | void {
-  if (isResponseClosed(res, lifecycle) || request.signal.aborted) return
+  if (isResponseClosed(res, lifecycle) || request.signal.aborted) {
+    lifecycle.complete()
+    return
+  }
+
+  let fastPayload = getFastResponsePayload(response)
+  if (fastPayload !== undefined) {
+    return sendFastResponseForRequest(res, fastPayload, request, onError, lifecycle)
+  }
 
   let contentLength: number | undefined
   try {
     contentLength = writeResponseHead(res, response)
     if (response.body == null || res.req.method === 'HEAD') {
       res.end()
+      lifecycle.complete()
       return
     }
   } catch (error) {
+    lifecycle.observeResponse(res, true)
     return handleResponseSendError(res, request, onError, error, lifecycle)
   }
 
-  return writeResponseBody(res, response.body, lifecycle, contentLength).then(undefined, (error) =>
-    handleResponseSendError(res, request, onError, error, lifecycle),
-  )
+  lifecycle.observeResponse(res, true)
+  return writeResponseBodyForRequest(res, response.body, request, onError, lifecycle, contentLength)
+}
+
+function sendFastResponseForRequest(
+  res: NodeServerResponse,
+  payload: FastResponsePayload,
+  request: Request,
+  onError: ErrorHandler,
+  lifecycle: RequestLifecycle,
+): Promise<void> | void {
+  let body = payload.body
+  let contentLength: number | undefined
+
+  try {
+    contentLength = writeFastResponseHead(res, payload)
+    if (body === null || res.req.method === 'HEAD') {
+      if (body instanceof ReadableStream) {
+        void body.cancel().catch(() => undefined)
+      }
+      res.end()
+      lifecycle.complete()
+      return
+    }
+    if (typeof body === 'string' || body instanceof Uint8Array) {
+      res.end(body)
+      lifecycle.complete()
+      return
+    }
+    if (body instanceof ArrayBuffer) {
+      res.end(new Uint8Array(body))
+      lifecycle.complete()
+      return
+    }
+    if (ArrayBuffer.isView(body)) {
+      res.end(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
+      lifecycle.complete()
+      return
+    }
+  } catch (error) {
+    resetHttp1ContentLength(res)
+    lifecycle.observeResponse(res, true)
+    return handleResponseSendError(res, request, onError, error, lifecycle)
+  }
+
+  let stream = body instanceof Blob ? body.stream() : body
+  lifecycle.observeResponse(res, true)
+  return writeResponseBodyForRequest(res, stream, request, onError, lifecycle, contentLength)
+}
+
+async function writeResponseBodyForRequest(
+  res: NodeServerResponse,
+  body: ReadableStream<Uint8Array>,
+  request: Request,
+  onError: ErrorHandler,
+  lifecycle: RequestLifecycle,
+  contentLength?: number,
+): Promise<void> {
+  try {
+    await writeResponseBody(res, body, lifecycle, contentLength)
+  } catch (error) {
+    await handleResponseSendError(res, request, onError, error, lifecycle)
+  }
 }
 
 async function handleResponseSendError(
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  res: NodeServerResponse,
   request: Request,
   onError: ErrorHandler,
   error: unknown,
@@ -211,6 +322,7 @@ async function handleResponseSendError(
   if (isRequestAbortError(request, error)) return
   if (hasResponseStarted(res)) {
     destroyResponse(res, error)
+    lifecycle.complete()
     void createErrorResponse(onError, error)
     return
   }
@@ -244,141 +356,24 @@ function internalServerError(): Response {
 }
 
 function isPromiseLike<value>(value: value | PromiseLike<value>): value is PromiseLike<value> {
-  return typeof (value as { then?: unknown }).then === 'function'
+  return value != null && typeof (value as { then?: unknown }).then === 'function'
 }
 
 function isRequestAbortError(request: Request, error: unknown): boolean {
   return isRequestAbortReason(error) || (request.signal.aborted && error === request.signal.reason)
 }
 
-function hasResponseStarted(res: http.ServerResponse | http2.Http2ServerResponse): boolean {
+function hasResponseStarted(res: NodeServerResponse): boolean {
   return res.headersSent
 }
 
-function destroyResponse(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  error: unknown,
-): void {
+function destroyResponse(res: NodeServerResponse, error: unknown): void {
   if (res.destroyed) return
   if (error instanceof Error) {
     res.destroy(error)
   } else {
     res.destroy()
   }
-}
-
-class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
-  #req: http.IncomingMessage | http2.Http2ServerRequest
-  #lifecycle: RequestLifecycle
-  #controller: ReadableStreamDefaultController<Uint8Array> | undefined
-  #requestEnded = false
-  #bodyClosed = false
-
-  constructor(req: http.IncomingMessage | http2.Http2ServerRequest, lifecycle: RequestLifecycle) {
-    this.#req = req
-    this.#lifecycle = lifecycle
-  }
-
-  start(controller: ReadableStreamDefaultController<Uint8Array>): void {
-    this.#controller = controller
-
-    // Keep using `on` (not `once`) so late errors after an abort are absorbed by `#bodyClosed`
-    // instead of crashing the process as unhandled `'error'` events.
-    this.#req.on('error', this.#onError)
-
-    if (isRequestAlreadyAborted(this.#req)) {
-      this.#abort(createRequestAbortError(), true)
-      return
-    }
-
-    this.#req.on('data', this.#onData)
-    this.#req.on('end', this.#onEnd)
-    this.#req.on('aborted', this.#onAborted)
-    this.#req.on('close', this.#onClose)
-
-    if (isRequestAlreadyAborted(this.#req)) {
-      this.#abort(createRequestAbortError(), true)
-    }
-  }
-
-  pull(): void {
-    this.#req.resume()
-  }
-
-  cancel(): void {
-    if (this.#bodyClosed) return
-    this.#bodyClosed = true
-    this.#cleanup(false)
-  }
-
-  #cleanup(keepErrorListener: boolean): void {
-    this.#req.removeListener('data', this.#onData)
-    this.#req.removeListener('end', this.#onEnd)
-    if (!keepErrorListener) this.#req.removeListener('error', this.#onError)
-    this.#req.removeListener('aborted', this.#onAborted)
-    this.#req.removeListener('close', this.#onClose)
-  }
-
-  #close(): void {
-    if (this.#bodyClosed) return
-    this.#bodyClosed = true
-    this.#cleanup(false)
-    this.#controller?.close()
-  }
-
-  #abort(error: unknown, keepErrorListener: boolean): void {
-    if (this.#bodyClosed) return
-    this.#bodyClosed = true
-    this.#cleanup(keepErrorListener)
-    this.#lifecycle.abort(error)
-    this.#controller?.error(error)
-  }
-
-  #onData = (chunk: Buffer): void => {
-    if (this.#controller == null) return
-    this.#controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-
-    // Apply backpressure: once the stream's queue is full, stop pulling data off the socket until
-    // the consumer reads (see pull() above). Without this, an unread request body (e.g. a handler
-    // that rejects a large upload before reading it) would be buffered in the queue unboundedly.
-    if (this.#controller.desiredSize != null && this.#controller.desiredSize <= 0) {
-      this.#req.pause()
-    }
-  }
-
-  #onEnd = (): void => {
-    this.#requestEnded = true
-    this.#close()
-  }
-
-  #onError = (error: Error): void => {
-    markRequestAbortReason(error)
-    this.#abort(error, false)
-  }
-
-  #onAborted = (): void => {
-    this.#abort(createRequestAbortError(), true)
-  }
-
-  #onClose = (): void => {
-    if (!this.#requestEnded) this.#abort(createRequestAbortError(), true)
-  }
-}
-
-function hasRequestBody(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  method: string,
-): boolean {
-  if (method === 'GET' || method === 'HEAD') return false
-  // On HTTP/1.x, a request with no Transfer-Encoding and either no Content-Length or
-  // Content-Length: 0 carries no body per RFC 9112.
-  if (req.httpVersionMajor === 1 && req.headers['transfer-encoding'] === undefined) {
-    let contentLength = req.headers['content-length']
-    if (contentLength === undefined || contentLength === '0') {
-      return false
-    }
-  }
-  return true
 }
 
 /**
@@ -400,27 +395,44 @@ export type RequestOptions = Omit<RequestListenerOptions, 'onError'>
  * HTTP/2 `Host` and `:authority` values identify different hosts
  */
 export function createRequest(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  req: NodeServerRequest,
+  res: NodeServerResponse,
   options?: RequestOptions,
 ): Request {
   let lifecycle = new RequestLifecycle()
-  let request = createRequestWithLifecycle(req, options, lifecycle)
+  let request = createRequestWithLifecycle(
+    req,
+    options?.host,
+    options?.protocol,
+    options?.trustProxy === true,
+    lifecycle,
+  )
   observeResponseForRequestLifecycle(res, lifecycle)
   return request
 }
 
+let lastOriginProtocol: string | undefined
+let lastOriginHost: string | undefined
+let lastOrigin: string | undefined
+
 function createRequestWithLifecycle(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  options: RequestOptions | undefined,
+  req: NodeServerRequest,
+  hostOption: string | undefined,
+  protocolOption: string | undefined,
+  trustProxy: boolean,
   lifecycle: RequestLifecycle,
 ): Request {
   validateRequestTarget(req)
 
   let method = req.method ?? 'GET'
-  let protocol = getRequestProtocol(req, options)
-  let host = getRequestHost(req, options)
-  let url = `${protocol}//${host}${req.url}`
+  let protocol = getRequestProtocol(req, protocolOption, trustProxy)
+  let host = getRequestHost(req, hostOption, trustProxy)
+  if (host !== lastOriginHost || protocol !== lastOriginProtocol) {
+    lastOriginProtocol = protocol
+    lastOriginHost = host
+    lastOrigin = `${protocol}//${host}`
+  }
+  let url = lastOrigin! + (req.url ?? '')
 
   let init: RequestInit = {
     method,
@@ -428,8 +440,12 @@ function createRequestWithLifecycle(
     signal: lifecycle.signal,
   }
 
+  let source: RequestBodySource | undefined
+  let stream: ReadableStream<Uint8Array> | undefined
   if (hasRequestBody(req, method)) {
-    init.body = new ReadableStream(new RequestBodySource(req, lifecycle))
+    source = new RequestBodySource(req, lifecycle)
+    stream = new ReadableStream(source)
+    init.body = stream
 
     // init.duplex = 'half' must be set when body is a ReadableStream, and Node follows the spec.
     // However, this property is not defined in the TypeScript types for RequestInit, so we have
@@ -438,12 +454,17 @@ function createRequestWithLifecycle(
     ;(init as { duplex: 'half' }).duplex = 'half'
   }
 
-  return new Request(url, init)
+  let request = new Request(url, init)
+  if (source !== undefined && stream !== undefined) {
+    attachDirectBodyReaders(request, source, stream)
+  }
+
+  return request
 }
 
 class RequestTargetError extends Error {}
 
-function validateRequestTarget(req: http.IncomingMessage | http2.Http2ServerRequest): void {
+function validateRequestTarget(req: NodeServerRequest): void {
   // Validate the incoming path before Web URL parsing normalizes backslashes into forward slashes.
   let url = req.url
   if (url === undefined) return
@@ -456,21 +477,19 @@ function validateRequestTarget(req: http.IncomingMessage | http2.Http2ServerRequ
 }
 
 function getRequestProtocol(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  options?: RequestOptions,
+  req: NodeServerRequest,
+  protocolOption: string | undefined,
+  trustProxy: boolean,
 ): string {
   return (
-    options?.protocol ??
-    (options?.trustProxy ? getForwardedProtocol(req.headers) : undefined) ??
+    protocolOption ??
+    (trustProxy ? getForwardedProtocol(req.headers) : undefined) ??
     ('encrypted' in req.socket && req.socket.encrypted ? 'https:' : 'http:')
   )
 }
 
-function createClientAddress(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  options?: RequestOptions,
-): ClientAddress {
-  let forwardedClient = options?.trustProxy ? getForwardedClientAddress(req.headers) : undefined
+function createClientAddress(req: NodeServerRequest, trustProxy: boolean): ClientAddress {
+  let forwardedClient = trustProxy ? getForwardedClientAddress(req.headers) : undefined
 
   return {
     address: forwardedClient?.address ?? req.socket.remoteAddress ?? '',
@@ -480,14 +499,15 @@ function createClientAddress(
 }
 
 function getRequestHost(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-  options?: RequestOptions,
+  req: NodeServerRequest,
+  hostOption: string | undefined,
+  trustProxy: boolean,
 ): string {
   let authority = getRequestAuthority(req)
 
   let host =
-    options?.host ??
-    (options?.trustProxy ? getForwardedHost(req.headers) : undefined) ??
+    hostOption ??
+    (trustProxy ? getForwardedHost(req.headers) : undefined) ??
     authority ??
     getHeaderValue(req.headers, 'host') ??
     'localhost'
@@ -612,9 +632,7 @@ function parseRequestAuthority(authority: string, protocol = 'http:'): URL {
   return url
 }
 
-function getRequestAuthority(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-): string | undefined {
+function getRequestAuthority(req: NodeServerRequest): string | undefined {
   let value = req.headers[':authority']
   let authority = Array.isArray(value) ? value[0] : value
   let host = req.headers.host
@@ -823,10 +841,14 @@ function unquoteHeaderValue(value: string): string {
   return unquoted
 }
 
-function createHeadersInit(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-): Record<string, string> {
+function createHeadersInit(req: NodeServerRequest): Record<string, string> {
   let raw = req.headers
+
+  // Fast path for HTTP/1.x `FastIncomingMessage`: no HTTP/2 pseudo-headers and only `set-cookie`
+  // can be array-valued in Node's parsed `req.headers`.
+  if (isFastIncomingMessage(req) && raw['set-cookie'] === undefined) {
+    return raw as Record<string, string>
+  }
 
   // On HTTP/1.x, `req.headers` has no pseudo-headers and usually only string values.
   if (req.httpVersionMajor === 1) {
@@ -858,7 +880,7 @@ function createHeadersInit(
  * @param req The incoming request object
  * @returns A `Headers` object
  */
-export function createHeaders(req: http.IncomingMessage | http2.Http2ServerRequest): Headers {
+export function createHeaders(req: NodeServerRequest): Headers {
   return new Headers(createHeadersInit(req))
 }
 
@@ -871,24 +893,259 @@ export function createHeaders(req: http.IncomingMessage | http2.Http2ServerReque
  * @param res The server response object
  * @param response The response to send
  */
-export async function sendResponse(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  response: Response,
-): Promise<void> {
+export async function sendResponse(res: NodeServerResponse, response: Response): Promise<void> {
   await writeResponse(res, response)
 }
 
 async function writeResponse(
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  res: NodeServerResponse,
   response: Response,
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
+  let fastPayload = getFastResponsePayload(response)
+  if (fastPayload !== undefined) {
+    let body = fastPayload.body
+    let contentLength: number | undefined
+    try {
+      contentLength = writeFastResponseHead(res, fastPayload)
+      if (body === null || res.req.method === 'HEAD') {
+        if (body instanceof ReadableStream) {
+          void body.cancel().catch(() => undefined)
+        }
+        res.end()
+        lifecycle?.complete()
+        return
+      }
+      if (typeof body === 'string' || body instanceof Uint8Array) {
+        res.end(body)
+        lifecycle?.complete()
+        return
+      }
+      if (body instanceof ArrayBuffer) {
+        res.end(new Uint8Array(body))
+        lifecycle?.complete()
+        return
+      }
+      if (ArrayBuffer.isView(body)) {
+        res.end(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
+        lifecycle?.complete()
+        return
+      }
+    } catch (error) {
+      resetHttp1ContentLength(res)
+      throw error
+    }
+
+    let stream = body instanceof Blob ? body.stream() : body
+    await writeResponseBody(res, stream, lifecycle, contentLength)
+    return
+  }
+
   let contentLength = writeResponseHead(res, response)
   if (response.body != null && res.req.method !== 'HEAD') {
     await writeResponseBody(res, response.body, lifecycle, contentLength)
   } else {
     res.end()
+    lifecycle?.complete()
   }
+}
+
+interface Http1ServerResponseInternals extends http.ServerResponse {
+  _contentLength: number | null
+  _hasBody: boolean
+  _removedContLen: boolean
+}
+
+function trySetHttp1ContentLength(
+  res: NodeServerResponse,
+  status: number,
+  length: number,
+): boolean {
+  let http1 = res as Http1ServerResponseInternals
+  if (
+    http1._contentLength === null &&
+    http1._hasBody === true &&
+    http1.useChunkedEncodingByDefault === true &&
+    !http1._removedContLen &&
+    status >= 200 &&
+    status !== 204 &&
+    status !== 304 &&
+    !http1.hasHeader('content-length') &&
+    !http1.hasHeader('transfer-encoding') &&
+    !http1.hasHeader('trailer')
+  ) {
+    http1._contentLength = length
+    return true
+  }
+  return false
+}
+
+function resetHttp1ContentLength(res: NodeServerResponse): void {
+  if (res.req.httpVersionMajor === 1 && !res.headersSent) {
+    ;(res as Http1ServerResponseInternals)._contentLength = null
+  }
+}
+
+function getFastBodyByteLength(body: FastResponsePayload['body']): number | undefined {
+  if (typeof body === 'string') return Buffer.byteLength(body)
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    return body.byteLength
+  }
+  if (body instanceof Blob) return body.size
+  return undefined
+}
+
+function getFastDefaultContentType(body: FastResponsePayload['body']): string | undefined {
+  if (typeof body === 'string') return DEFAULT_TEXT_CONTENT_TYPE
+  if (body instanceof Blob && body.type !== '') return body.type
+  return undefined
+}
+
+function headersToRecord(source: Headers): Record<string, string | string[]> {
+  let headers: Record<string, string | string[]> = {}
+  for (let [key, value] of source) {
+    if (key === 'set-cookie') {
+      let existing = headers['set-cookie']
+      if (existing === undefined) {
+        headers['set-cookie'] = value
+      } else if (Array.isArray(existing)) {
+        existing.push(value)
+      } else {
+        headers['set-cookie'] = [existing, value]
+      }
+    } else {
+      headers[key] = value
+    }
+  }
+  return headers
+}
+
+function writeFastResponseHead(
+  res: NodeServerResponse,
+  payload: FastResponsePayload,
+): number | undefined {
+  let { status, statusText, body, headers, headersInit } = payload
+  let bodyByteLength = getFastBodyByteLength(body)
+  let defaultContentType = getFastDefaultContentType(body)
+
+  if (res.req.httpVersionMajor === 1) {
+    let http1 = res as http.ServerResponse
+
+    if (headers === undefined && headersInit === undefined) {
+      if (bodyByteLength !== undefined) {
+        if (trySetHttp1ContentLength(http1, status, bodyByteLength)) {
+          if (defaultContentType !== undefined) {
+            http1.writeHead(
+              status,
+              statusText,
+              defaultContentType === DEFAULT_TEXT_CONTENT_TYPE
+                ? DEFAULT_TEXT_HEADERS
+                : { 'Content-Type': defaultContentType },
+            )
+          } else {
+            http1.writeHead(status, statusText)
+          }
+        } else {
+          let outHeaders: Record<string, string> =
+            defaultContentType !== undefined
+              ? { 'Content-Type': defaultContentType, 'Content-Length': String(bodyByteLength) }
+              : { 'Content-Length': String(bodyByteLength) }
+          http1.writeHead(status, statusText, outHeaders)
+        }
+        return bodyByteLength
+      }
+
+      if (defaultContentType !== undefined) {
+        http1.writeHead(status, statusText, { 'Content-Type': defaultContentType })
+      } else {
+        http1.writeHead(status, statusText)
+      }
+      return undefined
+    }
+
+    if (headers === undefined && headersInit !== undefined && !Array.isArray(headersInit)) {
+      let plain = headersInit as Record<string, string>
+      let hasContentLength = false
+      let explicitContentLength: string | undefined
+      let hasContentType = false
+      let canAutoLength = true
+
+      for (let key in plain) {
+        if (!Object.hasOwn(plain, key)) continue
+        let len = key.length
+        if (len === 14 && key.toLowerCase() === 'content-length') {
+          hasContentLength = true
+          explicitContentLength = plain[key]
+        } else if (len === 12 && key.toLowerCase() === 'content-type') {
+          hasContentType = true
+        } else if (
+          (len === 17 && key.toLowerCase() === 'transfer-encoding') ||
+          (len === 7 && key.toLowerCase() === 'trailer')
+        ) {
+          canAutoLength = false
+        }
+      }
+
+      let needContentType = defaultContentType !== undefined && !hasContentType
+      let needContentLength = bodyByteLength !== undefined && !hasContentLength
+
+      if (
+        !needContentType &&
+        (!needContentLength ||
+          (canAutoLength && trySetHttp1ContentLength(http1, status, bodyByteLength!)))
+      ) {
+        http1.writeHead(status, statusText, plain)
+      } else {
+        let outHeaders: Record<string, string> = { ...plain }
+        if (needContentType) outHeaders['Content-Type'] = defaultContentType!
+        if (needContentLength) {
+          if (!canAutoLength || !trySetHttp1ContentLength(http1, status, bodyByteLength!)) {
+            outHeaders['Content-Length'] = String(bodyByteLength!)
+          }
+        }
+        http1.writeHead(status, statusText, outHeaders)
+      }
+
+      return hasContentLength ? parseContentLength(explicitContentLength) : bodyByteLength
+    }
+
+    let headersObj = headersToRecord(headers ?? new Headers(headersInit))
+    if (defaultContentType !== undefined && headersObj['content-type'] === undefined) {
+      headersObj['content-type'] = defaultContentType
+    }
+    if (
+      bodyByteLength !== undefined &&
+      headersObj['content-length'] === undefined &&
+      headersObj['transfer-encoding'] === undefined &&
+      headersObj.trailer === undefined
+    ) {
+      if (!trySetHttp1ContentLength(http1, status, bodyByteLength)) {
+        headersObj['content-length'] = String(bodyByteLength)
+      }
+    }
+    http1.writeHead(status, statusText, headersObj)
+    return headersObj['content-length'] !== undefined
+      ? parseContentLength(headersObj['content-length'])
+      : bodyByteLength
+  }
+
+  // HTTP/2 path: normalize to lowercase record and strip connection-specific headers.
+  let headersObj = headersToRecord(
+    headers ?? (headersInit !== undefined ? new Headers(headersInit) : new Headers()),
+  )
+  if (defaultContentType !== undefined && headersObj['content-type'] === undefined) {
+    headersObj['content-type'] = defaultContentType
+  }
+  if (bodyByteLength !== undefined && headersObj['content-length'] === undefined) {
+    headersObj['content-length'] = String(bodyByteLength)
+  }
+
+  removeConnectionSpecificHeaders(headersObj.connection, (name) => {
+    delete headersObj[name]
+  })
+  removeConnectionSpecificHeaders(res.getHeader('connection'), (name) => res.removeHeader(name))
+  ;(res as http2.Http2ServerResponse).writeHead(status, headersObj)
+  return parseContentLength(headersObj['content-length'])
 }
 
 function parseContentLength(value: string | string[] | undefined): number | undefined {
@@ -897,26 +1154,8 @@ function parseContentLength(value: string | string[] | undefined): number | unde
   return Number.isSafeInteger(parsed) ? parsed : undefined
 }
 
-function writeResponseHead(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  response: Response,
-): number | undefined {
-  // Iterate over response.headers so we are sure to send multiple Set-Cookie headers correctly.
-  // These would incorrectly be merged into a single header if we tried to use
-  // `Object.fromEntries(response.headers.entries())`.
-  let headers: Record<string, string | string[]> = {}
-  for (let [key, value] of response.headers) {
-    if (Object.hasOwn(headers, key)) {
-      let existing = headers[key]
-      if (Array.isArray(existing)) {
-        existing.push(value)
-      } else {
-        headers[key] = [existing, value]
-      }
-    } else {
-      headers[key] = value
-    }
-  }
+function writeResponseHead(res: NodeServerResponse, response: Response): number | undefined {
+  let headers = headersToRecord(response.headers)
 
   if (res.req.httpVersionMajor === 1) {
     ;(res as http.ServerResponse).writeHead(response.status, response.statusText, headers)
@@ -958,7 +1197,7 @@ function removeConnectionSpecificHeaders(
 }
 
 async function writeResponseBody(
-  res: http.ServerResponse | http2.Http2ServerResponse,
+  res: NodeServerResponse,
   body: ReadableStream<Uint8Array>,
   lifecycle?: RequestLifecycle,
   contentLength?: number,
@@ -988,12 +1227,18 @@ async function writeResponseBody(
     if (lifecycle?.closed ?? responseClosed) return
     let result = await reader.read()
     if (result.done) {
-      if (!(lifecycle?.closed ?? responseClosed)) res.end()
+      if (!(lifecycle?.closed ?? responseClosed)) {
+        res.end()
+        lifecycle?.complete()
+      }
       return
     }
 
     if (contentLength !== undefined && result.value.byteLength === contentLength) {
-      if (!(lifecycle?.closed ?? responseClosed)) res.end(result.value)
+      if (!(lifecycle?.closed ?? responseClosed)) {
+        res.end(result.value)
+        lifecycle?.complete()
+      }
       void reader.cancel().catch(() => undefined)
       return
     }
@@ -1022,25 +1267,24 @@ async function writeResponseBody(
   if (lifecycle?.closed ?? responseClosed) return
 
   res.end()
+  lifecycle?.complete()
 }
 
-async function waitForDrainOrClose(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-): Promise<void> {
+async function waitForDrainOrClose(res: NodeServerResponse): Promise<void> {
   if (res.destroyed) return
 
   await new Promise<void>((resolve) => {
-    function cleanup() {
+    function cleanup(): void {
       res.removeListener('close', onClose)
       res.removeListener('drain', onDrain)
     }
 
-    function onClose() {
+    function onClose(): void {
       cleanup()
       resolve()
     }
 
-    function onDrain() {
+    function onDrain(): void {
       cleanup()
       resolve()
     }

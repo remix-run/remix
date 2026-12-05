@@ -781,21 +781,40 @@ describe('createRequestListener', () => {
     })
   })
 
-  it('applies backpressure and pauses the request when the body is not read', (t) => {
-    // Takes the request argument (but never reads its body) so a body stream is created.
+  it('does not attach data listeners when the handler does not read the body', () => {
     let handler: FetchHandler = async (_request) => new Response('ok')
     let listener = createRequestListener(handler)
 
-    let req = createPendingMockRequest() // method 'POST', so a body stream is created
+    let req = createPendingMockRequest()
+    let res = createMockResponse({ req })
+
+    listener(req, res)
+
+    assert.equal(req.listenerCount('data'), 0)
+  })
+
+  it('applies backpressure and pauses the request when the body stream queue fills', async (t) => {
+    let reader!: ReadableStreamDefaultReader<Uint8Array>
+    let handler: FetchHandler = async (request) => {
+      reader = request.body!.getReader()
+      return new Response('ok')
+    }
+    let listener = createRequestListener(handler)
+
+    let req = createPendingMockRequest()
     let pause = t.mock.method(req, 'pause')
     let res = createMockResponse({ req })
 
     listener(req, res)
 
-    // The handler never reads the body, so once the stream's queue fills the request should be
-    // paused rather than buffering every chunk in memory.
-    req.emit('data', Buffer.alloc(1024))
-    req.emit('data', Buffer.alloc(1024))
+    // Once `pull()` resumes the request, emit more chunks than the stream's default queue holds.
+    req.once('resume', () => {
+      req.emit('data', Buffer.alloc(1024))
+      req.emit('data', Buffer.alloc(1024))
+      req.emit('data', Buffer.alloc(1024))
+    })
+
+    await reader.read()
 
     assert.ok(
       pause.mock.calls.length >= 1,
