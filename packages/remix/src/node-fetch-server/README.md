@@ -8,6 +8,7 @@ Build Node.js servers with web-standard Fetch API primitives. `node-fetch-server
 - **First-Class `serve()` Helper** - `Bun.serve()`-aligned API for HTTP and HTTPS (`tls`) with managed socket tracking and graceful shutdown via `stop()`
 - **Node.js HTTP Integration** - Also works directly with existing `node:http`, `node:https`, and `node:http2` servers via `createRequestListener()`
 - **Streaming Support** - Response support with `ReadableStream`
+- **Opt-In `FastResponse`** - Drop-in `Response` subclass for high-throughput endpoints without patching `globalThis.Response`
 - **Proxy Header Support** - Opt in to trusted `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` headers
 - **Client Info** - Access to client connection info (IP address, port, and trusted proxy address)
 - **TypeScript** - Full TypeScript support with type definitions
@@ -249,6 +250,28 @@ console.log(`HTTPS Server running at ${server.url.origin}`)
 ```
 
 ## Advanced Usage
+
+### High-Throughput Responses (`FastResponse`)
+
+For latency- or throughput-sensitive endpoints on Node.js, use `FastResponse` as a drop-in `Response` replacement without modifying `globalThis.Response`. When returned to `serve()`, `createRequestListener()`, or `sendResponse()`, `FastResponse` writes string and binary bodies directly with `Content-Length` instead of allocating a native `Response`, `Headers`, and `ReadableStream`:
+
+```ts
+import { FastResponse, serve } from 'remix/node-fetch-server'
+
+let server = await serve({
+  port: 3000,
+  async fetch(request) {
+    if (request.method === 'POST') {
+      let data = await request.json()
+      return FastResponse.json(data)
+    }
+
+    return new FastResponse('Hello, world!')
+  },
+})
+```
+
+`FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true`, `new Response(res.body, res)` works natively) and lazily materializes a native `Response` if `.body`, `.clone()`, `.text()`, or `.json()` are accessed.
 
 ### Custom Node.js Servers (`createRequestListener`)
 
