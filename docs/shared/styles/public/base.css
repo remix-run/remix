@@ -4,6 +4,7 @@
   }
 
   html {
+    color-scheme: light dark;
     font-size: var(--rmx-font-size-md);
   }
 
@@ -21,19 +22,6 @@
   ::selection {
     background: var(--docs-selection-background);
     color: var(--docs-selection-foreground);
-  }
-
-  pagefind-filter-dropdown,
-  pagefind-filter-pane,
-  pagefind-input,
-  pagefind-keyboard-hints,
-  pagefind-modal,
-  pagefind-modal-body,
-  pagefind-modal-header,
-  pagefind-results,
-  pagefind-searchbox,
-  pagefind-summary {
-    color-scheme: light dark;
   }
 
   a {
@@ -82,4 +70,5 @@
   font-size: 44px;
   font-weight: var(--rmx-font-weight-bold);
   letter-spacing: -0.015em;
+  text-wrap: balance;
 }

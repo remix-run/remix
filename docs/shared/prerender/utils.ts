@@ -11,6 +11,7 @@ export async function writeResult(
   pathname: string,
   filepath: string,
   response: Response,
+  createdDirs?: Map<string, Promise<unknown>>,
 ) {
   if (response.status === 204) {
     console.warn(`Skipped ${pathname}: 204 No Content`)
@@ -24,7 +25,17 @@ export async function writeResult(
     ? decodedFilepath.replace(SCRIPT_FILE_EXT, '.js')
     : decodedFilepath
   let outputPath = path.join(outputDir, outputFilepath)
-  await fs.mkdir(path.dirname(outputPath), { recursive: true })
+  let dir = path.dirname(outputPath)
+  if (createdDirs) {
+    let pending = createdDirs.get(dir)
+    if (!pending) {
+      pending = fs.mkdir(dir, { recursive: true })
+      createdDirs.set(dir, pending)
+    }
+    await pending
+  } else {
+    await fs.mkdir(dir, { recursive: true })
+  }
 
   let contentType = response.headers.get('Content-Type')
 
