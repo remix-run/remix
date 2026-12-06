@@ -43,6 +43,15 @@ pnpm -C demos/starmaster typecheck
 pnpm -C demos/starmaster test
 ```
 
+## Benchmarking
+
+Run the interleaved Playwright + Chrome DevTools Protocol Core Web Vitals suite (`Desktop Cold/Warm`, `Mobile 4x CPU + Fast 4G`, and `Interactive INP`) against both live deployments or any custom origins:
+
+```sh
+pnpm -C demos/starmaster bench
+pnpm -C demos/starmaster bench -- --runs=3 --remix=http://localhost:44100
+```
+
 ## Deploying to Cloudflare Workers + D1
 
 The `worker/` directory contains a native Cloudflare Workers + D1 adapter (`wrangler.jsonc`, `worker/entry.tsx`, `worker/d1-store.ts`, `worker/build.ts`, and `worker/prepare-data.ts`) that serves the same Remix 3 UI components, 1,008,768-SKU D1 SQLite/FTS5 catalog, and pre-bundled static WebP assets from Cloudflare's edge:

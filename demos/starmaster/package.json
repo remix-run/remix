@@ -17,6 +17,7 @@
     "typescript": "catalog:"
   },
   "scripts": {
+    "bench": "node --import remix/node-tsx scripts/bench.ts",
     "db:migrate": "remix db migrate",
     "db:reset": "remix db reset --force",
     "db:rollback": "remix db rollback",
