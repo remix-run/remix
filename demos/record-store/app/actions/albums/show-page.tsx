@@ -6,19 +6,30 @@ import type { AlbumImage } from '../../utils/album-images.ts'
 import { getAlbumGenreLabel } from '../../data/album-genres.ts'
 import { routes } from '../../routes.ts'
 import { ImageCarousel, faceoutImageSizes } from './public/image-carousel.tsx'
+import { PlayRecordButton, PlayableTracklist } from './public/play-controls.tsx'
 import { Layout } from '../../ui/layout.tsx'
 
 export interface ShowPageProps {
   album: Album
   tracks: AlbumTrack[]
   imageUrls: AlbumImage[]
+  coverThumbnailUrl: string
   startIndex: number
 }
 
 export function ShowPage(handle: Handle<ShowPageProps>) {
   return () => {
-    let { album, tracks, imageUrls, startIndex } = handle.props
+    let { album, tracks, imageUrls, coverThumbnailUrl, startIndex } = handle.props
     let mainImage = imageUrls[startIndex]
+    let playerAlbum = {
+      slug: album.slug,
+      title: album.title,
+      artist: album.artist,
+      genre: album.genre,
+      href: routes.albums.show.href({ slug: album.slug }),
+      coverThumbnailUrl,
+    }
+    let playerTracks = tracks.map(({ side, position, title }) => ({ side, position, title }))
 
     return (
       <Layout
@@ -88,6 +99,9 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
             <p class="price" mix={css({ fontSize: '2rem', margin: '1rem 0' })}>
               ${album.price.toFixed(2)}
             </p>
+            {playerTracks.length > 0 ? (
+              <PlayRecordButton album={playerAlbum} tracks={playerTracks} />
+            ) : null}
 
             <p mix={css({ margin: '1.5rem 0', lineHeight: 1.8 })}>{album.description}</p>
 
@@ -105,29 +119,8 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               <p>
                 <strong>Release Year:</strong> {album.release_year}
               </p>
-              {tracks.length > 0 ? (
-                <section aria-labelledby="tracks-heading" mix={css({ marginTop: '1lh' })}>
-                  <h2 id="tracks-heading" mix={css({ fontSize: 'inherit' })}>
-                    Tracks
-                  </h2>
-                  {Array.from(
-                    Map.groupBy(tracks, (track) => track.side),
-                    ([side, sideTracks]) => (
-                      <div key={side}>
-                        <h3 mix={css({ font: 'inherit', textDecoration: 'underline' })}>
-                          Side {side}
-                        </h3>
-                        <ol mix={css({ listStylePosition: 'inside' })}>
-                          {sideTracks.map((track) => (
-                            <li key={track.position} value={track.position}>
-                              {track.title}
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    ),
-                  )}
-                </section>
+              {playerTracks.length > 0 ? (
+                <PlayableTracklist album={playerAlbum} tracks={playerTracks} />
               ) : null}
             </div>
 

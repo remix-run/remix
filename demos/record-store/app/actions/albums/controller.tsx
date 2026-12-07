@@ -4,7 +4,7 @@ import * as s from 'remix/data-schema'
 
 import { albums, albumTracks } from '../../data/schema.ts'
 import { routes } from '../../routes.ts'
-import { getAlbumImage, resolveAlbumCover } from '../../utils/album-images.ts'
+import { getAlbumImage, getAlbumImageHref, resolveAlbumCover } from '../../utils/album-images.ts'
 import { browsingResponseInit } from '../browsing-response.ts'
 import { IndexPage } from './index-page.tsx'
 import { GenreNotFoundPage, GenrePage } from './genre-page.tsx'
@@ -73,11 +73,14 @@ export default createController(routes.albums, {
           ? []
           : [{ album_id: album.id, side: trackSide, position: trackPosition, title: trackTitle }],
       )
-      let imageUrls = await Promise.all(
-        s
-          .parse(s.array(s.string()), JSON.parse(album.image_urls))
-          .map((href) => getAlbumImage(href)),
-      )
+      let [imageUrls, coverThumbnailUrl] = await Promise.all([
+        Promise.all(
+          s
+            .parse(s.array(s.string()), JSON.parse(album.image_urls))
+            .map((href) => getAlbumImage(href)),
+        ),
+        getAlbumImageHref(album.cover_url, 'album-thumbnail'),
+      ])
       let requestedImage = Number(new URL(request.url).searchParams.get('image'))
       let startIndex =
         Number.isInteger(requestedImage) && requestedImage > 0 && requestedImage <= imageUrls.length
@@ -85,7 +88,13 @@ export default createController(routes.albums, {
           : 0
 
       return render(
-        <ShowPage album={album} tracks={tracks} imageUrls={imageUrls} startIndex={startIndex} />,
+        <ShowPage
+          album={album}
+          tracks={tracks}
+          imageUrls={imageUrls}
+          coverThumbnailUrl={coverThumbnailUrl}
+          startIndex={startIndex}
+        />,
         browsingResponseInit(request),
       )
     },
