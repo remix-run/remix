@@ -613,7 +613,7 @@ describe('menu', () => {
     })
   })
 
-  it('keeps text unselectable with a default cursor on every item role, disabled included', () => {
+  it('keeps text unselectable on every item role, disabled included', () => {
     let { container } = renderMenu()
     let items = [
       getMenuItemByText(container, 'Word wrap'),
@@ -624,7 +624,6 @@ describe('menu', () => {
 
     for (let item of items) {
       let style = getComputedStyle(item)
-      expect(style.cursor).toBe('default')
       expect(style.userSelect).toBe('none')
     }
   })

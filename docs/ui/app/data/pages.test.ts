@@ -17,7 +17,6 @@ describe('UI docs pages', () => {
         'patterns/listbox',
         'patterns/menu',
         'patterns/popover',
-        'patterns/press',
         'patterns/select',
         'patterns/tabs',
         'patterns/toast',
@@ -27,6 +26,8 @@ describe('UI docs pages', () => {
         'animation/reduced-motion',
         'animation/spring',
         'animation/tween',
+        'utils/fast-click',
+        'utils/press',
       ],
     )
   })

@@ -46,6 +46,10 @@
       "types": "./src/dialog.ts",
       "default": "./src/dialog.ts"
     },
+    "./fast-click": {
+      "types": "./src/fast-click.ts",
+      "default": "./src/fast-click.ts"
+    },
     "./form": {
       "types": "./src/form.ts",
       "default": "./src/form.ts"
@@ -105,6 +109,10 @@
       "./dialog": {
         "types": "./dist/dialog.d.ts",
         "default": "./dist/dialog.js"
+      },
+      "./fast-click": {
+        "types": "./dist/fast-click.d.ts",
+        "default": "./dist/fast-click.js"
       },
       "./form": {
         "types": "./dist/form.d.ts",

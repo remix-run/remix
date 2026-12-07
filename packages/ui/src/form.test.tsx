@@ -166,21 +166,6 @@ describe('form.Context', () => {
     expect(checkbox.checked).toBe(false)
   })
 
-  it('keeps label text unselectable with a default cursor and leaves its input selectable', (t) => {
-    let schema = fd.object({ name: fd.text(s.string()) })
-    let view = renderForm(schema, ({ fields }) => (
-      <form mix={form.root()}>
-        <label mix={form.label(fields.name)}>Name</label>
-        <input mix={form.control(fields.name)} />
-      </form>
-    ))
-    t.after(view.cleanup)
-    let label = getComputedStyle(view.container.querySelector('label') as HTMLElement)
-    expect(label.cursor).toBe('default')
-    expect(label.userSelect).toBe('none')
-    expect(getComputedStyle(input(view.container)).userSelect).not.toBe('none')
-  })
-
   it('coordinates repeated checkbox values, group errors, and restored checked defaults', async (t) => {
     let schema = fd.object({
       topics: fd.fields(

@@ -1,14 +1,9 @@
-import { createMixin, css, on } from '@remix-run/component'
-import type { CSSMixinDescriptor, ElementProps, MixinHandle } from '@remix-run/component'
+import { createMixin, on } from '@remix-run/component'
+import type { ElementProps, MixinHandle } from '@remix-run/component'
+
+import { DISABLED, isPlainPress, isOtherLabelContent } from './interaction.ts'
 
 const LONG_PRESS_DURATION = 500
-
-export const DISABLED = ':disabled, [aria-disabled="true"]'
-
-const INTERACTIVE = 'a[href], button, input, select, textarea, summary, [contenteditable]'
-
-const TEXT_ENTRY =
-  'textarea, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"], [type="range"])'
 
 /**
  * Where a press happened. Keyboard presses report the center of the host.
@@ -22,12 +17,6 @@ export interface PressInfo {
   pointerType: string
 }
 
-/** Options for recognizing a long press. */
-export interface LongPressOptions {
-  /** Time in milliseconds before the handler runs. Defaults to `500`. */
-  duration?: number
-}
-
 type LongPress = { handler: (press: PressInfo) => void; duration: number; isActive?(): boolean }
 type PressCallbacks = {
   onPressStart?(press: PressInfo): void
@@ -35,20 +24,7 @@ type PressCallbacks = {
   longPresses: LongPress[]
 }
 
-type PressState = { trailingClick?: AbortController; tracking?: boolean }
-
-// A primary-button press without modifier keys, which is what both activation and the lifecycle
-// respond to. Modifier presses belong to the browser (a Ctrl-click is a context menu on macOS).
-export function isPlainPress(event: PointerEvent) {
-  return (
-    event.isPrimary !== false &&
-    event.button === 0 &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey &&
-    !event.metaKey
-  )
-}
+type PressState = { tracking?: boolean }
 
 // Cancels the next click on `host`, capturing so that listeners on it and inside it never see it.
 function blockClick(host: HTMLElement, signal: AbortSignal) {
@@ -83,17 +59,9 @@ function defersEnter(event: KeyboardEvent, host: HTMLElement, options: PressCall
   )
 }
 
-// Interactive content inside a label keeps its own activation instead of activating the label.
-function isOtherLabelContent(host: HTMLElement, target: EventTarget | null) {
-  if (!(host instanceof HTMLLabelElement) || !(target instanceof Element)) return false
-  let interactive = target.closest(INTERACTIVE)
-  return !!interactive && host.contains(interactive) && interactive !== host.control
-}
-
 // Reports the lifecycle of a press on `host` from `event`, the `pointerdown` or `keydown` that
-// started it, to the callbacks in `options`. It observes activation rather than choosing it, which
-// is `startPress` for the mouse and the browser's own click otherwise, so callbacks fire for touch,
-// pen and keyboard presses without requiring `press()`. The one activation it takes over is Enter
+// started it, to the callbacks in `options`. It does not control mouse click timing.
+// The one activation it takes over is Enter
 // on a native host with `onLongPress` (see `defersEnter`), which it clicks on release.
 function trackPress(
   event: PointerEvent | KeyboardEvent,
@@ -272,171 +240,13 @@ function trackPress(
   }
 }
 
-// Dispatches a click on `host` the way the browser would for the release of `event`, with the
-// pointer's position and button, so listeners see a real-looking click and the browser still runs
-// its activation behavior (checkbox and radio state, label forwarding, submit and reset, links).
-// It remains an untrusted event (`isTrusted` is `false`), which the browser doesn't allow to change.
-function click(host: HTMLElement, event: PointerEvent) {
-  host.dispatchEvent(
-    new PointerEvent('click', {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: host.ownerDocument.defaultView,
-      detail: 1,
-      button: 0,
-      clientX: event.clientX,
-      clientY: event.clientY,
-      screenX: event.screenX,
-      screenY: event.screenY,
-      pointerId: event.pointerId,
-      pointerType: event.pointerType,
-      isPrimary: true,
-      ctrlKey: event.ctrlKey,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      metaKey: event.metaKey,
-    }),
-  )
-}
-
-// Presses on `host`, which is the element that receives the press: the pressed control, or a label
-// whose control is pressed.
-function startPress(
-  event: PointerEvent,
-  host: HTMLElement,
-  state: PressState,
-  lifetime: AbortSignal,
-) {
-  if (
-    event.pointerType !== 'mouse' ||
-    !isPlainPress(event) ||
-    host.matches(DISABLED) ||
-    isOtherLabelContent(host, event.target)
-  ) {
-    return
-  }
-
-  // A press that never released must not swallow this press's own click.
-  state.trailingClick?.abort()
-  // A label activates its control the way a native label click does, so the browser's own
-  // forwarding and focus rules apply (Safari doesn't focus a mouse-activated checkbox, radio
-  // or button). That focus must outlive the press: the default focus change of the press
-  // would take it back. Firefox drops the click a label forwards when its own control was the
-  // pressed element, so that press clicks the control directly and keeps its native focus.
-  let control = host instanceof HTMLLabelElement ? host.control : null
-  let pressedControl =
-    control && event.target instanceof Node && control.contains(event.target) ? control : null
-  if (host instanceof HTMLLabelElement && !pressedControl) {
-    event.preventDefault()
-  }
-  click(pressedControl ?? host, event)
-
-  let doc = host.ownerDocument
-  let release = new AbortController()
-  let guard = (state.trailingClick = new AbortController())
-
-  blockClick(host, AbortSignal.any([lifetime, guard.signal]))
-
-  function end(up: PointerEvent) {
-    if (up.pointerId !== event.pointerId) return
-    release.abort()
-    // A click, when there is one, is dispatched in the same task as the pointerup.
-    setTimeout(() => guard.abort())
-  }
-
-  let signal = AbortSignal.any([lifetime, release.signal])
-  doc.defaultView?.addEventListener(
-    'blur',
-    () => {
-      release.abort()
-      guard.abort()
-    },
-    { signal },
-  )
-  doc.addEventListener('pointerup', end, { capture: true, signal })
-  doc.addEventListener('pointercancel', end, { capture: true, signal })
-}
-
-// A press on a label of a press host activates that host, so a plain `<label>` that wraps or
-// points at a pressed control behaves like the control. One capture listener per document handles
-// every such label, and exists only while the document has press hosts.
-const documentPresses = new Map<
-  Document,
-  { hosts: Map<Element, () => boolean>; release: AbortController }
->()
-const labelPress: PressState = {}
-
-function trackHost(host: Element, activates: () => boolean, lifetime: AbortSignal) {
-  let doc = host.ownerDocument
-  let entry = documentPresses.get(doc)
-
-  if (!entry) {
-    let current = { hosts: new Map<Element, () => boolean>(), release: new AbortController() }
-    entry = current
-    documentPresses.set(doc, current)
-    current.release.signal.addEventListener('abort', () => documentPresses.delete(doc))
-
-    doc.addEventListener(
-      'pointerdown',
-      (event) => {
-        let target = event.target instanceof Element ? event.target : null
-        let label = target?.closest('label')
-        let control = label?.control
-        let activates = control && current.hosts.get(control)
-        if (!target || !label || !control || !activates || current.hosts.has(label)) {
-          return
-        }
-
-        // The control handles its own press, and other interactive content in the label is not
-        // the label's to activate.
-        let interactive = target.closest(INTERACTIVE)
-        if ((interactive && label.contains(interactive)) || control.matches(DISABLED)) {
-          return
-        }
-
-        if (activates()) startPress(event, label, labelPress, current.release.signal)
-      },
-      { capture: true, signal: current.release.signal },
-    )
-  }
-
-  let { hosts, release } = entry
-  hosts.set(host, activates)
-  lifetime.addEventListener('abort', () => {
-    hosts.delete(host)
-    if (hosts.size === 0) release.abort()
-  })
-}
-
-/**
- * The style of something that is activated rather than read: a default cursor and no text
- * selection. Text-entry controls, the host itself or any inside it (such as the input of a
- * wrapping label), keep their native cursor and selection.
- *
- * @returns The `css()` mixin
- */
-export function pressableCss(): CSSMixinDescriptor {
-  return css({
-    cursor: 'default',
-    userSelect: 'none',
-    webkitUserSelect: 'none',
-    [`&:is(${TEXT_ENTRY}), & :is(${TEXT_ENTRY})`]: {
-      cursor: 'auto',
-      userSelect: 'text',
-      webkitUserSelect: 'text',
-    },
-  })
-}
-
 type Registration = {
-  early?: boolean
   start?: (press: PressInfo) => void
   end?: (press: PressInfo & { cancelled: boolean }) => void
   long?: LongPress
 }
 
-type PressRole = 'early' | 'start' | 'end' | 'long'
+type PressRole = 'start' | 'end' | 'long'
 
 type Subscriber = {
   role: PressRole
@@ -459,7 +269,6 @@ type PressHost = {
   controller: AbortController
   state: PressState
   event?: Event
-  activationEvent?: Event
 }
 
 const pressHosts = new WeakMap<HTMLElement, PressHost>()
@@ -509,7 +318,7 @@ function commitHost(host: PressHost) {
 
 function callbacksFor(host: PressHost): PressCallbacks {
   let participants: PressParticipant[] = host.current
-    .filter((subscriber) => host.subscribers.has(subscriber) && subscriber.role !== 'early')
+    .filter((subscriber) => host.subscribers.has(subscriber))
     .map((subscriber) => ({ subscriber, registration: subscriber.read(), active: false }))
   if (!participants.length) return { longPresses: [] }
   return {
@@ -545,16 +354,6 @@ function callbacksFor(host: PressHost): PressCallbacks {
   }
 }
 
-function activates(host: PressHost) {
-  let registrations = host.current
-    .filter((subscriber) => host.subscribers.has(subscriber))
-    .map((subscriber) => subscriber.read())
-  return (
-    registrations.some((registration) => registration.early) &&
-    !registrations.some((registration) => registration.long)
-  )
-}
-
 function begin(event: PointerEvent | KeyboardEvent, host: HTMLElement) {
   let entry = pressHosts.get(host)
   if (entry && entry.event !== event) {
@@ -564,8 +363,7 @@ function begin(event: PointerEvent | KeyboardEvent, host: HTMLElement) {
   return entry
 }
 
-// Each role keeps its own DOM listener position relative to other mixins. Start all registered
-// feedback together before an early click, even if press() is the first mixin in the array.
+// The press callbacks share tracking, independently of fast click.
 function subscription<args extends unknown[]>(
   role: PressRole,
   read: (...args: [...args, ElementProps]) => Registration,
@@ -597,7 +395,6 @@ function subscription<args extends unknown[]>(
       if (!entry.node) {
         entry.node = node
         pressHosts.set(node, entry)
-        trackHost(node, () => activates(entry), entry.controller.signal)
       }
       commitHost(entry)
     })
@@ -608,19 +405,8 @@ function subscription<args extends unknown[]>(
       if (!entry.pending || entry.pending.includes(subscriber)) entry.pending = []
       entry.pending.push(subscriber)
       return [
-        pressableCss(),
         on('pointerdown', (event) => {
-          let entry = begin(event, event.currentTarget)
-          if (
-            latest.early &&
-            entry &&
-            entry.activationEvent !== event &&
-            activates(entry) &&
-            !entry.controller.signal.aborted
-          ) {
-            entry.activationEvent = event
-            startPress(event, event.currentTarget, entry.state, entry.controller.signal)
-          }
+          begin(event, event.currentTarget)
         }),
         on('keydown', (event) => {
           begin(event, event.currentTarget)
@@ -630,7 +416,6 @@ function subscription<args extends unknown[]>(
   })
 }
 
-export const press = subscription<[]>('early', () => ({ early: true }))
 export const onPressStart = subscription<[handler: (press: PressInfo) => void]>(
   'start',
   (handler) => ({ start: handler }),
@@ -638,8 +423,9 @@ export const onPressStart = subscription<[handler: (press: PressInfo) => void]>(
 export const onPressEnd = subscription<
   [handler: (press: PressInfo & { cancelled: boolean }) => void]
 >('end', (handler) => ({ end: handler }))
-export const onLongPress = subscription<
-  [handler: (press: PressInfo) => void, options?: LongPressOptions]
->('long', (handler, options = {}) => ({
-  long: { handler, duration: options.duration ?? LONG_PRESS_DURATION },
-}))
+export const onLongPress = subscription<[handler: (press: PressInfo) => void, duration?: number]>(
+  'long',
+  (handler, duration) => ({
+    long: { handler, duration: typeof duration === 'number' ? duration : LONG_PRESS_DURATION },
+  }),
+)

@@ -22,6 +22,9 @@ export function Press(handle: Handle) {
           setPressed(false)
         }),
         css({
+          cursor: 'default',
+          userSelect: 'none',
+          webkitUserSelect: 'none',
           width: 100,
           height: 100,
           backgroundColor: '#9911ff',

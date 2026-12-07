@@ -192,12 +192,11 @@ describe('listbox', () => {
     expect(reactRouter.getAttribute('aria-disabled')).toBe('true')
   })
 
-  it('keeps text unselectable with a default cursor on enabled and disabled options', () => {
+  it('keeps text unselectable on enabled and disabled options', () => {
     let { container } = renderControlledListbox({})
 
     for (let text of ['React', 'React Router']) {
       let style = getComputedStyle(getOptionByText(container, text))
-      expect(style.cursor).toBe('default')
       expect(style.userSelect).toBe('none')
     }
   })

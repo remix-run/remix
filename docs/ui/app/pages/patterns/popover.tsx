@@ -205,9 +205,12 @@ export default function PopoverPage(handle: Handle<PageProps>) {
         </p>
         <p>
           The click that follows a press that started before the surface opened, or inside it, never
-          dismisses it. Triggers can add <code>press()</code> to open on mouse press: when the
-          surface has a <code>focusOnShow()</code> target, <code>anchor()</code> keeps the press
-          from taking focus back.
+          dismisses it. Triggers can add{' '}
+          <a href="/utils/fast-click/">
+            <code>fastClick()</code>
+          </a>{' '}
+          to open on mouse press: when the surface has a <code>focusOnShow()</code> target,{' '}
+          <code>anchor()</code> keeps the press from taking focus back.
         </p>
         <CodeBlock html={stateCode} />
         <h3 id="anchor-interaction">Interactive anchors</h3>

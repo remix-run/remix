@@ -61,6 +61,7 @@ export function MaterialRipple(handle: Handle) {
           color: '#7c3aed',
           border: '1px solid #7c3aed',
           userSelect: 'none',
+          webkitUserSelect: 'none',
           cursor: 'pointer',
           overflow: 'hidden',
           letterSpacing: '0.2px',

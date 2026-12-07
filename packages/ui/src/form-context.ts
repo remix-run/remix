@@ -9,7 +9,6 @@ import type {
   FormErrors,
   FormSubmission,
 } from '@remix-run/data-schema/experimental/form'
-import { pressableCss } from './lib/press.ts'
 import { getConstraints } from './form-constraints.ts'
 import type { GetConstraintsOptions } from './form-constraints.ts'
 import { fieldValidity, formValidity, getGroupControls, getRepeatedValues } from './form-control.ts'
@@ -356,8 +355,6 @@ export const label = createMixin<
             ? optionId(field.id, value)
             : field.id,
       }),
-      // Labels are activated, not read: no text selection.
-      pressableCss(),
     ]
   }
 })

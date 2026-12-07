@@ -307,8 +307,8 @@ const optionMixin: MixinFactory<HTMLElement, [option: Omit<ListboxOption, 'id'>]
           'aria-disabled': option.disabled ? 'true' : 'false',
           'data-highlighted': context.activeValue === option.value ? 'true' : 'false',
         }),
-        // Items are chosen, not read: no text cursor and no text selection, including when disabled.
-        css({ cursor: 'default', userSelect: 'none', webkitUserSelect: 'none' }),
+        // Prevent text selection from competing with dragging between options.
+        css({ userSelect: 'none', webkitUserSelect: 'none' }),
         !option.disabled && [
           commitOnRelease(),
           on('click', () => {

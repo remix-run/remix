@@ -74,6 +74,7 @@ export default function Example(handle: Handle) {
               mix={[
                 listbox.option(option),
                 css({
+                  cursor: 'default',
                   borderRadius: '6px',
                   color: 'light-dark(#151515, #ececec)',
                   fontFamily: '"Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',

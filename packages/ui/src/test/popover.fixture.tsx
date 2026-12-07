@@ -1,6 +1,6 @@
 import { createRoot, on, type Handle } from '@remix-run/component'
 import * as popover from '../popover.ts'
-import { press } from '../press.ts'
+import { fastClick } from '../fast-click.ts'
 
 function PopoverFixture(handle: Handle) {
   let open = false
@@ -11,7 +11,7 @@ function PopoverFixture(handle: Handle) {
         mix={[
           popover.anchor({ placement: 'bottom-start' }),
           popover.focusOnHide(),
-          press(),
+          fastClick(),
           on('click', () => {
             open = !open
             void handle.update()

@@ -24,7 +24,7 @@ import { finishAnimations } from './lib/finish-animations.ts'
 import { lockScroll } from './lib/scroll-lock.ts'
 
 // The dialog moves focus itself, so a mouse press on its trigger or close button must not move
-// focus to the button afterwards, which it would when the button activates on press (`press()`).
+// focus to the button afterwards, which it would when the button activates on press (`fastClick()`).
 function keepFocus(event: PointerEvent) {
   if (event.pointerType === 'mouse' && event.button === 0) event.preventDefault()
 }

@@ -5,7 +5,7 @@ import { createRoot, on, type RemixNode } from '@remix-run/component'
 
 import { pointer } from '../test/pointer.ts'
 import { commitOnRelease, openOnPress } from './popup-press.ts'
-import { press } from './press.ts'
+import { fastClick } from '../fast-click.ts'
 
 let roots: ReturnType<typeof createRoot>[] = []
 
@@ -49,7 +49,7 @@ describe('opening a popup on mouse press', () => {
                 log.push('open')
               },
             }),
-            withPress && press(),
+            withPress && fastClick(),
             on('click', () => {
               log.push('click')
               open = !open
@@ -126,7 +126,7 @@ describe('opening a popup on mouse press', () => {
     expect(isOpen()).toBe(false)
   })
 
-  it('opens once when press() is composed on the same host', () => {
+  it('opens once when fastClick() is composed on the same host', () => {
     let { log, isOpen, trigger } = renderPopup({ withPress: true })
 
     pointer(trigger, 'pointerdown')

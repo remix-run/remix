@@ -1,5 +1,5 @@
 import { createMixin, on } from '@remix-run/component'
-import { DISABLED, isPlainPress } from './press.ts'
+import { DISABLED, isPlainPress } from './interaction.ts'
 
 // Travel (px) a held mouse must cover before releasing over an item commits it. A release with
 // no travel ends the opening gesture, and the item that happened to land there was never chosen.
@@ -18,7 +18,7 @@ const LIST = '[role="listbox"], [role="menu"]'
  * The popup opens directly, without a click, so no untrusted click is produced. The click that
  * trails the press is cancelled, so the host's `click` listener (which toggles the popup for touch,
  * pen, keyboard and assistive technology) never sees a second activation, and neither does a
- * `press()` composed on the same host. The press doesn't move focus, since the popup does.
+ * `fastClick()` composed on the same host. The press doesn't move focus, since the popup does.
  *
  * Pressing while the popup is open is left to the click.
  */

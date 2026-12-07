@@ -98,7 +98,7 @@ const anchorMixin: MixinFactory<HTMLElement, [options: AnchorOptions], ElementPr
       })
 
       // A mouse press on the anchor must not move focus to it after the surface takes initial
-      // focus, which happens when the anchor activates on press (`press()`) rather than on click.
+      // focus, which happens when the anchor activates on press (`fastClick()`) rather than on click.
       return on('pointerdown', (event) => {
         if (event.pointerType === 'mouse' && event.button === 0 && context.showFocusTarget) {
           event.preventDefault()

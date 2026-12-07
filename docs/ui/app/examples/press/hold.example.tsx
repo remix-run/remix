@@ -1,4 +1,4 @@
-import { press, onPressStart, onPressEnd, onLongPress } from '@remix-run/ui/press'
+import { onPressStart, onPressEnd, onLongPress } from '@remix-run/ui/press'
 import { css, on, type Handle } from 'remix/component'
 
 export default function ExampleHoldToDelete(handle: Handle) {
@@ -18,6 +18,10 @@ export default function ExampleHoldToDelete(handle: Handle) {
         display: 'flex',
         alignItems: 'center',
         gap: '12px',
+        justifyContent: 'center',
+        minHeight: '44px',
+        width: '200px',
+        maxWidth: '100%',
         color: 'var(--text)',
         font: '14px/1.6 "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',
       })}
@@ -28,7 +32,6 @@ export default function ExampleHoldToDelete(handle: Handle) {
           <button
             type="button"
             mix={[
-              press(),
               on('click', () => {
                 deleted = false
                 handle.update()
@@ -62,13 +65,10 @@ export default function ExampleHoldToDelete(handle: Handle) {
               holding = false
               handle.update()
             }),
-            onLongPress(
-              () => {
-                deleted = true
-                handle.update()
-              },
-              { duration: 800 },
-            ),
+            onLongPress(() => {
+              deleted = true
+              handle.update()
+            }, 800),
             on('click', () => {
               if (window.confirm('Delete this item?')) {
                 deleted = true
@@ -78,6 +78,9 @@ export default function ExampleHoldToDelete(handle: Handle) {
             css({
               position: 'relative',
               overflow: 'hidden',
+              userSelect: 'none',
+              webkitUserSelect: 'none',
+              cursor: 'default',
               minWidth: '160px',
               padding: '8px 14px',
               border: '1px solid light-dark(#d8d8df, #44444c)',
@@ -105,7 +108,13 @@ export default function ExampleHoldToDelete(handle: Handle) {
               transition: holding ? 'transform 800ms linear' : 'transform 150ms ease-out',
             }}
           />
-          <span mix={css({ position: 'relative' })}>Hold to delete</span>
+          <span
+            mix={css({
+              position: 'relative',
+            })}
+          >
+            Hold to delete
+          </span>
         </button>
       )}
     </div>

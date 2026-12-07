@@ -50,7 +50,8 @@ describe('UI docs', () => {
       visited,
       pages.map((page) => routes.docs.page.href({ category: page.category, slug: page.slug })),
     )
-    assert.equal(visited.at(-1), '/animation/tween/')
+    assert.equal(visited.at(-1), '/utils/press/')
+    assert.equal(visited[visited.indexOf('/animation/tween/') + 1], '/utils/fast-click/')
     assert.equal(visited[visited.indexOf('/patterns/toggle/') + 1], '/animation/entrance-exit/')
   })
 
@@ -204,7 +205,7 @@ describe('UI docs', () => {
     }
   })
 
-  it('renders expandable references across patterns and animation', async () => {
+  it('renders expandable references across patterns, animation and utils', async () => {
     for (let page of pages.filter((page) => page.slug !== 'reduced-motion')) {
       let response = await router.fetch(
         new Request(`http://localhost/${page.category}/${page.slug}/`),

@@ -1131,7 +1131,7 @@ const itemMixin: MixinFactory<HTMLElement, [options: MenuItemOptions], ElementPr
         'data-menu-flash': isFlashing ? 'true' : undefined,
         'data-highlighted': context.activeId === handle.id ? 'true' : undefined,
       }),
-      css({ cursor: 'default', userSelect: 'none', webkitUserSelect: 'none' }),
+      css({ userSelect: 'none', webkitUserSelect: 'none' }),
       !options.disabled && [
         commitOnRelease(),
         on('click', () => {
@@ -1253,7 +1253,7 @@ const submenuTriggerMixin: MixinFactory<
         placement: 'right-start',
         relativeTo: SUBMENU_ANCHOR_RELATIVE_TO,
       }),
-      css({ cursor: 'default', userSelect: 'none', webkitUserSelect: 'none' }),
+      css({ userSelect: 'none', webkitUserSelect: 'none' }),
       !options.disabled && [
         commitOnRelease(),
         on('click', () => {

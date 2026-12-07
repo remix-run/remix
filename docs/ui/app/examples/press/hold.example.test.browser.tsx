@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 import Example from './hold.example.tsx'
-import { button, element, mount, waitFor } from '../test-helpers.ts'
+import { button, element, mount } from '../test-helpers.ts'
 
 function pointer(target: HTMLElement, type: 'pointerdown' | 'pointerup') {
   target.dispatchEvent(
@@ -17,12 +17,19 @@ function pointer(target: HTMLElement, type: 'pointerdown' | 'pointerup') {
 
 describe('Press hold example', () => {
   it('deletes the item after holding the button and restores it with Undo', async (t) => {
+    let timers = t.useFakeTimers()
     let result = await mount(t, <Example />)
+    let preview = element(result.container, 'div')
+    let before = preview.getBoundingClientRect()
 
     await result.act(() => pointer(button(result.container, 'Hold to delete'), 'pointerdown'))
-    await waitFor(() => assert.ok(result.container.textContent?.includes('Deleted')))
+    await result.act(() => timers.advanceAsync(800))
+    assert.ok(result.container.textContent?.includes('Deleted'))
+    let after = preview.getBoundingClientRect()
+    assert.equal(after.height, before.height)
+    assert.equal(after.width, before.width)
 
-    await result.act(() => pointer(button(result.container, 'Undo'), 'pointerdown'))
+    await result.act(() => button(result.container, 'Undo').click())
     assert.ok(button(result.container, 'Hold to delete'))
   })
 

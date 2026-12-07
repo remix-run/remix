@@ -7,14 +7,15 @@ import * as form from '@remix-run/ui/form'
 import * as listbox from '@remix-run/ui/listbox'
 import * as menu from '@remix-run/ui/menu'
 import * as popover from '@remix-run/ui/popover'
-import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
+import { fastClick } from '@remix-run/ui/fast-click'
+import { onPressStart, onPressEnd } from '@remix-run/ui/press'
 import * as select from '@remix-run/ui/select'
 import * as tabs from '@remix-run/ui/tabs'
 import { toggle } from '@remix-run/ui/toggle'
 
 /**
- * @name Click vs press()
- * @description The same controls activating on click by default, and on mouse press with press().
+ * @name Click vs fastClick()
+ * @description The same controls activating on click by default, and on mouse press with fastClick().
  * @layout center
  */
 export default function Example() {
@@ -39,9 +40,9 @@ export default function Example() {
       </section>
 
       <section id="pressed" mix={sectionCss}>
-        <h2 mix={headingCss}>With press()</h2>
+        <h2 mix={headingCss}>With fastClick()</h2>
         <p mix={noteCss}>
-          The same markup with press() added: each control activates the moment the mouse is
+          The same markup with fastClick() added: each control activates the moment the mouse is
           pressed, so a press can no longer be cancelled by dragging off.
         </p>
         <Controls pressed />
@@ -91,7 +92,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
           ]}
         >
           <select.Context defaultLabel="Remix" defaultValue="remix" name="framework">
-            {/* Select and menu triggers open on press by default; press() isn't needed on them. */}
+            {/* Select and menu triggers open on press by default; fastClick() isn't needed on them. */}
             <button mix={[select.trigger(), buttonCss]} type="button">
               <SelectLabel />
             </button>
@@ -103,7 +104,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                       {frameworks.map((option) => (
                         <div
                           key={option.value}
-                          mix={[select.option(option), pressed && press(), optionCss]}
+                          mix={[select.option(option), pressed && fastClick(), optionCss]}
                         >
                           {option.label}
                         </div>
@@ -133,19 +134,25 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                     <div
                       mix={[
                         menu.item({ name: 'wrap', type: 'checkbox', checked: false }),
-                        pressed && press(),
+                        pressed && fastClick(),
                         optionCss,
                       ]}
                     >
                       Word wrap
                     </div>
                     <menu.Context label="Zoom">
-                      <div mix={[menu.submenuTrigger({}), pressed && press(), optionCss]}>Zoom</div>
+                      <div mix={[menu.submenuTrigger({}), pressed && fastClick(), optionCss]}>
+                        Zoom
+                      </div>
                       <menu.PopoverContext>
                         <div mix={[menu.popover(), popupCss]}>
                           <div mix={[menu.list(), listCss]}>
                             <div
-                              mix={[menu.item({ name: 'zoom-in' }), pressed && press(), optionCss]}
+                              mix={[
+                                menu.item({ name: 'zoom-in' }),
+                                pressed && fastClick(),
+                                optionCss,
+                              ]}
                             >
                               Zoom in
                             </div>
@@ -174,7 +181,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                     {frameworks.map((option) => (
                       <div
                         key={option.value}
-                        mix={[combobox.option(option), pressed && press(), optionCss]}
+                        mix={[combobox.option(option), pressed && fastClick(), optionCss]}
                       >
                         {option.label}
                       </div>
@@ -202,7 +209,10 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
         >
           <div aria-label="Listbox" mix={[listbox.list(), listCss]} tabIndex={0}>
             {frameworks.map((option) => (
-              <div key={option.value} mix={[listbox.option(option), pressed && press(), optionCss]}>
+              <div
+                key={option.value}
+                mix={[listbox.option(option), pressed && fastClick(), optionCss]}
+              >
                 {option.label}
               </div>
             ))}
@@ -213,13 +223,13 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
           <div mix={[tabs.root(), css({ display: 'grid', gap: '8px', width: '100%' })]}>
             <div aria-label="Sections" mix={[tabs.list(), css({ display: 'flex', gap: '4px' })]}>
               <button
-                mix={[tabs.tab({ name: 'overview' }), pressed && press(), tabCss]}
+                mix={[tabs.tab({ name: 'overview' }), pressed && fastClick(), tabCss]}
                 type="button"
               >
                 Overview
               </button>
               <button
-                mix={[tabs.tab({ name: 'activity' }), pressed && press(), tabCss]}
+                mix={[tabs.tab({ name: 'activity' }), pressed && fastClick(), tabCss]}
                 type="button"
               >
                 Activity
@@ -235,7 +245,10 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
             <accordion.ItemContext value="shipping">
               <div mix={accordion.item()}>
                 <h3 mix={css({ margin: 0 })}>
-                  <button mix={[accordion.trigger(), pressed && press(), buttonCss]} type="button">
+                  <button
+                    mix={[accordion.trigger(), pressed && fastClick(), buttonCss]}
+                    type="button"
+                  >
                     Shipping
                   </button>
                 </h3>
@@ -245,7 +258,10 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
             <accordion.ItemContext value="billing">
               <div mix={accordion.item()}>
                 <h3 mix={css({ margin: 0 })}>
-                  <button mix={[accordion.trigger(), pressed && press(), buttonCss]} type="button">
+                  <button
+                    mix={[accordion.trigger(), pressed && fastClick(), buttonCss]}
+                    type="button"
+                  >
                     Billing
                   </button>
                 </h3>
@@ -261,12 +277,16 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
             type="checkbox"
             mix={[
               toggle({ onCheckedChange: () => hit('switch') }),
-              pressed && press(),
+              pressed && fastClick(),
               css({ width: '32px', height: '18px', margin: 0 }),
             ]}
           />
           <button
-            mix={[toggle({ onCheckedChange: () => hit('toggle') }), pressed && press(), buttonCss]}
+            mix={[
+              toggle({ onCheckedChange: () => hit('toggle') }),
+              pressed && fastClick(),
+              buttonCss,
+            ]}
             type="button"
           >
             Desktop alerts
@@ -291,50 +311,57 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                   type="checkbox"
                   mix={[
                     form.control(fields.news),
-                    pressed && press(),
+                    pressed && fastClick(),
                     on('change', () => hit('form-label')),
                   ]}
                 />
-                <label mix={[form.label(fields.news), pressed && press()]}>Newsletter</label>
+                <label mix={[form.label(fields.news), pressed && fastClick(), labelCss]}>
+                  Newsletter
+                </label>
               </div>
-              {/* A plain label activates the control it labels, so it needs press() as well. */}
+              {/* A plain label activates the control it labels, so it needs fastClick() as well. */}
               <label
                 mix={[
                   css({ display: 'flex', alignItems: 'center', gap: '8px' }),
-                  pressed && press(),
+                  pressed && fastClick(),
+                  labelCss,
                 ]}
               >
                 <input
                   type="checkbox"
-                  mix={[pressed && press(), on('change', () => hit('checkbox'))]}
+                  mix={[pressed && fastClick(), on('change', () => hit('checkbox'))]}
                 />
                 Native checkbox
               </label>
               <div mix={css({ display: 'flex', gap: '12px' })}>
-                <label mix={[css({ display: 'flex', gap: '4px' }), pressed && press()]}>
+                <label
+                  mix={[css({ display: 'flex', gap: '4px' }), pressed && fastClick(), labelCss]}
+                >
                   <input
                     type="radio"
                     name="size"
                     value="s"
-                    mix={[pressed && press(), on('change', () => hit('radio-s'))]}
+                    mix={[pressed && fastClick(), on('change', () => hit('radio-s'))]}
                   />
                   Small
                 </label>
-                <label mix={[css({ display: 'flex', gap: '4px' }), pressed && press()]}>
+                <label
+                  mix={[css({ display: 'flex', gap: '4px' }), pressed && fastClick(), labelCss]}
+                >
                   <input
                     type="radio"
                     name="size"
                     value="l"
-                    mix={[pressed && press(), on('change', () => hit('radio-l'))]}
+                    mix={[pressed && fastClick(), on('change', () => hit('radio-l'))]}
                   />
                   Large
                 </label>
               </div>
               <div mix={css({ display: 'flex', gap: '8px' })}>
-                <button type="submit" mix={[buttonCss, pressed && press()]}>
+                <button type="submit" mix={[buttonCss, pressed && fastClick()]}>
                   Submit
                 </button>
-                <button type="reset" mix={[buttonCss, pressed && press()]}>
+                <button type="reset" mix={[buttonCss, pressed && fastClick()]}>
                   Reset
                 </button>
               </div>
@@ -348,7 +375,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
             mix={[
               popover.anchor({ placement: 'bottom-start', offset: 8 }),
               popover.focusOnHide(),
-              pressed && press(),
+              pressed && fastClick(),
               buttonCss,
               on('click', () => {
                 popoverOpen = !popoverOpen
@@ -378,7 +405,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                   type="button"
                   mix={[
                     popover.focusOnShow(),
-                    pressed && press(),
+                    pressed && fastClick(),
                     buttonCss,
                     on('click', () => {
                       popoverOpen = false
@@ -401,7 +428,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
             else void handle.update()
           }}
         >
-          <button mix={[dialog.trigger(), pressed && press(), buttonCss]} type="button">
+          <button mix={[dialog.trigger(), pressed && fastClick(), buttonCss]} type="button">
             Dialog
           </button>
           <Portal>
@@ -421,7 +448,10 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                       else void handle.update()
                     }}
                   >
-                    <button mix={[dialog.trigger(), pressed && press(), buttonCss]} type="button">
+                    <button
+                      mix={[dialog.trigger(), pressed && fastClick(), buttonCss]}
+                      type="button"
+                    >
                       Discard
                     </button>
                     <>
@@ -436,7 +466,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                             mix={[
                               dialog.close(),
                               dialog.focusOnShow(),
-                              pressed && press(),
+                              pressed && fastClick(),
                               buttonCss,
                             ]}
                             type="button"
@@ -447,7 +477,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
                       </dialog.SurfaceContext>
                     </dialog.Portal>
                   </dialog.Context>
-                  <button mix={[dialog.close(), pressed && press(), buttonCss]} type="button">
+                  <button mix={[dialog.close(), pressed && fastClick(), buttonCss]} type="button">
                     Close dialog
                   </button>
                 </div>
@@ -511,6 +541,9 @@ const noteCss = css({
 })
 
 const buttonCss = css({
+  cursor: 'default',
+  userSelect: 'none',
+  webkitUserSelect: 'none',
   appearance: 'none',
   minHeight: '32px',
   border: '1px solid light-dark(#d1d1d1, #444444)',
@@ -538,6 +571,9 @@ const inputCss = css({
 })
 
 const tabCss = css({
+  cursor: 'default',
+  userSelect: 'none',
+  webkitUserSelect: 'none',
   appearance: 'none',
   border: 0,
   borderBlockEnd: '2px solid transparent',
@@ -564,6 +600,9 @@ const popupCss = css({
 const listCss = css({ display: 'grid', gap: '2px', outline: 0 })
 
 const optionCss = css({
+  cursor: 'default',
+  userSelect: 'none',
+  webkitUserSelect: 'none',
   borderRadius: '4px',
   padding: '6px 8px',
   '&[data-highlighted="true"]': { background: 'light-dark(#eeeeee, #2c2c2c)' },
@@ -571,6 +610,12 @@ const optionCss = css({
     background: 'light-dark(#101010, #ececec)',
     color: 'light-dark(#ffffff, #151515)',
   },
+})
+
+const labelCss = css({
+  cursor: 'default',
+  userSelect: 'none',
+  webkitUserSelect: 'none',
 })
 
 const backdropCss = css({

@@ -68,7 +68,7 @@ Provides shared coordination for one popover instance. Render the anchor, any fo
 
 ### `popover.anchor(options)`
 
-Registers the host element as the anchor for the current popover surface. A primary-button mouse press on the anchor doesn't take focus when the surface has a `focusOnShow()` target, so an anchor that also uses [`press()`](https://github.com/remix-run/remix/blob/main/packages/ui/src/press/README.md) leaves focus on that target, as a click does. Touch, pen, other buttons and anchors without an initial focus target keep the native press.
+Registers the host element as the anchor for the current popover surface. A primary-button mouse press on the anchor doesn't take focus when the surface has a `focusOnShow()` target, so an anchor that also uses [`fastClick()`](https://github.com/remix-run/remix/blob/main/packages/ui/src/fast-click/README.md) leaves focus on that target, as a click does. Touch, pen, other buttons and anchors without an initial focus target keep the native press.
 
 ### `popover.surface({ open, onHide, ... })`
 

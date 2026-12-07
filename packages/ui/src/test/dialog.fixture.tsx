@@ -1,5 +1,5 @@
 import { Portal, createRoot, on, type Handle } from '@remix-run/component'
-import { press } from '../press.ts'
+import { fastClick } from '../fast-click.ts'
 import * as dialog from '../dialog.ts'
 import * as popover from '../popover.ts'
 import * as menu from '../menu.tsx'
@@ -62,11 +62,11 @@ function DialogFixture(handle: Handle) {
           <input id="native-start" aria-label="Native first" />
           <button id="native-middle">Native middle</button>
           <input id="native-end" aria-label="Native last" />
-          <button id="trigger" mix={[dialog.trigger(), pressed && press()]}>
+          <button id="trigger" mix={[dialog.trigger(), pressed && fastClick()]}>
             Open dialog
           </button>
           {!modal ? (
-            <button id="second-trigger" mix={[dialog.trigger(), pressed && press()]}>
+            <button id="second-trigger" mix={[dialog.trigger(), pressed && fastClick()]}>
               Another opener
             </button>
           ) : null}
@@ -150,7 +150,7 @@ function DialogFixture(handle: Handle) {
                         confirmation = value
                       }}
                     >
-                      <button id="child-trigger" mix={[dialog.trigger(), pressed && press()]}>
+                      <button id="child-trigger" mix={[dialog.trigger(), pressed && fastClick()]}>
                         Open confirmation
                       </button>
                       <Portal>
@@ -160,14 +160,14 @@ function DialogFixture(handle: Handle) {
                         <dialog.SurfaceContext>
                           <div data-testid="child-dialog" mix={dialog.surface()}>
                             <h2 mix={dialog.title()}>Confirm changes</h2>
-                            <button id="child-close" mix={[dialog.close(), pressed && press()]}>
+                            <button id="child-close" mix={[dialog.close(), pressed && fastClick()]}>
                               Confirm
                             </button>
                           </div>
                         </dialog.SurfaceContext>
                       </dialog.Portal>
                     </dialog.Context>
-                    <button id="close" mix={[dialog.close(), pressed && press()]}>
+                    <button id="close" mix={[dialog.close(), pressed && fastClick()]}>
                       Done
                     </button>
                   </>

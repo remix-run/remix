@@ -131,9 +131,11 @@ export default function DialogPage(handle: Handle<PageProps>) {
         <CodeBlock html={defaultOpenCode} />
         <p>
           <code>dialog.trigger()</code> and <code>dialog.close()</code> activate on click. Add{' '}
-          <code>press()</code> to either to respond on mouse press: they keep the press from moving
-          focus to the button, and the release of a press that opened the dialog does not dismiss
-          it.
+          <a href="/utils/fast-click/">
+            <code>fastClick()</code>
+          </a>{' '}
+          to either to respond on mouse press: they keep the press from moving focus to the button,
+          and the release of a press that opened the dialog does not dismiss it.
         </p>
       </Section>
       <Section id="initial-focus" title="Initial focus">

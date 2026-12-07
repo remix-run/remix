@@ -111,7 +111,7 @@ describe('dialog browser interactions', () => {
     expect(await isOpen(page, 'dialog')).toBe(false)
   })
 
-  it('opens on mouse press with press() and is not dismissed by the release over its own backdrop', async (t) => {
+  it('opens on mouse press with fastClick() and is not dismissed by the release over its own backdrop', async (t) => {
     let page = await openFixture(t, { press: true, open: false })
     await pressDown(page, '#trigger')
     await page.locator('[data-testid="dialog"][data-open]').waitFor()
@@ -132,7 +132,7 @@ describe('dialog browser interactions', () => {
     await page.locator('[data-testid="dialog"][data-open]').waitFor({ state: 'hidden' })
   })
 
-  it('closes on mouse press of a press() close button and returns focus to the trigger', async (t) => {
+  it('closes on mouse press of a fastClick() close button and returns focus to the trigger', async (t) => {
     let page = await openFixture(t, { press: true, open: false })
     await pressDown(page, '#trigger')
     await page.locator('[data-testid="dialog"][data-open]').waitFor()
@@ -314,7 +314,7 @@ describe('dialog browser interactions', () => {
       .waitFor({ state: 'hidden', timeout: 2000 })
   })
 
-  it('toggles a non-modal dialog closed on press of its press() trigger', async (t) => {
+  it('toggles a non-modal dialog closed on press of its fastClick() trigger', async (t) => {
     let page = await openFixture(t, { press: true, modal: false, open: false })
     await pressDown(page, '#trigger')
     await page.locator('[data-testid="dialog"][data-open]').waitFor()
@@ -327,7 +327,7 @@ describe('dialog browser interactions', () => {
     expect(await isOpen(page, 'dialog')).toBe(false)
   })
 
-  it('opens and closes a nested dialog on press with press() and returns focus to its opener', async (t) => {
+  it('opens and closes a nested dialog on press with fastClick() and returns focus to its opener', async (t) => {
     let page = await openFixture(t, { press: true })
     await pressDown(page, '#child-trigger')
     await page.locator('[data-testid="child-dialog"][data-open]').waitFor()

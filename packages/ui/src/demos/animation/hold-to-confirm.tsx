@@ -69,12 +69,9 @@ function HoldButton(handle: Handle<{ onConfirm: () => void }>) {
           confirming = false
           handle.update()
         }),
-        onLongPress(
-          () => {
-            handle.props.onConfirm()
-          },
-          { duration: PRESS_CONFIRM_TIME },
-        ),
+        onLongPress(() => {
+          handle.props.onConfirm()
+        }, PRESS_CONFIRM_TIME),
         on('click', () => {
           if (window.confirm('Delete this item?')) handle.props.onConfirm()
         }),
@@ -91,6 +88,7 @@ function HoldButton(handle: Handle<{ onConfirm: () => void }>) {
           fontWeight: 600,
           cursor: 'pointer',
           userSelect: 'none',
+          webkitUserSelect: 'none',
           transition: 'transform 150ms ease',
           '&:focus': {
             outline: '3px solid rgba(220, 38, 38, 0.4)',

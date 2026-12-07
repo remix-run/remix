@@ -5,7 +5,7 @@ import { renderToString } from '@remix-run/component/server'
 import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
 import * as menu from './menu.tsx'
-import { press } from './press.ts'
+import { fastClick } from './fast-click.ts'
 import { settle } from './test/settle.ts'
 import { mouseClick, pointer } from './test/pointer.ts'
 
@@ -134,7 +134,7 @@ function NestedDepthDialog(
 function PressExample(handle: Handle<dialog.DialogContextProps>) {
   return () => (
     <dialog.Context {...handle.props}>
-      <button id="trigger" mix={[dialog.trigger(), press()]}>
+      <button id="trigger" mix={[dialog.trigger(), fastClick()]}>
         Edit profile
       </button>
       <dialog.SurfaceContext>
@@ -142,7 +142,7 @@ function PressExample(handle: Handle<dialog.DialogContextProps>) {
           <h2 mix={dialog.title()}>Profile</h2>
           <p mix={dialog.description()}>Your public information.</p>
           <input id="name" aria-label="Name" />
-          <button id="close" mix={[dialog.close(), press()]}>
+          <button id="close" mix={[dialog.close(), fastClick()]}>
             Done
           </button>
         </div>
@@ -365,7 +365,7 @@ describe('dialog', () => {
     }
   })
 
-  it('opens and closes on mouse press with press(), without the release dismissing it', async () => {
+  it('opens and closes on mouse press with fastClick(), without the release dismissing it', async () => {
     let { container, root } = render(<PressExample />)
     let trigger = get<HTMLButtonElement>(container, '#trigger')
     let surface = get<HTMLElement>(container, '[role="dialog"]')
@@ -393,7 +393,7 @@ describe('dialog', () => {
     expect(surface.matches('[data-open]')).toBe(false)
   })
 
-  it('waits for the click when press() buttons are pressed by touch', async () => {
+  it('waits for the click when fastClick() buttons are pressed by touch', async () => {
     let { container, root } = render(<PressExample />)
     let surface = get<HTMLElement>(container, '[role="dialog"]')
 
@@ -713,18 +713,18 @@ describe('dialog', () => {
     expect(document.activeElement?.id).toBe('child-trigger')
   })
 
-  it('opens a nested dialog on press with press() without dismissing its parent', async () => {
+  it('opens a nested dialog on press with fastClick() without dismissing its parent', async () => {
     let { container, root } = render(
       <dialog.Context defaultOpen>
         <dialog.SurfaceContext>
           <div id="parent" mix={dialog.surface()}>
             <dialog.Context>
-              <button id="child-trigger" mix={[dialog.trigger(), press()]}>
+              <button id="child-trigger" mix={[dialog.trigger(), fastClick()]}>
                 Child
               </button>
               <dialog.SurfaceContext>
                 <div id="child" mix={dialog.surface()}>
-                  <button id="child-close" mix={[dialog.close(), press()]}>
+                  <button id="child-close" mix={[dialog.close(), fastClick()]}>
                     Close child
                   </button>
                 </div>

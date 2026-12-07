@@ -93,7 +93,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('activates press() controls on press, exactly once', async (t) => {
+  it('activates fastClick() controls on press, exactly once', async (t) => {
     let page = await openDemo(t)
     let section = page.locator('#pressed')
 
@@ -119,7 +119,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('activates feedback-only press() controls on release, with press feedback', async (t) => {
+  it('activates feedback-only fastClick() controls on release, with press feedback', async (t) => {
     let page = await openDemo(t)
 
     for (let id of ['default', 'pressed']) {
@@ -133,7 +133,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('selects a listbox option on release by default and on mouse down with press()', async (t) => {
+  it('selects a listbox option on release by default and on mouse down with fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -162,7 +162,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens select on mouse down and selects options early only when they use press()', async (t) => {
+  it('opens select on mouse down and selects options early only when they use fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -200,7 +200,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens the menu on mouse down and activates items early only when they use press()', async (t) => {
+  it('opens the menu on mouse down and activates items early only when they use fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -242,7 +242,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens a submenu on release by default and on press with press()', async (t) => {
+  it('opens a submenu on release by default and on press with fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -279,7 +279,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('selects combobox options on release by default and on mouse down with press()', async (t) => {
+  it('selects combobox options on release by default and on mouse down with fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
@@ -307,7 +307,7 @@ describe('interactions demo', () => {
     }
   })
 
-  it('opens a popover and a dialog on release, or on press with press()', async (t) => {
+  it('opens a popover and a dialog on release, or on press with fastClick()', async (t) => {
     let page = await openDemo(t)
 
     for (let [id, onPress] of [
