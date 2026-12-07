@@ -56,8 +56,6 @@ export function PressableCard(handle: Handle<{ children: RemixNode }>) {
 
 Use the animation helpers from [`@remix-run/ui/animation`](/api/ui/animation/) when the motion depends on rendering state, such as a node entering, a node exiting, a keyed item moving, or an event that needs an interruptible animation.
 
-This example tracks a pressed state with [`onPressStart` and `onPressEnd`](/api/ui/press/) from `@remix-run/ui/press`. `onPressStart` and `onPressEnd` fire for mouse, touch, pen, and Enter or Space presses, and `onPressEnd` also fires when the press is cancelled by moving off the element, a scroll, Escape, or losing focus. These mixins leave activation on the native click. Add `fastClick()` from `@remix-run/ui/fast-click` separately when early mouse activation is wanted. CSS `:active` can't show a keyboard press.
-
 ```tsx
 import { css } from "remix/component";
 import type { Handle } from "remix/component";
