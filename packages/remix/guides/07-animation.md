@@ -92,6 +92,8 @@ export function PressStateDemo(handle: Handle) {
           backgroundColor: "#9911ff",
           color: "white",
           cursor: "pointer",
+          userSelect: "none",
+          webkitUserSelect: "none",
           fontWeight: "800",
           transition: `transform ${spring()}`,
           "&:focus": {
