@@ -111,6 +111,7 @@ async function rewriteDependencies(
   )
 
   let rewrittenSource = new MagicString(resolvedStyle.rawCode)
+  let rewrittenPlaceholders = new Set<string>()
 
   for (let index = 0; index < resolvedStyle.dependencies.length; index++) {
     let dependency = resolvedStyle.dependencies[index]
@@ -118,6 +119,11 @@ async function rewriteDependencies(
     if (replacementResult.status === 'rejected') {
       throw replacementResult.reason
     }
+
+    if (rewrittenPlaceholders.has(dependency.placeholder)) {
+      continue
+    }
+    rewrittenPlaceholders.add(dependency.placeholder)
 
     let start = resolvedStyle.rawCode.indexOf(dependency.placeholder)
     if (start < 0) {
@@ -129,7 +135,17 @@ async function rewriteDependencies(
       )
     }
 
-    rewrittenSource.overwrite(start, start + dependency.placeholder.length, replacementResult.value)
+    while (start >= 0) {
+      rewrittenSource.overwrite(
+        start,
+        start + dependency.placeholder.length,
+        replacementResult.value,
+      )
+      start = resolvedStyle.rawCode.indexOf(
+        dependency.placeholder,
+        start + dependency.placeholder.length,
+      )
+    }
   }
 
   return {
