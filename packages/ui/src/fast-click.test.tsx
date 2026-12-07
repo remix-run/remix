@@ -5,7 +5,7 @@ import { createRoot, css, on, type Handle, type Props, type RemixNode } from '@r
 
 import * as listbox from './listbox.ts'
 import { fastClick } from './fast-click.ts'
-import { onPressStart, onLongPress, onPressEnd } from './press.ts'
+import { press, longPress, onPressStart, onLongPress, onPressEnd } from './press.ts'
 import * as tabs from './tabs.ts'
 import { toggle } from './toggle.ts'
 import { mouseClick, pointer } from './test/pointer.ts'
@@ -309,6 +309,7 @@ describe('fastClick', () => {
           id="host"
           type="button"
           mix={[
+            press(),
             onPressStart(() => {}),
             on('click', () => {
               clicks++
@@ -318,7 +319,7 @@ describe('fastClick', () => {
         <label id="label" for="box">
           Label
         </label>
-        <input id="box" type="checkbox" mix={onPressStart(() => {})} />
+        <input id="box" type="checkbox" mix={[press(), onPressStart(() => {})]} />
       </div>,
     )
 
@@ -747,8 +748,13 @@ describe('independent fast click', () => {
       <button
         mix={[
           fastClick(),
-          onPressStart(() => log.push('start')),
-          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          press(),
+          onPressStart(() => {
+            log.push('start')
+          }),
+          onPressEnd(({ cancelled }) => {
+            log.push(cancelled ? 'cancel' : 'end')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -766,9 +772,14 @@ describe('independent fast click', () => {
     let { button } = renderComposition(
       <button
         mix={[
-          onPressStart(() => log.push('start')),
+          press(),
+          onPressStart(() => {
+            log.push('start')
+          }),
           fastClick(),
-          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
+          onPressEnd(({ cancelled }) => {
+            log.push(cancelled ? 'cancel' : 'end')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -781,6 +792,30 @@ describe('independent fast click', () => {
     expect(log).toEqual(['start', 'click', 'end'])
   })
 
+  it('uses the emitter position rather than the listener position for click order', () => {
+    let log: string[] = []
+    let { button } = renderComposition(
+      <button
+        mix={[
+          onPressStart(() => {
+            log.push('start')
+          }),
+          fastClick(),
+          press(),
+          on('rmx:press-end', () => {
+            log.push('end')
+          }),
+          on('click', () => {
+            log.push('click')
+          }),
+        ]}
+      />,
+    )
+    pointer(button, 'pointerdown')
+    release(button)
+    expect(log).toEqual(['click', 'start', 'end'])
+  })
+
   it('clicks immediately and also reports a completed hold', async (t) => {
     let timers = t.useFakeTimers()
     let log: string[] = []
@@ -788,7 +823,10 @@ describe('independent fast click', () => {
       <button
         mix={[
           fastClick(),
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onLongPress(() => {
+            log.push('long')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -809,7 +847,10 @@ describe('independent fast click', () => {
     let { button } = renderComposition(
       <button
         mix={[
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onLongPress(() => {
+            log.push('long')
+          }),
           fastClick(),
           on('click', () => {
             log.push('click')
@@ -831,7 +872,10 @@ describe('independent fast click', () => {
       <button
         mix={[
           fastClick(),
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onLongPress(() => {
+            log.push('long')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -853,9 +897,16 @@ describe('independent fast click', () => {
     let { root, button } = renderComposition(
       <button
         mix={[
-          onPressStart(() => log.push('start')),
-          onPressEnd(({ cancelled }) => log.push(cancelled ? 'cancel' : 'end')),
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onPressStart(() => {
+            log.push('start')
+          }),
+          onPressEnd(({ cancelled }) => {
+            log.push(cancelled ? 'cancel' : 'end')
+          }),
+          onLongPress(() => {
+            log.push('long')
+          }),
           fastClick(),
           on('click', () => {
             log.push('click')
@@ -877,9 +928,16 @@ describe('independent fast click', () => {
       <button
         mix={[
           fastClick(),
-          onPressStart(() => log.push('start')),
-          onPressEnd(() => log.push('end')),
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onPressStart(() => {
+            log.push('start')
+          }),
+          onPressEnd(() => {
+            log.push('end')
+          }),
+          onLongPress(() => {
+            log.push('long')
+          }),
           on('click', () => {
             log.push('click')
             root.render(null)
@@ -900,7 +958,10 @@ describe('independent fast click', () => {
       <button
         mix={[
           fastClick(),
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onLongPress(() => {
+            log.push('long')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -921,7 +982,10 @@ describe('independent fast click', () => {
     let { button } = renderComposition(
       <button
         mix={[
-          onLongPress(() => log.push('long')),
+          longPress(),
+          onLongPress(() => {
+            log.push('long')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -933,14 +997,19 @@ describe('independent fast click', () => {
     release(button)
     expect(log).toEqual(['long'])
   })
-  it('starts the press group at its first mixin even when start is later', () => {
+  it('emits start before fast click even when the start listener follows it', () => {
     let log: string[] = []
     let { button } = renderComposition(
       <button
         mix={[
-          onPressEnd(() => log.push('end')),
+          press(),
+          onPressEnd(() => {
+            log.push('end')
+          }),
           fastClick(),
-          onPressStart(() => log.push('start')),
+          onPressStart(() => {
+            log.push('start')
+          }),
           on('click', () => {
             log.push('click')
           }),
@@ -959,9 +1028,15 @@ describe('independent fast click', () => {
       root.render(
         <button
           mix={[
-            includeStart && onPressStart(() => log.push('start')),
+            press(),
+            includeStart &&
+              onPressStart(() => {
+                log.push('start')
+              }),
             fastClick(),
-            onPressEnd(() => log.push('end')),
+            onPressEnd(() => {
+              log.push('end')
+            }),
             on('click', () => {
               log.push('click')
             }),

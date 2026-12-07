@@ -1,70 +1,83 @@
 # Press
 
-Use `onPressStart` and `onPressEnd` for pressed feedback across pointer and keyboard input. Use `onLongPress` to respond to a hold. Start and end mixins leave click timing unchanged.
+Use `press()` for pressed feedback across pointer and keyboard input. Use `longPress(duration?)` to recognise a hold.
 
 ## Usage
 
 ```tsx
-import { onPressStart, onPressEnd } from '@remix-run/ui/press'
-import { on, type Handle } from 'remix/component'
+import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
+import type { Handle } from 'remix/component'
 
-function SaveButton(handle: Handle<{ onSave(): void }>) {
-  let holding = false
+function PressFeedback(handle: Handle) {
+  let pressed = false
 
   return () => (
     <button
-      type="button"
-      data-holding={holding ? '' : undefined}
       mix={[
+        press(),
         onPressStart(() => {
-          holding = true
+          pressed = true
           handle.update()
         }),
         onPressEnd(() => {
-          holding = false
+          pressed = false
           handle.update()
         }),
-        on('click', () => handle.props.onSave()),
       ]}
+      data-pressed={pressed || undefined}
     >
-      Save
+      Press me
     </button>
   )
 }
 ```
 
-## `onPressStart(handler)` and `onPressEnd(handler)`
+## `press()`
 
-Follow primary mouse, touch and pen presses, and Enter or Space on the focused host. Modified presses, secondary buttons and disabled hosts are ignored. A focusable host that does not click natively can still report presses.
+Emits `rmx:press-start` and `rmx:press-end` for mouse, touch, pen, Enter and Space presses. Click timing is unchanged. Disabled hosts, secondary buttons and modified presses are ignored. Focusable hosts that do not click natively can still emit press events.
 
-Both handlers receive `PressInfo` with `clientX`, `clientY` and `pointerType`. Keyboard presses report the host's center. End handlers also receive `cancelled`:
+Both events include `clientX`, `clientY` and `pointerType`. Keyboard presses report the host's center. `rmx:press-end` also includes `cancelled`, which is true after leaving the host, pointer cancellation, scrolling that cancels the pointer, losing focus, Escape, host removal, or a completed hold consuming the release click.
 
-- `false` when released over the host.
-- `true` after leaving the host, pointer cancellation such as scrolling, losing focus, Escape, host removal, or a consumed long hold.
+## `longPress(duration?)`
 
-The press mixins on an element share tracking. The first press mixin to receive the press starts tracking and calls the group's start handlers.
-
-Removing an end mixin during a press reports a cancelled end to that handler. Handlers and hold durations are captured when the press starts. Updated handlers apply to the next press. Adding an end handler during a press does not give it the end of a press it did not observe.
-
-Adding or removing a different kind of mixin does not interrupt a press. If several mixins of the same kind become one during a hold, the first captured handler and duration remain active. Keep both installed until release if the second handler must finish that hold.
-
-## `onLongPress(handler, duration?)`
-
-Recognizes a hold without requiring another mixin. Pass `1000` as the second argument to wait one second. The default is 500ms.
+Emits `rmx:long-press` after holding for the configured duration in milliseconds. The default is 500ms. It also emits `rmx:press-start` and `rmx:press-end`, so it can replace `press()` when adding hold behaviour.
 
 ```tsx
-import { onLongPress } from '@remix-run/ui/press'
-;<button mix={onLongPress(showDetails, 1000)}>Hold for details</button>
+import { longPress, onLongPress } from '@remix-run/ui/press'
+;<button mix={[longPress(1000), onLongPress(showDetails)]}>Hold for details</button>
 ```
 
-You'll usually want `user-select: none` and `-webkit-user-select: none` on the control so holding does not select its label.
+A completed hold consumes the release click. On native buttons, links, `summary` and button-like inputs, Enter waits for release. A short Enter press clicks the host and a completed hold consumes it. Space and assistive technology clicks keep their normal behaviour. Provide a useful click action or another way to perform the action for people who cannot hold a pointer or key.
 
-A completed hold consumes the release click and ends with `cancelled: true`. On native buttons, links, `summary` and button-like inputs, Enter waits for release. A short Enter press clicks the host and a completed hold consumes it. Space and clicks without a preceding press keep native behavior.
+You'll usually want `user-select: none` and `-webkit-user-select: none` on the control to prevent text selection during a hold.
 
-The Enter release click is untrusted and relies on the browser retaining user activation from keydown. Avoid long durations when the click needs to open a popup or picker. Provide a useful click action or a separate control for people who cannot hold a pointer or key.
+`rmx:long-press` includes `duration`, the configured threshold. Multiple `longPress()` mixins emit one event per distinct duration, and listeners can filter by `event.duration`. Combining `press()` and `longPress()` does not duplicate `rmx:press-start` or `rmx:press-end`. New durations apply to the next press. Removing or changing a duration cancels its pending hold.
 
-## Composing with fast click
+## Event listeners
 
-Use [`fastClick()`](https://github.com/remix-run/remix/blob/main/packages/ui/src/fast-click/README.md) to run existing mouse-click behavior on mouse-down. Put the press mixins before fast click when feedback should start before the click.
+Listen on the host or an ancestor with `onPressStart`, `onPressEnd` and `onLongPress`. Handlers receive the event and an abort signal. The optional `captureBoolean` defaults to false.
 
-Fast click does not wait for `onLongPress`. Combining them can perform the click immediately and the hold action later. Omit fast click when the hold should be an alternative to the ordinary click.
+| Mixin                                    | Event             | Event class       |
+| ---------------------------------------- | ----------------- | ----------------- |
+| `onPressStart(handler, captureBoolean?)` | `rmx:press-start` | `PressStartEvent` |
+| `onPressEnd(handler, captureBoolean?)`   | `rmx:press-end`   | `PressEndEvent`   |
+| `onLongPress(handler, captureBoolean?)`  | `rmx:long-press`  | `LongPressEvent`  |
+
+```tsx
+import { longPress, onLongPress } from '@remix-run/ui/press'
+;<div
+  mix={onLongPress((event) => {
+    console.log(event.duration)
+  })}
+>
+  <button mix={longPress(1000)}>Hold for details</button>
+</div>
+```
+
+Nested enabled hosts emit from the innermost host, and its events bubble to ancestors.
+
+## Fast click
+
+`fastClick()` from `@remix-run/ui/fast-click` clicks on primary mouse-down. It is independent of press detection. The order of the emitting mixin and `fastClick()` determines whether `rmx:press-start` or the early click occurs first.
+
+Fast click does not wait for long press. Combining them can perform the click immediately and the hold action later. Omit fast click when the hold should be an alternative to the ordinary click.

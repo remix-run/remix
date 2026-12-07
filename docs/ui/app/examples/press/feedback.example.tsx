@@ -1,4 +1,4 @@
-import { onPressStart, onPressEnd } from '@remix-run/ui/press'
+import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
 import { css, on, ref, type Handle } from 'remix/component'
 
 export default function ExampleDrumPads() {
@@ -87,6 +87,7 @@ function DrumPad(handle: Handle<{ rotation: number; onPlay(): void; children: st
       type="button"
       data-pressed={pressed ? '' : undefined}
       mix={[
+        press(),
         onPressStart(() => {
           handle.props.onPlay()
           playedOnPress = true

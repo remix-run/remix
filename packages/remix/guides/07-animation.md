@@ -60,7 +60,7 @@ Use the animation helpers from [`@remix-run/ui/animation`](/api/ui/animation/) w
 import { css } from "remix/component";
 import type { Handle } from "remix/component";
 import { spring } from "@remix-run/ui/animation";
-import { onPressStart, onPressEnd } from "@remix-run/ui/press";
+import { press, onPressStart, onPressEnd } from "@remix-run/ui/press";
 
 export function PressStateDemo(handle: Handle) {
   let pressed = false;
@@ -75,6 +75,7 @@ export function PressStateDemo(handle: Handle) {
     <div
       tabIndex={0}
       mix={[
+        press(),
         onPressStart(() => {
           setPressed(true);
         }),

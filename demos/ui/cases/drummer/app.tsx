@@ -1,5 +1,5 @@
 import { css, on, ref, type Handle } from 'remix/component'
-import { onPressStart } from '@remix-run/ui/press'
+import { press, onPressStart } from '@remix-run/ui/press'
 import { Drummer } from './drummer.ts'
 import { tempoEvents } from './tempo-interaction.tsx'
 import {
@@ -131,6 +131,7 @@ function DrumControls(handle: Handle) {
         disabled={!drummer.isPlaying}
         mix={[
           ref((node: HTMLButtonElement) => (stop = node)),
+          press(),
           onPressStart(() => {
             drummer.stop()
             handle.queueTask(() => {
@@ -154,6 +155,7 @@ function TempoDisplay(handle: Handle) {
         <TempoButton
           orientation="up"
           mix={[
+            press(),
             onPressStart(() => {
               drummer.setTempo(drummer.bpm + 1)
             }),
@@ -162,6 +164,7 @@ function TempoDisplay(handle: Handle) {
         />
         <TempoButton
           mix={[
+            press(),
             onPressStart(() => {
               drummer.setTempo(drummer.bpm - 1)
             }),

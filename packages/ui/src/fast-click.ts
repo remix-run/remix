@@ -159,7 +159,7 @@ function trackHost(host: Element, lifetime: AbortSignal) {
  * can still see both. Moving away before release cannot cancel the early action.
  *
  * Works independently of the press mixins. Put press callbacks first for feedback before the
- * click. Combining with `onLongPress` can perform both the click and the hold action.
+ * click. Combining with `longPress()` can perform both the click and the hold action.
  *
  * @example
  * ```tsx

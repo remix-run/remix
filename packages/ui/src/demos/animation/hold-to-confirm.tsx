@@ -1,6 +1,6 @@
 import { css, on, type Handle } from '@remix-run/component'
 import { animateEntrance, animateExit, spring } from '@remix-run/ui/animation'
-import { onPressStart, onPressEnd, onLongPress } from '@remix-run/ui/press'
+import { longPress, onPressStart, onPressEnd, onLongPress } from '@remix-run/ui/press'
 
 // Demo
 const buttonExitAnimation = {
@@ -61,6 +61,7 @@ function HoldButton(handle: Handle<{ onConfirm: () => void }>) {
     <button
       mix={[
         animateExit(buttonExitAnimation),
+        longPress(PRESS_CONFIRM_TIME),
         onPressStart(() => {
           confirming = true
           handle.update()
@@ -71,7 +72,7 @@ function HoldButton(handle: Handle<{ onConfirm: () => void }>) {
         }),
         onLongPress(() => {
           handle.props.onConfirm()
-        }, PRESS_CONFIRM_TIME),
+        }),
         on('click', () => {
           if (window.confirm('Delete this item?')) handle.props.onConfirm()
         }),

@@ -1,6 +1,6 @@
 import { createRoot, on, type Handle } from '@remix-run/component'
 import { fastClick } from '../fast-click.ts'
-import { onPressStart, onPressEnd, onLongPress } from '../press.ts'
+import { press, longPress, onPressStart, onPressEnd, onLongPress } from '../press.ts'
 
 declare global {
   interface Window {
@@ -22,6 +22,7 @@ function Changing(handle: Handle) {
       id="changing"
       data-updated={includeStart ? undefined : ''}
       mix={[
+        press(),
         includeStart && onPressStart(record('start')),
         fastClick(),
         onPressEnd(({ cancelled }) => record(cancelled ? 'cancel' : 'end')()),
@@ -44,6 +45,7 @@ root.render(
       id="early"
       mix={[
         fastClick(),
+        press(),
         onPressStart(record('start')),
         onPressEnd(record('end')),
         on('click', record('click')),
@@ -54,6 +56,7 @@ root.render(
     <button
       id="feedback"
       mix={[
+        press(),
         onPressStart(record('start')),
         fastClick(),
         onPressEnd(record('end')),
@@ -66,6 +69,7 @@ root.render(
       id="long"
       mix={[
         fastClick(),
+        longPress(),
         onLongPress(record('long')),
         onPressEnd(({ cancelled }) => record(cancelled ? 'cancel' : 'end')()),
         on('click', record('click')),
@@ -76,6 +80,7 @@ root.render(
     <button
       id="reverse-long"
       mix={[
+        longPress(),
         onLongPress(record('long')),
         fastClick(),
         onPressEnd(({ cancelled }) => record(cancelled ? 'cancel' : 'end')()),
@@ -84,7 +89,10 @@ root.render(
     >
       Hold and fast click
     </button>
-    <button id="plain-long" mix={[onLongPress(record('long')), on('click', record('click'))]}>
+    <button
+      id="plain-long"
+      mix={[longPress(), onLongPress(record('long')), on('click', record('click'))]}
+    >
       Hold without fast click
     </button>
     <Changing />

@@ -8,7 +8,7 @@ import * as listbox from '@remix-run/ui/listbox'
 import * as menu from '@remix-run/ui/menu'
 import * as popover from '@remix-run/ui/popover'
 import { fastClick } from '@remix-run/ui/fast-click'
-import { onPressStart, onPressEnd } from '@remix-run/ui/press'
+import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
 import * as select from '@remix-run/ui/select'
 import * as tabs from '@remix-run/ui/tabs'
 import { toggle } from '@remix-run/ui/toggle'
@@ -491,6 +491,7 @@ function Controls(handle: Handle<{ pressed: boolean }>) {
           type="button"
           data-pressed={feedbackPressed}
           mix={[
+            press(),
             onPressStart(() => {
               feedbackPressed = true
               void handle.update()

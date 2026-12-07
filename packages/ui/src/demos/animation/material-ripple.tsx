@@ -2,7 +2,7 @@ import type { Handle } from '@remix-run/component'
 import { css, ref } from '@remix-run/component'
 
 import { animateEntrance, animateExit } from '@remix-run/ui/animation'
-import { onPressStart, onPressEnd } from '@remix-run/ui/press'
+import { press, onPressStart, onPressEnd } from '@remix-run/ui/press'
 
 type Ripple = {
   id: number
@@ -45,6 +45,7 @@ export function MaterialRipple(handle: Handle) {
         ref((el) => {
           buttonEl = el
         }),
+        press(),
         onPressStart(({ clientX, clientY }) => {
           createRipple(clientX, clientY)
         }),
