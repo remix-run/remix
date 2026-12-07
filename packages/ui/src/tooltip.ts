@@ -30,6 +30,7 @@ const flushExitByContext = new WeakMap<TooltipContextValue, () => void>()
 type HandleBinding = {
   context: TooltipContextValue | null
   subscribers: Set<() => void>
+  triggers: Set<HTMLElement>
 }
 
 const handleBindings = new WeakMap<object, HandleBinding>()
@@ -64,7 +65,7 @@ export interface TooltipHandle<payload = unknown> {
  * @returns A handle for connecting detached triggers to a shared tooltip context.
  */
 export function createHandle<payload = unknown>(): TooltipHandle<payload> {
-  let binding: HandleBinding = { context: null, subscribers: new Set() }
+  let binding: HandleBinding = { context: null, subscribers: new Set(), triggers: new Set() }
   let handle: TooltipHandle<payload> = {
     get open() {
       return binding.context?.open ?? false
@@ -430,6 +431,15 @@ function TooltipProvider<payload = unknown>(
         containsIncludingShadowRoots(triggerNode, related)
       )
         return
+      // Focus moving directly to another trigger on the same handle hands off without closing.
+      if (related instanceof Node && boundHandle) {
+        let binding = handleBindings.get(boundHandle)
+        if (binding) {
+          for (let candidate of binding.triggers) {
+            if (containsIncludingShadowRoots(candidate, related)) return
+          }
+        }
+      }
       suppressed = false
       setOpen(false, 'trigger-focus')
     },
@@ -457,10 +467,7 @@ function TooltipProvider<payload = unknown>(
         return
       }
       if (group?.warm || handleCooling) {
-        currentDirection =
-          switched && previousTrigger && trigger
-            ? getSwitchDirection(previousTrigger, trigger)
-            : null
+        currentDirection = null
         setOpen(true, 'trigger-hover', true)
         return
       }
@@ -600,9 +607,17 @@ const triggerMixin = createMixin<
     let triggerOptions: TooltipTriggerOptions<unknown> = options === props ? {} : options
     let nextHandle = triggerOptions.handle
     if (hostNode && nextHandle !== subscribedHandle) {
-      if (subscribedHandle) handleBindings.get(subscribedHandle)?.subscribers.delete(notify)
+      if (subscribedHandle) {
+        let prev = handleBindings.get(subscribedHandle)
+        prev?.subscribers.delete(notify)
+        prev?.triggers.delete(hostNode)
+      }
       subscribedHandle = nextHandle
-      if (subscribedHandle) handleBindings.get(subscribedHandle)?.subscribers.add(notify)
+      if (subscribedHandle) {
+        let next = handleBindings.get(subscribedHandle)
+        next?.subscribers.add(notify)
+        next?.triggers.add(hostNode)
+      }
     }
 
     let activeHandle = hostNode ? subscribedHandle : nextHandle
@@ -621,7 +636,9 @@ const triggerMixin = createMixin<
         hostNode = node
         if (nextHandle) {
           subscribedHandle = nextHandle
-          handleBindings.get(subscribedHandle)?.subscribers.add(notify)
+          let binding = handleBindings.get(subscribedHandle)
+          binding?.subscribers.add(notify)
+          binding?.triggers.add(node)
         } else {
           getContext()?.registerTrigger(node)
         }
@@ -637,7 +654,9 @@ const triggerMixin = createMixin<
         )
         signal.addEventListener('abort', () => {
           if (subscribedHandle) {
-            handleBindings.get(subscribedHandle)?.subscribers.delete(notify)
+            let binding = handleBindings.get(subscribedHandle)
+            binding?.subscribers.delete(notify)
+            binding?.triggers.delete(node)
             subscribedHandle = undefined
           }
           if (hostNode === node) hostNode = null

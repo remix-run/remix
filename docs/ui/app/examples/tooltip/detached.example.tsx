@@ -108,6 +108,7 @@ export default function ExampleTooltipDetached() {
           return (
             <tooltip.Portal>
               <div
+                data-direction={direction ?? undefined}
                 mix={[
                   tooltip.popup({
                     placement: 'bottom',
@@ -132,17 +133,17 @@ export default function ExampleTooltipDetached() {
                         transform: 'scale(0.96)',
                       },
                     },
-                    // Glide position and morph size only when handing off between triggers so
-                    // reopening after scrolling never flies in from the previous coordinates.
-                    '&[data-instant]': {
+                    // Glide position and morph size only when handing off between triggers while
+                    // already open, so reopening after scrolling never flies in from old coordinates.
+                    '&[data-direction]': {
                       transition:
                         'left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                     },
-                    '&[data-instant] [data-tooltip-viewport]': {
+                    '&[data-direction] [data-tooltip-viewport]': {
                       transition:
                         'width 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                     },
-                    '&[data-instant] [data-side]': {
+                    '&[data-direction] [data-side]': {
                       transition:
                         'left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                     },
