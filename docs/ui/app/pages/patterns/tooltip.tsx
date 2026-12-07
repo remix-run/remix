@@ -245,11 +245,11 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           Call <code>createHandle()</code> to share one tooltip popup across multiple triggers
           anywhere in the tree. Pass the handle and a <code>payload</code> to each{' '}
           <code>trigger()</code>, and pass a render function to <code>Context</code> receiving{' '}
-          <code>payload</code> and the handoff <code>direction</code>. Transition <code>left</code>{' '}
-          and <code>top</code> only when <code>direction</code> is set (with a short{' '}
-          <code>closeDelay</code> to bridge gaps between buttons) so the popup glides between
-          triggers without flying in on initial open, and compose <code>animateEntrance</code> and{' '}
-          <code>animateExit</code> for directional content transitions.
+          <code>payload</code> and the handoff <code>direction</code>. Add CSS transitions on{' '}
+          <code>left</code> and <code>top</code> (with a short <code>closeDelay</code> to bridge
+          gaps between buttons) so the popup glides smoothly between triggers, and compose{' '}
+          <code>animateEntrance</code> and <code>animateExit</code> for directional content
+          transitions.
         </p>
         <Example id="detached-example" example={detached} />
       </Section>

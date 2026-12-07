@@ -876,9 +876,19 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
         { capture: true, signal: controller.signal },
       )
 
+      function clearPosition() {
+        popup.style.removeProperty('left')
+        popup.style.removeProperty('top')
+        if (context.arrow) {
+          context.arrow.node.style.removeProperty('left')
+          context.arrow.node.style.removeProperty('top')
+        }
+      }
+
       function teardown() {
         transition++
         popup.removeAttribute('data-open')
+        clearPosition()
         cleanupOpen()
       }
 
@@ -917,6 +927,14 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
             if (signal.aborted || current !== transition) return
             finishExit = null
             node.removeAttribute('data-open')
+            // Clear inline coordinates after hiding so CSS transitions on left/top never fly in
+            // from stale pre-scroll coordinates on the next open.
+            node.style.removeProperty('left')
+            node.style.removeProperty('top')
+            if (context.arrow) {
+              context.arrow.node.style.removeProperty('left')
+              context.arrow.node.style.removeProperty('top')
+            }
             cleanupOpen()
           }
           let finished = context.instant ? undefined : finishAnimations([node])

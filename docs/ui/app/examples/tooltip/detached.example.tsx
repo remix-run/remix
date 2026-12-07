@@ -108,7 +108,6 @@ export default function ExampleTooltipDetached() {
           return (
             <tooltip.Portal>
               <div
-                data-direction={direction ?? undefined}
                 mix={[
                   tooltip.popup({
                     placement: 'bottom',
@@ -124,7 +123,8 @@ export default function ExampleTooltipDetached() {
                     font: '500 12px/18px "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',
                     opacity: 0,
                     transform: 'scale(0.96)',
-                    transition: 'opacity 120ms ease, transform 120ms ease',
+                    transition:
+                      'opacity 120ms ease, transform 120ms ease, left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
                     '&[data-state="open"]': {
                       opacity: 1,
                       transform: 'scale(1)',
@@ -133,25 +133,8 @@ export default function ExampleTooltipDetached() {
                         transform: 'scale(0.96)',
                       },
                     },
-                    // Glide position and morph size only when handing off between triggers while
-                    // already open, so reopening after scrolling never flies in from old coordinates.
-                    '&[data-direction]': {
-                      transition:
-                        'left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    },
-                    '&[data-direction] [data-tooltip-viewport]': {
-                      transition:
-                        'width 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    },
-                    '&[data-direction] [data-side]': {
-                      transition:
-                        'left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    },
                     '@media (prefers-reduced-motion: reduce)': {
                       transition: 'none',
-                      '& [data-tooltip-viewport], & [data-side]': {
-                        transition: 'none',
-                      },
                     },
                   }),
                 ]}
@@ -168,6 +151,11 @@ export default function ExampleTooltipDetached() {
                     css({
                       position: 'relative',
                       overflow: 'hidden',
+                      transition:
+                        'width 200ms cubic-bezier(0.22, 1, 0.36, 1), height 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      '@media (prefers-reduced-motion: reduce)': {
+                        transition: 'none',
+                      },
                     }),
                   ]}
                 >
@@ -218,6 +206,11 @@ export default function ExampleTooltipDetached() {
                       height: '6px',
                       background: 'var(--tooltip-bg)',
                       clipPath: 'polygon(0 0, 100% 0, 50% 100%)',
+                      transition:
+                        'left 200ms cubic-bezier(0.22, 1, 0.36, 1), top 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      '@media (prefers-reduced-motion: reduce)': {
+                        transition: 'none',
+                      },
                       '&[data-side="top"]': { top: 'calc(100% - 1px)' },
                       '&[data-side="bottom"]': { bottom: 'calc(100% - 1px)', rotate: '180deg' },
                       '&[data-side="left"]': { left: 'calc(100% - 4px)', rotate: '-90deg' },
