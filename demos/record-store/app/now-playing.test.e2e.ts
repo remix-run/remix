@@ -102,9 +102,9 @@ describe('now playing', () => {
     let track3Title = tracks[2]!.trim()
     let expectedAlbumText = 'Overpass Stereo · Mile Marker Club'
 
-    let playRecordButton = page.locator('[data-play-record]')
-    await playRecordButton.waitFor({ state: 'visible' })
-    await playRecordButton.click()
+    let track1Button = page.locator('[data-play-track="A-1"]')
+    await track1Button.waitFor({ state: 'visible' })
+    await track1Button.click()
 
     let dock = page.locator('[data-now-playing-dock]')
     await dock.waitFor()
@@ -132,9 +132,15 @@ describe('now playing', () => {
       albumText: expectedAlbumText,
       state: 'playing',
     })
-    assert.equal(await playRecordButton.textContent(), 'Pause')
-    assert.equal(await playRecordButton.getAttribute('aria-pressed'), null)
-    let track1Button = page.locator('[data-play-track="A-1"]')
+    // Only the playing track's row is highlighted, via `li:has([data-playing])`.
+    assert.deepEqual(
+      await page.evaluate(() =>
+        [...document.querySelectorAll('li:has([data-playing])')].map((li) =>
+          li.querySelector('[data-play-track]')?.getAttribute('data-play-track'),
+        ),
+      ),
+      ['A-1'],
+    )
     assert.equal(await track1Button.getAttribute('aria-pressed'), null)
     assert.equal(
       await track1Button.getAttribute('aria-label'),
@@ -207,17 +213,17 @@ describe('now playing', () => {
       state: 'playing',
     })
 
-    // Close from /albums (no Play record button on page) moves focus to <main>.
+    // Close from /albums (no track buttons on page) moves focus to <main>.
     await dock.getByRole('button', { name: 'Close player', exact: true }).click()
     await dock.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'MAIN')
 
-    // Return to the record page, play again, pause from dock, then close and check focus returns to Play record.
+    // Return to the record page, play again, pause from dock, then close and check focus returns to the track's button.
     await page.goBack()
     await page.getByRole('heading', { level: 1, name: 'Overpass Stereo', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
 
-    await playRecordButton.click()
+    await track1Button.click()
     await dock.waitFor()
     await page.evaluate(() => {
       let node = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
@@ -233,7 +239,6 @@ describe('now playing', () => {
       albumText: expectedAlbumText,
       state: 'paused',
     })
-    assert.equal(await playRecordButton.textContent(), 'Resume')
     assert.equal(
       await track1Button.getAttribute('aria-label'),
       `Play Side A, track 1: ${track1Title}`,
@@ -242,8 +247,8 @@ describe('now playing', () => {
     await dock.getByRole('button', { name: 'Close player', exact: true }).click()
     await dock.waitFor({ state: 'detached' })
     assert.equal(
-      await page.evaluate(() => document.activeElement?.hasAttribute('data-play-record') ?? false),
-      true,
+      await page.evaluate(() => document.activeElement?.getAttribute('data-play-track')),
+      'A-1',
     )
 
     let vtCalls = await page.evaluate(() => window.__vtCalls ?? 0)
@@ -258,7 +263,6 @@ describe('now playing', () => {
     await page.goto('/albums/overpass-stereo')
     await waitForAppReady(page)
 
-    assert.equal(await page.locator('[data-play-record]').count(), 0)
     assert.equal(await page.locator('[data-play-track]').count(), 0)
   })
 
@@ -279,9 +283,9 @@ describe('now playing', () => {
     await page.goto('/albums/overpass-stereo')
     await waitForAppReady(page)
 
-    let playRecordButton = page.locator('[data-play-record]')
-    await playRecordButton.waitFor({ state: 'visible' })
-    await playRecordButton.click()
+    let track1Button = page.locator('[data-play-track="A-1"]')
+    await track1Button.waitFor({ state: 'visible' })
+    await track1Button.click()
 
     let dock = page.locator('[data-now-playing-dock]')
     await dock.waitFor()
@@ -334,8 +338,8 @@ describe('now playing', () => {
     // Position persists across a full page reload via localStorage.
     await page.goto('/albums/overpass-stereo')
     await waitForAppReady(page)
-    await playRecordButton.waitFor({ state: 'visible' })
-    await playRecordButton.click()
+    await track1Button.waitFor({ state: 'visible' })
+    await track1Button.click()
     await dock.waitFor()
     await dock.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
     let afterReloadBox = (await dock.boundingBox())!

@@ -253,8 +253,14 @@ export const NowPlaying = clientEntry(import.meta.url, function NowPlaying(handl
   })
 
   function closePlayer() {
+    let track = nowPlayingStore.currentTrack
     nowPlayingStore.stop()
-    let playButton = document.querySelector<HTMLButtonElement>('[data-play-record]')
+    // The closed track's button exists only while its album page is showing.
+    let playButton = track
+      ? document.querySelector<HTMLButtonElement>(
+          `[data-play-track="${track.side}-${track.position}"]`,
+        )
+      : null
     if (playButton && !playButton.hidden) {
       playButton.focus()
       return
