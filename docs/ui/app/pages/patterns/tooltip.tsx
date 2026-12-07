@@ -18,6 +18,7 @@ const group = await loadExample('tooltip/group')
 const detached = await loadExample('tooltip/detached')
 const trackCursor = await loadExample('tooltip/track-cursor')
 const disabled = await loadExample('tooltip/disabled')
+const disabledTrigger = await loadExample('tooltip/disabled-trigger')
 
 const anatomyCode = await highlightSource(`
   import * as tooltip from '@remix-run/ui/tooltip'
@@ -277,6 +278,17 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           close it immediately if it is already open.
         </p>
         <Example id="disabled-example" example={disabled} />
+        <h3 id="disabled-trigger">Disabled trigger</h3>
+        <p>
+          Native <code>disabled</code> buttons cannot receive keyboard focus or hover events. Pair{' '}
+          <code>tooltip.trigger()</code> with{' '}
+          <a href="/patterns/button/">
+            <code>button(&#123; focusableWhenDisabled: true &#125;)</code>
+          </a>{' '}
+          to keep the button focusable and hoverable while blocking activation, and expose the same
+          explanation to screen readers with <code>aria-describedby</code>.
+        </p>
+        <Example id="disabled-trigger-example" example={disabledTrigger} />
       </Section>
       <Section id="accessibility" title="Accessibility">
         <p>
