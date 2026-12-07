@@ -46,15 +46,19 @@ const clickCode = await highlightSource(`
 
 export default function FastClickPage(handle: Handle<PageProps>) {
   return () => (
-    <PageLayout page={meta} pages={handle.props.pages}>
-      <Example id="basic" example={basic} hero />
-      <Section id="anatomy" title="Anatomy">
+    <PageLayout
+      page={meta}
+      pages={handle.props.pages}
+      intro={
         <p>
           Add <code>fastClick()</code> to run an element's existing click behavior on primary
-          mouse-down instead of release. It dispatches a click with the pointer's position and
-          button, then suppresses the browser's click on release. Checkbox and radio state, label
-          forwarding, form submission and reset, links, and your own click listeners run once.
+          mouse-down instead of release. It works with native controls and other mixins that respond
+          to clicks.
         </p>
+      }
+    >
+      <Example id="basic" example={basic} hero />
+      <Section id="anatomy" title="Anatomy">
         <CodeBlock html={anatomyCode} />
       </Section>
       <Section id="when" title="Click behavior">
