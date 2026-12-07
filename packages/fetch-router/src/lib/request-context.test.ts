@@ -3,6 +3,7 @@ import assert from '@remix-run/assert'
 import { createContextKey, RequestContext } from './request-context.ts'
 import type { ContextWithEntries, ContextWithEntry } from './request-context.ts'
 import type { IsEqual } from './type-utils.ts'
+import type { ContextKey } from '../index.ts'
 
 function expectTypeEquality<_check extends true>() {}
 
@@ -378,5 +379,16 @@ describe('new RequestContext()', () => {
     assert.equal(context.get, context.get)
     assert.equal(context.has, context.has)
     assert.equal(context.set, context.set)
+  })
+})
+
+describe('ContextKey', () => {
+  it('is exported from the package entry so libraries can name the keys they export', () => {
+    let key: ContextKey<string> = createContextKey<string>()
+    expectTypeEquality<IsEqual<typeof key, ContextKey<string>>>()
+
+    let context = new RequestContext(new Request('https://remix.run/'))
+    context.set(key, 'value')
+    assert.equal(context.get(key), 'value')
   })
 })
