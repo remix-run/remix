@@ -1,18 +1,13 @@
 import type { Handle } from 'remix/component'
 import { Portal, css, on, ref } from 'remix/component'
 
+import { draggable, type DragPosition } from './draggable.ts'
 import { nowPlayingStore } from './now-playing-store.ts'
 
 const METER_BAR_COUNT = 8
 const METER_BAR_INDICES = Array.from({ length: METER_BAR_COUNT }, (_, i) => i)
-const VIEWPORT_MARGIN = 16
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
 const POSITION_STORAGE_KEY = 'record-store-now-playing-pos'
-
-interface StoredPosition {
-  rx: number
-  ry: number
-}
 
 const bevelButtonStyle = css({
   display: 'inline-flex',
@@ -77,31 +72,28 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-function readStoredPosition(): StoredPosition | null {
+function readStoredPosition(): DragPosition | null {
   try {
-    let raw = localStorage.getItem(POSITION_STORAGE_KEY)
-    if (!raw) return null
-    let parsed: unknown = JSON.parse(raw)
+    let parsed: unknown = JSON.parse(localStorage.getItem(POSITION_STORAGE_KEY) ?? 'null')
     if (
       typeof parsed === 'object' &&
       parsed !== null &&
-      typeof (parsed as StoredPosition).rx === 'number' &&
-      typeof (parsed as StoredPosition).ry === 'number' &&
-      Number.isFinite((parsed as StoredPosition).rx) &&
-      Number.isFinite((parsed as StoredPosition).ry)
+      'x' in parsed &&
+      'y' in parsed &&
+      typeof parsed.x === 'number' &&
+      typeof parsed.y === 'number' &&
+      Number.isFinite(parsed.x) &&
+      Number.isFinite(parsed.y)
     ) {
-      return {
-        rx: clamp((parsed as StoredPosition).rx, 0, 1),
-        ry: clamp((parsed as StoredPosition).ry, 0, 1),
-      }
+      return { x: clamp(parsed.x, 0, 1), y: clamp(parsed.y, 0, 1) }
     }
   } catch {
-    // Storage may be unavailable.
+    // Storage may be unavailable or hold an unreadable value.
   }
   return null
 }
 
-function writeStoredPosition(position: StoredPosition | null) {
+function writeStoredPosition(position: DragPosition | null) {
   try {
     if (position === null) {
       localStorage.removeItem(POSITION_STORAGE_KEY)
@@ -116,73 +108,16 @@ function writeStoredPosition(position: StoredPosition | null) {
 // Loaded on demand by the `NowPlaying` host in `now-playing.tsx`, which keeps it mounted across
 // navigations.
 export function NowPlayingDock(handle: Handle) {
-  let dockEl: HTMLElement | null = null
   let progressEl: HTMLProgressElement | null = null
   let timeEl: HTMLSpanElement | null = null
   let meterEl: HTMLDivElement | null = null
   let rafId: number | null = null
 
-  let isNarrow = false
-  let storedPosition: StoredPosition | null = null
-  let activePointerId: number | null = null
-  let dragStartX = 0
-  let dragStartY = 0
-  let dragStartLeft = 0
-  let dragStartTop = 0
-  let dragMoved = false
-
-  function getBounds() {
-    let width = dockEl?.offsetWidth ?? 328
-    let height = dockEl?.offsetHeight ?? 190
-    let maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - VIEWPORT_MARGIN - width)
-    let maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - height)
-    return {
-      minLeft: VIEWPORT_MARGIN,
-      maxLeft,
-      minTop: VIEWPORT_MARGIN,
-      maxTop,
-      baseLeft: maxLeft,
-      baseTop: maxTop,
-    }
-  }
-
-  function applyTranslate(left: number, top: number) {
-    if (!dockEl) return
-    let { minLeft, maxLeft, minTop, maxTop, baseLeft, baseTop } = getBounds()
-    let clampedLeft = clamp(left, minLeft, maxLeft)
-    let clampedTop = clamp(top, minTop, maxTop)
-    dockEl.style.translate = `${Math.round(clampedLeft - baseLeft)}px ${Math.round(clampedTop - baseTop)}px`
-    return { left: clampedLeft, top: clampedTop, minLeft, maxLeft, minTop, maxTop }
-  }
-
-  function saveFromCoords(left: number, top: number) {
-    let { minLeft, maxLeft, minTop, maxTop } = getBounds()
-    let rangeX = maxLeft - minLeft
-    let rangeY = maxTop - minTop
-    storedPosition = {
-      rx: rangeX > 0 ? clamp((left - minLeft) / rangeX, 0, 1) : 1,
-      ry: rangeY > 0 ? clamp((top - minTop) / rangeY, 0, 1) : 1,
-    }
-    writeStoredPosition(storedPosition)
-  }
-
-  function applyPosition() {
-    if (!dockEl) return
-    if (isNarrow || storedPosition === null) {
-      dockEl.style.translate = ''
-      return
-    }
-    let { minLeft, maxLeft, minTop, maxTop } = getBounds()
-    let left = minLeft + storedPosition.rx * (maxLeft - minLeft)
-    let top = minTop + storedPosition.ry * (maxTop - minTop)
-    applyTranslate(left, top)
-  }
-
-  function resetPosition() {
-    storedPosition = null
-    writeStoredPosition(null)
-    if (dockEl) dockEl.style.translate = ''
-  }
+  // The dock only renders in the browser, so read these during setup for the first render.
+  let narrowMedia = window.matchMedia(NARROW_MEDIA_QUERY)
+  let isNarrow = narrowMedia.matches
+  // Kept here as well as in storage so the position survives the dock unmounting between plays.
+  let storedPosition = readStoredPosition()
 
   function stopProgressLoop() {
     if (rafId !== null) {
@@ -233,25 +168,20 @@ export function NowPlayingDock(handle: Handle) {
 
   handle.queueTask(() => {
     if (handle.signal.aborted) return
-    storedPosition = readStoredPosition()
-    let media = window.matchMedia(NARROW_MEDIA_QUERY)
-    isNarrow = media.matches
-    media.addEventListener(
+    narrowMedia.addEventListener(
       'change',
       (event) => {
         isNarrow = event.matches
-        applyPosition()
+        handle.update()
       },
       { signal: handle.signal },
     )
-    window.addEventListener('resize', applyPosition, { signal: handle.signal })
     handle.signal.addEventListener('abort', stopProgressLoop, { once: true })
     nowPlayingStore.subscribe(() => {
       handle.update()
       syncLoopState()
     }, handle.signal)
     syncLoopState()
-    applyPosition()
   })
 
   function closePlayer() {
@@ -271,68 +201,9 @@ export function NowPlayingDock(handle: Handle) {
     main?.focus()
   }
 
-  function onHandlePointerDown(event: PointerEvent) {
-    if (isNarrow || event.button !== 0 || !dockEl) return
-    let target = event.currentTarget as HTMLElement
-    target.setPointerCapture(event.pointerId)
-    target.setAttribute('data-dragging', 'true')
-    activePointerId = event.pointerId
-    dragStartX = event.clientX
-    dragStartY = event.clientY
-    let rect = dockEl.getBoundingClientRect()
-    dragStartLeft = rect.left
-    dragStartTop = rect.top
-    dragMoved = false
-  }
-
-  function onHandlePointerMove(event: PointerEvent) {
-    if (activePointerId !== event.pointerId || isNarrow || !dockEl) return
-    let dx = event.clientX - dragStartX
-    let dy = event.clientY - dragStartY
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragMoved = true
-    applyTranslate(dragStartLeft + dx, dragStartTop + dy)
-  }
-
-  function finishDrag(event: PointerEvent) {
-    if (activePointerId !== event.pointerId) return
-    let target = event.currentTarget as HTMLElement
-    if (target.hasPointerCapture(event.pointerId)) {
-      target.releasePointerCapture(event.pointerId)
-    }
-    target.removeAttribute('data-dragging')
-    activePointerId = null
-    if (dragMoved && dockEl && !isNarrow) {
-      let rect = dockEl.getBoundingClientRect()
-      saveFromCoords(rect.left, rect.top)
-    }
-  }
-
-  function onHandleKeyDown(event: KeyboardEvent) {
-    if (isNarrow || !dockEl) return
-    if (event.key === 'Home') {
-      event.preventDefault()
-      resetPosition()
-      return
-    }
-    let step = event.shiftKey ? 64 : 16
-    let dx = 0
-    let dy = 0
-    if (event.key === 'ArrowLeft') dx = -step
-    else if (event.key === 'ArrowRight') dx = step
-    else if (event.key === 'ArrowUp') dy = -step
-    else if (event.key === 'ArrowDown') dy = step
-    else return
-
-    event.preventDefault()
-    let rect = dockEl.getBoundingClientRect()
-    let applied = applyTranslate(rect.left + dx, rect.top + dy)
-    if (applied) saveFromCoords(applied.left, applied.top)
-  }
-
   return () => {
     let { album, currentTrack, status, hasPrev, hasNext, duration } = nowPlayingStore
     if (status === 'idle' || !album || !currentTrack) {
-      dockEl = null
       progressEl = null
       timeEl = null
       meterEl = null
@@ -349,9 +220,14 @@ export function NowPlayingDock(handle: Handle) {
           data-state={status}
           aria-label="Now playing"
           mix={[
-            ref((node) => {
-              dockEl = node
-              applyPosition()
+            draggable({
+              handle: '[data-now-playing-handle]',
+              disabled: isNarrow,
+              initialPosition: storedPosition,
+              onChange(position) {
+                storedPosition = position
+                writeStoredPosition(position)
+              },
             }),
             css({
               position: 'fixed',
@@ -415,18 +291,10 @@ export function NowPlayingDock(handle: Handle) {
                   cursor: 'grab',
                   userSelect: 'none',
                   borderRadius: '2px',
-                  '&[data-dragging="true"]': { cursor: 'grabbing' },
+                  '&[data-dragging]': { cursor: 'grabbing' },
                   '&:focus-visible': { outline: '2px solid #67ff9a', outlineOffset: '1px' },
                   '@media (max-width: 768px)': { cursor: 'default', touchAction: 'auto' },
                 }),
-                on('pointerdown', (event) => onHandlePointerDown(event)),
-                on('pointermove', (event) => onHandlePointerMove(event)),
-                on('pointerup', (event) => finishDrag(event)),
-                on('pointercancel', (event) => finishDrag(event)),
-                on('dblclick', () => {
-                  if (!isNarrow) resetPosition()
-                }),
-                on('keydown', (event) => onHandleKeyDown(event)),
               ]}
             >
               <span
