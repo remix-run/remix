@@ -25,6 +25,7 @@ const SAMPLE_TRACKS: PlayerTrack[] = [
 ]
 
 interface FakeTrackRun {
+  context: BaseAudioContext
   composition: TrackComposition
   stopped: boolean
   currentTime: number
@@ -43,9 +44,10 @@ function createHarness(options: { deferLoad?: boolean; failFirstLoad?: boolean }
   let synthModule = {
     hashTrackSeed,
     composeTrack,
-    playTrack(_context: BaseAudioContext, composition: TrackComposition): PlaybackHandle {
+    playTrack(context: BaseAudioContext, composition: TrackComposition): PlaybackHandle {
       let ended = Promise.withResolvers<void>()
       let run: FakeTrackRun = {
+        context,
         composition,
         stopped: false,
         currentTime: 0,
@@ -132,6 +134,35 @@ async function waitFor(store: ReturnType<typeof createNowPlayingStore>, predicat
 }
 
 describe('now playing store', () => {
+  it('adopts an AudioContext created during the click and closes extra ones', async () => {
+    let harness = createHarness()
+    let { store } = harness
+    let closed: string[] = []
+    function createGestureContext(name: string) {
+      return {
+        state: 'running',
+        destination: {},
+        async close() {
+          closed.push(name)
+        },
+        async resume() {},
+        async suspend() {},
+      } as unknown as AudioContext
+    }
+
+    let first = createGestureContext('first')
+    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0, first)
+    assert.equal(harness.contextCreations, 0)
+    await waitFor(store, () => harness.runs.length === 1)
+    assert.equal(harness.runs[0]!.context, first)
+
+    // The open context is kept, so a later gesture context is closed instead of replacing it.
+    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 1, createGestureContext('second'))
+    await waitFor(store, () => harness.runs.length === 2)
+    assert.equal(harness.runs[1]!.context, first)
+    assert.deepEqual(closed, ['second'])
+  })
+
   it('lazily creates one AudioContext synchronously, loads synth once, and toggles on the current track', async () => {
     let harness = createHarness()
     let { store } = harness

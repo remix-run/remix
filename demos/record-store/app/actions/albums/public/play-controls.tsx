@@ -1,11 +1,8 @@
 import type { Handle } from 'remix/component'
 import { clientEntry, css, on } from 'remix/component'
 
-import {
-  nowPlayingStore,
-  type PlayerAlbum,
-  type PlayerTrack,
-} from '../../../ui/public/now-playing-store.ts'
+import type { PlayerAlbum, PlayerTrack } from '../../../ui/public/now-playing-store.ts'
+import { getPlayer, loadPlayer, onPlayerLoad, playTrack } from '../../../ui/public/now-playing.tsx'
 
 export interface PlayTrackButtonProps {
   album: PlayerAlbum
@@ -21,19 +18,27 @@ export const PlayTrackButton = clientEntry(
     handle.queueTask(() => {
       if (handle.signal.aborted) return
       hydrated = true
-      nowPlayingStore.subscribe(() => {
-        handle.update()
-      }, handle.signal)
+      // Until the player loads nothing can be playing, so subscribe only once it exists.
+      let player = getPlayer()
+      if (player) {
+        player.nowPlayingStore.subscribe(() => handle.update(), handle.signal)
+      } else {
+        onPlayerLoad(() => {
+          getPlayer()?.nowPlayingStore.subscribe(() => handle.update(), handle.signal)
+          handle.update()
+        }, handle.signal)
+      }
       handle.update()
     })
 
     return () => {
       let { album, tracks, index } = handle.props
       let track = tracks[index]
+      let store = getPlayer()?.nowPlayingStore
       let isPlaying =
-        nowPlayingStore.status === 'playing' &&
-        nowPlayingStore.album?.slug === album.slug &&
-        nowPlayingStore.currentIndex === index
+        store?.status === 'playing' &&
+        store.album?.slug === album.slug &&
+        store.currentIndex === index
       let actionLabel = isPlaying ? 'Pause' : 'Play'
 
       return (
@@ -73,8 +78,10 @@ export const PlayTrackButton = clientEntry(
               },
               '&:focus-visible': { outline: '2px solid #2c3e50', outlineOffset: '2px' },
             }),
+            on('pointerenter', () => void loadPlayer().catch(() => {})),
+            on('focus', () => void loadPlayer().catch(() => {})),
             on('click', () => {
-              nowPlayingStore.playAlbum(album, tracks, index)
+              playTrack(album, tracks, index)
             }),
           ]}
         >

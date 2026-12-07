@@ -29,7 +29,12 @@ export interface NowPlayingStore {
   readonly hasPrev: boolean
   readonly hasNext: boolean
   getLevels(barCount: number): number[]
-  playAlbum(album: PlayerAlbum, tracks: readonly PlayerTrack[], startIndex?: number): void
+  playAlbum(
+    album: PlayerAlbum,
+    tracks: readonly PlayerTrack[],
+    startIndex?: number,
+    context?: AudioContext,
+  ): void
   toggle(): void
   next(): void
   prev(): void
@@ -109,9 +114,12 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     target.dispatchEvent(new Event('change'))
   }
 
-  function ensureContext() {
-    if (!audioContext || audioContext.state === 'closed') {
-      audioContext = createContext()
+  // `gestureContext` was created inside a click that happened before this module finished loading.
+  function ensureContext(gestureContext?: AudioContext) {
+    if (audioContext && audioContext.state !== 'closed') {
+      void gestureContext?.close().catch(() => {})
+    } else {
+      audioContext = gestureContext ?? createContext()
       if (typeof audioContext.createAnalyser === 'function') {
         analyser = audioContext.createAnalyser()
         analyser.fftSize = 64
@@ -136,12 +144,12 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     return synthPromise
   }
 
-  function startTrackAt(index: number) {
+  function startTrackAt(index: number, gestureContext?: AudioContext) {
     if (!album || index < 0 || index >= tracks.length) return
     let targetAlbum = album
     let track = tracks[index]!
     // Create or resume AudioContext synchronously inside the user gesture before awaiting the synth.
-    let ctx = ensureContext()
+    let ctx = ensureContext(gestureContext)
 
     generation++
     let gen = generation
@@ -284,16 +292,20 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
       }
       return levels
     },
-    playAlbum(nextAlbum, nextTracks, startIndex = 0) {
-      if (nextTracks.length === 0) return
+    playAlbum(nextAlbum, nextTracks, startIndex = 0, context) {
+      if (nextTracks.length === 0) {
+        void context?.close().catch(() => {})
+        return
+      }
       let clampedIndex = Math.max(0, Math.min(nextTracks.length - 1, startIndex))
       if (status !== 'idle' && album?.slug === nextAlbum.slug && currentIndex === clampedIndex) {
+        void context?.close().catch(() => {})
         toggle()
         return
       }
       album = nextAlbum
       tracks = [...nextTracks]
-      startTrackAt(clampedIndex)
+      startTrackAt(clampedIndex, context)
     },
     toggle,
     next,

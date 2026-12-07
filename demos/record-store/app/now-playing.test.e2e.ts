@@ -67,11 +67,10 @@ describe('now playing', () => {
       await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
     )
 
-    let synthRequests: string[] = []
+    let lazyRequests: string[] = []
     page.on('request', (request) => {
-      if (request.url().includes('record-synth')) {
-        synthRequests.push(request.url())
-      }
+      let match = /(record-synth|now-playing-store|now-playing-dock)\b/.exec(request.url())
+      if (match) lazyRequests.push(match[1]!)
     })
 
     await page.addInitScript(() => {
@@ -90,9 +89,9 @@ describe('now playing', () => {
     await page.goto('/albums/overpass-stereo')
     await waitForAppReady(page)
 
-    // Dock is hidden when idle and record-synth.ts is not downloaded on initial load.
+    // Dock is hidden when idle, and the store, dock, and synth are not downloaded on initial load.
     assert.equal(await page.locator('[data-now-playing-dock]').count(), 0)
-    assert.equal(synthRequests.length, 0)
+    assert.deepEqual(lazyRequests, [])
 
     let tracks = await page
       .locator('section[aria-labelledby="tracks-heading"] li')
@@ -117,7 +116,11 @@ describe('now playing', () => {
         progress != null && progress.value > 0 && time != null && time !== '0:00' && hasActiveBar
       )
     })
-    assert.ok(synthRequests.length >= 1, 'Expected record-synth.ts to be requested on play')
+    assert.deepEqual([...new Set(lazyRequests)].sort(), [
+      'now-playing-dock',
+      'now-playing-store',
+      'record-synth',
+    ])
 
     await page.evaluate(() => {
       let node = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
