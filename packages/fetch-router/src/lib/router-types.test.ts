@@ -1,6 +1,7 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import type { ContextKey } from '../index.ts'
 import { createRoutes as route } from '../routes.ts'
 import { createAction, createController, type Action, type Controller } from './controller.ts'
 import { createMiddleware, type Middleware, type MiddlewareContext } from './middleware.ts'
@@ -925,5 +926,10 @@ describe('router type inference', () => {
 
     void accountAction
     void adminController
+  })
+
+  it('re-exports ContextKey from the public package entry', () => {
+    let key = createContextKey<string>()
+    expectTypeEquality<IsEqual<typeof key, ContextKey<string>>>()
   })
 })

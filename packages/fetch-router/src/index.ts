@@ -2,13 +2,14 @@ export { createContextKey, RequestContext } from './lib/request-context.ts'
 
 export type {
   AnyParams,
-  ContextEntry,
-  ContextValue,
-  GetContextValue,
   ContextEntries,
+  ContextEntry,
+  ContextKey,
+  ContextValue,
   ContextWithEntries,
   ContextWithEntry,
   ContextWithParams,
+  GetContextValue,
 } from './lib/request-context.ts'
 
 export type { RouterTypes } from './lib/router-types.ts'
