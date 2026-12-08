@@ -361,11 +361,29 @@ export default function TooltipPage(handle: Handle<PageProps>) {
             Present when padding keeps the arrow from pointing at the trigger’s center.
           </ApiEntry>
         </ApiTable>
-        <h3 id="on-tooltip-open-change-reference">onTooltipOpenChange(handler)</h3>
-        <p>
-          Listens for the bubbling <code>TooltipOpenChangeEvent</code> dispatched from the trigger.
-        </p>
+        <h3 id="on-tooltip-open-change-reference">onTooltipOpenChange(handler, captureBoolean?)</h3>
+        <p>Event mixin for the trigger or an ancestor.</p>
         <CodeBlock html={eventCode} />
+        <ApiTable id="on-tooltip-open-change-parameters" label="Parameter" defaults>
+          <ApiEntry
+            name="handler"
+            type="(event: Dispatched<TooltipOpenChangeEvent, target>, signal: AbortSignal) => void | Promise<void>"
+            required
+          >
+            Receives the <a href="#open-change-event-reference">open change event</a> with
+            currentTarget typed as the listening element. The signal is aborted when the listener is
+            removed.
+          </ApiEntry>
+          <ApiEntry name="captureBoolean" type="boolean" defaultValue="false">
+            Listen in the capture phase when true.
+          </ApiEntry>
+        </ApiTable>
+        <h3 id="open-change-event-reference">TooltipOpenChangeEvent</h3>
+        <p>
+          Extends <code>Event</code> with type <code>'rmx:tooltip-open-change'</code>. Dispatched
+          from the trigger, bubbles and is not cancelable. The following readonly properties are on
+          the event itself.
+        </p>
         <ApiTable id="open-change-event-properties" label="Property">
           <ApiEntry name="open" type="boolean">
             Requested state.
@@ -374,6 +392,11 @@ export default function TooltipPage(handle: Handle<PageProps>) {
             What caused the request.
           </ApiEntry>
         </ApiTable>
+        <p>
+          Dispatched after <code>onOpenChange</code>. In controlled mode, describes a request even
+          if the application declines it. Calling <code>preventDefault()</code> does not veto a
+          change. Construct with <code>{'new TooltipOpenChangeEvent(open, reason)'}</code>.
+        </p>
         <h3 id="types-reference">Exported types</h3>
         <ApiTable id="types-types">
           <ApiEntry id="type-TooltipContextProps" name="TooltipContextProps" type="interface">
