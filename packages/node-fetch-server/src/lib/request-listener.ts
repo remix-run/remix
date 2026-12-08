@@ -7,11 +7,14 @@ import {
   getFastDefaultContentType,
   getFastResponsePayload,
   isPlainHeadersRecord,
+  markFastResponseBodyUsed,
 } from './fast-response.ts'
 import type { ClientAddress, ErrorHandler, FetchHandler } from './fetch-handler.ts'
-import { createNodeRequest, isFastIncomingMessage } from './node-request.ts'
+import { createNodeRequest } from './node-request.ts'
 import type { NodeServerRequest, NodeServerResponse } from './request-abort.ts'
 import { RequestLifecycle } from './request-abort.ts'
+
+const nonAsciiRE = /[^\x00-\x7f]/
 
 // RFC 9113 § 8.2.2 allows TE: trailers only on requests. Node also rejects legacy HTTP2-Settings.
 const http2ConnectionSpecificHeaders = [
@@ -147,6 +150,10 @@ export function createInternalRequestListener(
       return sendErrorResponse(res, onError, error, lifecycle)
     }
 
+    if (res.destroyed) {
+      lifecycle.close()
+    }
+
     let response: Response | Promise<Response>
     try {
       response = expectsClient
@@ -217,11 +224,12 @@ function sendResponseForRequest(
   lifecycle: RequestLifecycle,
 ): Promise<void> | void {
   if (isResponseClosed(res, lifecycle) || lifecycle.aborted) {
+    cancelUnconsumedResponseBody(response)
     lifecycle.complete()
     return
   }
 
-  let pending: PendingResponseBody | undefined
+  let pending: PendingResponseWrite | undefined
   try {
     pending = startResponseWrite(res, response, lifecycle)
   } catch (error) {
@@ -232,9 +240,26 @@ function sendResponseForRequest(
   if (pending === undefined) return
 
   lifecycle.observeResponse(res)
-  return writeResponseBody(res, pending.body, lifecycle, pending.contentLength).catch((error) =>
-    handleResponseSendError(res, onError, error, lifecycle),
-  )
+  let writePromise =
+    pending.kind === 'drain'
+      ? finishDrainedResponse(res, lifecycle)
+      : writeResponseBody(res, pending.body, lifecycle, pending.contentLength)
+  return writePromise.catch((error) => handleResponseSendError(res, onError, error, lifecycle))
+}
+
+function cancelUnconsumedResponseBody(response: Response): void {
+  if (response == null) return
+  let fastPayload = getFastResponsePayload(response)
+  if (fastPayload !== undefined) {
+    if (fastPayload.body instanceof ReadableStream) {
+      markFastResponseBodyUsed(response)
+      if (!fastPayload.body.locked) void fastPayload.body.cancel().catch(() => undefined)
+    }
+    return
+  }
+  if (response.body != null && !response.body.locked) {
+    void response.body.cancel().catch(() => undefined)
+  }
 }
 
 async function handleResponseSendError(
@@ -755,12 +780,6 @@ function unquoteHeaderValue(value: string): string {
 function createHeadersInit(req: NodeServerRequest): Record<string, string> {
   let raw = req.headers
 
-  // Fast path for HTTP/1.x `FastIncomingMessage`: no HTTP/2 pseudo-headers and only `set-cookie`
-  // can be array-valued in Node's parsed `req.headers`.
-  if (isFastIncomingMessage(req) && raw['set-cookie'] === undefined) {
-    return raw as Record<string, string>
-  }
-
   // On HTTP/1.x, `req.headers` has no pseudo-headers and usually only string values.
   if (req.httpVersionMajor === 1) {
     let canReuse = true
@@ -808,42 +827,35 @@ export async function sendResponse(res: NodeServerResponse, response: Response):
   await writeResponse(res, response)
 }
 
-interface PendingResponseBody {
-  body: ReadableStream<Uint8Array>
-  contentLength: number | undefined
+type PendingResponseWrite =
+  | { kind: 'stream'; body: ReadableStream<Uint8Array>; contentLength: number | undefined }
+  | { kind: 'drain' }
+
+function fitsWithoutBackpressure(res: NodeServerResponse, byteLength: number): boolean {
+  return (
+    byteLength <= (res.writableHighWaterMark || 16_384) && (res.socket?.writableLength ?? 0) === 0
+  )
+}
+
+async function finishDrainedResponse(
+  res: NodeServerResponse,
+  lifecycle?: RequestLifecycle,
+): Promise<void> {
+  await waitForDrainOrClose(res)
+  if (!(lifecycle?.closed ?? false) && !res.destroyed) {
+    res.end()
+    lifecycle?.complete()
+  }
 }
 
 function startResponseWrite(
   res: NodeServerResponse,
   response: Response,
   lifecycle?: RequestLifecycle,
-): PendingResponseBody | undefined {
+): PendingResponseWrite | undefined {
   let fastPayload = getFastResponsePayload(response)
   if (fastPayload !== undefined) {
-    let body = fastPayload.body
-    let contentLength = writeFastResponseHead(res, fastPayload)
-    if (body === null || res.req.method === 'HEAD') {
-      if (body instanceof ReadableStream) void body.cancel().catch(() => undefined)
-      res.end()
-      lifecycle?.complete()
-      return undefined
-    }
-    if (typeof body === 'string' || body instanceof Uint8Array) {
-      res.end(body)
-      lifecycle?.complete()
-      return undefined
-    }
-    if (body instanceof ArrayBuffer) {
-      res.end(new Uint8Array(body))
-      lifecycle?.complete()
-      return undefined
-    }
-    if (ArrayBuffer.isView(body)) {
-      res.end(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
-      lifecycle?.complete()
-      return undefined
-    }
-    return { body: body instanceof Blob ? body.stream() : body, contentLength }
+    return startFastResponseWrite(res, fastPayload, response, lifecycle)
   }
 
   let contentLength = writeResponseHead(res, response)
@@ -852,7 +864,7 @@ function startResponseWrite(
     lifecycle?.complete()
     return undefined
   }
-  return { body: response.body, contentLength }
+  return { kind: 'stream', body: response.body, contentLength }
 }
 
 async function writeResponse(
@@ -861,7 +873,10 @@ async function writeResponse(
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
   let pending = startResponseWrite(res, response, lifecycle)
-  if (pending !== undefined) {
+  if (pending === undefined) return
+  if (pending.kind === 'drain') {
+    await finishDrainedResponse(res, lifecycle)
+  } else {
     await writeResponseBody(res, pending.body, lifecycle, pending.contentLength)
   }
 }
@@ -872,7 +887,7 @@ function isHttp1Response(res: NodeServerResponse): res is http.ServerResponse {
 
 function getFastBodyByteLength(body: FastResponsePayload['body']): number | undefined {
   if (typeof body === 'string') return Buffer.byteLength(body)
-  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return body.byteLength
+  if (body instanceof Uint8Array) return body.byteLength
   if (body instanceof Blob) return body.size
   return undefined
 }
@@ -918,16 +933,17 @@ function writeHttp2Head(
   res.writeHead(status, headers)
 }
 
-function writeFastResponseHead(
+function startFastResponseWrite(
   res: NodeServerResponse,
   payload: FastResponsePayload,
-): number | undefined {
+  response: Response,
+  lifecycle?: RequestLifecycle,
+): PendingResponseWrite | undefined {
   let { status, statusText, body, headers, headersInit } = payload
   let bodyByteLength = getFastBodyByteLength(body)
+  let isHead = res.req.method === 'HEAD'
   let isStreamingBody =
-    body !== null &&
-    res.req.method !== 'HEAD' &&
-    (body instanceof Blob || body instanceof ReadableStream)
+    body !== null && !isHead && (body instanceof Blob || body instanceof ReadableStream)
   // If `headers` is already materialized, `FastResponse` already applied the default Content-Type;
   // its absence means the caller explicitly deleted it.
   let defaultContentType = headers === undefined ? getFastDefaultContentType(body) : undefined
@@ -940,6 +956,10 @@ function writeFastResponseHead(
     !res.hasHeader('transfer-encoding') &&
     !res.hasHeader('trailer')
 
+  let contentLength: number | undefined
+  let hasNonAsciiHead = false
+
+  let usedPlainFastPath = false
   if (
     isHttp1Response(res) &&
     headers === undefined &&
@@ -947,76 +967,168 @@ function writeFastResponseHead(
   ) {
     let hasContentType = false
     let explicitContentLength: string | undefined
+    let plainValid = true
+    let plainNonAscii = statusText.length > 0 && nonAsciiRE.test(statusText)
+    let plainAutoLength = allowAutoLength
 
     if (headersInit !== undefined) {
+      let firstKey: string | undefined
+      let seenKeys: Set<string> | undefined
+
       for (let key in headersInit) {
         if (!Object.hasOwn(headersInit, key)) continue
-        let len = key.length
+        let value = headersInit[key]
+        // Non-string values (arrays, numbers, undefined) or untrimmed whitespace fall back to
+        // `new Headers()` for spec-compliant coercion, trimming, and validation.
         if (
-          key === 'content-type' ||
-          key === 'Content-Type' ||
-          (len === 12 && key.toLowerCase() === 'content-type')
+          typeof value !== 'string' ||
+          (value.length > 0 &&
+            (value.charCodeAt(0) <= 32 || value.charCodeAt(value.length - 1) <= 32))
         ) {
+          plainValid = false
+          break
+        }
+        let lower = key.toLowerCase()
+        if (firstKey === undefined) {
+          firstKey = lower
+        } else if (seenKeys === undefined) {
+          if (lower === firstKey) {
+            plainValid = false
+            break
+          }
+          seenKeys = new Set([firstKey, lower])
+        } else if (seenKeys.has(lower)) {
+          plainValid = false
+          break
+        } else {
+          seenKeys.add(lower)
+        }
+
+        if (!plainNonAscii && nonAsciiRE.test(value)) {
+          plainNonAscii = true
+        }
+        if (lower === 'content-type') {
           hasContentType = true
-        } else if (
-          key === 'content-length' ||
-          key === 'Content-Length' ||
-          (len === 14 && key.toLowerCase() === 'content-length')
-        ) {
-          allowAutoLength = false
-          explicitContentLength = headersInit[key]
-        } else if (
-          (len === 17 && key.toLowerCase() === 'transfer-encoding') ||
-          (len === 7 && key.toLowerCase() === 'trailer')
-        ) {
-          allowAutoLength = false
+        } else if (lower === 'content-length') {
+          plainAutoLength = false
+          explicitContentLength = value
+        } else if (lower === 'transfer-encoding' || lower === 'trailer') {
+          plainAutoLength = false
         }
       }
     }
 
-    let autoContentType =
-      defaultContentType !== undefined && !hasContentType ? defaultContentType : undefined
-    let outHeaders: Record<string, string> | undefined = headersInit
-    if (autoContentType !== undefined || allowAutoLength) {
-      outHeaders = headersInit !== undefined ? { ...headersInit } : {}
-      if (autoContentType !== undefined) outHeaders['Content-Type'] = autoContentType
-      if (allowAutoLength) outHeaders['Content-Length'] = String(bodyByteLength)
+    if (plainValid) {
+      usedPlainFastPath = true
+      hasNonAsciiHead = plainNonAscii
+      let autoContentType =
+        defaultContentType !== undefined && !hasContentType ? defaultContentType : undefined
+      let outHeaders: Record<string, string> | undefined = headersInit
+      if (autoContentType !== undefined || plainAutoLength) {
+        outHeaders = headersInit !== undefined ? { ...headersInit } : {}
+        if (autoContentType !== undefined) outHeaders['Content-Type'] = autoContentType
+        if (plainAutoLength) outHeaders['Content-Length'] = String(bodyByteLength)
+      }
+
+      if (outHeaders !== undefined) {
+        res.writeHead(status, statusText, outHeaders)
+      } else {
+        res.writeHead(status, statusText)
+      }
+      if (isStreamingBody) {
+        contentLength =
+          explicitContentLength !== undefined
+            ? parseContentLength(explicitContentLength)
+            : bodyByteLength
+      }
+    }
+  }
+
+  if (!usedPlainFastPath) {
+    let headersObj = headersToRecord(headers ?? new Headers(headersInit))
+    if (defaultContentType !== undefined && headersObj['content-type'] === undefined) {
+      headersObj['content-type'] = defaultContentType
+    }
+    if (
+      allowAutoLength &&
+      headersObj['content-length'] === undefined &&
+      headersObj['transfer-encoding'] === undefined &&
+      headersObj.trailer === undefined
+    ) {
+      headersObj['content-length'] = String(bodyByteLength)
     }
 
-    if (outHeaders !== undefined) {
-      res.writeHead(status, statusText, outHeaders)
+    if (isHttp1Response(res)) {
+      if (typeof body === 'string') {
+        hasNonAsciiHead =
+          (statusText.length > 0 && nonAsciiRE.test(statusText)) ||
+          hasNonAsciiHeaderValue(headersObj)
+      }
+      res.writeHead(status, statusText, headersObj)
     } else {
-      res.writeHead(status, statusText)
+      writeHttp2Head(res, status, headersObj)
     }
-    if (!isStreamingBody) return undefined
-    return explicitContentLength !== undefined
-      ? parseContentLength(explicitContentLength)
-      : bodyByteLength
+
+    if (isStreamingBody) {
+      contentLength =
+        headersObj['content-length'] !== undefined
+          ? parseContentLength(headersObj['content-length'])
+          : bodyByteLength
+    }
   }
 
-  let headersObj = headersToRecord(headers ?? new Headers(headersInit))
-  if (defaultContentType !== undefined && headersObj['content-type'] === undefined) {
-    headersObj['content-type'] = defaultContentType
-  }
-  if (
-    allowAutoLength &&
-    headersObj['content-length'] === undefined &&
-    headersObj['transfer-encoding'] === undefined &&
-    headersObj.trailer === undefined
-  ) {
-    headersObj['content-length'] = String(bodyByteLength)
+  if (body === null || isHead) {
+    if (body instanceof ReadableStream) {
+      markFastResponseBodyUsed(response)
+      void body.cancel().catch(() => undefined)
+    }
+    res.end()
+    lifecycle?.complete()
+    return undefined
   }
 
-  if (isHttp1Response(res)) {
-    res.writeHead(status, statusText, headersObj)
-  } else {
-    writeHttp2Head(res, status, headersObj)
+  markFastResponseBodyUsed(response)
+
+  if (typeof body === 'string' || body instanceof Uint8Array) {
+    // Node concatenates HTTP/1 headers and a string `res.end(body)` argument as UTF-8, which
+    // would corrupt `0x80–0xFF` (`obs-text`) bytes in headers or `statusText`. Passing a Buffer
+    // keeps headers Latin-1 encoded while writing the body as UTF-8.
+    let chunk: string | Uint8Array =
+      typeof body === 'string' && hasNonAsciiHead ? Buffer.from(body) : body
+    if (fitsWithoutBackpressure(res, bodyByteLength!)) {
+      res.end(chunk)
+      lifecycle?.complete()
+      return undefined
+    }
+    // @ts-expect-error - Node typings for http2 require a 2nd parameter to write but it's optional
+    if (res.write(chunk) === false) {
+      return { kind: 'drain' }
+    }
+    res.end()
+    lifecycle?.complete()
+    return undefined
   }
 
-  if (!isStreamingBody) return undefined
-  return headersObj['content-length'] !== undefined
-    ? parseContentLength(headersObj['content-length'])
-    : bodyByteLength
+  return {
+    kind: 'stream',
+    body: body instanceof Blob ? body.stream() : body,
+    contentLength,
+  }
+}
+
+function hasNonAsciiHeaderValue(headers: Record<string, string | string[]>): boolean {
+  for (let key in headers) {
+    if (!Object.hasOwn(headers, key)) continue
+    let value = headers[key]
+    if (Array.isArray(value)) {
+      for (let item of value) {
+        if (nonAsciiRE.test(item)) return true
+      }
+    } else if (nonAsciiRE.test(value)) {
+      return true
+    }
+  }
+  return false
 }
 
 function parseContentLength(value: string | string[] | undefined): number | undefined {
@@ -1095,7 +1207,11 @@ async function writeResponseBody(
       return
     }
 
-    if (contentLength !== undefined && result.value.byteLength === contentLength) {
+    if (
+      contentLength !== undefined &&
+      result.value.byteLength === contentLength &&
+      fitsWithoutBackpressure(res, result.value.byteLength)
+    ) {
       if (!(lifecycle?.closed ?? responseClosed)) {
         res.end(result.value)
         lifecycle?.complete()

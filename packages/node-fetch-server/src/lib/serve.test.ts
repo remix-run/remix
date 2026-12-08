@@ -1120,40 +1120,265 @@ describe('serve()', () => {
     assert.equal(result, 'len:0')
   })
 
-  it('rejects FastIncomingMessage direct reads when aborted or error is emitted without destroy', async () => {
+  it('rejects FastIncomingMessage direct reads when aborted or error is emitted without destroy', async (t) => {
     let socket1 = new net.Socket()
+    t.after(() => socket1.destroy())
     let req1 = new FastIncomingMessage(socket1)
     let res1 = new http.ServerResponse(req1)
-    let listener1 = createRequestListener(async (request) => {
-      let pending = request.text()
-      req1.emit('aborted')
-      await assert.rejects(pending, { name: 'AbortError' })
-      assert.equal(request.signal.aborted, true)
-      return new FastResponse('ok')
-    })
+    let error1: unknown
+    let completed1 = false
+    let listener1 = createRequestListener(
+      async (request) => {
+        let pending = request.text()
+        req1.emit('aborted')
+        await assert.rejects(pending, { name: 'AbortError' })
+        assert.equal(request.signal.aborted, true)
+        // Late error after abort must be absorbed without crashing the process.
+        assert.doesNotThrow(() => req1.emit('error', new Error('late-after-aborted')))
+        completed1 = true
+        return new FastResponse('ok')
+      },
+      {
+        onError(error) {
+          error1 = error
+        },
+      },
+    )
     req1.method = 'POST'
     req1.url = '/'
     req1.headers = { host: 'localhost', 'content-length': '10' }
     await listener1(req1, res1)
-    socket1.destroy()
+    assert.equal(error1, undefined)
+    assert.equal(completed1, true)
 
     let socket2 = new net.Socket()
+    t.after(() => socket2.destroy())
     let req2 = new FastIncomingMessage(socket2)
     let res2 = new http.ServerResponse(req2)
     let boom = new Error('boom')
-    let listener2 = createRequestListener(async (request) => {
-      let pending = request.text()
-      req2.emit('error', boom)
-      await assert.rejects(pending, (error) => error === boom)
-      assert.equal(request.signal.aborted, true)
-      assert.equal(request.signal.reason, boom)
-      return new FastResponse('ok')
-    })
+    let error2: unknown
+    let completed2 = false
+    let listener2 = createRequestListener(
+      async (request) => {
+        let pending = request.text()
+        req2.emit('error', boom)
+        await assert.rejects(pending, (error) => error === boom)
+        assert.equal(request.signal.aborted, true)
+        assert.equal(request.signal.reason, boom)
+        completed2 = true
+        return new FastResponse('ok')
+      },
+      {
+        onError(error) {
+          error2 = error
+        },
+      },
+    )
     req2.method = 'POST'
     req2.url = '/'
     req2.headers = { host: 'localhost', 'content-length': '10' }
     await listener2(req2, res2)
-    socket2.destroy()
+    assert.equal(error2, undefined)
+    assert.equal(completed2, true)
+  })
+
+  it('rejects FastIncomingMessage mid-body TCP disconnect with DOMException AbortError', async (t) => {
+    let readingStarted = createDeferred()
+    let rejectedError: unknown
+    let bodyRejected = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        let pending = request.text()
+        readingStarted.resolve()
+        try {
+          await pending
+          return new FastResponse('unexpected')
+        } catch (error) {
+          rejectedError = error
+          bodyRejected.resolve()
+          throw error
+        }
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let socket = net.connect({ host: '127.0.0.1', port: server.port })
+    t.after(() => socket.destroy())
+    await new Promise<void>((resolve) => socket.once('connect', resolve))
+    socket.write('POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\npartial')
+    await readingStarted.promise
+    socket.resetAndDestroy()
+
+    await bodyRejected.promise
+    assert.ok(rejectedError instanceof DOMException)
+    assert.equal(rejectedError.name, 'AbortError')
+  })
+
+  it('preserves keep-alive sockets when req.destroy() runs after direct body consumption', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        return new FastResponse(`echo:${await request.text()}`)
+      },
+    })
+    t.after(() => server.stop(true))
+
+    server.server.prependListener('request', (req, res) => {
+      res.on('finish', () => req.destroy())
+    })
+
+    let agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    t.after(() => agent.destroy())
+
+    function post(body: string): Promise<{ text: string; reused: boolean }> {
+      return new Promise((resolve, reject) => {
+        let req = http.request(
+          {
+            host: '127.0.0.1',
+            port: server.port,
+            method: 'POST',
+            agent,
+            headers: { 'Content-Length': Buffer.byteLength(body) },
+          },
+          (res) => {
+            let chunks: Buffer[] = []
+            res.on('data', (chunk: Buffer) => chunks.push(chunk))
+            res.on('end', () =>
+              resolve({ text: Buffer.concat(chunks).toString('utf8'), reused: req.reusedSocket }),
+            )
+            res.on('error', reject)
+          },
+        )
+        req.on('error', reject)
+        req.end(body)
+      })
+    }
+
+    let r1 = await post('one')
+    let r2 = await post('two')
+    assert.equal(r1.text, 'echo:one')
+    assert.equal(r2.text, 'echo:two')
+    assert.equal(r2.reused, true)
+  })
+
+  it('does not truncate large FastResponse during graceful stop() when another request finishes first', async (t) => {
+    let payload = Buffer.alloc(4 * 1024 * 1024, 0x61)
+    let largeEntered = createDeferred()
+    let smallEntered = createDeferred()
+    let releaseLarge = createDeferred()
+    let releaseSmall = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        if (new URL(request.url).pathname === '/large') {
+          largeEntered.resolve()
+          await releaseLarge.promise
+          return new FastResponse(payload, {
+            headers: { 'Content-Type': 'application/octet-stream' },
+          })
+        }
+        smallEntered.resolve()
+        await releaseSmall.promise
+        return new FastResponse('small')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    // Start `/large` on a paused raw socket so the 4 MiB response hits backpressure.
+    let largeSocket = net.connect({ host: '127.0.0.1', port: server.port })
+    t.after(() => largeSocket.destroy())
+    await new Promise<void>((resolve) => largeSocket.once('connect', resolve))
+    largeSocket.pause()
+    largeSocket.write('GET /large HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+
+    let smallPromise = fetch(new URL('/small', server.url))
+    await Promise.all([largeEntered.promise, smallEntered.promise])
+
+    let stopPromise = server.stop()
+    releaseLarge.resolve()
+    releaseSmall.resolve()
+
+    let smallRes = await smallPromise
+    assert.equal(await smallRes.text(), 'small')
+
+    // Now drain `/large` and verify every single byte arrived without premature socket close.
+    let received = await new Promise<Buffer>((resolve, reject) => {
+      let chunks: Buffer[] = []
+      largeSocket.on('data', (chunk) => chunks.push(chunk))
+      largeSocket.on('end', () => resolve(Buffer.concat(chunks)))
+      largeSocket.on('error', reject)
+      largeSocket.resume()
+    })
+    let bodyStart = received.indexOf('\r\n\r\n') + 4
+    assert.equal(received.subarray(bodyStart).byteLength, payload.byteLength)
+
+    await stopPromise
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('rejects invalid JSON with SyntaxError and handles blob() with missing or repeated Content-Type', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        let pathname = new URL(request.url).pathname
+        if (pathname === '/bad-json') {
+          try {
+            await request.json()
+            return new FastResponse('unexpected')
+          } catch (error) {
+            return FastResponse.json({ isSyntaxError: error instanceof SyntaxError })
+          }
+        }
+        let blob = await request.blob()
+        return FastResponse.json({ type: blob.type, text: await blob.text() })
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let badJsonRes = await fetch(new URL('/bad-json', server.url), {
+      method: 'POST',
+      body: '{invalid',
+    })
+    assert.deepEqual(await badJsonRes.json(), { isSyntaxError: true })
+
+    // No Content-Type header
+    let rawNoCt = await new Promise<string>((resolve, reject) => {
+      let req = http.request(
+        {
+          host: '127.0.0.1',
+          port: server.port,
+          path: '/blob',
+          method: 'POST',
+          headers: { 'Content-Length': 5 },
+        },
+        (res) => {
+          let chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+          res.on('error', reject)
+        },
+      )
+      req.on('error', reject)
+      req.end('hello')
+    })
+    assert.deepEqual(JSON.parse(rawNoCt), { type: '', text: 'hello' })
+
+    // Repeated Content-Type hits MIME cache
+    for (let i = 0; i < 2; i++) {
+      let blobRes = await fetch(new URL('/blob', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv; Charset=UTF-8' },
+        body: `row-${i}`,
+      })
+      assert.deepEqual(await blobRes.json(), { type: 'text/csv;charset=utf-8', text: `row-${i}` })
+    }
   })
 })
 

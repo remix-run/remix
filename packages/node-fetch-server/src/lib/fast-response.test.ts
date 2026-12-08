@@ -45,9 +45,11 @@ describe('FastResponse', () => {
     assert.throws(() => new FastResponse('ok', { statusText: 'Bad\r\nLine' }), TypeError)
     assert.throws(() => FastResponse.json(undefined), TypeError)
     assert.throws(() => FastResponse.redirect('https://example.com', 200), RangeError)
+    assert.throws(() => FastResponse.redirect('not-a-url', 200), TypeError)
     assert.throws(() => FastResponse.redirect('https://example.com:99999/a'), TypeError)
     assert.throws(() => FastResponse.redirect('https://[invalid]/a'), TypeError)
     assert.throws(() => FastResponse.redirect('/relative'), TypeError)
+    assert.throws(() => new FastResponse('hi', 'invalid' as unknown as ResponseInit), TypeError)
     assert.throws(
       () => new FastResponse('hi', { headers: null as unknown as HeadersInit }),
       TypeError,
@@ -56,6 +58,9 @@ describe('FastResponse', () => {
       () => FastResponse.json({}, { headers: null as unknown as HeadersInit }),
       TypeError,
     )
+    let lockedStream = new ReadableStream<Uint8Array>()
+    lockedStream.getReader()
+    assert.throws(() => new FastResponse(lockedStream), TypeError)
   })
 
   it('snapshots caller-owned Headers instances and applies default Content-Type', () => {
@@ -139,6 +144,7 @@ describe('FastResponse', () => {
     assert.equal(redirect.ok, false)
     assert.equal(redirect.body, null)
     assert.equal(redirect.headers.get('Location'), 'https://example.com/next')
+    assert.throws(() => redirect.headers.set('X-Mutable', '1'), TypeError)
 
     let error = FastResponse.error()
     assert.equal(error.type, 'error')
@@ -284,28 +290,78 @@ describe('FastResponse', () => {
     assert.equal(await mapRes.text(), 'from-map')
   })
 
+  it('preserves FormData/URLSearchParams Content-Type, headers SameObject identity, and buffer snapshots', async () => {
+    let fd = new FormData()
+    fd.set('name', 'remix')
+    let fdRes = new FastResponse(fd, { headers: new Headers({ 'X-Custom': '1' }) })
+    assert.match(fdRes.headers.get('Content-Type') ?? '', /^multipart\/form-data; boundary=/)
+    assert.equal((await fdRes.formData()).get('name'), 'remix')
+
+    let paramsRes = new FastResponse(new URLSearchParams({ a: '1' }), {
+      headers: new Headers({ 'X-Custom': '1' }),
+    })
+    assert.equal(
+      paramsRes.headers.get('Content-Type'),
+      'application/x-www-form-urlencoded;charset=UTF-8',
+    )
+
+    // `[SameObject]` on `headers` across `#materialize()` and post-materialization mutations.
+    let sameObjRes = new FastResponse('hello')
+    let headersRef = sameObjRes.headers
+    assert.equal(await sameObjRes.text(), 'hello')
+    assert.equal(sameObjRes.headers, headersRef)
+    headersRef.set('X-After', 'yes')
+    assert.equal(sameObjRes.headers.get('X-After'), 'yes')
+
+    let cloneCheck = new FastResponse('clone-body')
+    let cloneHeadersRef = cloneCheck.headers
+    let firstClone = cloneCheck.clone()
+    cloneHeadersRef.set('X-Later', '2')
+    assert.equal(firstClone.headers.get('X-Later'), null)
+    assert.equal(cloneCheck.clone().headers.get('X-Later'), '2')
+
+    // Snapshots caller-owned plain objects and BufferSources at construction time.
+    let plainHeaders = { 'X-Role': 'user' }
+    let snapshotRes = new FastResponse('ok', { headers: plainHeaders })
+    plainHeaders['X-Role'] = 'admin'
+    assert.equal(snapshotRes.headers.get('X-Role'), 'user')
+
+    let bytes = new Uint8Array([65, 66, 67])
+    let bufRes = new FastResponse(bytes)
+    bytes[0] = 90
+    assert.equal(await bufRes.text(), 'ABC')
+
+    let sab = new SharedArrayBuffer(3)
+    new Uint8Array(sab).set([65, 66, 67])
+    let sabRes = new FastResponse(new Uint8Array(sab) as unknown as BodyInit)
+    let nativeSabRes = new Response(new Uint8Array(sab) as unknown as BodyInit)
+    assert.equal(await sabRes.text(), await nativeSabRes.text())
+    assert.equal(sabRes.headers.get('Content-Type'), nativeSabRes.headers.get('Content-Type'))
+  })
+
   it('does not emit Content-Length alongside Transfer-Encoding or Trailer (RFC 9112)', async (t) => {
+    let sendErrors: unknown[] = []
     let server = http.createServer((req, res) => {
+      let pending: Promise<void>
       if (req.url === '/preset-te') {
         res.setHeader('Transfer-Encoding', 'chunked')
-        void sendResponse(res, new FastResponse('chunked-body'))
-        return
-      }
-      if (req.url === '/plain-te') {
-        void sendResponse(
+        pending = sendResponse(res, new FastResponse('chunked-body'))
+      } else if (req.url === '/plain-te') {
+        pending = sendResponse(
           res,
           new FastResponse('chunked-plain', {
             headers: { 'Transfer-Encoding': 'chunked' },
           }),
         )
-        return
+      } else {
+        pending = sendResponse(
+          res,
+          new FastResponse('trailer-body', {
+            headers: { Trailer: 'X-Checksum' },
+          }),
+        )
       }
-      void sendResponse(
-        res,
-        new FastResponse('trailer-body', {
-          headers: { Trailer: 'X-Checksum' },
-        }),
-      )
+      pending.catch((error) => sendErrors.push(error))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     t.after(
@@ -320,9 +376,10 @@ describe('FastResponse', () => {
     assert.ok(address && typeof address !== 'string')
     let { port } = address
 
-    function readRawHead(path: string): Promise<string> {
+    function readRawResponse(path: string): Promise<{ head: string; body: string }> {
       return new Promise((resolve, reject) => {
         let socket = net.connect({ host: '127.0.0.1', port })
+        t.after(() => socket.destroy())
         let data = ''
         socket.on('connect', () => {
           socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`)
@@ -330,19 +387,237 @@ describe('FastResponse', () => {
         socket.on('data', (chunk) => {
           data += chunk.toString('latin1')
         })
-        socket.on('end', () => resolve(data.split('\r\n\r\n')[0].toLowerCase()))
+        socket.on('end', () => {
+          let sep = data.indexOf('\r\n\r\n')
+          resolve({ head: data.slice(0, sep).toLowerCase(), body: data.slice(sep + 4) })
+        })
         socket.on('error', reject)
       })
     }
 
-    for (let path of ['/preset-te', '/plain-te', '/trailer']) {
-      let head = await readRawHead(path)
+    let cases = [
+      {
+        path: '/preset-te',
+        expectedHeader: 'transfer-encoding: chunked',
+        bodyText: 'chunked-body',
+      },
+      {
+        path: '/plain-te',
+        expectedHeader: 'transfer-encoding: chunked',
+        bodyText: 'chunked-plain',
+      },
+      { path: '/trailer', expectedHeader: 'trailer: x-checksum', bodyText: 'trailer-body' },
+    ]
+    for (let { path, expectedHeader, bodyText } of cases) {
+      let { head, body } = await readRawResponse(path)
+      assert.ok(head.startsWith('http/1.1 200 '), `Expected 200 for ${path}, got:\n${head}`)
+      assert.ok(
+        head.includes(expectedHeader),
+        `Expected ${expectedHeader} for ${path}, got:\n${head}`,
+      )
+      assert.ok(body.includes(bodyText), `Expected body ${bodyText} for ${path}`)
       assert.equal(
         head.includes('content-length:'),
         false,
         `Expected no Content-Length for ${path}, got:\n${head}`,
       )
     }
+    assert.deepEqual(sendErrors, [])
+  })
+
+  it('deduplicates plain-object headers, normalizes values, preserves Latin-1 obs-text, and prevents shared-header poisoning', async (t) => {
+    let server = http.createServer((req, res) => {
+      if (req.url === '/dup-cl') {
+        let lowerContentLength = 'Content-Length'.toLowerCase()
+        void sendResponse(
+          res,
+          new FastResponse('hello', {
+            headers: { [lowerContentLength]: '5', 'Content-Length': '10' },
+          }),
+        )
+        return
+      }
+      if (req.url === '/untrimmed') {
+        void sendResponse(
+          res,
+          new FastResponse('ok', {
+            headers: {
+              'X-Trim': '  abc  ',
+              'X-Undef': undefined as unknown as string,
+            },
+          }),
+        )
+        return
+      }
+      if (req.url === '/latin1') {
+        void sendResponse(
+          res,
+          new FastResponse('ok', {
+            statusText: 'caf\u00e9',
+            headers: { 'X-Latin1': 'caf\u00e9' },
+          }),
+        )
+        return
+      }
+      if (req.url === '/poison-1') {
+        res.setHeader('Transfer-Encoding', 'chunked')
+        let origWriteHead = res.writeHead.bind(res)
+        res.writeHead = ((
+          statusCode: number,
+          statusMessage?: string | http.OutgoingHttpHeaders,
+          headers?: http.OutgoingHttpHeaders,
+        ) => {
+          let hdrs = (typeof statusMessage === 'object' ? statusMessage : headers) as
+            | Record<string, string>
+            | undefined
+          if (hdrs) hdrs['X-Leaked'] = 'secret'
+          return origWriteHead(statusCode, statusMessage as string, headers)
+        }) as typeof res.writeHead
+        void sendResponse(res, FastResponse.json({ first: true }))
+        return
+      }
+      if (req.url === '/poison-2') {
+        void sendResponse(res, FastResponse.json({ second: true }))
+        return
+      }
+      if (req.url === '/materialized') {
+        let fr = new FastResponse('mat-body', { headers: { 'X-Mat': '1' } })
+        fr.clone()
+        void sendResponse(res, fr)
+        return
+      }
+      if (req.url === '/params') {
+        void sendResponse(res, new FastResponse(new URLSearchParams({ k: 'v' })))
+        return
+      }
+      if (req.url === '/empty-str') {
+        void sendResponse(res, new FastResponse(''))
+        return
+      }
+      if (req.url === '/not-modified') {
+        void sendResponse(res, new FastResponse(null, { status: 304 }))
+        return
+      }
+      void sendResponse(res, new FastResponse('explicit', { headers: { 'Content-Length': '8' } }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    let { port } = address
+
+    function readRaw(path: string): Promise<Buffer> {
+      return new Promise((resolve, reject) => {
+        let socket = net.connect({ host: '127.0.0.1', port })
+        t.after(() => socket.destroy())
+        let chunks: Buffer[] = []
+        socket.on('connect', () => {
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`)
+        })
+        socket.on('data', (chunk) => chunks.push(chunk))
+        socket.on('end', () => resolve(Buffer.concat(chunks)))
+        socket.on('error', reject)
+      })
+    }
+
+    // Conflicting Content-Length keys fall back to Headers normalization (only 1 Content-Length header).
+    let dupHead = (await readRaw('/dup-cl')).toString('latin1').split('\r\n\r\n')[0].toLowerCase()
+    assert.equal(dupHead.match(/^content-length:/gm)?.length, 1)
+
+    let untrimmedRes = await fetch(`http://127.0.0.1:${port}/untrimmed`)
+    assert.equal(untrimmedRes.headers.get('X-Trim'), 'abc')
+    assert.equal(untrimmedRes.headers.get('X-Undef'), 'undefined')
+
+    // Latin-1 obs-text (0xe9) stays single-byte 0xe9 in HTTP/1 headers and statusText (not UTF-8 0xc3 0xa9).
+    let latin1Raw = await readRaw('/latin1')
+    let latin1Head = latin1Raw.subarray(0, latin1Raw.indexOf('\r\n\r\n'))
+    assert.ok(latin1Head.includes(Buffer.from([0x63, 0x61, 0x66, 0xe9])))
+    assert.equal(latin1Head.includes(Buffer.from([0x63, 0x61, 0x66, 0xc3, 0xa9])), false)
+
+    // Mutating headers in a writeHead wrapper does not poison subsequent FastResponse.json() calls.
+    let p1 = await fetch(`http://127.0.0.1:${port}/poison-1`)
+    assert.equal(p1.headers.get('X-Leaked'), 'secret')
+    let p2 = await fetch(`http://127.0.0.1:${port}/poison-2`)
+    assert.equal(p2.headers.get('X-Leaked'), null)
+    assert.deepEqual(await p2.json(), { second: true })
+
+    let matRes = await fetch(`http://127.0.0.1:${port}/materialized`)
+    assert.equal(matRes.headers.get('X-Mat'), '1')
+    assert.equal(await matRes.text(), 'mat-body')
+
+    let paramsRes = await fetch(`http://127.0.0.1:${port}/params`)
+    assert.equal(
+      paramsRes.headers.get('Content-Type'),
+      'application/x-www-form-urlencoded;charset=UTF-8',
+    )
+    assert.equal(await paramsRes.text(), 'k=v')
+
+    let emptyStrRes = await fetch(`http://127.0.0.1:${port}/empty-str`)
+    assert.equal(emptyStrRes.headers.get('Content-Length'), '0')
+    assert.equal(await emptyStrRes.text(), '')
+
+    let notModHead = (await readRaw('/not-modified'))
+      .toString('latin1')
+      .split('\r\n\r\n')[0]
+      .toLowerCase()
+    assert.ok(notModHead.startsWith('http/1.1 304 '))
+    assert.equal(notModHead.includes('content-length:'), false)
+
+    let explicitHead = (await readRaw('/explicit'))
+      .toString('latin1')
+      .split('\r\n\r\n')[0]
+      .toLowerCase()
+    assert.equal(explicitHead.match(/^content-length:/gm)?.length, 1)
+  })
+
+  it('marks FastResponse bodyUsed after sendResponse() without breaking .body access', async (t) => {
+    let sentResponses: FastResponse[] = []
+    let server = http.createServer((req, res) => {
+      if (req.url === '/stream') {
+        let stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('stream-ok'))
+            controller.close()
+          },
+        })
+        let fr = new FastResponse(stream)
+        sentResponses.push(fr)
+        void sendResponse(res, fr)
+        return
+      }
+      let fr = new FastResponse('text-ok')
+      sentResponses.push(fr)
+      void sendResponse(res, fr)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.closeAllConnections()
+          server.close((error) => (error ? reject(error) : resolve()))
+        }),
+    )
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+
+    let r1 = await fetch(`http://127.0.0.1:${address.port}/stream`)
+    assert.equal(await r1.text(), 'stream-ok')
+    assert.equal(sentResponses[0].bodyUsed, true)
+    assert.doesNotThrow(() => sentResponses[0].body)
+    await assert.rejects(() => sentResponses[0].text(), TypeError)
+
+    let r2 = await fetch(`http://127.0.0.1:${address.port}/text`)
+    assert.equal(await r2.text(), 'text-ok')
+    assert.equal(sentResponses[1].bodyUsed, true)
+    assert.throws(() => sentResponses[1].clone(), TypeError)
   })
 
   it('cancels ReadableStream bodies on HEAD requests via sendResponse()', async (t) => {
@@ -412,20 +687,18 @@ describe('FastResponse', () => {
           }),
       ),
     )
+    let client: http2.ClientHttp2Session | undefined
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    t.after(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()))
-        }),
-    )
+    t.after(async () => {
+      client?.destroy()
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    })
     let address = server.address()
     assert.ok(address && typeof address !== 'string')
 
-    let client = http2.connect(`http://127.0.0.1:${address.port}`)
-    t.after(() => {
-      client.destroy()
-    })
+    client = http2.connect(`http://127.0.0.1:${address.port}`)
 
     let req = client.request({ ':method': 'GET', ':scheme': 'http', ':path': '/' })
     let responseHeaders: http2.IncomingHttpHeaders = {}

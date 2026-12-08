@@ -18,7 +18,7 @@ const nativeClone = NativeRequest.prototype.clone
 
 const kDirectBody = Symbol('directBody')
 const kLifecycle = Symbol('lifecycle')
-const absorbError = (): void => {}
+function absorbError(): void {}
 const zeroHighWaterMark: QueuingStrategy<Uint8Array> = { highWaterMark: 0 }
 
 const DirectBodyMode = {
@@ -216,10 +216,13 @@ export class FastIncomingMessage extends http.IncomingMessage {
   declare _isFastIncoming: true
   declare _dumped: boolean
   #directBody: DirectBodyRead | null = null
+  #directEnded = false
+  #absorbLateErrors = false
 
   canReadDirect(): boolean {
     return (
       this.#directBody === null &&
+      !this.#directEnded &&
       !this.complete &&
       !this.readableEnded &&
       !this.destroyed &&
@@ -252,6 +255,7 @@ export class FastIncomingMessage extends http.IncomingMessage {
 
     if (chunk === null) {
       this.#directBody = null
+      this.#directEnded = true
       // Mark dumped so Node's `resOnFinish` skips `read(0)` / `resume()` cleanup.
       this._dumped = true
       resolveDirectBody(
@@ -285,18 +289,37 @@ export class FastIncomingMessage extends http.IncomingMessage {
         this.#failDirect(direct, args[0] instanceof Error ? args[0] : null)
         if (this.listenerCount('error') === 0) return false
       }
+    } else if (event === 'error' && this.#absorbLateErrors && this.listenerCount('error') === 0) {
+      return false
     }
     return super.emit(event, ...args)
   }
 
   _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    // If the body was already consumed cleanly via the direct path, complete destroy
+    // synchronously without letting `IncomingMessage._destroy` treat `!readableEnded` as an abort.
+    if (this.#directEnded && error == null && this.complete) {
+      callback(null)
+      return
+    }
+
+    // Call `super._destroy` first so incomplete requests emit `'aborted'` and reject with
+    // `DOMException('AbortError')`, matching the `listenToRequestBody` fallback path.
+    super._destroy(error, callback)
+
     let direct = this.#directBody
     if (direct !== null) this.#failDirect(direct, error)
-    super._destroy(error, callback)
+  }
+
+  _dump(): void {
+    this.#directBody = null
+    let superDump = (http.IncomingMessage.prototype as { _dump?: () => void })._dump
+    if (superDump !== undefined) superDump.call(this)
   }
 
   #failDirect(direct: DirectBodyRead, error: Error | null): void {
     this.#directBody = null
+    this.#absorbLateErrors = true
     let abortError: unknown
     if (error != null) {
       markRequestAbortReason(error)
@@ -468,7 +491,7 @@ type RequestWithDirectBody = RequestWithLifecycle & {
 
 const lazySignalDescriptor: PropertyDescriptor = {
   configurable: true,
-  enumerable: true,
+  enumerable: false,
   get(this: RequestWithLifecycle): AbortSignal {
     return this[kLifecycle].signal
   },
@@ -528,7 +551,14 @@ function directBlob(this: RequestWithDirectBody): Promise<Blob> {
 }
 
 function hasRequestBody(req: NodeServerRequest, method: string): boolean {
-  if (method === 'GET' || method === 'HEAD') return false
+  if (
+    method === 'GET' ||
+    method === 'HEAD' ||
+    method.toUpperCase() === 'GET' ||
+    method.toUpperCase() === 'HEAD'
+  ) {
+    return false
+  }
   // On HTTP/1.x, a request with no Transfer-Encoding and either no Content-Length or
   // Content-Length: 0 carries no body per RFC 9112.
   if (req.httpVersionMajor === 1 && req.headers['transfer-encoding'] === undefined) {

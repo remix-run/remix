@@ -215,7 +215,9 @@ describe('HTTP/2 request authority', () => {
     assert.equal(response.status, 200)
     assert.equal(response.body, 'https://proxy.example.com/')
   })
+})
 
+describe('HTTP/2 request bodies', () => {
   it('reads POST request bodies directly over HTTP/2', async (t) => {
     let server = http2.createServer()
     server.on(
@@ -225,21 +227,19 @@ describe('HTTP/2 request authority', () => {
         return Response.json({ echoed: payload.hello })
       }),
     )
+    let client: http2.ClientHttp2Session | undefined
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    t.after(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()))
-        }),
-    )
+    t.after(async () => {
+      client?.destroy()
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    })
 
     let address = server.address()
     assert.ok(address && typeof address !== 'string')
 
-    let client = http2.connect(`http://127.0.0.1:${address.port}`)
-    t.after(() => {
-      client.destroy()
-    })
+    client = http2.connect(`http://127.0.0.1:${address.port}`)
 
     let req = client.request({
       ':method': 'POST',

@@ -1932,6 +1932,40 @@ describe('createRequest abort behavior', () => {
     assert.equal(forwarded.signal.aborted, true)
     assert.equal(forwarded.signal.reason, request.signal.reason)
   })
+
+  it('marks request.signal aborted immediately when res is already destroyed before handler runs', async () => {
+    let syncAborted = false
+    let asyncPrefixAborted = false
+    let cancelledStream = false
+
+    let syncListener = createRequestListener((request) => {
+      syncAborted = request.signal.aborted
+      return new Response('ignored')
+    })
+    let req1 = createMockRequest()
+    let res1 = createMockResponse({ req: req1 })
+    res1.destroy()
+    await syncListener(req1, res1)
+    assert.equal(syncAborted, true)
+
+    let asyncListener = createRequestListener(async (request) => {
+      asyncPrefixAborted = request.signal.aborted
+      await Promise.resolve()
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          cancel() {
+            cancelledStream = true
+          },
+        }),
+      )
+    })
+    let req2 = createMockRequest()
+    let res2 = createMockResponse({ req: req2 })
+    res2.destroy()
+    await asyncListener(req2, res2)
+    assert.equal(asyncPrefixAborted, true)
+    assert.equal(cancelledStream, true)
+  })
 })
 
 async function assertListenerRequestBodyReadRejects(

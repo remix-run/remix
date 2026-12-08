@@ -190,15 +190,18 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
         pendingRequests++
       },
       onRequestEnd(res) {
-        pendingRequests--
-        if (stopPromise !== undefined && !stopped) {
-          if (res.writableFinished || res.destroyed) {
+        if (res.writableFinished || res.destroyed) {
+          pendingRequests--
+          if (stopPromise !== undefined && !stopped) {
             server.closeIdleConnections()
-          } else {
-            res.once('close', () => {
-              if (!stopped) server.closeIdleConnections()
-            })
           }
+        } else {
+          res.once('close', () => {
+            pendingRequests--
+            if (stopPromise !== undefined && !stopped) {
+              server.closeIdleConnections()
+            }
+          })
         }
       },
     },
