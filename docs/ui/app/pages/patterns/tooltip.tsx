@@ -71,22 +71,6 @@ const delayCode = await highlightSource(`
   </tooltip.Context>
 `)
 
-const groupCode = await highlightSource(`
-  <tooltip.GroupContext delay={500} timeout={400}>
-    <div role="toolbar" aria-label="Text formatting">
-      <BoldButton />
-      <ItalicButton />
-    </div>
-  </tooltip.GroupContext>
-`)
-
-const instantCode = await highlightSource(`
-  css({
-    transition: 'opacity 120ms ease, translate 120ms ease',
-    '&[data-instant]': { transition: 'none' },
-  })
-`)
-
 const controlledCode = await highlightSource(`
   <tooltip.Context
     open={open}
@@ -196,23 +180,20 @@ export default function TooltipPage(handle: Handle<PageProps>) {
         <p>
           While open, the popup joins the shared overlay stack. It paints above the dialog or
           popover that contains its trigger and stays inside a modal dialog’s focus boundary instead
-          of being made <code>inert</code>. Outside clicks still reach that owner, so one click
-          closes both. See <a href="/#stacking">stacking and overlays</a>.
+          of being made <code>inert</code>. Clicking outside a dialog or popover while one of its
+          tooltips is open dismisses both in a single click. See{' '}
+          <a href="/#stacking">stacking and overlays</a>.
         </p>
       </Section>
       <Section id="groups" title="Groups">
         <p>
           <code>GroupContext</code> shares delays across nested tooltips. Once one is open, moving
-          to another trigger opens it instantly and closes the first. The group cools down{' '}
+          to another trigger opens it instantly and closes the first, setting{' '}
+          <code>data-instant</code> on the popup so tooltips can swap without fading (for example,
+          by setting <code>transition</code> to <code>none</code>). The group cools down{' '}
           <code>timeout</code> milliseconds after the last tooltip closes.
         </p>
         <Example id="group" example={group} />
-        <CodeBlock html={groupCode} />
-        <p>
-          Opens and closes skipped by a warm group set <code>data-instant</code> on the popup, so
-          tooltips can swap without fading.
-        </p>
-        <CodeBlock html={instantCode} />
       </Section>
       <Section id="arrow" title="Arrow">
         <p>
@@ -235,7 +216,8 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           close it immediately if it is already open.
         </p>
         <Example id="disabled-example" example={disabled} />
-        <h3 id="disabled-trigger">Disabled trigger</h3>
+      </Section>
+      <Section id="disabled-trigger" title="Disabled trigger">
         <p>
           Native <code>disabled</code> buttons cannot receive keyboard focus or hover events. Pair{' '}
           <code>tooltip.trigger()</code> with{' '}
