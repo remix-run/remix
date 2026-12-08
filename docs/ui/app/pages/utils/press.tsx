@@ -51,14 +51,6 @@ const eventsCode = await highlightSource(`
   </div>
 `)
 
-const pressType = await highlightSource(`
-  interface PressInfo {
-    clientX: number
-    clientY: number
-    pointerType: string
-  }
-`)
-
 export default function PressPage(handle: Handle<PageProps>) {
   return () => (
     <PageLayout page={meta} pages={handle.props.pages}>
@@ -182,18 +174,18 @@ export default function PressPage(handle: Handle<PageProps>) {
         </ApiTable>
         <h3 id="types-reference">Exported types and events</h3>
         <ApiTable id="press-types">
-          <ApiEntry id="type-press-info" name="PressInfo" type="interface">
-            <p>Viewport coordinates and input type shared by press events.</p>
-            <CodeBlock html={pressType} />
-          </ApiEntry>
           <ApiEntry name="PressStartEvent" type="class extends Event">
-            Includes the fields from <code>PressInfo</code>.
+            Includes viewport coordinates <code>clientX: number</code> and{' '}
+            <code>clientY: number</code>, and <code>pointerType: string</code>. Keyboard presses
+            report the host's center.
           </ApiEntry>
           <ApiEntry name="PressEndEvent" type="class extends Event">
-            Includes the fields from <code>PressInfo</code> and <code>cancelled: boolean</code>.
+            Includes <code>clientX</code>, <code>clientY</code> and <code>pointerType</code> as in{' '}
+            <code>PressStartEvent</code>, plus <code>cancelled: boolean</code>.
           </ApiEntry>
           <ApiEntry name="LongPressEvent" type="class extends Event">
-            Includes the fields from <code>PressInfo</code> and <code>duration: number</code>.
+            Includes <code>clientX</code>, <code>clientY</code> and <code>pointerType</code> as in{' '}
+            <code>PressStartEvent</code>, plus <code>duration: number</code> in milliseconds.
           </ApiEntry>
         </ApiTable>
       </Section>

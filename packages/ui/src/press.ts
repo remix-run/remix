@@ -16,19 +16,18 @@ declare global {
   }
 }
 
-/** Pointer coordinates and input type for a press. Keyboard presses use the host's center. */
-export interface PressInfo {
-  /** Horizontal viewport coordinate in CSS pixels. */
+interface PressInfo {
   clientX: number
-  /** Vertical viewport coordinate in CSS pixels. */
   clientY: number
-  /** `'mouse'`, `'pen'`, `'touch'`, or `'keyboard'`. */
   pointerType: string
 }
 
 class PressEvent extends Event implements PressInfo {
+  /** Horizontal viewport coordinate in CSS pixels. Keyboard presses use the host's center. */
   readonly clientX: number
+  /** Vertical viewport coordinate in CSS pixels. Keyboard presses use the host's center. */
   readonly clientY: number
+  /** `'mouse'`, `'pen'`, `'touch'`, or `'keyboard'`. */
   readonly pointerType: string
 
   constructor(type: string, info: PressInfo) {
