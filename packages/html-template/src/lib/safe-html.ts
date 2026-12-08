@@ -28,34 +28,25 @@ function escapeHtml(text: string): string {
   let match = text.search(escapeRe)
   if (match === -1) return text
 
-  let out = ''
+  let len = text.length
   let lastIndex = 0
-  for (let i = match; i < text.length; i++) {
-    let escaped: string
-    switch (text.charCodeAt(i)) {
-      case 38: // &
-        escaped = '&amp;'
-        break
-      case 60: // <
-        escaped = '&lt;'
-        break
-      case 62: // >
-        escaped = '&gt;'
-        break
-      case 34: // "
-        escaped = '&quot;'
-        break
-      case 39: // '
-        escaped = '&#39;'
-        break
-      default:
-        continue
-    }
-    out += text.substring(lastIndex, i) + escaped
+  let out = ''
+  for (let i = match; i < len; i++) {
+    let c = text.charCodeAt(i)
+    if (c > 62) continue
+    let esc: string
+    if (c === 38) esc = '&amp;'
+    else if (c === 60) esc = '&lt;'
+    else if (c === 62) esc = '&gt;'
+    else if (c === 34) esc = '&quot;'
+    else if (c === 39) esc = '&#39;'
+    else continue
+    if (lastIndex !== i) out += text.slice(lastIndex, i)
+    out += esc
     lastIndex = i + 1
   }
 
-  return out + text.substring(lastIndex)
+  return lastIndex < len ? out + text.slice(lastIndex) : out
 }
 
 type Interpolation = SafeHtml | string | number | boolean | null | undefined | Array<Interpolation>
@@ -104,9 +95,10 @@ function htmlHelper(strings: TemplateStringsArray, ...values: Interpolation[]): 
     throw new TypeError('html must be used as a template tag')
   }
 
-  let out = strings[0] ?? ''
-  for (let i = 0; i < values.length; i++) {
-    out += stringifyInterpolation(values[i]) + (strings[i + 1] ?? '')
+  let out = ''
+  for (let i = 0; i < strings.length; i++) {
+    out += strings[i]
+    if (i < values.length) out += stringifyInterpolation(values[i])
   }
 
   return createSafeHtml(out)
@@ -141,9 +133,10 @@ export const html: HtmlTemplateTag = Object.assign(htmlHelper, {
       throw new TypeError('html.raw must be used as a template tag')
     }
 
-    let out = strings[0] ?? ''
-    for (let i = 0; i < values.length; i++) {
-      out += stringifyRawInterpolation(values[i]) + (strings[i + 1] ?? '')
+    let out = ''
+    for (let i = 0; i < strings.length; i++) {
+      out += strings[i]
+      if (i < values.length) out += stringifyRawInterpolation(values[i])
     }
 
     return createSafeHtml(out)
