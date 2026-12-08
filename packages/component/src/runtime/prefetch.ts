@@ -1,3 +1,5 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
+import { setInnerHTML } from './trusted-types.ts'
 import { pendingPrefetchLinks } from './frame-runtime.ts'
 import {
   appFrames,
@@ -309,11 +311,16 @@ function createAnchorPrefetching(
  *
  * @param signal Abort signal used to remove the listeners.
  * @param prefetchOverride Replaces how pages are prefetched while the listeners are active.
+ * @param trustedTypesPolicy Application policy for the default prefetch strategy.
  */
-export function startPrefetching(signal: AbortSignal, prefetchOverride?: PrefetchFrame): void {
+export function startPrefetching(
+  signal: AbortSignal,
+  prefetchOverride?: PrefetchFrame,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): void {
   if (signal.aborted) return
   let canIntercept = getInterceptableNavigation()
-  let strategy = createDefaultPrefetch(signal)
+  let strategy = createDefaultPrefetch(signal, trustedTypesPolicy)
   prefetchAnchor = createAnchorPrefetching(
     signal,
     canIntercept ? startViewportPrefetching(signal) : undefined,
@@ -634,6 +641,7 @@ interface PrefetchOwner {
 
 export function createDefaultPrefetch(
   signal?: AbortSignal,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): (
   src: string,
   options?: PrefetchFrameOptions,
@@ -725,7 +733,7 @@ export function createDefaultPrefetch(
       if (jobSignal.aborted) return
       // Template contents stay inert, including scripts, styles, and nested frame templates.
       let template = document.createElement('template')
-      template.innerHTML = html
+      setInnerHTML(template, html, 'prefetch', trustedTypesPolicy)
       let fragment = template.content
       let responseURL = response.url || src
       let baseURL = responseURL
@@ -961,6 +969,8 @@ function getAssetRequest(
  * caller supplies the overrides. Nested sources are exposed to the `processFrame` hook and fetched
  * only when explicitly selected. Completed responses are discarded. Failures and cancellation
  * finish without affecting navigation, and custom work must honor the provided signal.
+ * HTML parsing uses the active runtime's Trusted Types policy. Without `run()`, an enforcing
+ * Trusted Types CSP without a default policy blocks parsing and discovery.
  *
  * @param src Same-origin frame source, resolved against the document base URL.
  * @param options Destination frame, cancellation signal, and triggering element.

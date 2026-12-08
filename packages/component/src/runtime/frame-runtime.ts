@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
 import type { FrameHandle, FrameResolution, ReloadOrigin } from './component.ts'
 import type { EntryComponent } from './client-entries.ts'
 import { invariant, jsx, type ElementFunction, type RemixElement, type RemixNode } from './vnode.ts'
@@ -160,6 +161,7 @@ export type SharedFrameRuntime = {
   styleManager: StyleManager
   registry: FrameRegistry
   processClientEntryPreloads?: ProcessClientEntryPreloads
+  trustedTypesPolicy?: TrustedTypesPolicy
 }
 
 export type ClientEntryBoundaryRuntime = {
@@ -196,6 +198,7 @@ export function getSharedFrameRuntime(source: SharedFrameRuntime): SharedFrameRu
     styleManager: source.styleManager,
     registry: source.registry,
     processClientEntryPreloads: source.processClientEntryPreloads,
+    trustedTypesPolicy: source.trustedTypesPolicy,
   }
 }
 

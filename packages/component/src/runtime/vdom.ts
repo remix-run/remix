@@ -1,3 +1,14 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
+import {
+  setInnerHTML,
+  setScriptText,
+  trustedHTML,
+  trustedAttribute,
+  setTrustedAttribute,
+  isScriptElement,
+  isScriptDataBlock,
+  areTrustedValuesEqual,
+} from './trusted-types.ts'
 import type { PortalNodeRenderer, PortalRanges } from './portal.ts'
 import type { NonceManager, ResourceNonces } from './nonce.ts'
 import type {
@@ -23,6 +34,7 @@ import {
   DIRECT_EVENT,
   Fragment,
   FRAME_NODE,
+  getTrustedTypesFactory,
   invariant,
   isEmptyChild,
   isMixinDescriptor,
@@ -292,6 +304,13 @@ export type VirtualRoot = TypedEventTarget<VirtualRootEventMap> & {
  * Options for creating a virtual DOM root with {@link createRoot} or {@link createRangeRoot}.
  */
 export type VirtualRootOptions = {
+  /**
+   * Application policy for this root's HTML and script sinks and its nested frames. Accepts a native
+   * policy or adapter. Defaults to the supplied frame's policy when sharing a frame runtime.
+   * Browsers without Trusted Types keep their existing string behavior.
+   */
+  trustedTypesPolicy?: TrustedTypesPolicy | undefined
+
   /** Existing frame runtime to share with this root instead of creating one from `frameInit`. */
   frame?: FrameHandle
   /** Resolves context from outside this root when no matching provider exists inside it. */
@@ -379,8 +398,18 @@ function createVirtualRoot(
     options.scheduler ?? createScheduler(parent.ownerDocument ?? document, eventTarget)
   let frameStub =
     options.frame ??
-    createRootFrameHandle(options.frameInit, eventTarget, scheduler, styles, styleRoot)
+    createRootFrameHandle(
+      options.frameInit,
+      eventTarget,
+      scheduler,
+      styles,
+      styleRoot,
+      options.trustedTypesPolicy,
+    )
   let context: ReconcileContext = {
+    trustedTypesPolicy:
+      options.trustedTypesPolicy ??
+      (frameStub.$runtime as OptionalFrameRuntime | undefined)?.trustedTypesPolicy,
     frame: frameStub,
     scheduler,
     styles,
@@ -469,9 +498,11 @@ function createRootFrameHandle(
   scheduler: Scheduler,
   styleManager: StyleManager | undefined,
   styleRoot: HTMLElement | undefined,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): FrameHandle {
   let frame = createFrameHandle({ src: init?.src ?? '/' })
   frame.$runtime = {
+    trustedTypesPolicy,
     styleManager,
     styleRoot,
     frameInit: init,
@@ -692,9 +723,9 @@ export type RuntimeElementProps = { [name: string]: unknown }
 
 export type RuntimeHostProps = RuntimeElementProps & {
   children?: RemixNode
-  innerHTML?: string
-  srcDoc?: string
-  srcdoc?: string
+  innerHTML?: string | TrustedHTML
+  srcDoc?: string | TrustedHTML
+  srcdoc?: string | TrustedHTML
   mix?: MixinRuntimeValue
 }
 
@@ -832,6 +863,7 @@ export type RootVNode = {
 }
 
 export interface ReconcileContext {
+  trustedTypesPolicy?: TrustedTypesPolicy
   frame: FrameHandle
   scheduler: Scheduler
   styles?: StyleManager
@@ -879,6 +911,7 @@ export interface FrameNodeRenderer {
 export type FrameComponent = ElementFunction & { readonly [FRAME_NODE]: FrameNodeRenderer }
 
 type OptionalFrameRuntime = {
+  trustedTypesPolicy?: TrustedTypesPolicy
   topFrame?: FrameHandle
   registry?: { get(name: string): FrameHandle | undefined }
   nonceManager?: NonceManager
@@ -1525,19 +1558,72 @@ function reconcileHost(
 
   let patchBeforeChildren = (!curr && !targetHead) || reclaimed
   if (patchBeforeChildren) {
-    patchHostProps(prevProps, patchTargetProps, dom, svg, hydratedMatch)
+    patchHostProps(prevProps, patchTargetProps, dom, svg, hydratedMatch, context.trustedTypesPolicy)
     if (reclaimed) syncHostControls(committed, scheduler)
   }
 
-  if (curr) {
-    if (prevProps.innerHTML != resolved.innerHTML) {
-      let html = resolved.innerHTML ?? ''
-      if (portalRanges?.has(dom)) portalRanges.setInnerHTML(dom, html)
-      else dom.innerHTML = html
+  // Only a single string child is converted with createScript; other children would be blocked.
+  if (
+    !curr &&
+    context.trustedTypesPolicy &&
+    childInputs.length > 0 &&
+    typeof resolved.children !== 'string' &&
+    resolved.innerHTML == null &&
+    isScriptElement(dom) &&
+    !isScriptDataBlock(dom, resolved.type) &&
+    getTrustedTypesFactory()
+  ) {
+    console.warn(
+      'Active <script> children must be a single string for the Trusted Types policy to approve them with createScript. Combine the script text into one string child.',
+    )
+  }
+
+  if (
+    resolved.innerHTML == null &&
+    isScriptElement(dom) &&
+    !isScriptDataBlock(dom, resolved.type) &&
+    typeof resolved.children === 'string'
+  ) {
+    if (!hydratedMatch || dom.textContent !== resolved.children) {
+      if (
+        !curr ||
+        prevProps.innerHTML != null ||
+        prevProps.children !== resolved.children ||
+        curr._children.length > 0 ||
+        isScriptDataBlock(dom, prevProps.type)
+      ) {
+        setScriptText(dom, resolved.children, 'script', context.trustedTypesPolicy)
+      }
+    }
+    for (let child of curr?._children ?? EMPTY_CHILDREN) remove(child, null, context)
+    committed._children = EMPTY_CHILDREN
+  } else if (curr) {
+    if (
+      prevProps.innerHTML !== resolved.innerHTML &&
+      !areTrustedValuesEqual(prevProps.innerHTML, resolved.innerHTML)
+    ) {
+      let html = resolved.innerHTML
+      if (portalRanges?.has(dom)) {
+        portalRanges.setInnerHTML(
+          dom,
+          html == null ? '' : trustedHTML(html, 'raw-html', context.trustedTypesPolicy),
+        )
+      } else if (html == null) {
+        if (dom instanceof HTMLTemplateElement) dom.content.replaceChildren()
+        else dom.replaceChildren()
+      } else {
+        setInnerHTML(dom, html, 'raw-html', context.trustedTypesPolicy)
+      }
+    } else if (
+      isScriptElement(dom) &&
+      !isScriptDataBlock(dom, prevProps.type) &&
+      typeof prevProps.children === 'string'
+    ) {
+      dom.replaceChildren()
     }
     committed._children = diffChildren(curr._children, childInputs, dom, committed, context)
   } else if (resolved.innerHTML != null) {
-    dom.innerHTML = resolved.innerHTML
+    setInnerHTML(dom, resolved.innerHTML, 'raw-html', context.trustedTypesPolicy)
   } else {
     committed._children = diffChildren(null, childInputs, dom, committed, context, childCursor)
   }
@@ -1557,7 +1643,8 @@ function reconcileHost(
     }
   }
 
-  if (!patchBeforeChildren) patchHostProps(prevProps, patchTargetProps, dom, svg, false)
+  if (!patchBeforeChildren)
+    patchHostProps(prevProps, patchTargetProps, dom, svg, false, context.trustedTypesPolicy)
   if (!reclaimed) syncHostControls(committed, scheduler)
   committed._mix?.bind(committed, context, reclaimed, bindParent)
 
@@ -1816,7 +1903,8 @@ export function diffChildren(
     curr.every(canBulkClearNode)
   ) {
     for (let child of curr) remove(child, null, context)
-    domParent.textContent = ''
+    if (domParent instanceof Element && isScriptElement(domParent)) domParent.replaceChildren()
+    else domParent.textContent = ''
     return EMPTY_CHILDREN
   }
 
@@ -2241,6 +2329,7 @@ function skipHostProp(name: string, select: HTMLSelectElement | null): boolean {
  * @param dom Element to patch.
  * @param isSvg Whether the element is in the SVG namespace.
  * @param hydrating Whether the element is adopting existing server-rendered DOM.
+ * @param trustedTypesPolicy Application policy for this root's HTML and script attributes.
  */
 export function patchHostProps(
   curr: ElementProps,
@@ -2248,6 +2337,7 @@ export function patchHostProps(
   dom: Element,
   isSvg = dom.namespaceURI === SVG_NS,
   hydrating = false,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): void {
   let select = !isSvg && dom.localName === 'select' && dom instanceof HTMLSelectElement ? dom : null
   let wasMultiple = select?.multiple
@@ -2268,7 +2358,8 @@ export function patchHostProps(
     for (let name in curr) {
       if (skipHostProp(name, select)) continue
       let value = next[name]
-      if (value == null) patchHostProp(dom, name, value, curr[name], isSvg, select, false)
+      if (value == null)
+        patchHostProp(dom, name, value, curr[name], isSvg, select, false, trustedTypesPolicy)
     }
   }
   for (let name in next) {
@@ -2276,7 +2367,8 @@ export function patchHostProps(
     let value = next[name]
     if (value == null) continue
     let prev = curr === EMPTY_PROPS ? undefined : curr[name]
-    if (value !== prev) patchHostProp(dom, name, value, prev, isSvg, select, hydrating)
+    if (value !== prev && !areTrustedValuesEqual(value, prev))
+      patchHostProp(dom, name, value, prev, isSvg, select, hydrating, trustedTypesPolicy)
   }
 
   if (select && wasMultiple !== select.multiple && next.value == null) {
@@ -2356,6 +2448,7 @@ function patchHostProp(
   isSvg: boolean,
   select: HTMLSelectElement | null,
   hydrating: boolean,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): void {
   let attr = name === 'style' ? 'style' : normalizeAttributeName(name, isSvg)
 
@@ -2420,6 +2513,14 @@ function patchHostProp(
     }
   }
 
+  value = trustedAttribute(
+    dom,
+    attr,
+    value,
+    getSvgAttributeNamespace(attr, isSvg) ?? undefined,
+    trustedTypesPolicy,
+  )
+
   if (canUseProperty(dom, name, isSvg, attr)) {
     // An empty attribute means present, and the server renders `""` as one. As a boolean property,
     // `""` would mean false. `hidden` can currently hold the string "until-found".
@@ -2437,7 +2538,17 @@ function patchHostProp(
     try {
       dom[name] = value
       return
-    } catch {}
+    } catch (error) {
+      if (
+        getTrustedTypesFactory()?.getPropertyType(
+          dom.localName,
+          name,
+          dom.namespaceURI ?? undefined,
+        )
+      ) {
+        throw error
+      }
+    }
   }
 
   if (typeof value === 'function') return
@@ -2446,10 +2557,8 @@ function patchHostProp(
   // strings; otherwise `true` renders an empty attribute and `false` omits it.
   let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
   if (stringify || value) {
-    let str = stringify ? String(value) : ''
     let ns = getSvgAttributeNamespace(attr, isSvg)
-    if (ns) dom.setAttributeNS(ns, attr, str)
-    else dom.setAttribute(attr, str)
+    setTrustedAttribute(dom, attr, stringify ? value : '', ns ?? undefined, trustedTypesPolicy)
   } else {
     removeHostAttribute(dom, attr, isSvg)
   }
