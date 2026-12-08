@@ -1361,14 +1361,12 @@ function releaseCursor(): void {
 class CommittedEmptyVNode implements CommittedNonRenderNode {
   kind = 'empty' as const
   type = false as const
-  key: Key | undefined
+  key: Key | undefined = undefined
   _parent: VNodeParent
   _svg: boolean
   _ctx: Map<ElementFunction, ComponentHandle> | undefined
   _cleanup = CLEANUP_NONE
-
   constructor(parent: VNodeParent, svg: boolean) {
-    this.key = undefined
     this._parent = parent
     this._svg = svg
     this._ctx = parent._ctx
@@ -1378,16 +1376,14 @@ class CommittedEmptyVNode implements CommittedNonRenderNode {
 class CommittedTextVNode implements CommittedTextNode {
   kind = 'text' as const
   type = null
-  key: Key | undefined
+  key: Key | undefined = undefined
   _text: string
   _dom: Text
   _parent: VNodeParent
   _svg: boolean
   _ctx: Map<ElementFunction, ComponentHandle> | undefined
   _cleanup = CLEANUP_NONE
-
   constructor(text: string, dom: Text, parent: VNodeParent, svg: boolean) {
-    this.key = undefined
     this._text = text
     this._dom = dom
     this._parent = parent
@@ -1403,13 +1399,12 @@ class CommittedHostVNode implements CommittedHostNode {
   props: RuntimeHostProps
   _mp: RuntimeHostProps
   _dom: Element
-  _children: CommittedVNode[]
+  _children: CommittedVNode[] = EMPTY_CHILDREN
   _parent: VNodeParent
   _svg: boolean
   _ctx: Map<ElementFunction, ComponentHandle> | undefined
-  _aux: HostAux | undefined
+  _aux: HostAux | undefined = undefined
   _cleanup = CLEANUP_NONE
-
   constructor(
     type: string,
     key: Key | undefined,
@@ -1423,11 +1418,9 @@ class CommittedHostVNode implements CommittedHostNode {
     this.props = props
     this._mp = props
     this._dom = dom
-    this._children = EMPTY_CHILDREN
     this._parent = parent
     this._svg = svg
     this._ctx = parent._ctx
-    this._aux = undefined
   }
 }
 
@@ -1435,15 +1428,13 @@ class CommittedFragmentVNode implements CommittedFragmentNode {
   kind = 'fragment' as const
   type = Fragment
   key: Key | undefined
-  _children: CommittedVNode[]
+  _children: CommittedVNode[] = EMPTY_CHILDREN
   _parent: VNodeParent
   _svg: boolean
   _ctx: Map<ElementFunction, ComponentHandle> | undefined
   _cleanup = CLEANUP_NONE
-
   constructor(key: Key | undefined, parent: VNodeParent, svg: boolean) {
     this.key = key
-    this._children = EMPTY_CHILDREN
     this._parent = parent
     this._svg = svg
     this._ctx = parent._ctx
@@ -1457,12 +1448,11 @@ class CommittedComponentVNode implements CommittedComponentNode {
   props: RuntimeElementProps
   _handle: ComponentHandle
   _context: ReconcileContext
-  _content: CommittedVNode
+  _content: CommittedVNode = undefined as unknown as CommittedVNode
   _parent: VNodeParent
   _svg: boolean
   _ctx: Map<ElementFunction, ComponentHandle> | undefined
   _cleanup = CLEANUP_HAS_WORK
-
   constructor(
     type: ElementFunction,
     key: Key | undefined,
@@ -1477,7 +1467,6 @@ class CommittedComponentVNode implements CommittedComponentNode {
     this.props = props
     this._handle = handle
     this._context = context
-    this._content = undefined as unknown as CommittedVNode
     this._parent = parent
     this._svg = svg
     this._ctx = parent._ctx
@@ -1541,6 +1530,85 @@ function validateRawRoot(node: unknown, hostChild = false): void {
 const scratchCssList: CssMixinRuntimeDescriptor[] = []
 const scratchRefList: RefMixinDescriptor[] = []
 
+function clearAuxSlots(
+  aux: HostAux | undefined,
+  clearMix: boolean,
+  clearCss: boolean,
+  clearRef: boolean,
+  clearEv: 'none' | 'empty' | 'unset',
+): void {
+  if (!aux) return
+  if (clearMix && aux.mix) {
+    aux.mix.teardown()
+    aux.mix = undefined
+  }
+  if (clearCss && aux.css) {
+    aux.css.teardown()
+    aux.css = undefined
+    aux.cssClass = undefined
+  }
+  if (clearRef && aux.ref) {
+    aux.ref.teardown()
+    aux.ref = undefined
+  }
+  if (clearEv !== 'none' && aux.evSync) {
+    aux.evList = clearEv === 'empty' ? EMPTY_DIRECT_EVENTS : undefined
+    aux.evOwned = false
+  }
+}
+
+function setDirectCss(
+  node: HostNode | CommittedHostNode,
+  aux: HostAux | undefined,
+  frame: FrameHandle,
+  sync: DirectCssSync,
+  descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[],
+): HostAux | undefined {
+  let next = sync(frame, aux?.css, descriptors)
+  if (next) {
+    let target = aux ?? (node._aux = new HostAux())
+    target.css = next
+    target.cssClass = next.className || undefined
+    return target
+  }
+  if (aux) {
+    aux.css = undefined
+    aux.cssClass = undefined
+  }
+  return aux
+}
+
+function setDirectRef(
+  node: HostNode | CommittedHostNode,
+  aux: HostAux | undefined,
+  sync: DirectRefSync,
+  descriptors: RefMixinDescriptor | RefMixinDescriptor[],
+): HostAux | undefined {
+  let next = sync(aux?.ref, descriptors)
+  if (next) {
+    let target = aux ?? (node._aux = new HostAux())
+    target.ref = next
+    return target
+  }
+  if (aux) aux.ref = undefined
+  return aux
+}
+
+function resolveWithDriver(
+  node: HostNode | CommittedHostNode,
+  parent: VNodeParent,
+  frame: FrameHandle,
+  scheduler: Scheduler,
+  aux: HostAux | undefined,
+  driver: MixinDriver | undefined,
+): RuntimeHostProps {
+  let prevState = aux?.mix
+  clearAuxSlots(aux, false, true, true, 'unset')
+  driver ??= defaultMixinDriver as MixinDriver | undefined
+  invariant(driver, 'Invalid mix prop')
+  return driver.resolve(node, parent, frame, scheduler, prevState)
+}
+
 function resolveNodeMixProps(
   node: HostNode | CommittedHostNode,
   parent: VNodeParent,
@@ -1551,344 +1619,122 @@ function resolveNodeMixProps(
   let mix = node.props.mix
   let props = node.props
   let aux = curr?._aux
-  let prevState = aux?.mix
-  let prevCss = aux?.css
-  let prevRef = aux?.ref
 
-  if (mix || prevState || aux?.evSync || prevCss || prevRef) {
+  if (mix || aux?.mix || aux?.evSync || aux?.css || aux?.ref) {
     if (!mix) {
-      if (aux) {
-        prevState?.teardown()
-        prevCss?.teardown()
-        prevRef?.teardown()
-        aux.mix = undefined
-        aux.css = undefined
-        aux.cssClass = undefined
-        aux.ref = undefined
-        if (aux.evSync) {
-          aux.evList = EMPTY_DIRECT_EVENTS
-          aux.evOwned = false
-        }
-      }
-    } else if (!Array.isArray(mix)) {
-      let type = (mix as unknown as { type: Record<PropertyKey, unknown> }).type
+      clearAuxSlots(aux, true, true, true, 'empty')
+    } else if (!Array.isArray(mix) || mix.length === 1) {
+      let single = Array.isArray(mix) ? mix[0] : mix
+      let type = (single as unknown as { type: Record<PropertyKey, unknown> }).type
       if (DIRECT_EVENT in type) {
-        if (aux) {
-          prevState?.teardown()
-          prevCss?.teardown()
-          prevRef?.teardown()
-          aux.mix = undefined
-          aux.css = undefined
-          aux.cssClass = undefined
-          aux.ref = undefined
-        }
-        setDirectEv(node, aux, mix as unknown as OnMixinDescriptor)
+        clearAuxSlots(aux, true, true, true, 'none')
+        setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
       } else if (DIRECT_CSS in type) {
-        if (aux) {
-          prevState?.teardown()
-          prevRef?.teardown()
-          aux.mix = undefined
-          aux.ref = undefined
-          if (aux.evSync) {
-            aux.evList = EMPTY_DIRECT_EVENTS
-            aux.evOwned = false
-          }
-        }
-        let cssSync = type[DIRECT_CSS] as DirectCssSync
-        let nextCss = cssSync(frame, prevCss, mix as unknown as CssMixinRuntimeDescriptor)
-        if (nextCss) {
-          let target = aux ?? (node._aux = new HostAux())
-          target.css = nextCss
-          target.cssClass = nextCss.className || undefined
-        } else if (aux) {
-          aux.css = undefined
-          aux.cssClass = undefined
-        }
+        clearAuxSlots(aux, true, false, true, 'empty')
+        setDirectCss(
+          node,
+          aux,
+          frame,
+          type[DIRECT_CSS] as DirectCssSync,
+          single as unknown as CssMixinRuntimeDescriptor,
+        )
       } else if (DIRECT_REF in type) {
-        if (aux) {
-          prevState?.teardown()
-          prevCss?.teardown()
-          aux.mix = undefined
-          aux.css = undefined
-          aux.cssClass = undefined
-          if (aux.evSync) {
-            aux.evList = EMPTY_DIRECT_EVENTS
-            aux.evOwned = false
-          }
-        }
-        let refSync = type[DIRECT_REF] as DirectRefSync
-        let nextRef = refSync(prevRef, mix as unknown as RefMixinDescriptor)
-        if (nextRef) {
-          let target = aux ?? (node._aux = new HostAux())
-          target.ref = nextRef
-        } else if (aux) {
-          aux.ref = undefined
-        }
+        clearAuxSlots(aux, true, true, false, 'empty')
+        setDirectRef(
+          node,
+          aux,
+          type[DIRECT_REF] as DirectRefSync,
+          single as unknown as RefMixinDescriptor,
+        )
       } else {
-        if (aux) {
-          prevCss?.teardown()
-          prevRef?.teardown()
-          aux.css = undefined
-          aux.cssClass = undefined
-          aux.ref = undefined
-          if (aux.evSync) {
-            aux.evList = undefined
-            aux.evOwned = false
-          }
-        }
-        let driver =
-          (type[MIXIN_RUNTIME] as MixinDriver | undefined) ??
-          (defaultMixinDriver as MixinDriver | undefined)
-        invariant(driver, 'Invalid mix prop')
-        props = driver.resolve(node, parent, frame, scheduler, prevState)
+        props = resolveWithDriver(
+          node,
+          parent,
+          frame,
+          scheduler,
+          aux,
+          type[MIXIN_RUNTIME] as MixinDriver | undefined,
+        )
       }
     } else {
       let len = mix.length
-      if (len === 1) {
-        let single = mix[0]
-        let type = (single as { type: Record<PropertyKey, unknown> }).type
-        if (DIRECT_EVENT in type) {
-          if (aux) {
-            prevState?.teardown()
-            prevCss?.teardown()
-            prevRef?.teardown()
-            aux.mix = undefined
-            aux.css = undefined
-            aux.cssClass = undefined
-            aux.ref = undefined
-          }
-          setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
-        } else if (DIRECT_CSS in type) {
-          if (aux) {
-            prevState?.teardown()
-            prevRef?.teardown()
-            aux.mix = undefined
-            aux.ref = undefined
-            if (aux.evSync) {
-              aux.evList = EMPTY_DIRECT_EVENTS
-              aux.evOwned = false
-            }
-          }
-          let cssSync = type[DIRECT_CSS] as DirectCssSync
-          let nextCss = cssSync(frame, prevCss, single as unknown as CssMixinRuntimeDescriptor)
-          if (nextCss) {
-            let target = aux ?? (node._aux = new HostAux())
-            target.css = nextCss
-            target.cssClass = nextCss.className || undefined
-          } else if (aux) {
-            aux.css = undefined
-            aux.cssClass = undefined
-          }
-        } else if (DIRECT_REF in type) {
-          if (aux) {
-            prevState?.teardown()
-            prevCss?.teardown()
-            aux.mix = undefined
-            aux.css = undefined
-            aux.cssClass = undefined
-            if (aux.evSync) {
-              aux.evList = EMPTY_DIRECT_EVENTS
-              aux.evOwned = false
-            }
-          }
-          let refSync = type[DIRECT_REF] as DirectRefSync
-          let nextRef = refSync(prevRef, single as unknown as RefMixinDescriptor)
-          if (nextRef) {
-            let target = aux ?? (node._aux = new HostAux())
-            target.ref = nextRef
-          } else if (aux) {
-            aux.ref = undefined
-          }
+      let evCount = 0
+      let cssCount = 0
+      let refCount = 0
+      let allDirect = true
+      for (let i = 0; i < len; i++) {
+        let type = (mix[i] as { type: Record<PropertyKey, unknown> }).type
+        if (DIRECT_EVENT in type) evCount++
+        else if (DIRECT_CSS in type) cssCount++
+        else if (DIRECT_REF in type) refCount++
+        else {
+          allDirect = false
+          break
+        }
+      }
+
+      if (allDirect) {
+        clearAuxSlots(aux, true, cssCount === 0, refCount === 0, evCount === 0 ? 'empty' : 'none')
+        if (evCount === len) {
+          setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
+        } else if (cssCount === len) {
+          let cssSync = (mix[0].type as unknown as Record<PropertyKey, DirectCssSync>)[DIRECT_CSS]
+          setDirectCss(node, aux, frame, cssSync, mix as unknown as CssMixinRuntimeDescriptor[])
+        } else if (refCount === len) {
+          let refSync = (mix[0].type as unknown as Record<PropertyKey, DirectRefSync>)[DIRECT_REF]
+          setDirectRef(node, aux, refSync, mix as unknown as RefMixinDescriptor[])
         } else {
-          if (aux) {
-            prevCss?.teardown()
-            prevRef?.teardown()
-            aux.css = undefined
-            aux.cssClass = undefined
-            aux.ref = undefined
-            if (aux.evSync) {
-              aux.evList = undefined
-              aux.evOwned = false
+          let singleEv: OnMixinDescriptor | undefined
+          let evList: OnMixinDescriptor[] | undefined =
+            evCount > 1
+              ? aux && aux.evOwned && Array.isArray(aux.evList)
+                ? aux.evList
+                : new Array<OnMixinDescriptor>(evCount)
+              : undefined
+          let evIdx = 0
+          let cssIdx = 0
+          let refIdx = 0
+          let cssSync: DirectCssSync | undefined
+          let refSync: DirectRefSync | undefined
+          for (let i = 0; i < len; i++) {
+            let d = mix[i]
+            let type = (d as { type: Record<PropertyKey, unknown> }).type
+            if (DIRECT_EVENT in type) {
+              if (evCount === 1) singleEv = d as unknown as OnMixinDescriptor
+              else evList![evIdx++] = d as unknown as OnMixinDescriptor
+            } else if (DIRECT_CSS in type) {
+              cssSync ??= type[DIRECT_CSS] as DirectCssSync
+              scratchCssList[cssIdx++] = d as unknown as CssMixinRuntimeDescriptor
+            } else {
+              refSync ??= type[DIRECT_REF] as DirectRefSync
+              scratchRefList[refIdx++] = d as unknown as RefMixinDescriptor
             }
           }
-          let driver =
-            (type[MIXIN_RUNTIME] as MixinDriver | undefined) ??
-            (defaultMixinDriver as MixinDriver | undefined)
-          invariant(driver, 'Invalid mix prop')
-          props = driver.resolve(node, parent, frame, scheduler, prevState)
+          if (singleEv) aux = setDirectEv(node, aux, singleEv, false)
+          else if (evList) {
+            evList.length = evIdx
+            aux = setDirectEv(node, aux, evList, true)
+          }
+          if (cssIdx > 0 && cssSync) {
+            let cssInput = cssIdx === 1 ? scratchCssList[0] : scratchCssList
+            scratchCssList.length = cssIdx
+            aux = setDirectCss(node, aux, frame, cssSync, cssInput)
+            scratchCssList.length = 0
+          }
+          if (refIdx > 0 && refSync) {
+            let refInput = refIdx === 1 ? scratchRefList[0] : scratchRefList
+            scratchRefList.length = refIdx
+            aux = setDirectRef(node, aux, refSync, refInput)
+            scratchRefList.length = 0
+          }
         }
       } else {
-        let evCount = 0
-        let cssCount = 0
-        let refCount = 0
-        let allDirect = true
+        let driver: MixinDriver | undefined
         for (let i = 0; i < len; i++) {
-          let type = (mix[i] as { type: Record<PropertyKey, unknown> }).type
-          if (DIRECT_EVENT in type) evCount++
-          else if (DIRECT_CSS in type) cssCount++
-          else if (DIRECT_REF in type) refCount++
-          else {
-            allDirect = false
-            break
-          }
+          driver = (mix[i].type as Record<PropertyKey, MixinDriver | undefined>)[MIXIN_RUNTIME]
+          if (driver) break
         }
-
-        if (allDirect) {
-          if (aux) {
-            prevState?.teardown()
-            aux.mix = undefined
-          }
-          if (evCount === len) {
-            if (aux) {
-              prevCss?.teardown()
-              prevRef?.teardown()
-              aux.css = undefined
-              aux.cssClass = undefined
-              aux.ref = undefined
-            }
-            setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
-          } else if (cssCount === len) {
-            if (aux) {
-              prevRef?.teardown()
-              aux.ref = undefined
-              if (aux.evSync) {
-                aux.evList = EMPTY_DIRECT_EVENTS
-                aux.evOwned = false
-              }
-            }
-            let cssSync = (mix[0].type as unknown as Record<PropertyKey, DirectCssSync>)[DIRECT_CSS]
-            let nextCss = cssSync(frame, prevCss, mix as unknown as CssMixinRuntimeDescriptor[])
-            if (nextCss) {
-              let target = aux ?? (node._aux = new HostAux())
-              target.css = nextCss
-              target.cssClass = nextCss.className || undefined
-            } else if (aux) {
-              aux.css = undefined
-              aux.cssClass = undefined
-            }
-          } else if (refCount === len) {
-            if (aux) {
-              prevCss?.teardown()
-              aux.css = undefined
-              aux.cssClass = undefined
-              if (aux.evSync) {
-                aux.evList = EMPTY_DIRECT_EVENTS
-                aux.evOwned = false
-              }
-            }
-            let refSync = (mix[0].type as unknown as Record<PropertyKey, DirectRefSync>)[DIRECT_REF]
-            let nextRef = refSync(prevRef, mix as unknown as RefMixinDescriptor[])
-            if (nextRef) {
-              let target = aux ?? (node._aux = new HostAux())
-              target.ref = nextRef
-            } else if (aux) {
-              aux.ref = undefined
-            }
-          } else {
-            let singleEv: OnMixinDescriptor | undefined
-            let evList: OnMixinDescriptor[] | undefined =
-              evCount > 1
-                ? aux && aux.evOwned && Array.isArray(aux.evList)
-                  ? aux.evList
-                  : new Array<OnMixinDescriptor>(evCount)
-                : undefined
-            let evIdx = 0
-            let cssIdx = 0
-            let refIdx = 0
-            let cssSync: DirectCssSync | undefined
-            let refSync: DirectRefSync | undefined
-            for (let i = 0; i < len; i++) {
-              let d = mix[i]
-              let type = (d as { type: Record<PropertyKey, unknown> }).type
-              if (DIRECT_EVENT in type) {
-                if (evCount === 1) singleEv = d as unknown as OnMixinDescriptor
-                else evList![evIdx++] = d as unknown as OnMixinDescriptor
-              } else if (DIRECT_CSS in type) {
-                cssSync ??= type[DIRECT_CSS] as DirectCssSync
-                scratchCssList[cssIdx++] = d as unknown as CssMixinRuntimeDescriptor
-              } else {
-                refSync ??= type[DIRECT_REF] as DirectRefSync
-                scratchRefList[refIdx++] = d as unknown as RefMixinDescriptor
-              }
-            }
-            if (singleEv) {
-              aux = setDirectEv(node, aux, singleEv, false)
-            } else if (evList) {
-              evList.length = evIdx
-              aux = setDirectEv(node, aux, evList, true)
-            } else if (aux && aux.evSync) {
-              aux.evList = EMPTY_DIRECT_EVENTS
-              aux.evOwned = false
-            }
-            if (cssIdx > 0 && cssSync) {
-              let nextCss: DirectCssState | undefined
-              if (cssIdx === 1) {
-                let singleCss = scratchCssList[0]
-                scratchCssList.length = 0
-                nextCss = cssSync(frame, prevCss, singleCss)
-              } else {
-                scratchCssList.length = cssIdx
-                nextCss = cssSync(frame, prevCss, scratchCssList)
-                scratchCssList.length = 0
-              }
-              if (nextCss) {
-                let target = aux ?? (node._aux = new HostAux())
-                aux = target
-                target.css = nextCss
-                target.cssClass = nextCss.className || undefined
-              } else if (aux) {
-                aux.css = undefined
-                aux.cssClass = undefined
-              }
-            } else if (aux) {
-              prevCss?.teardown()
-              aux.css = undefined
-              aux.cssClass = undefined
-            }
-            if (refIdx > 0 && refSync) {
-              let nextRef: DirectRefState | undefined
-              if (refIdx === 1) {
-                let singleRef = scratchRefList[0]
-                scratchRefList.length = 0
-                nextRef = refSync(prevRef, singleRef)
-              } else {
-                scratchRefList.length = refIdx
-                nextRef = refSync(prevRef, scratchRefList)
-                scratchRefList.length = 0
-              }
-              if (nextRef) {
-                let target = aux ?? (node._aux = new HostAux())
-                aux = target
-                target.ref = nextRef
-              } else if (aux) {
-                aux.ref = undefined
-              }
-            } else if (aux) {
-              prevRef?.teardown()
-              aux.ref = undefined
-            }
-          }
-        } else {
-          if (aux) {
-            prevCss?.teardown()
-            prevRef?.teardown()
-            aux.css = undefined
-            aux.cssClass = undefined
-            aux.ref = undefined
-            if (aux.evSync) {
-              aux.evList = undefined
-              aux.evOwned = false
-            }
-          }
-          let driver: MixinDriver | undefined
-          for (let i = 0; i < len; i++) {
-            driver = (mix[i].type as Record<PropertyKey, MixinDriver | undefined>)[MIXIN_RUNTIME]
-            if (driver) break
-          }
-          driver ??= defaultMixinDriver as MixinDriver | undefined
-          invariant(driver, 'Invalid mix prop')
-          props = driver.resolve(node, parent, frame, scheduler, prevState)
-        }
+        props = resolveWithDriver(node, parent, frame, scheduler, aux, driver)
       }
     }
   }
@@ -2895,85 +2741,74 @@ export function diffRawChildren(
   if (rawChildren === undefined) {
     return curr?.length ? clearChildren(curr, domParent, vParent, context, anchor) : EMPTY_CHILDREN
   }
+  let end = anchor ?? null
 
   if (!Array.isArray(rawChildren)) {
-    if (curr) {
-      let currLen = curr.length
-      if (currLen === 1) {
-        let only = curr[0]
-        if (only.kind === 'text' && isPrimitiveChild(rawChildren)) {
-          let text = typeof rawChildren === 'string' ? rawChildren : String(rawChildren)
-          if (only._text !== text) {
-            only._text = text
-            only._dom.data = text
-          }
-          only._parent = vParent
-          only._svg = vParent._svg
-          only._ctx = vParent._ctx
-          return curr
+    if (!curr)
+      return [reconcileRaw(null, rawChildren, domParent, vParent, context, end, cursor, hostChild)]
+    let currLen = curr.length
+    if (currLen === 1) {
+      let only = curr[0]
+      if (only.kind === 'text' && isPrimitiveChild(rawChildren)) {
+        let text = typeof rawChildren === 'string' ? rawChildren : String(rawChildren)
+        if (only._text !== text) {
+          only._text = text
+          only._dom.data = text
         }
-        let nextKey = getRawKey(rawChildren)
-        if (nextKey == null || only.key === nextKey) {
-          curr[0] = reconcileRaw(
-            only,
-            rawChildren,
-            domParent,
-            vParent,
-            context,
-            anchor ?? null,
-            cursor,
-            hostChild,
-          )
-          return curr
-        }
-        return patchKeyedRawChildren(
-          curr,
-          [rawChildren],
+        only._parent = vParent
+        only._svg = vParent._svg
+        only._ctx = vParent._ctx
+        return curr
+      }
+      let nextKey = getRawKey(rawChildren)
+      if (nextKey == null || only.key === nextKey) {
+        curr[0] = reconcileRaw(
+          only,
+          rawChildren,
           domParent,
           vParent,
           context,
+          end,
           cursor,
-          anchor,
           hostChild,
         )
+        return curr
       }
-      if (currLen > 1 && getRawKey(rawChildren) != null) {
-        return patchKeyedRawChildren(
-          curr,
-          [rawChildren],
-          domParent,
-          vParent,
-          context,
-          cursor,
-          anchor,
-          hostChild,
-        )
-      }
-      let committed = reconcileRaw(
-        curr[0] ?? null,
-        rawChildren,
+      return patchKeyedRawChildren(
+        curr,
+        [rawChildren],
         domParent,
         vParent,
         context,
-        anchor ?? null,
         cursor,
+        anchor,
         hostChild,
       )
-      for (let i = 1; i < currLen; i++) remove(curr[i], domParent, context)
-      return [committed]
     }
-    return [
-      reconcileRaw(
-        null,
-        rawChildren,
+    if (currLen > 1 && getRawKey(rawChildren) != null) {
+      return patchKeyedRawChildren(
+        curr,
+        [rawChildren],
         domParent,
         vParent,
         context,
-        anchor ?? null,
         cursor,
+        anchor,
         hostChild,
-      ),
-    ]
+      )
+    }
+    let committed = reconcileRaw(
+      curr[0] ?? null,
+      rawChildren,
+      domParent,
+      vParent,
+      context,
+      end,
+      cursor,
+      hostChild,
+    )
+    for (let i = 1; i < currLen; i++) remove(curr[i], domParent, context)
+    return [committed]
   }
 
   let list = normalizeChildren(rawChildren)
@@ -3011,10 +2846,9 @@ export function diffRawChildren(
       let oldLen = curr.length
       let start = 0
       while (start < oldLen && start < newLen) {
-        let o = curr[start]
-        let n = list[start]
-        let nk = getRawKey(n)
-        if (nk == null || o.key !== nk || o.type !== getRawType(n)) break
+        let nk = getRawKey(list[start])
+        if (nk == null || curr[start].key !== nk || curr[start].type !== getRawType(list[start]))
+          break
         start++
       }
       if (start === oldLen && start === newLen) {
@@ -3025,7 +2859,7 @@ export function diffRawChildren(
             domParent,
             vParent,
             context,
-            anchor ?? null,
+            end,
             cursor,
             hostChild,
           )
@@ -3035,10 +2869,9 @@ export function diffRawChildren(
       let oldEnd = oldLen - 1
       let newEnd = newLen - 1
       while (oldEnd >= start && newEnd >= start) {
-        let o = curr[oldEnd]
-        let n = list[newEnd]
-        let nk = getRawKey(n)
-        if (nk == null || o.key !== nk || o.type !== getRawType(n)) break
+        let nk = getRawKey(list[newEnd])
+        if (nk == null || curr[oldEnd].key !== nk || curr[oldEnd].type !== getRawType(list[newEnd]))
+          break
         oldEnd--
         newEnd--
       }
@@ -3053,7 +2886,7 @@ export function diffRawChildren(
             domParent,
             vParent,
             context,
-            anchor ?? null,
+            end,
             cursor,
             hostChild,
           )
@@ -3065,7 +2898,7 @@ export function diffRawChildren(
             domParent,
             vParent,
             context,
-            anchor ?? null,
+            end,
             cursor,
             hostChild,
           )
@@ -3078,6 +2911,7 @@ export function diffRawChildren(
         if (oldEnd + 1 === oldLen || suffixAnchor != null) {
           let committed = new Array<CommittedVNode>(newLen)
           let delta = newLen - oldLen
+          let insEnd = suffixAnchor ?? null
           for (let i = 0; i < start; i++) {
             committed[i] = reconcileRaw(
               curr[i],
@@ -3085,7 +2919,7 @@ export function diffRawChildren(
               domParent,
               vParent,
               context,
-              anchor ?? null,
+              end,
               cursor,
               hostChild,
             )
@@ -3097,7 +2931,7 @@ export function diffRawChildren(
               domParent,
               vParent,
               context,
-              suffixAnchor ?? null,
+              insEnd,
               cursor,
               hostChild,
             )
@@ -3109,7 +2943,7 @@ export function diffRawChildren(
               domParent,
               vParent,
               context,
-              anchor ?? null,
+              end,
               cursor,
               hostChild,
             )
@@ -3134,16 +2968,7 @@ export function diffRawChildren(
 
   if (curr && curr.length === newLen) {
     for (let i = 0; i < newLen; i++) {
-      curr[i] = reconcileRaw(
-        curr[i],
-        list[i],
-        domParent,
-        vParent,
-        context,
-        anchor ?? null,
-        cursor,
-        hostChild,
-      )
+      curr[i] = reconcileRaw(curr[i], list[i], domParent, vParent, context, end, cursor, hostChild)
     }
     return curr
   }
@@ -3161,7 +2986,7 @@ export function diffRawChildren(
       domParent,
       vParent,
       context,
-      anchor ?? null,
+      end,
       cursor,
       hostChild,
     )

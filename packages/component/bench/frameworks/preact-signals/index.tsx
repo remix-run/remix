@@ -1,13 +1,7 @@
 import { signal, batch, useComputed, type Signal } from '@preact/signals'
 import { For } from '@preact/signals/utils'
-import { createContext, hydrate, render } from 'preact'
-import { useContext, useRef, useState } from 'preact/hooks'
-import {
-  buildData as buildPlainData,
-  buildHydrationHTML,
-  sortRows as sortPlainRows,
-  get1000Rows,
-} from '../shared.ts'
+import { render } from 'preact'
+import { buildData as buildPlainData, sortRows as sortPlainRows, get1000Rows } from '../shared.ts'
 import type { Benchmark, Row as PlainRow } from '../shared.ts'
 
 export const name = 'preact-signals'
@@ -25,7 +19,7 @@ function buildSignalData(count: number): Row[] {
 // Top-level signals for state
 let data = signal<Row[]>([])
 let selected = signal<number | null>(null)
-let view = signal<'table' | 'dashboard' | 'context' | 'hydrate'>('table')
+let view = signal<'table' | 'dashboard'>('table')
 
 let run = () => {
   data.value = buildSignalData(1000)
@@ -109,24 +103,8 @@ let sortDesc = () => {
   data.value = sortedSignalRows
 }
 
-let prepend100 = () => {
-  data.value = [...buildSignalData(100), ...data.value]
-}
-
-let doFilterHalf = () => {
-  data.value = data.value.filter((_, i) => i % 2 === 0)
-}
-
 let switchToDashboard = () => {
   view.value = 'dashboard'
-}
-
-let switchToContext = () => {
-  view.value = 'context'
-}
-
-let switchToHydrate = () => {
-  view.value = 'hydrate'
 }
 
 let switchToTable = () => {
@@ -807,187 +785,11 @@ function Dashboard({ onSwitchToTable }: { onSwitchToTable: () => void }) {
   )
 }
 
-const ThemeContext = createContext<Signal<'light' | 'dark'>>(signal<'light' | 'dark'>('light'))
-
-function ContextLeaf({ id }: { id: number }) {
-  let theme = useContext(ThemeContext)
-  let isDark = theme.value === 'dark'
-  return (
-    <span
-      class={`badge ${isDark ? 'dark' : 'light'}`}
-      style={{
-        display: 'inline-block',
-        padding: '4px 8px',
-        margin: '2px',
-        backgroundColor: isDark ? '#222' : '#eee',
-        color: isDark ? '#fff' : '#222',
-      }}
-    >
-      #{id}:{theme.value}
-    </span>
-  )
-}
-
-function ContextBranch({ depth, branchId }: { depth: number; branchId: number }) {
-  if (depth === 0) {
-    return (
-      <div>
-        <ContextLeaf id={branchId * 4} />
-        <ContextLeaf id={branchId * 4 + 1} />
-        <ContextLeaf id={branchId * 4 + 2} />
-        <ContextLeaf id={branchId * 4 + 3} />
-      </div>
-    )
-  }
-  return (
-    <div>
-      <ContextBranch depth={depth - 1} branchId={branchId} />
-    </div>
-  )
-}
-
-function ContextView({ onSwitchToTable }: { onSwitchToTable: () => void }) {
-  let themeRef = useRef<Signal<'light' | 'dark'> | null>(null)
-  if (!themeRef.current) themeRef.current = signal<'light' | 'dark'>('light')
-  let theme = themeRef.current
-  let branches = Array.from({ length: 50 }, (_, i) => i)
-
-  return (
-    <ThemeContext.Provider value={theme}>
-      <div class="container">
-        <div class="jumbotron">
-          <h1>Preact Signals Context Tree</h1>
-          <button
-            id="toggleTheme"
-            class="btn btn-primary"
-            type="button"
-            onClick={() => {
-              theme.value = theme.value === 'light' ? 'dark' : 'light'
-            }}
-          >
-            Toggle Theme ({theme.value})
-          </button>
-          <button
-            id="switchToTable"
-            class="btn btn-primary"
-            type="button"
-            onClick={onSwitchToTable}
-          >
-            Switch to Table
-          </button>
-        </div>
-        <div>
-          {branches.map((branchId) => (
-            <ContextBranch key={branchId} depth={3} branchId={branchId} />
-          ))}
-        </div>
-      </div>
-    </ThemeContext.Provider>
-  )
-}
-
-function HydrateTable({ rows }: { rows: PlainRow[] }) {
-  let [selectedId, setSelectedId] = useState<number | null>(null)
-  return (
-    <table class="table table-hover table-striped test-data">
-      <tbody>
-        {rows.map((row) => {
-          let rowId = row.id
-          return (
-            <tr key={rowId} class={selectedId === rowId ? 'danger' : ''}>
-              <td class="col-md-1">{rowId}</td>
-              <td class="col-md-4">
-                <a onClick={() => setSelectedId(rowId)}>{row.label}</a>
-              </td>
-              <td class="col-md-1">
-                <a onClick={() => {}}>
-                  <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-                </a>
-              </td>
-              <td class="col-md-6" />
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
-  )
-}
-
-function HydrateView({ onSwitchToTable }: { onSwitchToTable: () => void }) {
-  let targetRef = useRef<HTMLDivElement | null>(null)
-  let pendingRowsRef = useRef<PlainRow[]>([])
-  let hydratedRef = useRef(false)
-
-  let clearSubRoot = () => {
-    if (hydratedRef.current && targetRef.current) {
-      render(null, targetRef.current)
-      hydratedRef.current = false
-    }
-    if (targetRef.current) targetRef.current.innerHTML = ''
-    pendingRowsRef.current = []
-  }
-
-  return (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>Preact Signals Hydration</h1>
-        <button
-          id="prepareHydrate"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            clearSubRoot()
-            pendingRowsRef.current = get1000Rows()
-            if (targetRef.current) {
-              targetRef.current.innerHTML = buildHydrationHTML(pendingRowsRef.current)
-            }
-          }}
-        >
-          Prepare 1,000 SSR rows
-        </button>
-        <button
-          id="runHydrate"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            if (!targetRef.current) return
-            hydrate(<HydrateTable rows={pendingRowsRef.current} />, targetRef.current)
-            hydratedRef.current = true
-          }}
-        >
-          Hydrate 1,000 rows
-        </button>
-        <button id="clearHydrate" class="btn btn-primary" type="button" onClick={clearSubRoot}>
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            clearSubRoot()
-            onSwitchToTable()
-          }}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <div id="hydrate-target" ref={targetRef} />
-    </div>
-  )
-}
-
 function App() {
   let currentView = view.value
 
   if (currentView === 'dashboard') {
     return <Dashboard onSwitchToTable={switchToTable} />
-  }
-  if (currentView === 'context') {
-    return <ContextView onSwitchToTable={switchToTable} />
-  }
-  if (currentView === 'hydrate') {
-    return <HydrateView onSwitchToTable={switchToTable} />
   }
 
   return (
@@ -1066,52 +868,12 @@ function App() {
               </div>
               <div class="col-sm-6 smallpad">
                 <button
-                  id="prepend100"
-                  class="btn btn-primary btn-block"
-                  type="button"
-                  onClick={prepend100}
-                >
-                  Prepend 100 rows
-                </button>
-              </div>
-              <div class="col-sm-6 smallpad">
-                <button
-                  id="filterHalf"
-                  class="btn btn-primary btn-block"
-                  type="button"
-                  onClick={doFilterHalf}
-                >
-                  Filter half
-                </button>
-              </div>
-              <div class="col-sm-6 smallpad">
-                <button
                   id="switchToDashboard"
                   class="btn btn-primary btn-block"
                   type="button"
                   onClick={switchToDashboard}
                 >
                   Switch to Dashboard
-                </button>
-              </div>
-              <div class="col-sm-6 smallpad">
-                <button
-                  id="switchToContext"
-                  class="btn btn-primary btn-block"
-                  type="button"
-                  onClick={switchToContext}
-                >
-                  Switch to Context
-                </button>
-              </div>
-              <div class="col-sm-6 smallpad">
-                <button
-                  id="switchToHydrate"
-                  class="btn btn-primary btn-block"
-                  type="button"
-                  onClick={switchToHydrate}
-                >
-                  Switch to Hydrate
                 </button>
               </div>
             </div>

@@ -100,36 +100,11 @@ function splitCssRules(css: string): string[] {
 
 function unwrapLayerBlock(css: string, layer: string): string | null {
   let prefix = `@layer ${layer}`
-  if (!css.startsWith(prefix)) return null
+  if (!css.startsWith(prefix) || !css.endsWith('}')) return null
   let i = prefix.length
   while (i < css.length && /\s/.test(css[i])) i++
-  if (css[i] !== '{' || css[css.length - 1] !== '}') return null
-  let depth = 0
-  let quote = 0
-  for (let j = i; j < css.length; j++) {
-    let ch = css.charCodeAt(j)
-    if (quote !== 0) {
-      if (ch === 92) j++
-      else if (ch === quote) quote = 0
-      continue
-    }
-    if (ch === 47 && css.charCodeAt(j + 1) === 42) {
-      let end = css.indexOf('*/', j + 2)
-      j = end === -1 ? css.length : end + 1
-      continue
-    }
-    if (ch === 34 || ch === 39) {
-      quote = ch
-      continue
-    }
-    if (ch === 123) {
-      depth++
-    } else if (ch === 125) {
-      depth--
-      if (depth === 0) return j === css.length - 1 ? css.slice(i + 1, j).trim() : null
-    }
-  }
-  return null
+  if (css[i] !== '{' || splitCssRules(css).length !== 1) return null
+  return css.slice(i + 1, -1).trim()
 }
 
 export function createStyleManager(): StyleManager {

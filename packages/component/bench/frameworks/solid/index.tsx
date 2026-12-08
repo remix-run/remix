@@ -1,18 +1,8 @@
-import {
-  createContext,
-  createSignal,
-  createSelector,
-  For,
-  Match,
-  Switch,
-  useContext,
-} from 'solid-js'
+import { createSignal, createSelector, For } from 'solid-js'
 import { render } from 'solid-js/web'
 import {
-  get100Rows,
   get1000Rows,
   get10000Rows,
-  filterHalf,
   remove,
   sortRows,
   swapRows,
@@ -685,82 +675,10 @@ function Dashboard(props: { onSwitchToTable: () => void }) {
   )
 }
 
-const ThemeContext = createContext<() => 'light' | 'dark'>(() => 'light' as const)
-
-function ContextLeaf(props: { id: number }) {
-  let theme = useContext(ThemeContext)
-  return (
-    <span
-      class={`badge ${theme() === 'dark' ? 'dark' : 'light'}`}
-      style={{
-        display: 'inline-block',
-        padding: '4px 8px',
-        margin: '2px',
-        'background-color': theme() === 'dark' ? '#222' : '#eee',
-        color: theme() === 'dark' ? '#fff' : '#222',
-      }}
-    >
-      #{props.id}:{theme()}
-    </span>
-  )
-}
-
-function ContextBranch(props: { depth: number; branchId: number }) {
-  if (props.depth === 0) {
-    return (
-      <div>
-        <ContextLeaf id={props.branchId * 4} />
-        <ContextLeaf id={props.branchId * 4 + 1} />
-        <ContextLeaf id={props.branchId * 4 + 2} />
-        <ContextLeaf id={props.branchId * 4 + 3} />
-      </div>
-    )
-  }
-  return (
-    <div>
-      <ContextBranch depth={props.depth - 1} branchId={props.branchId} />
-    </div>
-  )
-}
-
-function ContextView(props: { onSwitchToTable: () => void }) {
-  let [theme, setTheme] = createSignal<'light' | 'dark'>('light')
-  let branches = Array.from({ length: 50 }, (_, i) => i)
-
-  return (
-    <ThemeContext.Provider value={theme}>
-      <div class="container">
-        <div class="jumbotron">
-          <h1>SolidJS Context Tree</h1>
-          <button
-            id="toggleTheme"
-            class="btn btn-primary"
-            type="button"
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-          >
-            Toggle Theme ({theme()})
-          </button>
-          <button
-            id="switchToTable"
-            class="btn btn-primary"
-            type="button"
-            onClick={props.onSwitchToTable}
-          >
-            Switch to Table
-          </button>
-        </div>
-        <div>
-          <For each={branches}>{(branchId) => <ContextBranch depth={3} branchId={branchId} />}</For>
-        </div>
-      </div>
-    </ThemeContext.Provider>
-  )
-}
-
 function App() {
   let [rows, setRows] = createSignal<Row[]>([])
   let [selected, setSelected] = createSignal<number | null>(null)
-  let [view, setView] = createSignal<'table' | 'dashboard' | 'context'>('table')
+  let [view, setView] = createSignal<'table' | 'dashboard'>('table')
 
   let run = () => {
     setRows(get1000Rows())
@@ -801,14 +719,6 @@ function App() {
     setRows((current) => sortRows(current, false))
   }
 
-  let prepend100 = () => {
-    setRows((current) => [...get100Rows(), ...current])
-  }
-
-  let doFilterHalf = () => {
-    setRows((current) => filterHalf(current))
-  }
-
   let switchToDashboard = () => {
     setView('dashboard')
   }
@@ -820,14 +730,10 @@ function App() {
   let isSelected = createSelector(selected)
 
   return (
-    <Switch>
-      <Match when={view() === 'dashboard'}>
+    <>
+      {view() === 'dashboard' ? (
         <Dashboard onSwitchToTable={switchToTable} />
-      </Match>
-      <Match when={view() === 'context'}>
-        <ContextView onSwitchToTable={switchToTable} />
-      </Match>
-      <Match when={view() === 'table'}>
+      ) : (
         <div class="container">
           <div class="jumbotron">
             <div class="row">
@@ -908,42 +814,12 @@ function App() {
                   </div>
                   <div class="col-sm-6 smallpad">
                     <button
-                      id="prepend100"
-                      class="btn btn-primary btn-block"
-                      type="button"
-                      onClick={prepend100}
-                    >
-                      Prepend 100 rows
-                    </button>
-                  </div>
-                  <div class="col-sm-6 smallpad">
-                    <button
-                      id="filterHalf"
-                      class="btn btn-primary btn-block"
-                      type="button"
-                      onClick={doFilterHalf}
-                    >
-                      Filter half
-                    </button>
-                  </div>
-                  <div class="col-sm-6 smallpad">
-                    <button
                       id="switchToDashboard"
                       class="btn btn-primary btn-block"
                       type="button"
                       onClick={switchToDashboard}
                     >
                       Switch to Dashboard
-                    </button>
-                  </div>
-                  <div class="col-sm-6 smallpad">
-                    <button
-                      id="switchToContext"
-                      class="btn btn-primary btn-block"
-                      type="button"
-                      onClick={() => setView('context')}
-                    >
-                      Switch to Context
                     </button>
                   </div>
                 </div>
@@ -989,8 +865,8 @@ function App() {
           </table>
           <span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true" />
         </div>
-      </Match>
-    </Switch>
+      )}
+    </>
   )
 }
 

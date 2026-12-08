@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 
 import { chromium, type Browser, type Page } from 'playwright'
 
-const PORT = Number(process.env.PORT || 44100)
+const PORT = 44100
 const BASE_URL = `http://localhost:${PORT}`
 const REMIX_RESULTS_FILE = path.join(import.meta.dirname, '.remix-prev-results.json')
 const LAST_ARGS_FILE = path.join(import.meta.dirname, '.last-args.json')
@@ -127,7 +127,6 @@ interface BenchmarkResult {
 
 interface Operation {
   name: string
-  frameworks?: string[]
   setup?: (page: Page) => Promise<void>
   action: (page: Page) => Promise<TimingResult>
   teardown?: (page: Page) => Promise<void>
@@ -478,41 +477,6 @@ const operations: Operation[] = [
       await clear(page)
     },
   },
-  {
-    name: 'prepend100',
-    setup: create1k,
-    action: (page) => clickAndMeasure(page, '#prepend100', 'prepend100'),
-    teardown: clear,
-  },
-  {
-    name: 'filterHalf',
-    setup: create1k,
-    action: (page) => clickAndMeasure(page, '#filterHalf', 'filterHalf'),
-    teardown: clear,
-  },
-  {
-    name: 'updateContext',
-    setup: async (page) => {
-      await click(page, '#switchToContext')
-    },
-    action: (page) => clickAndMeasure(page, '#toggleTheme', 'updateContext'),
-    teardown: async (page) => {
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'hydrate1k',
-    frameworks: ['remix', 'react', 'preact', 'preact-signals'],
-    setup: async (page) => {
-      await click(page, '#switchToHydrate')
-      await click(page, '#prepareHydrate')
-    },
-    action: (page) => clickAndMeasure(page, '#runHydrate', 'hydrate1k'),
-    teardown: async (page) => {
-      await click(page, '#clearHydrate')
-      await click(page, '#switchToTable')
-    },
-  },
 ]
 
 // Start the benchmark server
@@ -783,11 +747,10 @@ async function benchmarkFramework(
   let url = `${BASE_URL}/${framework}/index.html`
 
   // Filter operations if benchmark filter is specified
-  let filteredOperations = (
+  let filteredOperations =
     benchmarkFilter.length > 0
       ? operations.filter((op) => benchmarkFilter.some((filter) => op.name.includes(filter)))
       : operations
-  ).filter((op) => !op.frameworks || op.frameworks.includes(framework))
 
   for (let operation of filteredOperations) {
     let scriptingTimes: number[] = []

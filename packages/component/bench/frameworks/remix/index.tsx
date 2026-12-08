@@ -1,9 +1,6 @@
 import {
-  get100Rows,
   get1000Rows,
   get10000Rows,
-  filterHalf,
-  buildHydrationHTML,
   remove,
   sortRows,
   swapRows,
@@ -11,8 +8,8 @@ import {
   buildData,
 } from '../shared.ts'
 import type { Benchmark, Row } from '../shared.ts'
-import { createRoot, on, ref } from '@remix-run/component'
-import type { Handle, VirtualRoot } from '@remix-run/component'
+import { createRoot, on } from '@remix-run/component'
+import type { Handle } from '@remix-run/component'
 
 export const name = 'remix'
 
@@ -741,209 +738,10 @@ function Dashboard(handle: Handle<{ onSwitchToTable: () => void }>) {
   )
 }
 
-function ContextLeaf(handle: Handle<{ id: number }>) {
-  return () => {
-    let theme = handle.context.get(ContextView)
-    let isDark = theme === 'dark'
-    return (
-      <span
-        class={`badge ${isDark ? 'dark' : 'light'}`}
-        style={{
-          display: 'inline-block',
-          padding: '4px 8px',
-          margin: '2px',
-          backgroundColor: isDark ? '#222' : '#eee',
-          color: isDark ? '#fff' : '#222',
-        }}
-      >
-        #{handle.props.id}:{theme}
-      </span>
-    )
-  }
-}
-
-function ContextBranch(handle: Handle<{ depth: number; branchId: number }>) {
-  return () => {
-    let { depth, branchId } = handle.props
-    if (depth === 0) {
-      return (
-        <div>
-          <ContextLeaf id={branchId * 4} />
-          <ContextLeaf id={branchId * 4 + 1} />
-          <ContextLeaf id={branchId * 4 + 2} />
-          <ContextLeaf id={branchId * 4 + 3} />
-        </div>
-      )
-    }
-    return (
-      <div>
-        <ContextBranch depth={depth - 1} branchId={branchId} />
-      </div>
-    )
-  }
-}
-
-function ContextView(handle: Handle<{ onSwitchToTable: () => void }, 'light' | 'dark'>) {
-  let theme: 'light' | 'dark' = 'light'
-  handle.context.set(theme)
-  let branches = Array.from({ length: 50 }, (_, i) => i)
-
-  return () => (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>Remix Context Tree</h1>
-        <button
-          id="toggleTheme"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              theme = theme === 'light' ? 'dark' : 'light'
-              handle.context.set(theme)
-              handle.update()
-            }),
-          ]}
-        >
-          Toggle Theme ({theme})
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          mix={[on('click', handle.props.onSwitchToTable)]}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <div>
-        {branches.map((branchId) => (
-          <ContextBranch key={branchId} depth={3} branchId={branchId} />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function HydrateTable(handle: Handle<{ rows: Row[] }>) {
-  let selected: number | null = null
-  return () => (
-    <table class="table table-hover table-striped test-data">
-      <tbody>
-        {handle.props.rows.map((row) => {
-          let rowId = row.id
-          return (
-            <tr key={rowId} class={selected === rowId ? 'danger' : ''}>
-              <td class="col-md-1">{rowId}</td>
-              <td class="col-md-4">
-                <a
-                  mix={[
-                    on('click', () => {
-                      selected = rowId
-                      handle.update()
-                    }),
-                  ]}
-                >
-                  {row.label}
-                </a>
-              </td>
-              <td class="col-md-1">
-                <a mix={[on('click', () => {})]}>
-                  <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-                </a>
-              </td>
-              <td class="col-md-6" />
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
-  )
-}
-
-function HydrateView(handle: Handle<{ onSwitchToTable: () => void }>) {
-  let target: HTMLDivElement | null = null
-  let pendingRows: Row[] = []
-  let subRoot: VirtualRoot | null = null
-
-  let clearSubRoot = () => {
-    if (subRoot) {
-      subRoot.dispose()
-      subRoot = null
-    }
-    if (target) target.innerHTML = ''
-    pendingRows = []
-  }
-
-  return () => (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>Remix Hydration</h1>
-        <button
-          id="prepareHydrate"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              clearSubRoot()
-              pendingRows = get1000Rows()
-              if (target) target.innerHTML = buildHydrationHTML(pendingRows)
-            }),
-          ]}
-        >
-          Prepare 1,000 SSR rows
-        </button>
-        <button
-          id="runHydrate"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              if (!target) return
-              subRoot = createRoot(target)
-              subRoot.render(<HydrateTable rows={pendingRows} />)
-            }),
-          ]}
-        >
-          Hydrate 1,000 rows
-        </button>
-        <button
-          id="clearHydrate"
-          class="btn btn-primary"
-          type="button"
-          mix={[on('click', clearSubRoot)]}
-        >
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              clearSubRoot()
-              handle.props.onSwitchToTable()
-            }),
-          ]}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <div
-        id="hydrate-target"
-        mix={[
-          ref((node) => {
-            target = node as HTMLDivElement
-          }),
-        ]}
-      />
-    </div>
-  )
-}
-
 function App(handle: Handle) {
   let rows: Row[] = []
   let selected: number | null = null
-  let view: 'table' | 'dashboard' | 'context' | 'hydrate' = 'table'
+  let view: 'table' | 'dashboard' = 'table'
 
   let setRows = (newRows: Row[]) => {
     rows = newRows
@@ -955,22 +753,19 @@ function App(handle: Handle) {
     handle.update()
   }
 
-  let switchTo = (nextView: typeof view) => () => {
-    view = nextView
+  let switchToDashboard = () => {
+    view = 'dashboard'
     handle.update()
   }
 
-  let switchToTable = switchTo('table')
+  let switchToTable = () => {
+    view = 'table'
+    handle.update()
+  }
 
   return () => {
     if (view === 'dashboard') {
       return <Dashboard onSwitchToTable={switchToTable} />
-    }
-    if (view === 'context') {
-      return <ContextView onSwitchToTable={switchToTable} />
-    }
-    if (view === 'hydrate') {
-      return <HydrateView onSwitchToTable={switchToTable} />
     }
 
     return (
@@ -1044,27 +839,7 @@ function App(handle: Handle) {
                     setRows(sortRows(rows, false))
                   }}
                 />
-                <Button
-                  id="prepend100"
-                  text="Prepend 100 rows"
-                  fn={() => {
-                    setRows([...get100Rows(), ...rows])
-                  }}
-                />
-                <Button
-                  id="filterHalf"
-                  text="Filter half"
-                  fn={() => {
-                    setRows(filterHalf(rows))
-                  }}
-                />
-                <Button
-                  id="switchToDashboard"
-                  text="Switch to Dashboard"
-                  fn={switchTo('dashboard')}
-                />
-                <Button id="switchToContext" text="Switch to Context" fn={switchTo('context')} />
-                <Button id="switchToHydrate" text="Switch to Hydrate" fn={switchTo('hydrate')} />
+                <Button id="switchToDashboard" text="Switch to Dashboard" fn={switchToDashboard} />
               </div>
             </div>
           </div>
