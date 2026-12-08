@@ -11,7 +11,7 @@ import {
   buildData,
 } from '../shared.ts'
 import type { Benchmark, Row } from '../shared.ts'
-import { createRoot, css, on, ref } from '@remix-run/component'
+import { createRoot, on, ref } from '@remix-run/component'
 import type { Handle, VirtualRoot } from '@remix-run/component'
 
 export const name = 'remix'
@@ -741,232 +741,6 @@ function Dashboard(handle: Handle<{ onSwitchToTable: () => void }>) {
   )
 }
 
-function RowItem(
-  handle: Handle<{
-    row: Row
-    selected: boolean
-    onSelect: (id: number) => void
-    onRemove: (id: number) => void
-  }>,
-) {
-  return () => {
-    let { row, selected, onSelect, onRemove } = handle.props
-    let rowId = row.id
-    return (
-      <tr class={selected ? 'danger' : ''}>
-        <td class="col-md-1">{rowId}</td>
-        <td class="col-md-4">
-          <a mix={[on('click', () => onSelect(rowId))]}>{row.label}</a>
-        </td>
-        <td class="col-md-1">
-          <a mix={[on('click', () => onRemove(rowId))]}>
-            <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-          </a>
-        </td>
-        <td class="col-md-6" />
-      </tr>
-    )
-  }
-}
-
-function ComponentsView(handle: Handle<{ onSwitchToTable: () => void }>) {
-  let rows: Row[] = []
-  let selected: number | null = null
-
-  let onSelect = (id: number) => {
-    selected = id
-    handle.update()
-  }
-  let onRemove = (id: number) => {
-    rows = remove(rows, id)
-    handle.update()
-  }
-
-  return () => (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>Remix Components List</h1>
-        <button
-          id="createComp1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = get1000Rows()
-              selected = null
-              handle.update()
-            }),
-          ]}
-        >
-          Create 1,000 component rows
-        </button>
-        <button
-          id="updateComp1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = updatedEvery10thRow(rows)
-              handle.update()
-            }),
-          ]}
-        >
-          Update every 10th component row
-        </button>
-        <button
-          id="clearComp1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = []
-              selected = null
-              handle.update()
-            }),
-          ]}
-        >
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          mix={[on('click', handle.props.onSwitchToTable)]}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <table class="table table-hover table-striped test-data">
-        <tbody>
-          {rows.map((row) => (
-            <RowItem
-              key={row.id}
-              row={row}
-              selected={selected === row.id}
-              onSelect={onSelect}
-              onRemove={onRemove}
-            />
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function MixinsView(handle: Handle<{ onSwitchToTable: () => void }>) {
-  let rows: Row[] = []
-  let selected: number | null = null
-  let lastNode: Element | null = null
-
-  return () => (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>Remix Mixins List</h1>
-        <button
-          id="createMix1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = get1000Rows()
-              selected = null
-              handle.update()
-            }),
-          ]}
-        >
-          Create 1,000 mixin rows
-        </button>
-        <button
-          id="updateMix1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = updatedEvery10thRow(rows)
-              handle.update()
-            }),
-          ]}
-        >
-          Update every 10th mixin row
-        </button>
-        <button
-          id="clearMix1k"
-          class="btn btn-primary"
-          type="button"
-          mix={[
-            on('click', () => {
-              rows = []
-              selected = null
-              handle.update()
-            }),
-          ]}
-        >
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          mix={[on('click', handle.props.onSwitchToTable)]}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <table class="table table-hover table-striped test-data">
-        <tbody>
-          {rows.map((row) => {
-            let rowId = row.id
-            let highlighted = row.label.endsWith(' !!!')
-            return (
-              <tr
-                key={rowId}
-                class={selected === rowId ? 'danger' : ''}
-                mix={[
-                  css({
-                    backgroundColor: highlighted ? '#fff8dc' : '#fff',
-                    '&:hover': { backgroundColor: '#f5f5f5' },
-                  }),
-                  ref((node) => {
-                    lastNode = node
-                  }),
-                ]}
-              >
-                <td mix={[css({ padding: '8px', width: '80px' })]}>{rowId}</td>
-                <td mix={[css({ padding: '8px' })]}>
-                  <a
-                    mix={[
-                      css({ color: highlighted ? '#b35c00' : '#337ab7', cursor: 'pointer' }),
-                      on('click', () => {
-                        selected = rowId
-                        handle.update()
-                      }),
-                    ]}
-                  >
-                    {row.label}
-                  </a>
-                </td>
-                <td mix={[css({ padding: '8px', width: '40px' })]}>
-                  <a
-                    mix={[
-                      on('click', () => {
-                        rows = remove(rows, rowId)
-                        handle.update()
-                      }),
-                    ]}
-                  >
-                    <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-                  </a>
-                </td>
-                <td class="col-md-6" data-has-ref={lastNode ? '1' : '0'} />
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
 function ContextLeaf(handle: Handle<{ id: number }>) {
   return () => {
     let theme = handle.context.get(ContextView)
@@ -1169,7 +943,7 @@ function HydrateView(handle: Handle<{ onSwitchToTable: () => void }>) {
 function App(handle: Handle) {
   let rows: Row[] = []
   let selected: number | null = null
-  let view: 'table' | 'dashboard' | 'components' | 'mixins' | 'context' | 'hydrate' = 'table'
+  let view: 'table' | 'dashboard' | 'context' | 'hydrate' = 'table'
 
   let setRows = (newRows: Row[]) => {
     rows = newRows
@@ -1191,12 +965,6 @@ function App(handle: Handle) {
   return () => {
     if (view === 'dashboard') {
       return <Dashboard onSwitchToTable={switchToTable} />
-    }
-    if (view === 'components') {
-      return <ComponentsView onSwitchToTable={switchToTable} />
-    }
-    if (view === 'mixins') {
-      return <MixinsView onSwitchToTable={switchToTable} />
     }
     if (view === 'context') {
       return <ContextView onSwitchToTable={switchToTable} />
@@ -1295,12 +1063,6 @@ function App(handle: Handle) {
                   text="Switch to Dashboard"
                   fn={switchTo('dashboard')}
                 />
-                <Button
-                  id="switchToComponents"
-                  text="Switch to Components"
-                  fn={switchTo('components')}
-                />
-                <Button id="switchToMixins" text="Switch to Mixins" fn={switchTo('mixins')} />
                 <Button id="switchToContext" text="Switch to Context" fn={switchTo('context')} />
                 <Button id="switchToHydrate" text="Switch to Hydrate" fn={switchTo('hydrate')} />
               </div>

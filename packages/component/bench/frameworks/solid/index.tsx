@@ -685,185 +685,6 @@ function Dashboard(props: { onSwitchToTable: () => void }) {
   )
 }
 
-function RowItem(props: {
-  row: Row
-  selected: boolean
-  onSelect: (id: number) => void
-  onRemove: (id: number) => void
-}) {
-  return (
-    <tr class={props.selected ? 'danger' : ''}>
-      <td class="col-md-1">{props.row.id}</td>
-      <td class="col-md-4">
-        <a onClick={() => props.onSelect(props.row.id)}>{props.row.label}</a>
-      </td>
-      <td class="col-md-1">
-        <a onClick={() => props.onRemove(props.row.id)}>
-          <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-        </a>
-      </td>
-      <td class="col-md-6" />
-    </tr>
-  )
-}
-
-function ComponentsView(props: { onSwitchToTable: () => void }) {
-  let [rows, setRows] = createSignal<Row[]>([])
-  let [selected, setSelected] = createSignal<number | null>(null)
-  let isSelected = createSelector(selected)
-
-  let onSelect = (id: number) => setSelected(id)
-  let onRemove = (id: number) => setRows((current) => remove(current, id))
-
-  return (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>SolidJS Components List</h1>
-        <button
-          id="createComp1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            setRows(get1000Rows())
-            setSelected(null)
-          }}
-        >
-          Create 1,000 component rows
-        </button>
-        <button
-          id="updateComp1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => setRows((current) => updatedEvery10thRow(current))}
-        >
-          Update every 10th component row
-        </button>
-        <button
-          id="clearComp1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            setRows([])
-            setSelected(null)
-          }}
-        >
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          onClick={props.onSwitchToTable}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <table class="table table-hover table-striped test-data">
-        <tbody>
-          <For each={rows()}>
-            {(row) => (
-              <RowItem
-                row={row}
-                selected={isSelected(row.id)}
-                onSelect={onSelect}
-                onRemove={onRemove}
-              />
-            )}
-          </For>
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function MixinsView(props: { onSwitchToTable: () => void }) {
-  let [rows, setRows] = createSignal<Row[]>([])
-  let [selected, setSelected] = createSignal<number | null>(null)
-  let isSelected = createSelector(selected)
-  let lastNode: Element | null = null
-
-  return (
-    <div class="container">
-      <div class="jumbotron">
-        <h1>SolidJS Mixins Equivalent List</h1>
-        <button
-          id="createMix1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            setRows(get1000Rows())
-            setSelected(null)
-          }}
-        >
-          Create 1,000 styled rows
-        </button>
-        <button
-          id="updateMix1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => setRows((current) => updatedEvery10thRow(current))}
-        >
-          Update every 10th styled row
-        </button>
-        <button
-          id="clearMix1k"
-          class="btn btn-primary"
-          type="button"
-          onClick={() => {
-            setRows([])
-            setSelected(null)
-          }}
-        >
-          Clear
-        </button>
-        <button
-          id="switchToTable"
-          class="btn btn-primary"
-          type="button"
-          onClick={props.onSwitchToTable}
-        >
-          Switch to Table
-        </button>
-      </div>
-      <table class="table table-hover table-striped test-data">
-        <tbody>
-          <For each={rows()}>
-            {(row) => {
-              let rowId = row.id
-              let highlighted = row.label.endsWith(' !!!')
-              return (
-                <tr
-                  class={isSelected(rowId) ? 'danger' : ''}
-                  style={{ 'background-color': highlighted ? '#fff8dc' : '#fff' }}
-                  ref={(node) => {
-                    lastNode = node
-                  }}
-                >
-                  <td style={{ padding: '8px', width: '80px' }}>{rowId}</td>
-                  <td style={{ padding: '8px' }}>
-                    <a
-                      style={{ color: highlighted ? '#b35c00' : '#337ab7', cursor: 'pointer' }}
-                      onClick={() => setSelected(rowId)}
-                    >
-                      {row.label}
-                    </a>
-                  </td>
-                  <td style={{ padding: '8px', width: '40px' }}>
-                    <a onClick={() => setRows((current) => remove(current, rowId))}>
-                      <span class="glyphicon glyphicon-remove" aria-hidden="true" />
-                    </a>
-                  </td>
-                  <td class="col-md-6" data-has-ref={lastNode ? '1' : '0'} />
-                </tr>
-              )
-            }}
-          </For>
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
 const ThemeContext = createContext<() => 'light' | 'dark'>(() => 'light' as const)
 
 function ContextLeaf(props: { id: number }) {
@@ -939,9 +760,7 @@ function ContextView(props: { onSwitchToTable: () => void }) {
 function App() {
   let [rows, setRows] = createSignal<Row[]>([])
   let [selected, setSelected] = createSignal<number | null>(null)
-  let [view, setView] = createSignal<'table' | 'dashboard' | 'components' | 'mixins' | 'context'>(
-    'table',
-  )
+  let [view, setView] = createSignal<'table' | 'dashboard' | 'context'>('table')
 
   let run = () => {
     setRows(get1000Rows())
@@ -1004,12 +823,6 @@ function App() {
     <Switch>
       <Match when={view() === 'dashboard'}>
         <Dashboard onSwitchToTable={switchToTable} />
-      </Match>
-      <Match when={view() === 'components'}>
-        <ComponentsView onSwitchToTable={switchToTable} />
-      </Match>
-      <Match when={view() === 'mixins'}>
-        <MixinsView onSwitchToTable={switchToTable} />
       </Match>
       <Match when={view() === 'context'}>
         <ContextView onSwitchToTable={switchToTable} />
@@ -1121,26 +934,6 @@ function App() {
                       onClick={switchToDashboard}
                     >
                       Switch to Dashboard
-                    </button>
-                  </div>
-                  <div class="col-sm-6 smallpad">
-                    <button
-                      id="switchToComponents"
-                      class="btn btn-primary btn-block"
-                      type="button"
-                      onClick={() => setView('components')}
-                    >
-                      Switch to Components
-                    </button>
-                  </div>
-                  <div class="col-sm-6 smallpad">
-                    <button
-                      id="switchToMixins"
-                      class="btn btn-primary btn-block"
-                      type="button"
-                      onClick={() => setView('mixins')}
-                    >
-                      Switch to Mixins
                     </button>
                   </div>
                   <div class="col-sm-6 smallpad">

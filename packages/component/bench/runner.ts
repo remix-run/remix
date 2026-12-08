@@ -479,110 +479,19 @@ const operations: Operation[] = [
     },
   },
   {
-    name: 'toggleDashboardRow',
-    setup: async (page) => {
-      await clear(page)
-      await click(page, '#switchToDashboard')
-    },
-    action: (page) => clickAndMeasure(page, 'tbody tr:first-child', 'toggleDashboardRow'),
-    teardown: async (page) => {
-      await click(page, '#switchToTable')
-      await clear(page)
-    },
-  },
-  {
     name: 'prepend100',
-    frameworks: ['remix', 'react', 'solid'],
     setup: create1k,
     action: (page) => clickAndMeasure(page, '#prepend100', 'prepend100'),
     teardown: clear,
   },
   {
     name: 'filterHalf',
-    frameworks: ['remix', 'react', 'solid'],
     setup: create1k,
     action: (page) => clickAndMeasure(page, '#filterHalf', 'filterHalf'),
     teardown: clear,
   },
   {
-    name: 'createComponents1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToComponents')
-      await click(page, '#clearComp1k')
-    },
-    action: (page) => clickAndMeasure(page, '#createComp1k', 'createComponents1k'),
-    teardown: async (page) => {
-      await click(page, '#clearComp1k')
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'updateComponents1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToComponents')
-      await click(page, '#createComp1k')
-    },
-    action: (page) => clickAndMeasure(page, '#updateComp1k', 'updateComponents1k'),
-    teardown: async (page) => {
-      await click(page, '#clearComp1k')
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'clearComponents1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToComponents')
-      await click(page, '#createComp1k')
-    },
-    action: (page) => clickAndMeasure(page, '#clearComp1k', 'clearComponents1k'),
-    teardown: async (page) => {
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'createMixins1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToMixins')
-      await click(page, '#clearMix1k')
-    },
-    action: (page) => clickAndMeasure(page, '#createMix1k', 'createMixins1k'),
-    teardown: async (page) => {
-      await click(page, '#clearMix1k')
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'updateMixins1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToMixins')
-      await click(page, '#createMix1k')
-    },
-    action: (page) => clickAndMeasure(page, '#updateMix1k', 'updateMixins1k'),
-    teardown: async (page) => {
-      await click(page, '#clearMix1k')
-      await click(page, '#switchToTable')
-    },
-  },
-  {
-    name: 'clearMixins1k',
-    frameworks: ['remix', 'react', 'solid'],
-    setup: async (page) => {
-      await click(page, '#switchToMixins')
-      await click(page, '#createMix1k')
-    },
-    action: (page) => clickAndMeasure(page, '#clearMix1k', 'clearMixins1k'),
-    teardown: async (page) => {
-      await click(page, '#switchToTable')
-    },
-  },
-  {
     name: 'updateContext',
-    frameworks: ['remix', 'react', 'solid'],
     setup: async (page) => {
       await click(page, '#switchToContext')
     },
@@ -593,7 +502,7 @@ const operations: Operation[] = [
   },
   {
     name: 'hydrate1k',
-    frameworks: ['remix', 'react'],
+    frameworks: ['remix', 'react', 'preact', 'preact-signals'],
     setup: async (page) => {
       await click(page, '#switchToHydrate')
       await click(page, '#prepareHydrate')
