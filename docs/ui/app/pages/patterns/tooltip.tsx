@@ -15,8 +15,6 @@ export const meta = {
 
 const basic = await loadExample('tooltip/basic')
 const group = await loadExample('tooltip/group')
-const detached = await loadExample('tooltip/detached')
-const trackCursor = await loadExample('tooltip/track-cursor')
 const disabled = await loadExample('tooltip/disabled')
 const disabledTrigger = await loadExample('tooltip/disabled-trigger')
 
@@ -129,34 +127,14 @@ const eventCode = await highlightSource(`
 
 const typeDefinitions = {
   TooltipContextProps: await highlightSource(
-    `export interface TooltipContextProps<payload = unknown> {
-  children?: RemixNode | ((state: { payload: payload | undefined; direction: TooltipDirection | null }) => RemixNode)
+    `export interface TooltipContextProps {
+  children?: RemixNode
   closeDelay?: number
   defaultOpen?: boolean
   delay?: number
   disabled?: boolean
-  handle?: TooltipHandle<payload>
   onOpenChange?: (open: boolean, reason: TooltipOpenChangeReason) => void
   open?: boolean
-  trackCursorAxis?: TooltipTrackCursorAxis
-}`,
-  ),
-  TooltipHandle: await highlightSource(
-    `export interface TooltipHandle<payload = unknown> {
-  readonly open: boolean
-  readonly payload: payload | undefined
-}`,
-  ),
-  TooltipDirection: await highlightSource(
-    `export type TooltipDirection = 'left' | 'right' | 'up' | 'down'`,
-  ),
-  TooltipTrackCursorAxis: await highlightSource(
-    `export type TooltipTrackCursorAxis = 'none' | 'x' | 'y' | 'both'`,
-  ),
-  TooltipTriggerOptions: await highlightSource(
-    `export interface TooltipTriggerOptions<payload = unknown> {
-  handle?: TooltipHandle<payload>
-  payload?: payload
 }`,
   ),
   TooltipGroupContextProps: await highlightSource(
@@ -240,28 +218,6 @@ export default function TooltipPage(handle: Handle<PageProps>) {
         </p>
         <CodeBlock html={instantCode} />
       </Section>
-      <Section id="detached-triggers" title="Detached triggers">
-        <p>
-          Call <code>createHandle()</code> to share one tooltip popup across multiple triggers
-          anywhere in the tree. Pass the handle and a <code>payload</code> to each{' '}
-          <code>trigger()</code>, and pass a render function to <code>Context</code> receiving{' '}
-          <code>payload</code> and the handoff <code>direction</code>. Add CSS transitions on{' '}
-          <code>left</code> and <code>top</code> (with a short <code>closeDelay</code> to bridge
-          gaps between buttons) so the popup glides smoothly between triggers, and compose{' '}
-          <code>animateEntrance</code> and <code>animateExit</code> for directional content
-          transitions.
-        </p>
-        <Example id="detached-example" example={detached} />
-      </Section>
-      <Section id="track-cursor" title="Tracking the cursor">
-        <p>
-          Pass <code>trackCursorAxis</code> (<code>'x'</code>, <code>'y'</code>, or{' '}
-          <code>'both'</code>) to <code>Context</code> so the popup follows the pointer across wide
-          controls such as timelines, sliders, or canvas regions. Keyboard focus still anchors to
-          the trigger element.
-        </p>
-        <Example id="track-cursor-example" example={trackCursor} />
-      </Section>
       <Section id="arrow" title="Arrow">
         <p>
           <code>arrow()</code> sets the cross-axis offset that points its host at the trigger,
@@ -330,12 +286,6 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           <ApiEntry name="disabled" type="boolean" defaultValue="false">
             Prevents opening and closes an open tooltip.
           </ApiEntry>
-          <ApiEntry name="handle" type="TooltipHandle<payload>">
-            Shared handle connecting detached triggers to this context.
-          </ApiEntry>
-          <ApiEntry name="trackCursorAxis" type="TooltipTrackCursorAxis" defaultValue="'none'">
-            Follows the pointer along the chosen axis while hovered.
-          </ApiEntry>
         </ApiTable>
         <h3 id="group-context-reference">GroupContext</h3>
         <ApiTable id="group-context-props" label="Prop" defaults>
@@ -356,22 +306,8 @@ export default function TooltipPage(handle: Handle<PageProps>) {
             Destination element in the same document.
           </ApiEntry>
         </ApiTable>
-        <h3 id="create-handle-reference">createHandle()</h3>
-        <p>
-          Creates a typed <code>TooltipHandle</code> that connects detached <code>trigger()</code>{' '}
-          hosts to one shared <code>Context</code>.
-        </p>
-        <h3 id="trigger-reference">trigger(options)</h3>
+        <h3 id="trigger-reference">trigger()</h3>
         <p>Connects hover, keyboard focus, blur and press on its host to the tooltip.</p>
-        <ApiTable id="trigger-options" label="Option">
-          <ApiEntry name="handle" type="TooltipHandle<payload>">
-            Connects this trigger to a shared <code>Context</code> outside its ancestor tree.
-          </ApiEntry>
-          <ApiEntry name="payload" type="payload">
-            Value passed to the shared <code>Context</code> render function while this trigger is
-            active.
-          </ApiEntry>
-        </ApiTable>
         <ApiTable id="trigger-attributes" label="Attribute" typeLabel="Value">
           <ApiEntry name="data-state" type="'open' | 'closed'">
             Current state.
@@ -456,22 +392,6 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           <ApiEntry id="type-TooltipPortalProps" name="TooltipPortalProps" type="interface">
             <p>Portal props for one tooltip.</p>
             <CodeBlock html={typeDefinitions.TooltipPortalProps} />
-          </ApiEntry>
-          <ApiEntry id="type-TooltipHandle" name="TooltipHandle" type="interface">
-            <p>Shared handle connecting detached triggers to one tooltip context.</p>
-            <CodeBlock html={typeDefinitions.TooltipHandle} />
-          </ApiEntry>
-          <ApiEntry id="type-TooltipDirection" name="TooltipDirection" type="type">
-            <p>Handoff direction when switching between triggers on a shared handle.</p>
-            <CodeBlock html={typeDefinitions.TooltipDirection} />
-          </ApiEntry>
-          <ApiEntry id="type-TooltipTrackCursorAxis" name="TooltipTrackCursorAxis" type="type">
-            <p>Axis along which the tooltip follows the pointer.</p>
-            <CodeBlock html={typeDefinitions.TooltipTrackCursorAxis} />
-          </ApiEntry>
-          <ApiEntry id="type-TooltipTriggerOptions" name="TooltipTriggerOptions" type="interface">
-            <p>Options accepted by trigger() for detached triggers.</p>
-            <CodeBlock html={typeDefinitions.TooltipTriggerOptions} />
           </ApiEntry>
         </ApiTable>
       </Section>

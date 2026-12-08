@@ -12,7 +12,7 @@ import {
   type MixinFactory,
   type RemixNode,
 } from '@remix-run/component'
-import { anchor, type AnchorOptions, type AnchorPoint } from './anchor.ts'
+import { anchor, type AnchorOptions } from './anchor.ts'
 import { containsIncludingShadowRoots, registerDismissableLayer } from './lib/dismissable-layer.ts'
 import { finishAnimations } from './lib/finish-animations.ts'
 import { getActiveElement } from './lib/focus-boundary.tsx'
@@ -26,57 +26,6 @@ const DEFAULT_GROUP_TIMEOUT = 400
 const DEFAULT_ARROW_PADDING = 5
 
 const flushExitByContext = new WeakMap<TooltipContextValue, () => void>()
-
-type HandleBinding = {
-  context: TooltipContextValue | null
-  subscribers: Set<() => void>
-  triggers: Set<HTMLElement>
-}
-
-const handleBindings = new WeakMap<object, HandleBinding>()
-
-export type TooltipTrackCursorAxis = 'none' | 'x' | 'y' | 'both'
-
-export type TooltipDirection = 'left' | 'right' | 'up' | 'down'
-
-function getSwitchDirection(from: HTMLElement, to: HTMLElement): TooltipDirection | null {
-  let prev = from.getBoundingClientRect()
-  let next = to.getBoundingClientRect()
-  let dx = next.left + next.width / 2 - (prev.left + prev.width / 2)
-  let dy = next.top + next.height / 2 - (prev.top + prev.height / 2)
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    if (dx > 0) return 'right'
-    if (dx < 0) return 'left'
-    return null
-  }
-  if (dy > 0) return 'down'
-  if (dy < 0) return 'up'
-  return null
-}
-
-export interface TooltipHandle<payload = unknown> {
-  readonly open: boolean
-  readonly payload: payload | undefined
-}
-
-/**
- * Creates a handle that connects detached `tooltip.trigger({ handle, payload })` elements to a
- * single shared `tooltip.Context`.
- * @returns A handle for connecting detached triggers to a shared tooltip context.
- */
-export function createHandle<payload = unknown>(): TooltipHandle<payload> {
-  let binding: HandleBinding = { context: null, subscribers: new Set(), triggers: new Set() }
-  let handle: TooltipHandle<payload> = {
-    get open() {
-      return binding.context?.open ?? false
-    },
-    get payload() {
-      return binding.context?.payload as payload | undefined
-    },
-  }
-  handleBindings.set(handle, binding)
-  return handle
-}
 
 export type TooltipOpenChangeReason =
   | 'trigger-hover'
@@ -176,18 +125,14 @@ function TooltipGroupProvider(
   return () => handle.props.children
 }
 
-export interface TooltipContextProps<payload = unknown> {
-  children?:
-    | RemixNode
-    | ((state: { payload: payload | undefined; direction: TooltipDirection | null }) => RemixNode)
+export interface TooltipContextProps {
+  children?: RemixNode
   closeDelay?: number
   defaultOpen?: boolean
   delay?: number
   disabled?: boolean
-  handle?: TooltipHandle<payload>
   onOpenChange?: (open: boolean, reason: TooltipOpenChangeReason) => void
   open?: boolean
-  trackCursorAxis?: TooltipTrackCursorAxis
 }
 
 export interface TooltipArrowRef {
@@ -199,28 +144,24 @@ export interface TooltipContextValue {
   readonly disabled: boolean
   readonly instant: boolean
   readonly open: boolean
-  readonly payload: unknown
-  readonly pointer: { x: number; y: number } | null
   readonly popup: HTMLElement | null
-  readonly trackCursorAxis: TooltipTrackCursorAxis
   readonly trigger: HTMLElement | null
   readonly arrow: TooltipArrowRef | null
-  dismiss(reason: TooltipOpenChangeReason, trigger?: HTMLElement): void
-  focusEnd(related: EventTarget | null, trigger?: HTMLElement): void
-  focusStart(trigger?: HTMLElement, payload?: unknown): void
-  hide(reason: TooltipOpenChangeReason, trigger?: HTMLElement): void
-  hoverEnd(event: PointerEvent, trigger?: HTMLElement): void
-  hoverStart(point?: { x: number; y: number }, trigger?: HTMLElement, payload?: unknown): void
+  dismiss(reason: TooltipOpenChangeReason): void
+  focusEnd(related: EventTarget | null): void
+  focusStart(): void
+  hide(reason: TooltipOpenChangeReason): void
+  hoverEnd(event: PointerEvent): void
+  hoverStart(): void
   popupHoverEnd(event: PointerEvent): void
   registerArrow(arrow: TooltipArrowRef | null): void
   registerPopup(node: HTMLElement | null): void
   registerTrigger(node: HTMLElement | null): void
-  setPointerPosition(x: number, y: number): void
   show(reason: TooltipOpenChangeReason): void
 }
 
-function TooltipProvider<payload = unknown>(
-  handle: Handle<TooltipContextProps<payload>, TooltipContextValue>,
+function TooltipProvider(
+  handle: Handle<TooltipContextProps, TooltipContextValue>,
 ): () => RemixNode {
   let group = handle.context.get(TooltipGroupProvider)
   let hoverAim = createHoverAim()
@@ -234,16 +175,10 @@ function TooltipProvider<payload = unknown>(
   // Whether the owner last saw the tooltip open, so disabling reports a close only when one happens.
   let reportedOpen = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let handleCooling = false
-  let handleCoolingTimer: ReturnType<typeof setTimeout> | undefined
   let stopAimTracking = () => {}
   let triggerNode: HTMLElement | null = null
   let popupNode: HTMLElement | null = null
   let arrowRef: TooltipArrowRef | null = null
-  let currentPayload: payload | undefined = undefined
-  let currentDirection: TooltipDirection | null = null
-  let pointerPoint: { x: number; y: number } | null = null
-  let boundHandle: TooltipHandle<payload> | undefined = handle.props.handle
   let member: TooltipGroupMember = {
     close(reason) {
       if (isOpen()) {
@@ -258,24 +193,11 @@ function TooltipProvider<payload = unknown>(
   }
   let inGroup = false
 
-  function notifyHandleSubscribers() {
-    if (!boundHandle) return
-    let binding = handleBindings.get(boundHandle)
-    if (!binding) return
-    for (let notify of binding.subscribers) notify()
-  }
-
   handle.signal.addEventListener('abort', () => {
     clearTimeout(timer)
-    clearTimeout(handleCoolingTimer)
     stopAimTracking()
     if (inGroup) group?.closed(member)
     inGroup = false
-    if (boundHandle) {
-      let binding = handleBindings.get(boundHandle)
-      if (binding && binding.context === contextValue) binding.context = null
-      notifyHandleSubscribers()
-    }
   })
 
   function requestedOpen() {
@@ -306,22 +228,11 @@ function TooltipProvider<payload = unknown>(
 
   function commit(open: boolean, reason: TooltipOpenChangeReason, instantChange = false) {
     instant = instantChange
-    if (!open) currentDirection = null
     if (handle.props.open === undefined) {
       uncontrolledOpen = open
     }
     reportedOpen = open
-    if (boundHandle) {
-      clearTimeout(handleCoolingTimer)
-      if (open) {
-        handleCooling = false
-      } else {
-        handleCooling = true
-        handleCoolingTimer = setTimeout(() => (handleCooling = false), DEFAULT_GROUP_TIMEOUT)
-      }
-    }
     void handle.update()
-    notifyHandleSubscribers()
     syncGroup()
 
     handle.props.onOpenChange?.(open, reason)
@@ -366,17 +277,8 @@ function TooltipProvider<payload = unknown>(
     get open() {
       return isOpen()
     },
-    get payload() {
-      return currentPayload
-    },
-    get pointer() {
-      return pointerPoint
-    },
     get popup() {
       return popupNode
-    },
-    get trackCursorAxis() {
-      return handle.props.trackCursorAxis ?? 'none'
     },
     get trigger() {
       return triggerNode
@@ -384,12 +286,10 @@ function TooltipProvider<payload = unknown>(
     show(reason) {
       setOpen(true, reason)
     },
-    hide(reason, trigger) {
-      if (trigger && triggerNode && trigger !== triggerNode) return
+    hide(reason) {
       setOpen(false, reason)
     },
-    dismiss(reason, trigger) {
-      if (trigger && triggerNode && trigger !== triggerNode) return
+    dismiss(reason) {
       // Only suppress while the user is still on the trigger; otherwise nothing would clear it.
       if (
         hovering ||
@@ -400,28 +300,10 @@ function TooltipProvider<payload = unknown>(
       }
       setOpen(false, reason)
     },
-    focusStart(trigger, nextPayload) {
-      pointerPoint = null
-      if (trigger) {
-        let previousTrigger = triggerNode
-        let switched = trigger !== previousTrigger
-        if (switched) suppressed = false
-        triggerNode = trigger
-        currentPayload = nextPayload as payload | undefined
-        if (switched && isOpen()) {
-          currentDirection = previousTrigger ? getSwitchDirection(previousTrigger, trigger) : null
-          cancelPending()
-          instant = true
-          void handle.update()
-          notifyHandleSubscribers()
-          return
-        }
-        if (switched) currentDirection = null
-      }
+    focusStart() {
       if (!suppressed) setOpen(true, 'trigger-focus')
     },
-    focusEnd(related, trigger) {
-      if (trigger && triggerNode && trigger !== triggerNode) return
+    focusEnd(related) {
       // Focus may move into the popup (it is focusable with tabIndex -1), which keeps it open.
       if (related instanceof Node && popupNode && containsIncludingShadowRoots(popupNode, related))
         return
@@ -431,51 +313,23 @@ function TooltipProvider<payload = unknown>(
         containsIncludingShadowRoots(triggerNode, related)
       )
         return
-      // Focus moving directly to another trigger on the same handle hands off without closing.
-      if (related instanceof Node && boundHandle) {
-        let binding = handleBindings.get(boundHandle)
-        if (binding) {
-          for (let candidate of binding.triggers) {
-            if (containsIncludingShadowRoots(candidate, related)) return
-          }
-        }
-      }
       suppressed = false
       setOpen(false, 'trigger-focus')
     },
-    hoverStart(point, trigger, nextPayload) {
-      if (point) pointerPoint = point
-      let previousTrigger = triggerNode
-      let switched = false
-      if (trigger) {
-        switched = trigger !== previousTrigger
-        if (switched) suppressed = false
-        triggerNode = trigger
-        currentPayload = nextPayload as payload | undefined
-      }
+    hoverStart() {
       hovering = true
       if (suppressed || handle.props.disabled) return
       if (isOpen()) {
         cancelPending()
-        if (switched) {
-          currentDirection =
-            previousTrigger && trigger ? getSwitchDirection(previousTrigger, trigger) : null
-          instant = true
-          void handle.update()
-          notifyHandleSubscribers()
-        }
         return
       }
-      if (group?.warm || handleCooling) {
-        currentDirection = null
+      if (group?.warm) {
         setOpen(true, 'trigger-hover', true)
         return
       }
-      currentDirection = null
       schedule(true, 'trigger-hover', handle.props.delay ?? group?.delay ?? DEFAULT_DELAY)
     },
-    hoverEnd(event, trigger) {
-      if (trigger && triggerNode && trigger !== triggerNode) return
+    hoverEnd(event) {
       hovering = false
       suppressed = false
       if (!isOpen()) {
@@ -491,7 +345,6 @@ function TooltipProvider<payload = unknown>(
         if (!controller.signal.aborted) schedule(false, 'trigger-hover', getCloseDelay())
       }
       if (
-        (handle.props.trackCursorAxis ?? 'none') === 'none' &&
         triggerNode &&
         popupNode &&
         hoverAim.start(triggerNode, popupNode, event, closeAfterAim)
@@ -540,34 +393,12 @@ function TooltipProvider<payload = unknown>(
     registerTrigger(node) {
       triggerNode = node
     },
-    setPointerPosition(x, y) {
-      pointerPoint = { x, y }
-    },
   }
   handle.context.set(contextValue)
-  if (boundHandle) {
-    let binding = handleBindings.get(boundHandle)
-    if (binding) binding.context = contextValue
-  }
 
   // Disabling an open tooltip hides it on this render and reports the close once rendering is done.
   // The report happens once per disable, even if a controlled owner keeps `open` true.
   return () => {
-    if (handle.props.handle !== boundHandle) {
-      if (boundHandle) {
-        let prevBinding = handleBindings.get(boundHandle)
-        if (prevBinding && prevBinding.context === contextValue) prevBinding.context = null
-        notifyHandleSubscribers()
-      }
-      boundHandle = handle.props.handle
-      if (boundHandle) {
-        let nextBinding = handleBindings.get(boundHandle)
-        if (nextBinding) {
-          nextBinding.context = contextValue
-          notifyHandleSubscribers()
-        }
-      }
-    }
     if (handle.props.disabled) {
       cancelPending()
       if (reportedOpen && requestedOpen()) {
@@ -578,112 +409,43 @@ function TooltipProvider<payload = unknown>(
     }
     reportedOpen = isOpen()
     if (group) queueMicrotask(syncGroup)
-    let children = handle.props.children
-    return typeof children === 'function'
-      ? children({ payload: currentPayload, direction: currentDirection })
-      : children
+    return handle.props.children
   }
 }
 
-export interface TooltipTriggerOptions<payload = unknown> {
-  handle?: TooltipHandle<payload>
-  payload?: payload
-}
-
-const triggerMixin = createMixin<
+const triggerMixin: MixinFactory<HTMLElement, [], ElementProps> = createMixin<
   HTMLElement,
-  [options?: TooltipTriggerOptions<unknown>],
+  [],
   ElementProps
 >((handle) => {
-  let ancestorContext = handle.context.get(TooltipProvider)
+  let context = handle.context.get(TooltipProvider)
   let returningToWindow = false
-  let hostNode: HTMLElement | null = null
-  let subscribedHandle: TooltipHandle<unknown> | undefined
-  let notify = () => {
-    if (hostNode) void handle.update()
-  }
 
-  return (options = {}, props = options as ElementProps) => {
-    let triggerOptions: TooltipTriggerOptions<unknown> = options === props ? {} : options
-    let nextHandle = triggerOptions.handle
-    if (hostNode && nextHandle !== subscribedHandle) {
-      if (subscribedHandle) {
-        let prev = handleBindings.get(subscribedHandle)
-        prev?.subscribers.delete(notify)
-        prev?.triggers.delete(hostNode)
-      }
-      subscribedHandle = nextHandle
-      if (subscribedHandle) {
-        let next = handleBindings.get(subscribedHandle)
-        next?.subscribers.add(notify)
-        next?.triggers.add(hostNode)
-      }
-    }
-
-    let activeHandle = hostNode ? subscribedHandle : nextHandle
-    let getContext = () =>
-      activeHandle ? (handleBindings.get(activeHandle)?.context ?? null) : ancestorContext
-    let context = getContext()
-    let hasPayload = 'payload' in triggerOptions
-    let payload = triggerOptions.payload
-    let open = Boolean(
-      context?.open && (!activeHandle || (hostNode !== null && context.trigger === hostNode)),
-    )
+  return () => {
+    let open = context.open
 
     return [
       attrs({ 'data-state': open ? 'open' : 'closed' }),
       ref((node: HTMLElement, signal) => {
-        hostNode = node
-        if (nextHandle) {
-          subscribedHandle = nextHandle
-          let binding = handleBindings.get(subscribedHandle)
-          binding?.subscribers.add(notify)
-          binding?.triggers.add(node)
-        } else {
-          getContext()?.registerTrigger(node)
-        }
+        context.registerTrigger(node)
         // Returning to the window refocuses the trigger, which should not pop the tooltip back up.
         node.ownerDocument.defaultView?.addEventListener(
           'blur',
           () => {
-            let ctx = getContext()
-            if (getActiveElement(node.ownerDocument) === node && !ctx?.open)
+            if (getActiveElement(node.ownerDocument) === node && !context.open)
               returningToWindow = true
           },
           { signal },
         )
         signal.addEventListener('abort', () => {
-          if (subscribedHandle) {
-            let binding = handleBindings.get(subscribedHandle)
-            binding?.subscribers.delete(notify)
-            binding?.triggers.delete(node)
-            subscribedHandle = undefined
-          }
-          if (hostNode === node) hostNode = null
-          let ctx = getContext()
-          if (ctx?.trigger === node) {
-            if (activeHandle && ctx.open) ctx.hide('trigger-hover', node)
-            ctx.registerTrigger(null)
-          }
+          if (context.trigger === node) context.registerTrigger(null)
         })
       }),
       on('pointerenter', (event) => {
-        if (event.pointerType === 'touch') return
-        let ctx = getContext()
-        if (!ctx) return
-        ctx.hoverStart(
-          { x: event.clientX, y: event.clientY },
-          subscribedHandle || hasPayload ? event.currentTarget : undefined,
-          payload,
-        )
-      }),
-      on('pointermove', (event) => {
-        if (event.pointerType === 'touch') return
-        getContext()?.setPointerPosition(event.clientX, event.clientY)
+        if (event.pointerType !== 'touch') context.hoverStart()
       }),
       on('pointerleave', (event) => {
-        if (event.pointerType === 'touch') return
-        getContext()?.hoverEnd(event, subscribedHandle ? event.currentTarget : undefined)
+        if (event.pointerType !== 'touch') context.hoverEnd(event)
       }),
       on('focus', (event) => {
         if (returningToWindow) {
@@ -691,26 +453,15 @@ const triggerMixin = createMixin<
           return
         }
         // Pointer focus is covered by hover; only keyboard focus should reveal the tooltip.
-        if (event.currentTarget.matches(':focus-visible')) {
-          getContext()?.focusStart(
-            subscribedHandle || hasPayload ? event.currentTarget : undefined,
-            payload,
-          )
-        }
+        if (event.currentTarget.matches(':focus-visible')) context.focusStart()
       }),
       on('blur', (event) => {
-        getContext()?.focusEnd(
-          event.relatedTarget,
-          subscribedHandle ? event.currentTarget : undefined,
-        )
+        context.focusEnd(event.relatedTarget)
       }),
       on('pointerdown', (event) => {
-        let ctx = getContext()
-        if (!ctx) return
-        let trigger = subscribedHandle ? event.currentTarget : undefined
         // Touch never hovers, so a tap must not leave hover suppressed for a later mouse.
-        if (event.pointerType === 'touch') ctx.hide('trigger-press', trigger)
-        else ctx.dismiss('trigger-press', trigger)
+        if (event.pointerType === 'touch') context.hide('trigger-press')
+        else context.dismiss('trigger-press')
       }),
     ]
   }
@@ -721,28 +472,26 @@ export type TooltipPopupOptions = AnchorOptions
 // Like Base UI, the arrow only receives its cross-axis offset. Its main-axis placement on the popup
 // edge and its orientation belong to the consumer's CSS, keyed off `data-side`, so the shape can
 // overlap the popup and avoid a subpixel seam.
-function positionArrow(
-  popup: HTMLElement,
-  arrow: TooltipArrowRef,
-  triggerRect: DOMRect,
-  floatingRect: DOMRect,
-  placement: string,
-) {
+function positionArrow(popup: HTMLElement, arrow: TooltipArrowRef, trigger: HTMLElement) {
   let node = arrow.node
-  let side = placement.split('-')[0]
+  let side = (popup.getAttribute('data-anchor-placement') ?? 'top').split('-')[0]
   let vertical = side === 'top' || side === 'bottom'
+  let popupRect = popup.getBoundingClientRect()
+  let triggerRect = trigger.getBoundingClientRect()
 
-  // Use anchor()'s target viewport coordinates so CSS transitions on the popup's left/top or
-  // scale do not skew or outrun the arrow.
+  // Map viewport coordinates back into the popup's layout box so scale transitions on the popup
+  // do not skew the arrow.
   let center: number
   let popupSize: number
   let arrowSize: number
   if (vertical) {
-    center = triggerRect.left + triggerRect.width / 2 - floatingRect.left - popup.clientLeft
+    let scale = popup.offsetWidth ? popupRect.width / popup.offsetWidth : 1
+    center = (triggerRect.left + triggerRect.width / 2 - popupRect.left) / scale - popup.clientLeft
     popupSize = popup.clientWidth
     arrowSize = node.offsetWidth
   } else {
-    center = triggerRect.top + triggerRect.height / 2 - floatingRect.top - popup.clientTop
+    let scale = popup.offsetHeight ? popupRect.height / popup.offsetHeight : 1
+    center = (triggerRect.top + triggerRect.height / 2 - popupRect.top) / scale - popup.clientTop
     popupSize = popup.clientHeight
     arrowSize = node.offsetHeight
   }
@@ -761,8 +510,6 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
   createMixin<HTMLElement, [options?: TooltipPopupOptions], ElementProps>((handle) => {
     let context = handle.context.get(TooltipProvider)
     let wasOpen = false
-    let lastTrigger: HTMLElement | null = null
-    let lastTrackAxis: TooltipTrackCursorAxis = 'none'
     // Each open or close bumps this so an exit animation that finishes late can't hide a reopened
     // popup.
     let transition = 0
@@ -777,68 +524,21 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
 
     function show(popup: HTMLElement, trigger: HTMLElement, anchorOptions: AnchorOptions) {
       popup.setAttribute('data-open', '')
-      let controller = new AbortController()
-      let axis = context.trackCursorAxis
-      let initialPointer = context.pointer
-      let anchorTarget: HTMLElement | AnchorPoint = trigger
-
-      if (axis !== 'none' && initialPointer) {
-        let cursorPoint: AnchorPoint = { x: 0, y: 0, width: 0, height: 0 }
-        let syncCursorPoint = (clientX: number, clientY: number) => {
-          let rect = trigger.getBoundingClientRect()
-          if (axis === 'x') {
-            cursorPoint.x = clientX
-            cursorPoint.y = rect.top
-            cursorPoint.width = 0
-            cursorPoint.height = rect.height
-          } else if (axis === 'y') {
-            cursorPoint.x = rect.left
-            cursorPoint.y = clientY
-            cursorPoint.width = rect.width
-            cursorPoint.height = 0
-          } else {
-            cursorPoint.x = clientX
-            cursorPoint.y = clientY
-            cursorPoint.width = 0
-            cursorPoint.height = 0
-          }
-        }
-        syncCursorPoint(initialPointer.x, initialPointer.y)
-        anchorTarget = cursorPoint
-        trigger.addEventListener(
-          'pointermove',
-          (event) => {
-            if (event.pointerType === 'touch') return
-            syncCursorPoint(event.clientX, event.clientY)
-          },
-          { signal: controller.signal },
-        )
-      }
-
-      let lastPosition: { placement: string; anchorRect: DOMRect; floatingRect: DOMRect } | null =
-        null
-      let syncArrow = () => {
-        if (context.arrow && lastPosition && popup.hasAttribute('data-open')) {
-          positionArrow(
-            popup,
-            context.arrow,
-            lastPosition.anchorRect,
-            lastPosition.floatingRect,
-            lastPosition.placement,
-          )
-        }
-      }
-      let cleanupAnchor = anchor(popup, anchorTarget, {
+      let cleanupAnchor = anchor(popup, trigger, {
         ...anchorOptions,
         placement: anchorOptions.placement ?? 'top',
-        onPosition(pos) {
-          lastPosition = pos
-          syncArrow()
-          anchorOptions.onPosition?.(pos)
-        },
       })
+      // Anchoring and content changes move the popup, so the arrow follows its geometry.
+      let syncArrow = () => {
+        if (context.arrow && popup.hasAttribute('data-open')) {
+          positionArrow(popup, context.arrow, trigger)
+        }
+      }
+      let mutationObserver = new MutationObserver(syncArrow)
+      mutationObserver.observe(popup, { attributeFilter: ['style', 'data-anchor-placement'] })
       let resizeObserver = new ResizeObserver(syncArrow)
       resizeObserver.observe(popup)
+      syncArrow()
 
       // The tooltip joins the shared overlay stack so it paints above its trigger's dialog or
       // popover, stays inside that dialog's focus boundary when portaled, and takes the first
@@ -860,6 +560,7 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
         passThroughClicks: true,
       })
 
+      let controller = new AbortController()
       popup.ownerDocument.addEventListener(
         'pointerdown',
         (event) => {
@@ -876,25 +577,16 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
         { capture: true, signal: controller.signal },
       )
 
-      function clearPosition() {
-        popup.style.removeProperty('left')
-        popup.style.removeProperty('top')
-        if (context.arrow) {
-          context.arrow.node.style.removeProperty('left')
-          context.arrow.node.style.removeProperty('top')
-        }
-      }
-
       function teardown() {
         transition++
         popup.removeAttribute('data-open')
-        clearPosition()
         cleanupOpen()
       }
 
       return () => {
         cleanupOpen = () => {}
         cleanupAnchor()
+        mutationObserver.disconnect()
         resizeObserver.disconnect()
         controller.abort()
         layer.dispose()
@@ -905,21 +597,14 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
       let open = context.open
       let anchorOptions: AnchorOptions = options === props ? {} : options
       let changed = open !== wasOpen
-      let triggerChanged = open && context.trigger !== lastTrigger
-      let trackAxisChanged = open && context.trackCursorAxis !== lastTrackAxis
       wasOpen = open
-      lastTrigger = open ? context.trigger : null
-      lastTrackAxis = context.trackCursorAxis
 
-      if (changed || triggerChanged || trackAxisChanged) {
+      if (changed) {
         handle.queueTask((node, signal) => {
           let current = ++transition
           if (open) {
-            if (!context.trigger) return
-            if (node.hasAttribute('data-open')) {
-              if (!triggerChanged && !trackAxisChanged) return
-              cleanupOpen()
-            }
+            // Reopening during an exit animation keeps the popup that is still showing.
+            if (node.hasAttribute('data-open') || !context.trigger) return
             cleanupOpen = show(node, context.trigger, anchorOptions)
             return
           }
@@ -927,14 +612,6 @@ const popupMixin: MixinFactory<HTMLElement, [options?: TooltipPopupOptions], Ele
             if (signal.aborted || current !== transition) return
             finishExit = null
             node.removeAttribute('data-open')
-            // Clear inline coordinates after hiding so CSS transitions on left/top never fly in
-            // from stale pre-scroll coordinates on the next open.
-            node.style.removeProperty('left')
-            node.style.removeProperty('top')
-            if (context.arrow) {
-              context.arrow.node.style.removeProperty('left')
-              context.arrow.node.style.removeProperty('top')
-            }
             cleanupOpen()
           }
           let finished = context.instant ? undefined : finishAnimations([node])
@@ -1016,11 +693,7 @@ const arrowMixin: MixinFactory<HTMLElement, [options?: TooltipArrowOptions], Ele
 
 export const GroupContext = TooltipGroupProvider
 export const Context = TooltipProvider
-export function trigger<payload = unknown>(
-  options?: TooltipTriggerOptions<payload>,
-): ReturnType<typeof triggerMixin> {
-  return options === undefined ? triggerMixin() : triggerMixin(options)
-}
+export const trigger = triggerMixin
 export const popup = popupMixin
 export const arrow = arrowMixin
 

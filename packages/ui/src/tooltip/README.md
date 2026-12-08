@@ -58,16 +58,15 @@ Wrap a toolbar in `tooltip.GroupContext` so moving between triggers opens the ne
 
 ## `@remix-run/ui/tooltip`
 
-- `Context`: scopes one tooltip. Accepts `open`, `defaultOpen`, `onOpenChange(open, reason)`, `delay` (default `600`), `closeDelay` (default `0`), `disabled`, `handle`, and `trackCursorAxis` (`'none' | 'x' | 'y' | 'both'`). When `handle` is provided, `children` can be a render function `({ payload, direction }) => RemixNode`.
+- `Context`: scopes one tooltip. Accepts `open`, `defaultOpen`, `onOpenChange(open, reason)`, `delay` (default `600`), `closeDelay` (default `0`) and `disabled`.
 - `GroupContext`: shares `delay` and `closeDelay` with nested tooltips. After one opens, others open without delay until `timeout` (default `400`) milliseconds after the last one closes. Only one tooltip in a group is open at a time.
-- `createHandle<payload>()`: creates a handle connecting detached triggers to one shared `Context`.
-- `trigger(options?)`: connects hover, keyboard focus, blur and press to the tooltip. Accepts `{ handle, payload }` when used outside a `Context`.
+- `trigger()`: connects hover, keyboard focus, blur and press to the tooltip.
 - `Portal`: portals the tooltip popup outside clipping ancestors (defaults to `document.body`, accepts `container`).
 - `popup(options?)`: renders a fixed-position surface with `tabindex="-1"` and positions it with `anchor()`. Accepts all `AnchorOptions`; `placement` defaults to `'top'`. Sets `data-state`, and `data-open` while shown, including during finite exit animations. Render it in `tooltip.Portal` where ancestors clip; it joins the shared overlay stack so it paints above, and stays inside the focus boundary of, the dialog or popover that contains its trigger.
 - `arrow(options?)`: sets the cross-axis offset (`left` for top and bottom placements, `top` for left and right) that points its host at the trigger's center, kept `padding` (default `5`) pixels from the popup's edges. Sets `data-side` to the popup's side, and `data-uncentered` when the arrow cannot reach the trigger's center. Place it on the popup edge and orient it with CSS, overlapping the popup slightly to avoid a seam.
 - `onTooltipOpenChange(handler)`: listens for the bubbling `TooltipOpenChangeEvent` dispatched from the trigger, with `open` and `reason`.
 - `TooltipOpenChangeReason`: `'trigger-hover' | 'trigger-focus' | 'trigger-press' | 'escape-key' | 'outside-press' | 'disabled' | 'group'`.
-- `TooltipContextProps`, `TooltipContextValue`, `TooltipGroupContextProps`, `TooltipGroupContextValue`, `TooltipGroupMember`, `TooltipHandle`, `TooltipDirection`, `TooltipTriggerOptions`, `TooltipTrackCursorAxis`, `TooltipPortalProps`, `TooltipArrowOptions`, `TooltipArrowRef` and `TooltipPopupOptions`: provider, context, handle, portal and mixin configuration types.
+- `TooltipContextProps`, `TooltipContextValue`, `TooltipGroupContextProps`, `TooltipGroupContextValue`, `TooltipGroupMember`, `TooltipPortalProps`, `TooltipArrowOptions`, `TooltipArrowRef` and `TooltipPopupOptions`: provider, context, portal and mixin configuration types.
 
 ## Behavior Notes
 
