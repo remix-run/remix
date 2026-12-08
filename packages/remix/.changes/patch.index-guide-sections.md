@@ -1,1 +1,0 @@
-The installed `node_modules/remix/INDEX.md` guide table now lists each guide's `##` section headings with line ranges so readers and coding agents can jump directly to the relevant section of a guide.

@@ -3490,6 +3490,124 @@ describe('stream', () => {
       })
     })
 
+    it('serializes nested client entry elements in entry props as entry descriptors', async () => {
+      let innerRenders = 0
+      function Provider(handle: Handle<{ children?: RemixNode }, { id: string }>) {
+        handle.context.set({ id: 'from-provider' })
+        return () => <div>{handle.props.children}</div>
+      }
+      function Consumer(handle: Handle) {
+        return () => <span>{handle.context.get(Provider).id}</span>
+      }
+      let Inner = clientEntry(
+        '/js/inner.js#Inner',
+        function Inner(handle: Handle<{ label?: RemixNode }>) {
+          innerRenders++
+          return () => <button>{handle.props.label}</button>
+        },
+      )
+      let Outer = clientEntry(
+        '/js/outer.js#Outer',
+        function Outer(handle: Handle<{ children?: RemixNode }>) {
+          return () => <section>{handle.props.children}</section>
+        },
+      )
+
+      let html = await renderToString(
+        <Outer>
+          <Provider>
+            <Inner key="a" label={<Consumer />} />
+            <Inner key="b" label="Second" />
+          </Provider>
+        </Outer>,
+      )
+      let data = parseRmxDataFromHtml(html)
+      let outerEntry: any = Object.values(data.h || {}).find((e: any) => e.exportName === 'Outer')
+      invariant(outerEntry)
+
+      // Inner only renders for HTML, never a second time while serializing Outer's props.
+      expect(innerRenders).toBe(2)
+      let [[refId, identity]] = Object.entries(data.e || {})
+      expect(identity).toEqual({ exportName: 'Inner', moduleUrl: '/js/inner.js' })
+      expect(outerEntry.props.children).toEqual({
+        $rmx: true,
+        type: 'div',
+        props: {
+          children: [
+            {
+              $rmxEntry: refId,
+              key: 'a',
+              props: {
+                label: { $rmx: true, type: 'span', props: { children: 'from-provider' } },
+              },
+            },
+            { $rmxEntry: refId, key: 'b', props: { label: 'Second' } },
+          ],
+        },
+      })
+    })
+
+    it('resolves unrendered client entries in entry props and distinguishes shared entry ids', async () => {
+      let alphaRuns = 0
+      let betaRuns = 0
+      let entryId = 'file:///app/controls.tsx'
+      function AlphaControl() {
+        alphaRuns++
+        return () => <button>Alpha</button>
+      }
+      function BetaControl() {
+        betaRuns++
+        return () => <button>Beta</button>
+      }
+      function DialogShell(_handle: Handle<{ children?: RemixNode }>) {
+        return () => <div />
+      }
+      let Alpha = clientEntry(entryId, AlphaControl)
+      let Beta = clientEntry(entryId, BetaControl)
+      let Dialog = clientEntry('file:///app/dialog.tsx', DialogShell)
+
+      let html = await drain(
+        renderToStream(
+          <html>
+            <head />
+            <body>
+              <Dialog>
+                <Alpha />
+                <Beta />
+              </Dialog>
+            </body>
+          </html>,
+          {
+            async resolveClientEntry(id, component) {
+              let href = id.endsWith('dialog.tsx') ? '/assets/dialog.js' : '/assets/controls.js'
+              let imports: Record<string, string> = id.endsWith('dialog.tsx')
+                ? { dialog: href }
+                : { controls: href }
+              return { href, exportName: component.name, preloads: [href], importMap: { imports } }
+            },
+          },
+        ),
+      )
+
+      expect([alphaRuns, betaRuns]).toEqual([0, 0])
+      expect(html).not.toContain('file:///app/controls.tsx')
+      expect(html).toContain('href="/assets/controls.js"')
+      expect(html).toContain('"controls":"/assets/controls.js"')
+
+      let data = parseRmxDataFromHtml(html)
+      let [, dialogEntry] = getSingleEntry(data.h)
+      let [alphaDesc, betaDesc] = dialogEntry.props.children
+      expect(data.e[alphaDesc.$rmxEntry]).toEqual({
+        exportName: 'AlphaControl',
+        moduleUrl: '/assets/controls.js',
+      })
+      expect(data.e[betaDesc.$rmxEntry]).toEqual({
+        exportName: 'BetaControl',
+        moduleUrl: '/assets/controls.js',
+      })
+      expect(alphaDesc.$rmxEntry).not.toBe(betaDesc.$rmxEntry)
+    })
+
     it('serializes Frame elements in entry props as frame descriptors', async () => {
       let Card = clientEntry(
         '/js/card.js#Card',

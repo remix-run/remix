@@ -131,6 +131,118 @@ describe('processStyleClass', () => {
     expect(result.css).toContain('font-size: 16px')
     expect(result.css).not.toContain('[object Object]')
   })
+
+  it('renders nested rule keys that do not start with &, @, :, [ or . as nested rules', () => {
+    let cache = new Map<string, { selector: string; css: string }>()
+    let result = processStyleClass(
+      {
+        color: 'black',
+        'ul:hover &': { color: 'red' },
+        'ul:has(> li:hover) > li > &': {
+          color: 'blue',
+          'span + &': { fontWeight: 'bold' },
+        },
+        '* > &': { opacity: 0.5 },
+        'ul:disabled &': undefined,
+      },
+      cache,
+    )
+
+    let css = result.css.replace(/\s+/g, ' ')
+
+    expect(css).toContain('ul:hover & { color: red; }')
+    expect(css).toContain(
+      'ul:has(> li:hover) > li > & { color: blue; span + & { font-weight: bold; } }',
+    )
+    expect(css).toContain('* > & { opacity: 0.5; }')
+    expect(css).not.toContain('[object Object]')
+    expect(css).not.toContain('ul:disabled')
+  })
+
+  it('emits descriptor at-rules before the class and nests conditional and scoping rules', () => {
+    let result = processStyleClass(
+      {
+        '@property --angle': { syntax: "'<angle>'", inherits: 'false', initialValue: '0deg' },
+        '@font-palette-values --example': { fontFamily: 'Example', basePalette: 1 },
+        '@page :first': {
+          size: 'A4',
+          '@top-center': { content: '"Title"' },
+        },
+        '@function --negate(--value)': {
+          result: 'calc(-1 * var(--value))',
+          '@media (width > 600px)': { result: 'var(--value)' },
+        },
+        animation: 'spin 1s linear infinite',
+        '@media (min-width: 768px)': { fontSize: '16px' },
+        '@supports (display: grid)': { display: 'grid' },
+        '@container (min-width: 300px)': { padding: 12 },
+        '@layer overrides': { color: 'blue' },
+        '@scope (.card)': { color: 'green' },
+        '@starting-style': { opacity: 0 },
+      },
+      new Map(),
+    )
+
+    let selector = `.${result.selector}`
+    expect(result.css).toBe(
+      [
+        `@property --angle {`,
+        `  syntax: '<angle>';`,
+        `  inherits: false;`,
+        `  initial-value: 0deg;`,
+        `}`,
+        `@font-palette-values --example {`,
+        `  font-family: Example;`,
+        `  base-palette: 1;`,
+        `}`,
+        `@page :first {`,
+        `  size: A4;`,
+        `  @top-center {`,
+        `    content: "Title";`,
+        `  }`,
+        `}`,
+        `@function --negate(--value) {`,
+        `  result: calc(-1 * var(--value));`,
+        `  @media (width > 600px) {`,
+        `    result: var(--value);`,
+        `  }`,
+        `}`,
+        `${selector} {`,
+        `  animation: spin 1s linear infinite;`,
+        `}`,
+        `@media (min-width: 768px) {`,
+        `  ${selector} {`,
+        `    font-size: 16px;`,
+        `  }`,
+        `}`,
+        `@supports (display: grid) {`,
+        `  ${selector} {`,
+        `    display: grid;`,
+        `  }`,
+        `}`,
+        `@container (min-width: 300px) {`,
+        `  ${selector} {`,
+        `    padding: 12px;`,
+        `  }`,
+        `}`,
+        `@layer overrides {`,
+        `  ${selector} {`,
+        `    color: blue;`,
+        `  }`,
+        `}`,
+        `@scope (.card) {`,
+        `  ${selector} {`,
+        `    color: green;`,
+        `  }`,
+        `}`,
+        `@starting-style {`,
+        `  ${selector} {`,
+        `    opacity: 0;`,
+        `  }`,
+        `}`,
+      ].join('\n'),
+    )
+  })
 })
 
 describe('normalizeCssValue', () => {
@@ -210,6 +322,7 @@ describe('normalizeCssValue', () => {
       'animation',
       'animation-iteration-count',
       'aspect-ratio',
+      'base-palette',
       'bookmark-level',
       'border-image',
       'border-image-outset',

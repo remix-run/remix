@@ -1,6 +1,4 @@
-import * as http from 'node:http'
-
-import { createRequestListener } from './request-listener.ts'
+import { serve } from './serve.ts'
 
 /**
  * Result returned by {@link createTestServer}.
@@ -12,7 +10,7 @@ export interface TestServer {
   baseUrl: string
 
   /**
-   * Stops the server and resolves once all in-flight connections have closed.
+   * Stops the server and closes all connections immediately.
    */
   close(): Promise<void>
 }
@@ -27,20 +25,17 @@ export interface TestServer {
  *   (e.g. `router.fetch` from `@remix-run/fetch-router`)
  * @returns A promise that resolves to the running {@link TestServer}.
  */
-export function createTestServer(
+export async function createTestServer(
   handler: (request: Request) => Response | Promise<Response>,
 ): Promise<TestServer> {
-  return new Promise((resolve, reject) => {
-    let server = http.createServer(createRequestListener(handler))
-
-    server.listen(0, '127.0.0.1', () => {
-      let addr = server.address() as { port: number }
-      resolve({
-        baseUrl: `http://127.0.0.1:${addr.port}`,
-        close: () => new Promise((r, rj) => server.close((e) => (e ? rj(e) : r()))),
-      })
-    })
-
-    server.on('error', reject)
+  let server = await serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: handler,
   })
+
+  return {
+    baseUrl: server.url.origin,
+    close: () => server.stop(true),
+  }
 }

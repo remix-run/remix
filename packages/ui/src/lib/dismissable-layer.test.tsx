@@ -462,4 +462,40 @@ describe('registerDismissableLayer', () => {
     expect(closed).toBe(1)
     expect(escape(document.body).defaultPrevented).toBe(false)
   })
+
+  it('routes outside clicks past passThroughClicks layers while keeping Escape priority', () => {
+    let parentDismissals: string[] = []
+    let tooltipDismissals: string[] = []
+    let parent = register({
+      onDismiss(request) {
+        parentDismissals.push(request.reason)
+      },
+    })
+    let trigger = document.createElement('button')
+    parent.node.append(trigger)
+    let tooltip = register({
+      getParent: () => trigger,
+      passThroughClicks: true,
+      onDismiss(request) {
+        tooltipDismissals.push(request.reason)
+      },
+    })
+
+    // Escape hits the top passThroughClicks layer first.
+    escape(document.body)
+    expect(tooltipDismissals).toEqual(['escape-key'])
+    expect(parentDismissals).toEqual([])
+
+    // Clicking inside the passThroughClicks child does not dismiss its parent.
+    let insideEvent = click(tooltip.node)
+    expect(insideEvent.defaultPrevented).toBe(false)
+    expect(parentDismissals).toEqual([])
+
+    // Clicking outside passes through the tooltip and dismisses the parent below it.
+    let outside = document.createElement('button')
+    document.body.append(outside)
+    click(outside)
+    expect(parentDismissals).toEqual(['outside-click'])
+    expect(tooltipDismissals).toEqual(['escape-key'])
+  })
 })

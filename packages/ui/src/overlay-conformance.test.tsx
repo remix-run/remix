@@ -1,11 +1,12 @@
 import { afterEach, describe, it } from '@remix-run/test'
-import { createRoot, on, type Handle, type RemixNode } from '@remix-run/component'
+import { createRoot, on, Portal, type Handle, type RemixNode } from '@remix-run/component'
 
 import * as combobox from './combobox.tsx'
 import * as dialog from './dialog.ts'
 import * as menu from './menu.tsx'
 import * as popover from './popover.ts'
 import * as select from './select.tsx'
+import * as tooltip from './tooltip.ts'
 import { expect } from '@remix-run/assert'
 import 'axe-core'
 import type axe from 'axe-core'
@@ -816,6 +817,84 @@ describe('combobox overlay behavior', () => {
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
     expect(overlay.surface.hasAttribute('data-open')).toBe(true)
     expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+  })
+})
+
+function TooltipExample() {
+  return () => (
+    <>
+      <button id="outside">Outside</button>
+      <tooltip.Context>
+        <button id="trigger" aria-label="Copy link" mix={tooltip.trigger()}>
+          Copy
+        </button>
+        <Portal>
+          <div id="surface" mix={tooltip.popup()}>
+            Copy link
+          </div>
+        </Portal>
+      </tooltip.Context>
+    </>
+  )
+}
+
+function mountTooltip() {
+  let { container, root } = mount(<TooltipExample />)
+  let trigger = get(container, '#trigger')
+  return {
+    root,
+    trigger,
+    surface: get(document.body, '#surface'),
+    outside: get(container, '#outside'),
+    async open() {
+      trigger.focus()
+      await settle(root)
+    },
+  } satisfies Overlay
+}
+
+describe('tooltip overlay behavior', () => {
+  it('has no axe violations while open', async (t) => {
+    let overlay = mountTooltip()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
+  })
+
+  it('closes on Escape without moving focus', async (t) => {
+    let overlay = mountTooltip()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(document.activeElement).toBe(overlay.trigger)
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(document.activeElement).toBe(overlay.trigger)
+  })
+
+  it('dismisses on an outside press', async (t) => {
+    let overlay = mountTooltip()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+  })
+
+  it('keeps data-open until the closing animation finishes', async (t) => {
+    let overlay = mountTooltip()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))

@@ -2,6 +2,7 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { column } from './column.ts'
+import { DataTableQueryError } from './errors.ts'
 import type { Predicate } from './operators.ts'
 import {
   and,
@@ -312,11 +313,88 @@ describe('logical predicates', () => {
     assert.deepEqual(getPredicateColumns(eq('accounts.id', 1)), ['accounts.id'])
   })
 
-  it('identifies predicate-like inputs', () => {
-    assert.equal(isPredicate(eq('id', 1)), true)
-    assert.equal(isPredicate({ type: 'logical', operator: 'and', predicates: [] }), true)
-    assert.equal(isPredicate({}), false)
-    assert.equal(isPredicate(null), false)
-    assert.equal(isPredicate({ type: 'unknown' }), false)
+  it('identifies and freezes only operator-created predicates', () => {
+    let comparison = eq('id', 1)
+    let list = inList('id', [1, 2])
+    let logical = and(comparison, list)
+
+    for (let predicate of [
+      comparison,
+      eq(accounts.id, projects.account_id),
+      ne('id', 1),
+      gt('id', 1),
+      gte('id', 1),
+      lt('id', 1),
+      lte('id', 1),
+      list,
+      notInList('id', [1]),
+      like('email', '%'),
+      ilike('email', '%'),
+      between('created_at', 1, 10),
+      isNull('deleted_at'),
+      notNull('deleted_at'),
+      logical,
+      or(),
+    ]) {
+      assert.equal(isPredicate(predicate), true)
+      assert.equal(Object.isFrozen(predicate), true)
+    }
+
+    assert.equal(list.type === 'comparison' && Object.isFrozen(list.value), true)
+    assert.equal(logical.type === 'logical' && Object.isFrozen(logical.predicates), true)
+
+    for (let invalid of [
+      { ...comparison },
+      JSON.parse(JSON.stringify(comparison)),
+      Object.create(comparison),
+      new Proxy(comparison, {}),
+      { type: 'logical', operator: 'and', predicates: [] },
+      { type: 'null', operator: 'notNull', column: 'id' },
+      {},
+      null,
+      { type: 'unknown' },
+    ]) {
+      assert.equal(isPredicate(invalid), false)
+    }
+  })
+
+  it('normalizes plain objects with a type property as column equality filters', () => {
+    for (let typeValue of ['comparison', 'between', 'null', 'logical']) {
+      assert.deepEqual(normalizeWhereInput({ type: typeValue, column: 'id', tenant_id: 42 }), {
+        type: 'logical',
+        operator: 'and',
+        predicates: [eq('type', typeValue), eq('column', 'id'), eq('tenant_id', 42)],
+      })
+    }
+
+    let nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      type: 'null',
+      tenant_id: 42,
+    })
+    assert.deepEqual(normalizeWhereInput(nullProto), {
+      type: 'logical',
+      operator: 'and',
+      predicates: [eq('type', 'null'), eq('tenant_id', 42)],
+    })
+  })
+
+  it('rejects non-plain-object inputs in normalizeWhereInput()', () => {
+    for (let input of [
+      [],
+      123,
+      false,
+      '',
+      null,
+      undefined,
+      new Date(),
+      Object.create(eq('id', 1)),
+    ]) {
+      assert.throws(
+        () => normalizeWhereInput(input as never),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Where input must be a predicate or plain object',
+      )
+    }
   })
 })

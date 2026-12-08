@@ -2163,6 +2163,40 @@ describe('asset-server', () => {
     assert.equal(fileResponse.status, 200)
   })
 
+  it('rewrites all occurrences when the same url() appears multiple times in a stylesheet', async () => {
+    await write(
+      dir,
+      'app/styles/app.css',
+      [
+        '@font-face { font-family: One; src: url("../fonts/a.woff2") format("woff2"); }',
+        '@font-face { font-family: Two; src: url("../fonts/a.woff2") format("woff2"); }',
+        '.hero { background-image: url("../fonts/a.woff2"); }',
+      ].join('\n'),
+    )
+    await write(dir, 'app/fonts/a.woff2', 'fake-font')
+
+    for (let minify of [false, true]) {
+      let assetServer = createTestServer(dir, {
+        minify,
+        files: {
+          extensions: ['.woff2'],
+        },
+      })
+
+      let response = await getByFile(assetServer, 'app/styles/app.css')
+      assert.ok(response)
+      assert.equal(response.status, 200)
+
+      let css = await response.text()
+      let matches = css.match(/\/assets\/app\/fonts\/a\.woff2/g) ?? []
+      assert.equal(
+        matches.length,
+        3,
+        `Expected 3 rewritten URLs for minify=${minify}, got:\n${css}`,
+      )
+    }
+  })
+
   it('encodes handwritten query syntax when rewriting CSS file URLs', async () => {
     await write(
       dir,

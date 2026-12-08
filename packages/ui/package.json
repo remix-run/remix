@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/ui",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Headless, accessible UI primitives and animation utilities for Remix components",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -37,6 +37,10 @@
     "./animation": {
       "types": "./src/animation.ts",
       "default": "./src/animation.ts"
+    },
+    "./button": {
+      "types": "./src/button.ts",
+      "default": "./src/button.ts"
     },
     "./combobox": {
       "types": "./src/combobox.tsx",
@@ -86,6 +90,10 @@
       "types": "./src/toggle.ts",
       "default": "./src/toggle.ts"
     },
+    "./tooltip": {
+      "types": "./src/tooltip.ts",
+      "default": "./src/tooltip.ts"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -101,6 +109,10 @@
       "./animation": {
         "types": "./dist/animation.d.ts",
         "default": "./dist/animation.js"
+      },
+      "./button": {
+        "types": "./dist/button.d.ts",
+        "default": "./dist/button.js"
       },
       "./combobox": {
         "types": "./dist/combobox.d.ts",
@@ -149,6 +161,10 @@
       "./toggle": {
         "types": "./dist/toggle.d.ts",
         "default": "./dist/toggle.js"
+      },
+      "./tooltip": {
+        "types": "./dist/tooltip.d.ts",
+        "default": "./dist/tooltip.js"
       },
       "./package.json": "./package.json"
     }

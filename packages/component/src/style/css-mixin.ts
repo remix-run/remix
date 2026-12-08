@@ -94,11 +94,6 @@ export const css: MixinFactory<Element, [styles: CSSProps], ElementProps> = crea
   ElementProps
 >(cssMixinType)
 
-// Detect @keyframes (including vendor-prefixed variants)
-function isKeyframesAtRule(key: string): boolean {
-  return /^@(?:-(?:webkit|moz|o)-)?keyframes/.test(key.toLowerCase())
-}
-
 // Generate a hash for style objects to create unique class names.
 // Class names are content-addressed — a collision silently applies the wrong
 // styles — so use two independent 32-bit FNV-1a passes (~64 bits of hash
@@ -123,18 +118,16 @@ function styleToCss(styles: StyleObject, selector: string): string {
   let body = styleBodyToCss(styles, '  ', (key, record) => {
     if (!key.startsWith('@')) return nestedRuleToCss(key, record, '  ')
 
-    // Some at-rules (e.g., @media) scope declarations to the selector.
-    // Others (e.g., @function) must NOT include the selector in their body.
-    if (key.startsWith('@function')) {
-      preludeAtRules.push(ruleToCss(key, indent(atRuleBodyToCss(record))))
-    } else if (isKeyframesAtRule(key)) {
-      // Keyframes definitions must not be wrapped with the element selector.
-      // Emit them before the class rule so animations can be referenced.
+    if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
       preludeAtRules.push(ruleToCss(key, indent(keyframesBodyToCss(record))))
-    } else {
-      // Default: keep at-rules nested with the element selector, even when empty
+    } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
+      // Keep conditional and scoping at-rules nested with the element selector, even when empty
       let inner = styleToCss(record, selector) || ruleToCss(selector, '')
       atRules.push(ruleToCss(key, indent(inner)))
+    } else {
+      // Descriptor and definition at-rules (e.g. @property, @font-face, @page, @function)
+      // are invalid with the element selector nested inside them.
+      preludeAtRules.push(ruleToCss(key, atRuleBodyToCss(record)))
     }
   })
 
@@ -152,12 +145,10 @@ function styleBodyToCss(
   let rules: string[] = []
 
   for (let [key, value] of Object.entries(styles)) {
-    if (/^[&@:.\[]/.test(key)) {
-      // Allow nested rules to be conditionally disabled.
-      // e.g. { '&:hover': condition ? undefined : { ... } }
-      let rule = isStyleObject(value) ? renderRule?.(key, value) : undefined
+    if (isStyleObject(value)) {
+      let rule = renderRule?.(key, value)
       if (rule) rules.push(rule)
-    } else {
+    } else if (typeof value !== 'boolean') {
       let normalizedValue = normalizeCssValue(key, value)
       if (normalizedValue !== undefined) {
         declarations.push(`${pad}${camelToKebab(key)}: ${normalizedValue};`)
@@ -176,11 +167,11 @@ function nestedRuleToCss(key: string, styles: StyleObject, pad: string): string 
     nestedRuleToCss(nestedKey, record, bodyPad),
   )
   // Preserve key verbatim (e.g., '&[aria-selected], &[rmx-focus]')
-  if (body) return `${pad}${key} {\n${body}\n${pad}}`
+  if (body) return ruleToCss(key, body, pad)
 }
 
-function ruleToCss(selector: string, body: string): string {
-  return body ? `${selector} {\n${body}\n}` : `${selector} {\n}`
+function ruleToCss(selector: string, body: string, pad = ''): string {
+  return body ? `${pad}${selector} {\n${body}\n${pad}}` : `${pad}${selector} {\n${pad}}`
 }
 
 function indent(text: string): string {
@@ -201,11 +192,11 @@ function keyframesBodyToCss(frames: StyleObject): string {
   return blocks.join('\n')
 }
 
-// Build the body for at-rules that should not include a selector wrapper (e.g., @function).
+// Build the body for at-rules that should not include a selector wrapper (e.g., @property, @function).
 // Nested selectors (&, :, ., [) aren't meaningful there, so only nested at-rules are rendered.
-function atRuleBodyToCss(styles: StyleObject): string {
-  return styleBodyToCss(styles, '  ', (key, record) =>
-    key.startsWith('@') ? ruleToCss(key, indent(atRuleBodyToCss(record))) : undefined,
+function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
+  return styleBodyToCss(styles, pad, (key, record) =>
+    key.startsWith('@') ? ruleToCss(key, atRuleBodyToCss(record, pad + '  '), pad) : undefined,
   )
 }
 

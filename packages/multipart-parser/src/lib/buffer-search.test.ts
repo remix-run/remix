@@ -12,7 +12,7 @@ function createFallbackSearch(pattern: string): SearchFunction {
   let buffer = Object.getOwnPropertyDescriptor(globalThis, 'Buffer')
   Object.defineProperty(globalThis, 'Buffer', { configurable: true, value: undefined })
   try {
-    return createSearch(pattern)
+    return createSearch(buf(pattern))
   } finally {
     if (buffer) Object.defineProperty(globalThis, 'Buffer', buffer)
     else Reflect.deleteProperty(globalThis, 'Buffer')
@@ -21,12 +21,12 @@ function createFallbackSearch(pattern: string): SearchFunction {
 
 describe('createSearch', () => {
   it('finds the first occurrence of a pattern in a buffer', () => {
-    let search = createSearch('world')
+    let search = createSearch(buf('world'))
     assert.equal(search(buf('hello world')), 6)
   })
 
   it('returns -1 if the pattern is not found', () => {
-    let search = createSearch('world')
+    let search = createSearch(buf('world'))
     assert.equal(search(buf('hello worl')), -1)
   })
 
@@ -36,7 +36,7 @@ describe('createSearch', () => {
 
     try {
       let indexOf = t.mock.method(Buffer.prototype, 'indexOf')
-      let search = createSearch('world')
+      let search = createSearch(buf('world'))
 
       assert.equal(search(buf('hello world world'), 7), 12)
       assert.equal(indexOf.mock.callCount(), 1)
@@ -93,12 +93,17 @@ describe('createSearch', () => {
 
 describe('createPartialTailSearch', () => {
   it('finds the last partial occurrence of a pattern in a buffer', () => {
-    let search = createPartialTailSearch('world')
+    let search = createPartialTailSearch(buf('world'))
     assert.equal(search(buf('hello worl')), 6)
   })
 
+  it('tries a shorter prefix when the longer match fails', () => {
+    let search = createPartialTailSearch(buf('abab'))
+    assert.equal(search(buf('xyab')), 2)
+  })
+
   it('returns -1 if the pattern is not found at the end', () => {
-    let search = createPartialTailSearch('world')
+    let search = createPartialTailSearch(buf('world'))
     assert.equal(search(buf('hello worlds')), -1)
   })
 })

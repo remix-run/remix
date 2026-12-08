@@ -52,7 +52,7 @@ describe('UI docs', () => {
     )
     assert.equal(visited.at(-1), '/utils/press/')
     assert.equal(visited[visited.indexOf('/animation/tween/') + 1], '/utils/fast-click/')
-    assert.equal(visited[visited.indexOf('/patterns/toggle/') + 1], '/animation/entrance-exit/')
+    assert.equal(visited[visited.indexOf('/patterns/tooltip/') + 1], '/animation/entrance-exit/')
   })
 
   it('renders live examples and sections on the pattern page', async () => {

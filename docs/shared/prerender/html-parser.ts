@@ -26,7 +26,10 @@ const VOID_ELEMENTS = new Set([
   'wbr',
 ])
 
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style'])
+const RAW_TEXT_CLOSE_PATTERNS: Record<string, RegExp> = {
+  script: /<\/script/gi,
+  style: /<\/style/gi,
+}
 
 type HtmlNode = Element | string
 
@@ -297,8 +300,11 @@ export function parse(html: string, options?: ParseOptions): Document {
       continue
     }
 
-    if (RAW_TEXT_ELEMENTS.has(element.name)) {
-      let closeStart = html.toLowerCase().indexOf(`</${element.name}`, i)
+    let closePattern = RAW_TEXT_CLOSE_PATTERNS[element.name]
+    if (closePattern) {
+      closePattern.lastIndex = i
+      let closeMatch = closePattern.exec(html)
+      let closeStart = closeMatch ? closeMatch.index : -1
       if (closeStart === -1) {
         element.appendChild(html.slice(i))
         break

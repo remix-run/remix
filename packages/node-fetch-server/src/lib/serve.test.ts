@@ -1,0 +1,775 @@
+import * as assert from 'node:assert/strict'
+import * as fs from 'node:fs'
+import * as http from 'node:http'
+import * as https from 'node:https'
+import * as net from 'node:net'
+import * as path from 'node:path'
+import * as tls from 'node:tls'
+import { describe, it } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { type ServeOptions, serve } from './serve.ts'
+import { createTestServer } from './test-server.ts'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const tlsOptions: tls.TlsOptions = {
+  key: fs.readFileSync(path.join(__dirname, '../../demos/http2/server.key')),
+  cert: fs.readFileSync(path.join(__dirname, '../../demos/http2/server.crt')),
+}
+
+function createDeferred<value = void>(): {
+  promise: Promise<value>
+  resolve: (value: value | PromiseLike<value>) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: value | PromiseLike<value>) => void
+  let reject!: (reason?: unknown) => void
+  let promise = new Promise<value>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function expectConnectionRefused(port: number, host = '127.0.0.1'): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let socket = net.connect({ port, host })
+    socket.once('connect', () => {
+      socket.destroy()
+      reject(new Error('Expected connection to be refused'))
+    })
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      socket.destroy()
+      if (error.code === 'ECONNREFUSED') {
+        resolve()
+      } else {
+        reject(error)
+      }
+    })
+  })
+}
+
+function httpsGet(
+  url: URL,
+  agent?: https.Agent,
+): Promise<{ status: number | undefined; body: string }> {
+  return new Promise((resolve, reject) => {
+    let req = https.get(url, { rejectUnauthorized: false, agent: agent ?? false }, (res) => {
+      let chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode,
+          body: Buffer.concat(chunks).toString('utf8'),
+        })
+      })
+      res.on('error', reject)
+    })
+    req.on('error', reject)
+  })
+}
+
+describe('serve()', () => {
+  it('starts an HTTP server and handles requests', async (t) => {
+    let observedPendingDuringFetch = 0
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        observedPendingDuringFetch = server.pendingRequests
+        let url = new URL(request.url)
+        return new Response(`Hello ${url.pathname}`)
+      },
+    })
+    t.after(() => server.stop(true))
+
+    assert.equal(server.protocol, 'http')
+    assert.equal(server.hostname, '127.0.0.1')
+    assert.ok(server.port > 0)
+    assert.equal(server.url.href, `http://127.0.0.1:${server.port}/`)
+    assert.equal(server.pendingRequests, 0)
+    assert.ok(server.server instanceof http.Server)
+
+    let response = await fetch(new URL('/world', server.url))
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'Hello /world')
+    assert.equal(observedPendingDuringFetch, 1)
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('defaults hostname to localhost when omitted or empty', async (t) => {
+    let omitted = await serve({
+      port: 0,
+      fetch() {
+        return new Response('ok')
+      },
+    })
+    t.after(() => omitted.stop(true))
+
+    assert.equal(omitted.hostname, 'localhost')
+    assert.equal(omitted.url.href, `http://localhost:${omitted.port}/`)
+
+    let empty = await serve({
+      port: 0,
+      hostname: '',
+      fetch() {
+        return new Response('ok')
+      },
+    })
+    t.after(() => empty.stop(true))
+
+    assert.equal(empty.hostname, 'localhost')
+    assert.equal(empty.url.href, `http://localhost:${empty.port}/`)
+  })
+
+  it('preserves explicit wildcard hostnames', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '0.0.0.0',
+      fetch() {
+        return new Response('wildcard')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    assert.equal(server.hostname, '0.0.0.0')
+    assert.equal(server.url.href, `http://0.0.0.0:${server.port}/`)
+  })
+
+  it('formats IPv6 hostnames with brackets in url and accepts bracketed IPv6 input', async (t) => {
+    let plain = await serve({
+      port: 0,
+      hostname: '::1',
+      fetch() {
+        return new Response('ipv6')
+      },
+    })
+    t.after(() => plain.stop(true))
+
+    assert.equal(plain.hostname, '::1')
+    assert.equal(plain.url.href, `http://[::1]:${plain.port}/`)
+
+    let plainResponse = await fetch(plain.url)
+    assert.equal(await plainResponse.text(), 'ipv6')
+
+    let bracketed = await serve({
+      port: 0,
+      hostname: '[::1]',
+      fetch() {
+        return new Response('bracketed-ipv6')
+      },
+    })
+    t.after(() => bracketed.stop(true))
+
+    assert.equal(bracketed.hostname, '::1')
+    assert.equal(bracketed.url.href, `http://[::1]:${bracketed.port}/`)
+
+    let bracketedResponse = await fetch(bracketed.url)
+    assert.equal(await bracketedResponse.text(), 'bracketed-ipv6')
+  })
+
+  it('passes client address to two-argument fetch handlers and forwards listener options', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      trustProxy: true,
+      onError(error) {
+        return new Response(`Custom: ${error instanceof Error ? error.message : String(error)}`, {
+          status: 502,
+        })
+      },
+      fetch(request, client) {
+        if (new URL(request.url).pathname === '/boom') {
+          throw new Error('kaboom')
+        }
+        return Response.json({
+          url: request.url,
+          address: client.address,
+        })
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let okResponse = await fetch(new URL('/info', server.url), {
+      headers: {
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'app.example.com',
+        'X-Forwarded-For': '203.0.113.10',
+      },
+    })
+    assert.deepEqual(await okResponse.json(), {
+      url: 'https://app.example.com/info',
+      address: '203.0.113.10',
+    })
+
+    let errorResponse = await fetch(new URL('/boom', server.url))
+    assert.equal(errorResponse.status, 502)
+    assert.equal(await errorResponse.text(), 'Custom: kaboom')
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('normalizes protocol option with or without a trailing colon', async (t) => {
+    let withoutColon = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      protocol: 'https',
+      fetch(request) {
+        return new Response(request.url)
+      },
+    })
+    t.after(() => withoutColon.stop(true))
+
+    let res1 = await fetch(new URL('/a', withoutColon.url))
+    assert.equal(await res1.text(), `https://127.0.0.1:${withoutColon.port}/a`)
+
+    let withColon = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      protocol: 'https:',
+      fetch(request) {
+        return new Response(request.url)
+      },
+    })
+    t.after(() => withColon.stop(true))
+
+    let res2 = await fetch(new URL('/b', withColon.url))
+    assert.equal(await res2.text(), `https://127.0.0.1:${withColon.port}/b`)
+  })
+
+  it('accepts router-style fetch methods and dynamic tls options with contextual typing', async (t) => {
+    let router = {
+      async fetch(input: string | URL | Request, _init?: RequestInit): Promise<Response> {
+        let request = input instanceof Request ? input : new Request(input)
+        return new Response(new URL(request.url).pathname)
+      },
+    }
+
+    let maybeTls: tls.TlsOptions | undefined = undefined
+
+    let routerServer = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: maybeTls,
+      fetch: router.fetch,
+    })
+    t.after(() => routerServer.stop(true))
+
+    let response = await fetch(new URL('/albums', routerServer.url))
+    assert.equal(await response.text(), '/albums')
+
+    let clientServer = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: maybeTls,
+      fetch(request, client) {
+        return Response.json({ pathname: new URL(request.url).pathname, address: client.address })
+      },
+    })
+    t.after(() => clientServer.stop(true))
+
+    let clientResponse = await fetch(new URL('/client', clientServer.url))
+    assert.deepEqual(await clientResponse.json(), { pathname: '/client', address: '127.0.0.1' })
+
+    let typedOptions: ServeOptions = {
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Response('typed'),
+    }
+    let typedServer = await serve(typedOptions)
+    t.after(() => typedServer.stop(true))
+
+    let typedResponse = await fetch(typedServer.url)
+    assert.equal(await typedResponse.text(), 'typed')
+  })
+
+  it('rejects when the port is already in use', async (t) => {
+    let first = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        return new Response('first')
+      },
+    })
+    t.after(() => first.stop(true))
+
+    await assert.rejects(
+      serve({
+        port: first.port,
+        hostname: '127.0.0.1',
+        fetch() {
+          return new Response('second')
+        },
+      }),
+      (error: unknown) =>
+        error instanceof Error && (error as NodeJS.ErrnoException).code === 'EADDRINUSE',
+    )
+  })
+
+  it('decrements pendingRequests when a client aborts mid-request', async (t) => {
+    let requestStarted = createDeferred()
+    let requestAborted = createDeferred()
+    let responseClosed = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        requestStarted.resolve()
+        request.signal.addEventListener('abort', () => requestAborted.resolve(), { once: true })
+        return new Promise<Response>(() => {})
+      },
+    })
+    t.after(() => server.stop(true))
+
+    server.server.once('request', (_req, res) => {
+      res.once('close', () => responseClosed.resolve())
+    })
+
+    let req = http.get({ host: '127.0.0.1', port: server.port, agent: false })
+    req.on('error', () => {})
+    t.after(() => req.destroy())
+
+    await requestStarted.promise
+    assert.equal(server.pendingRequests, 1)
+
+    req.destroy()
+    await Promise.all([requestAborted.promise, responseClosed.promise])
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('closes speculative zero-byte TCP connections during graceful stop()', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        return new Response('ok')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let serverAccepted = createDeferred()
+    server.server.once('connection', () => serverAccepted.resolve())
+
+    let clientSocket = net.connect({ port: server.port, host: '127.0.0.1' })
+    t.after(() => clientSocket.destroy())
+
+    let clientConnected = createDeferred()
+    let clientClosed = createDeferred()
+    clientSocket.once('connect', () => clientConnected.resolve())
+    clientSocket.once('close', () => clientClosed.resolve())
+
+    await Promise.all([clientConnected.promise, serverAccepted.promise])
+
+    await server.stop()
+    await clientClosed.promise
+  })
+
+  it('closes idle keep-alive sockets immediately while waiting for active requests during stop()', async (t) => {
+    let activeStarted = createDeferred()
+    let releaseResponse = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        if (new URL(request.url).pathname === '/idle') {
+          return new Response('idle-ok')
+        }
+        activeStarted.resolve()
+        let stream = new ReadableStream({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('part1-'))
+            await releaseResponse.promise
+            controller.enqueue(new TextEncoder().encode('part2'))
+            controller.close()
+          },
+        })
+        return new Response(stream, {
+          headers: { 'Content-Type': 'text/plain' },
+        })
+      },
+    })
+    t.after(() => server.stop(true))
+
+    // Establish an idle keep-alive socket first.
+    let idleSocketClosed = createDeferred()
+    let idleResponseClosed = createDeferred()
+    server.server.once('connection', (socket) => {
+      socket.once('close', () => idleSocketClosed.resolve())
+    })
+    server.server.once('request', (_req, res) => {
+      res.once('close', () => idleResponseClosed.resolve())
+    })
+
+    let idleAgent = new http.Agent({ keepAlive: true })
+    t.after(() => idleAgent.destroy())
+
+    await new Promise<void>((resolve, reject) => {
+      let req = http.get(
+        { host: '127.0.0.1', port: server.port, path: '/idle', agent: idleAgent },
+        (res) => {
+          res.resume()
+          res.once('end', resolve)
+          res.once('error', reject)
+        },
+      )
+      req.on('error', reject)
+    })
+    await idleResponseClosed.promise
+
+    // Now start an active streaming request on a second keep-alive socket.
+    let activeAgent = new http.Agent({ keepAlive: true })
+    t.after(() => activeAgent.destroy())
+
+    let firstChunkReceived = createDeferred()
+    let responseDone = new Promise<string>((resolve, reject) => {
+      let req = http.get(
+        { host: '127.0.0.1', port: server.port, path: '/stream', agent: activeAgent },
+        (res) => {
+          let chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => {
+            chunks.push(chunk)
+            firstChunkReceived.resolve()
+          })
+          res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+          res.on('error', reject)
+        },
+      )
+      req.on('error', reject)
+    })
+
+    await Promise.all([activeStarted.promise, firstChunkReceived.promise])
+    assert.equal(server.pendingRequests, 1)
+
+    let stopped = false
+    let stopPromise = server.stop().then(() => {
+      stopped = true
+    })
+
+    // The idle keep-alive socket closes immediately and new connections are refused,
+    // while stop() continues waiting on the active streaming request.
+    await Promise.all([idleSocketClosed.promise, expectConnectionRefused(server.port)])
+    assert.equal(stopped, false)
+    assert.equal(server.pendingRequests, 1)
+
+    releaseResponse.resolve()
+    assert.equal(await responseDone, 'part1-part2')
+    await stopPromise
+    assert.equal(stopped, true)
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('escalates an in-progress graceful stop() when stop(true) is called', async (t) => {
+    let requestStarted = createDeferred()
+    let neverResolves = new Promise<Response>(() => {})
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        requestStarted.resolve()
+        return neverResolves
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let reqError = createDeferred()
+    let req = http.get({ host: '127.0.0.1', port: server.port, agent: false })
+    req.on('error', () => reqError.resolve())
+    t.after(() => req.destroy())
+
+    await requestStarted.promise
+
+    let gracefulStop = server.stop()
+    let forceStop = server.stop(true)
+    assert.equal(gracefulStop, forceStop)
+
+    await Promise.all([gracefulStop, reqError.promise])
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('is idempotent when stop() is called repeatedly', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        return new Response('ok')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let first = server.stop()
+    let second = server.stop()
+    assert.equal(first, second)
+    await first
+    await server.stop()
+    await server.stop(true)
+  })
+
+  it('preserves sockets that have already sent partial request bytes during graceful stop()', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(request) {
+        return new Response(`completed ${new URL(request.url).pathname}`)
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let firstChunkRead = createDeferred()
+    server.server.once('connection', (socket) => {
+      socket.once('data', () => firstChunkRead.resolve())
+    })
+
+    let clientSocket = net.connect({ port: server.port, host: '127.0.0.1' })
+    t.after(() => clientSocket.destroy())
+
+    let connected = createDeferred()
+    clientSocket.once('connect', () => connected.resolve())
+    await connected.promise
+
+    // Send only the request line so bytesRead > 0 before graceful shutdown begins.
+    clientSocket.write('GET /partial HTTP/1.1\r\n')
+    await firstChunkRead.promise
+
+    let stopped = false
+    let stopPromise = server.stop().then(() => {
+      stopped = true
+    })
+
+    await expectConnectionRefused(server.port)
+    assert.equal(stopped, false)
+
+    let responseBody = new Promise<string>((resolve, reject) => {
+      let chunks: Buffer[] = []
+      clientSocket.on('data', (chunk: Buffer) => chunks.push(chunk))
+      clientSocket.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      clientSocket.on('error', reject)
+    })
+
+    clientSocket.write('Host: 127.0.0.1\r\n\r\n')
+
+    let rawResponse = await responseBody
+    assert.ok(rawResponse.includes('completed /partial'))
+    await stopPromise
+    assert.equal(stopped, true)
+  })
+
+  it('forwards serverOptions and exposes closeIdleConnections(), ref(), and unref()', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      serverOptions: { keepAliveTimeout: 12_345 },
+      fetch() {
+        return new Response('ok')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    assert.equal(server.server.keepAliveTimeout, 12_345)
+    server.unref()
+    server.ref()
+
+    let socketClosed = createDeferred()
+    let responseClosed = createDeferred()
+    server.server.once('connection', (socket) => {
+      socket.once('close', () => socketClosed.resolve())
+    })
+    server.server.once('request', (_req, res) => {
+      res.once('close', () => responseClosed.resolve())
+    })
+
+    let agent = new http.Agent({ keepAlive: true })
+    t.after(() => agent.destroy())
+
+    await new Promise<void>((resolve, reject) => {
+      let req = http.get({ host: '127.0.0.1', port: server.port, agent }, (res) => {
+        res.resume()
+        res.once('end', resolve)
+        res.once('error', reject)
+      })
+      req.on('error', reject)
+    })
+    await responseClosed.promise
+
+    server.closeIdleConnections()
+    await socketClosed.promise
+  })
+
+  it('supports async disposal via Symbol.asyncDispose', async () => {
+    let port: number
+    {
+      await using server = await serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        fetch() {
+          return new Response('disposable')
+        },
+      })
+      port = server.port
+
+      let response = await fetch(server.url)
+      assert.equal(await response.text(), 'disposable')
+    }
+
+    await expectConnectionRefused(port)
+  })
+
+  it('supports HTTPS via tls options, forwards serverOptions, and closes speculative TLS connections during stop()', async (t) => {
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      serverOptions: { keepAliveTimeout: 23_456 },
+      tls: { ...tlsOptions, keepAlive: undefined },
+      fetch(request) {
+        return new Response(request.url)
+      },
+    })
+    t.after(() => server.stop(true))
+
+    assert.equal(server.protocol, 'https')
+    assert.equal(server.url.href, `https://127.0.0.1:${server.port}/`)
+    assert.ok(server.server instanceof https.Server)
+    assert.equal(server.server.keepAliveTimeout, 23_456)
+
+    let response = await httpsGet(new URL('/secure', server.url))
+    assert.equal(response.status, 200)
+    assert.equal(response.body, `https://127.0.0.1:${server.port}/secure`)
+
+    // Open a speculative TLS connection (handshake completed, zero HTTP bytes sent)
+    // and a raw pre-handshake TCP connection (zero TCP bytes sent).
+    let tlsAccepted = createDeferred()
+    server.server.once('secureConnection', () => tlsAccepted.resolve())
+
+    let tlsClient = tls.connect({
+      port: server.port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+    })
+    t.after(() => tlsClient.destroy())
+
+    let tlsConnected = createDeferred()
+    let tlsClosed = createDeferred()
+    tlsClient.once('secureConnect', () => tlsConnected.resolve())
+    tlsClient.once('close', () => tlsClosed.resolve())
+
+    await Promise.all([tlsConnected.promise, tlsAccepted.promise])
+
+    let rawAccepted = createDeferred()
+    server.server.once('connection', () => rawAccepted.resolve())
+
+    let rawClient = net.connect({ port: server.port, host: '127.0.0.1' })
+    t.after(() => rawClient.destroy())
+
+    let rawConnected = createDeferred()
+    let rawClosed = createDeferred()
+    rawClient.once('connect', () => rawConnected.resolve())
+    rawClient.once('close', () => rawClosed.resolve())
+
+    await Promise.all([rawConnected.promise, rawAccepted.promise])
+
+    await server.stop()
+    await Promise.all([tlsClosed.promise, rawClosed.promise])
+  })
+
+  it('waits for active HTTPS requests to finish during graceful stop()', async (t) => {
+    let requestStarted = createDeferred()
+    let releaseResponse = createDeferred()
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: tlsOptions,
+      async fetch() {
+        requestStarted.resolve()
+        await releaseResponse.promise
+        return new Response('secure-done')
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let agent = new https.Agent({ keepAlive: true, rejectUnauthorized: false })
+    t.after(() => agent.destroy())
+
+    let responsePromise = httpsGet(server.url, agent)
+    await requestStarted.promise
+
+    let stopped = false
+    let stopPromise = server.stop().then(() => {
+      stopped = true
+    })
+
+    await expectConnectionRefused(server.port)
+    assert.equal(stopped, false)
+
+    releaseResponse.resolve()
+    let response = await responsePromise
+    assert.equal(response.body, 'secure-done')
+    await stopPromise
+    assert.equal(stopped, true)
+  })
+
+  it('force-closes active HTTPS connections when stop(true) is called', async (t) => {
+    let requestStarted = createDeferred()
+    let neverResolves = new Promise<Response>(() => {})
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: tlsOptions,
+      fetch() {
+        requestStarted.resolve()
+        return neverResolves
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let reqError = createDeferred()
+    let req = https.get(server.url, { rejectUnauthorized: false, agent: false })
+    req.on('error', () => reqError.resolve())
+    t.after(() => req.destroy())
+
+    await requestStarted.promise
+
+    await Promise.all([server.stop(true), reqError.promise])
+    assert.equal(server.pendingRequests, 0)
+  })
+})
+
+describe('createTestServer()', () => {
+  it('serves requests and tears down active and speculative connections on close()', async (t) => {
+    let activeStarted = createDeferred()
+    let server = await createTestServer((request) => {
+      if (new URL(request.url).pathname === '/hang') {
+        activeStarted.resolve()
+        return new Promise<Response>(() => {})
+      }
+      return new Response('test-ok')
+    })
+    t.after(() => server.close())
+
+    assert.match(server.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/)
+
+    let okResponse = await fetch(server.baseUrl)
+    assert.equal(await okResponse.text(), 'test-ok')
+
+    let port = Number(new URL(server.baseUrl).port)
+    let speculativeSocket = net.connect({ port, host: '127.0.0.1' })
+    t.after(() => speculativeSocket.destroy())
+
+    let speculativeConnected = createDeferred()
+    let speculativeClosed = createDeferred()
+    speculativeSocket.once('connect', () => speculativeConnected.resolve())
+    speculativeSocket.once('close', () => speculativeClosed.resolve())
+    await speculativeConnected.promise
+
+    let hangError = createDeferred()
+    let hangReq = http.get({ host: '127.0.0.1', port, path: '/hang', agent: false })
+    hangReq.on('error', () => hangError.resolve())
+    t.after(() => hangReq.destroy())
+    await activeStarted.promise
+
+    await server.close()
+    await Promise.all([speculativeClosed.promise, hangError.promise])
+  })
+})

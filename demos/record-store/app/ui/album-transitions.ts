@@ -3,22 +3,35 @@ import { css } from 'remix/component'
 
 import type { Album } from '../data/schema.ts'
 
-export function albumCoverTransition(albumId: Album['id']): CSSMixinDescriptor {
+export function albumCoverTransition(slug: Album['slug']): CSSMixinDescriptor {
   let styles: Parameters<typeof css>[0] = {}
-  styles[`:root:active-view-transition-type(album-cover-${albumId}) &`] = {
-    viewTransitionName: `album-cover-${albumId}`,
-    viewTransitionClass: 'album-cover',
+  styles[`:root:active-view-transition-type(album-cover-${slug}) &`] = {
+    viewTransitionName: 'album-cover',
   }
   return css(styles)
 }
 
-export async function transitionAlbumPage(
+export function getAlbumTransitionType(options: {
+  navigationType?: ResolveFrameOptions['navigationType']
+  fromIndex?: number
+  currentIndex?: number
+  fromSlug?: string | null
+  toSlug?: string | null
+}): string | undefined {
+  let goingBack =
+    options.navigationType === 'traverse' &&
+    options.fromIndex != null &&
+    options.currentIndex != null &&
+    options.currentIndex < options.fromIndex
+  // Back returns the outgoing faceout to its card; forward navigation opens the next cover.
+  let slug = goingBack ? (options.fromSlug ?? options.toSlug) : (options.toSlug ?? options.fromSlug)
+  return slug ? `album-cover-${slug}` : undefined
+}
+
+export async function transitionView(
   commitFrame: () => Promise<void>,
   options: Pick<ResolveFrameOptions, 'target' | 'navigationType'> & {
-    fromIndex?: number
-    currentIndex?: number
-    faceoutAlbumId?: string | null
-    cardAlbumId?: string | null
+    types?: Iterable<string>
     reducedMotion: boolean
     signal: AbortSignal
     startViewTransition?: (update: () => Promise<void>) => ViewTransition
@@ -36,17 +49,12 @@ export async function transitionAlbumPage(
     return commitFrame()
   }
 
-  let goingBack =
-    navigationType === 'traverse' &&
-    options.fromIndex != null &&
-    options.currentIndex != null &&
-    options.currentIndex < options.fromIndex
-  // Back returns the outgoing faceout to its card; forward navigation opens the next cover.
-  let albumId = goingBack
-    ? (options.faceoutAlbumId ?? options.cardAlbumId)
-    : (options.cardAlbumId ?? options.faceoutAlbumId)
   let transition = startViewTransition(commitFrame)
-  if (albumId) transition.types?.add(`album-cover-${albumId}`)
+  if (options.types) {
+    for (let type of options.types) {
+      transition.types?.add(type)
+    }
+  }
   let skip = () => transition.skipTransition()
   signal.addEventListener('abort', skip, { once: true })
   void transition.ready.catch(() => {})

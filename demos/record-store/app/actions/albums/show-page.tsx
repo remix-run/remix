@@ -82,7 +82,7 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
                 },
               })}
             >
-              <ImageCarousel albumId={album.id} images={imageUrls} startIndex={startIndex} />
+              <ImageCarousel albumSlug={album.slug} images={imageUrls} startIndex={startIndex} />
             </div>
 
             <p class="price" mix={css({ fontSize: '2rem', margin: '1rem 0' })}>
