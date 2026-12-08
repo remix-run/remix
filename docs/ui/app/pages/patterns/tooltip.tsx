@@ -82,7 +82,7 @@ const groupCode = await highlightSource(`
 
 const instantCode = await highlightSource(`
   css({
-    transition: 'opacity 120ms ease, display 120ms allow-discrete, overlay 120ms allow-discrete',
+    transition: 'opacity 120ms ease, translate 120ms ease',
     '&[data-instant]': { transition: 'none' },
   })
 `)
@@ -169,26 +169,21 @@ export default function TooltipPage(handle: Handle<PageProps>) {
     <PageLayout page={meta} pages={handle.props.pages}>
       <Example id="basic" example={basic} hero />
       <Section id="anatomy" title="Anatomy">
-        <p>
-          Render a trigger, a popup and an optional arrow inside one <code>Context</code>, and
-          optionally wrap related tooltips in <code>GroupContext</code> to share delays and instant
-          transitions. Wrap the popup in <code>tooltip.Portal</code>, as with popovers, so ancestors
-          cannot clip it, and apply theme variables and typography to the popup itself. The popup
-          joins the shared overlay stack: it paints above the dialog or popover that contains its
-          trigger and stays inside a modal dialog's focus boundary. Outside clicks still reach that
-          owner, so one click closes both. Use <code>data-state</code> for motion; the popup keeps{' '}
-          <code>data-open</code> while finite exit animations finish.
-        </p>
         <CodeBlock html={anatomyCode} />
       </Section>
       <Section id="opening" title="Opening and dismissal">
         <p>
           Hovering the trigger with a mouse or pen opens the tooltip after <code>delay</code>.
-          Keyboard focus opens it immediately; pointer focus and touch do not. Leaving the trigger
+          Keyboard focus opens it immediately. Pointer focus and touch do not. Leaving the trigger
           closes it after <code>closeDelay</code>, unless the pointer is moving onto the popup.
           Blur, Escape, pressing the trigger and pressing outside close it straight away. After a
           press or Escape, the tooltip stays closed until the pointer leaves the trigger or focus
           moves away, so it does not reappear under the user’s cursor.
+        </p>
+        <p>
+          Use <code>data-state="open"</code> and <code>data-state="closed"</code> for motion, with{' '}
+          <code>@starting-style</code> for entrance transitions. The popup keeps{' '}
+          <code>data-open</code> while finite exit animations finish.
         </p>
         <CodeBlock html={delayCode} />
         <h3 id="controlled">Controlled state</h3>
@@ -198,6 +193,18 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           state.
         </p>
         <CodeBlock html={controlledCode} />
+        <h3 id="portals">Portals and stacking</h3>
+        <p>
+          Wrap the popup in <code>tooltip.Portal</code> to render it under the document body and
+          escape clipping ancestors. Inherited styles follow the destination, so apply local theme
+          variables and typography to the popup itself.
+        </p>
+        <p>
+          While open, the popup joins the shared overlay stack. It paints above the dialog or
+          popover that contains its trigger and stays inside a modal dialog’s focus boundary instead
+          of being made <code>inert</code>. Outside clicks still reach that owner, so one click
+          closes both. See <a href="/#stacking">stacking and overlays</a>.
+        </p>
       </Section>
       <Section id="groups" title="Groups">
         <p>
@@ -205,12 +212,7 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           to another trigger opens it instantly and closes the first. The group cools down{' '}
           <code>timeout</code> milliseconds after the last tooltip closes.
         </p>
-        <Example
-          id="group"
-          example={group}
-          title="Toolbar"
-          description="Hover a button, then move along the toolbar."
-        />
+        <Example id="group" example={group} />
         <CodeBlock html={groupCode} />
         <p>
           Opens and closes skipped by a warm group set <code>data-instant</code> on the popup, so
@@ -225,6 +227,11 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           popup’s corners. Draw the shape yourself, then place it on the popup edge and orient it
           with <code>data-side</code>. Overlap the popup by a pixel so antialiasing cannot leave a
           seam between the shapes.
+        </p>
+        <p>
+          When <code>padding</code> prevents the arrow from lining up with the trigger’s center (for
+          example, when a popup shifts near a viewport edge), <code>arrow()</code> sets{' '}
+          <code>data-uncentered</code> so CSS can hide or restyle it.
         </p>
         <CodeBlock html={arrowCode} />
       </Section>
