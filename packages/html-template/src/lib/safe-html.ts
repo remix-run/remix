@@ -22,17 +22,40 @@ export function isSafeHtml(value: unknown): value is SafeHtml {
   return typeof value === 'object' && value != null && (value as any)[kSafeHtml] === true
 }
 
-const escapeRe = /[&<>"']/g
-const escapeMap = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-} as const
+const escapeRe = /[&<>"']/
 
 function escapeHtml(text: string): string {
-  return text.replace(escapeRe, (c) => escapeMap[c as keyof typeof escapeMap])
+  let match = text.search(escapeRe)
+  if (match === -1) return text
+
+  let out = ''
+  let lastIndex = 0
+  for (let i = match; i < text.length; i++) {
+    let escaped: string
+    switch (text.charCodeAt(i)) {
+      case 38: // &
+        escaped = '&amp;'
+        break
+      case 60: // <
+        escaped = '&lt;'
+        break
+      case 62: // >
+        escaped = '&gt;'
+        break
+      case 34: // "
+        escaped = '&quot;'
+        break
+      case 39: // '
+        escaped = '&#39;'
+        break
+      default:
+        continue
+    }
+    out += text.substring(lastIndex, i) + escaped
+    lastIndex = i + 1
+  }
+
+  return out + text.substring(lastIndex)
 }
 
 type Interpolation = SafeHtml | string | number | boolean | null | undefined | Array<Interpolation>
@@ -44,19 +67,31 @@ export interface HtmlTemplateTag {
 
 function stringifyInterpolation(value: Interpolation): string {
   if (value == null) return ''
-  if (Array.isArray(value)) return value.map(stringifyInterpolation).join('')
-  if (isSafeHtml(value)) return String(value)
   if (typeof value === 'string') return escapeHtml(value)
-  if (typeof value === 'number' || typeof value === 'boolean') return escapeHtml(String(value))
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (isSafeHtml(value)) return value.toString()
+  if (Array.isArray(value)) {
+    let out = ''
+    for (let i = 0; i < value.length; i++) {
+      out += stringifyInterpolation(value[i])
+    }
+    return out
+  }
   return escapeHtml(String(value))
 }
 
 function stringifyRawInterpolation(value: Interpolation): string {
   if (value == null) return ''
-  if (Array.isArray(value)) return value.map(stringifyRawInterpolation).join('')
-  if (isSafeHtml(value)) return String(value)
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (isSafeHtml(value)) return value.toString()
+  if (Array.isArray(value)) {
+    let out = ''
+    for (let i = 0; i < value.length; i++) {
+      out += stringifyRawInterpolation(value[i])
+    }
+    return out
+  }
   return String(value)
 }
 
@@ -69,10 +104,9 @@ function htmlHelper(strings: TemplateStringsArray, ...values: Interpolation[]): 
     throw new TypeError('html must be used as a template tag')
   }
 
-  let out = ''
-  for (let i = 0; i < strings.length; i++) {
-    out += strings[i]
-    if (i < values.length) out += stringifyInterpolation(values[i])
+  let out = strings[0] ?? ''
+  for (let i = 0; i < values.length; i++) {
+    out += stringifyInterpolation(values[i]) + (strings[i + 1] ?? '')
   }
 
   return createSafeHtml(out)
@@ -107,10 +141,9 @@ export const html: HtmlTemplateTag = Object.assign(htmlHelper, {
       throw new TypeError('html.raw must be used as a template tag')
     }
 
-    let out = ''
-    for (let i = 0; i < strings.length; i++) {
-      out += strings[i]
-      if (i < values.length) out += stringifyRawInterpolation(values[i])
+    let out = strings[0] ?? ''
+    for (let i = 0; i < values.length; i++) {
+      out += stringifyRawInterpolation(values[i]) + (strings[i + 1] ?? '')
     }
 
     return createSafeHtml(out)
