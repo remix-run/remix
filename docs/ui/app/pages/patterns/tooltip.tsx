@@ -20,7 +20,7 @@ const disabledTrigger = await loadExample('tooltip/disabled-trigger')
 
 const anatomyCode = await highlightSource(`
   import * as tooltip from '@remix-run/ui/tooltip'
-  import { css } from 'remix/component'
+  import { css, Portal } from 'remix/component'
 
   <tooltip.GroupContext>
     <tooltip.Context>
@@ -37,7 +37,7 @@ const anatomyCode = await highlightSource(`
       >
         <LinkIcon />
       </button>
-      <tooltip.Portal>
+      <Portal>
         <div
           mix={[
             tooltip.popup({ placement: 'top', offset: 8 }),
@@ -60,7 +60,7 @@ const anatomyCode = await highlightSource(`
             ]}
           />
         </div>
-      </tooltip.Portal>
+      </Portal>
     </tooltip.Context>
   </tooltip.GroupContext>
 `)
@@ -156,12 +156,6 @@ const typeDefinitions = {
   | 'group'`,
   ),
   TooltipPopupOptions: await highlightSource(`export type TooltipPopupOptions = AnchorOptions`),
-  TooltipPortalProps: await highlightSource(
-    `export interface TooltipPortalProps {
-  children?: RemixNode
-  container?: HTMLElement | null
-}`,
-  ),
 }
 
 export default function TooltipPage(handle: Handle<PageProps>) {
@@ -195,9 +189,9 @@ export default function TooltipPage(handle: Handle<PageProps>) {
         <CodeBlock html={controlledCode} />
         <h3 id="portals">Portals and stacking</h3>
         <p>
-          Wrap the popup in <code>tooltip.Portal</code> to render it under the document body and
-          escape clipping ancestors. Inherited styles follow the destination, so apply local theme
-          variables and typography to the popup itself.
+          Wrap the popup in <code>Portal</code> from <code>remix/component</code> to render it under
+          the document body and escape clipping ancestors. Inherited styles follow the destination,
+          so apply local theme variables and typography to the popup itself.
         </p>
         <p>
           While open, the popup joins the shared overlay stack. It paints above the dialog or
@@ -306,13 +300,6 @@ export default function TooltipPage(handle: Handle<PageProps>) {
             Milliseconds after the last tooltip closes during which the next one opens instantly.
           </ApiEntry>
         </ApiTable>
-        <h3 id="portal-reference">Portal</h3>
-        <p>Portals the tooltip popup outside clipping ancestors.</p>
-        <ApiTable id="portal-props" label="Prop" defaults>
-          <ApiEntry name="container" type="HTMLElement | null" defaultValue="document.body">
-            Destination element in the same document.
-          </ApiEntry>
-        </ApiTable>
         <h3 id="trigger-reference">trigger()</h3>
         <p>Connects hover, keyboard focus, blur and press on its host to the tooltip.</p>
         <ApiTable id="trigger-attributes" label="Attribute" typeLabel="Value">
@@ -418,10 +405,6 @@ export default function TooltipPage(handle: Handle<PageProps>) {
           <ApiEntry id="type-TooltipPopupOptions" name="TooltipPopupOptions" type="type">
             <p>Positioning options accepted by popup().</p>
             <CodeBlock html={typeDefinitions.TooltipPopupOptions} />
-          </ApiEntry>
-          <ApiEntry id="type-TooltipPortalProps" name="TooltipPortalProps" type="interface">
-            <p>Portal props for one tooltip.</p>
-            <CodeBlock html={typeDefinitions.TooltipPortalProps} />
           </ApiEntry>
         </ApiTable>
       </Section>

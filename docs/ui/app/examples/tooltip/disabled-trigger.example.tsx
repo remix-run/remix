@@ -1,6 +1,6 @@
 import { button } from '@remix-run/ui/button'
 import * as tooltip from '@remix-run/ui/tooltip'
-import { css } from 'remix/component'
+import { css, Portal } from 'remix/component'
 import type { Handle } from 'remix/component'
 
 export default function ExampleTooltipDisabledTrigger(handle: Handle) {
@@ -61,7 +61,7 @@ export default function ExampleTooltipDisabledTrigger(handle: Handle) {
         >
           Add a title before publishing
         </span>
-        <tooltip.Portal>
+        <Portal>
           <div
             mix={[
               tooltip.popup({
@@ -94,7 +94,7 @@ export default function ExampleTooltipDisabledTrigger(handle: Handle) {
           >
             Add a title before publishing
           </div>
-        </tooltip.Portal>
+        </Portal>
       </tooltip.Context>
     </div>
   )

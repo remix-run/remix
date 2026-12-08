@@ -1,5 +1,5 @@
 import { afterEach, describe, it } from '@remix-run/test'
-import { createRoot, on, type Handle, type RemixNode } from '@remix-run/component'
+import { createRoot, on, Portal, type Handle, type RemixNode } from '@remix-run/component'
 
 import * as combobox from './combobox.tsx'
 import * as dialog from './dialog.ts'
@@ -831,11 +831,11 @@ function TooltipExample() {
         <button id="trigger" aria-label="Copy link" mix={tooltip.trigger()}>
           Copy
         </button>
-        <tooltip.Portal>
+        <Portal>
           <div id="surface" mix={tooltip.popup()}>
             Copy link
           </div>
-        </tooltip.Portal>
+        </Portal>
       </tooltip.Context>
     </>
   )

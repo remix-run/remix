@@ -1,10 +1,8 @@
 import {
   attrs,
-  createElement,
   createMixin,
   css,
   on,
-  Portal as ComponentPortal,
   ref,
   type Dispatched,
   type ElementProps,
@@ -696,30 +694,6 @@ export const Context = TooltipProvider
 export const trigger = triggerMixin
 export const popup = popupMixin
 export const arrow = arrowMixin
-
-/** Options for rendering the tooltip popup outside its authored DOM ancestors. */
-export interface TooltipPortalProps {
-  /** Popup content rendered at the destination. */
-  children?: RemixNode
-  /** Destination in the same document. Defaults to its body. Changing it remounts the content. */
-  container?: HTMLElement | null
-}
-
-/**
- * Portals a tooltip popup outside its authored DOM ancestors so clipping containers cannot crop it.
- * @param handle Popup content, destination, and the owning tooltip context.
- * @returns The transported popup content.
- */
-export function Portal(handle: Handle<TooltipPortalProps>): () => RemixNode {
-  let owner = handle.context.get(TooltipProvider)
-  if (!owner) throw new Error('tooltip.Portal requires a tooltip.Context ancestor')
-  return () =>
-    createElement(
-      ComponentPortal,
-      { container: handle.props.container ?? undefined },
-      handle.props.children,
-    )
-}
 
 export function onTooltipOpenChange<target extends HTMLElement>(
   handler: TooltipOpenChangeHandler<target>,

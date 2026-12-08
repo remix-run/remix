@@ -1,5 +1,5 @@
 import * as tooltip from '@remix-run/ui/tooltip'
-import { css } from 'remix/component'
+import { css, Portal } from 'remix/component'
 import type { Handle } from 'remix/component'
 
 export default function ExampleTooltipDisabled(handle: Handle<{ disabled?: boolean }>) {
@@ -53,7 +53,7 @@ export default function ExampleTooltipDisabled(handle: Handle<{ disabled?: boole
             <path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" />
           </svg>
         </button>
-        <tooltip.Portal>
+        <Portal>
           <div
             mix={[
               tooltip.popup({
@@ -86,7 +86,7 @@ export default function ExampleTooltipDisabled(handle: Handle<{ disabled?: boole
           >
             Copy link
           </div>
-        </tooltip.Portal>
+        </Portal>
       </tooltip.Context>
     </div>
   )
