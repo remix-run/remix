@@ -18,7 +18,7 @@
 //   them releases its ref. A refcounted rule upgrades to pinned if a server
 //   tag for the same selector is adopted later.
 
-type RuleEntry = { count: number; index: number }
+type RuleEntry = { count: number; start: number; length: number; inLayer: boolean }
 export type ServerStyleSource = ParentNode | Iterable<Node>
 
 export interface StyleManager {
@@ -55,8 +55,86 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
   })
 }
 
+function splitCssRules(css: string): string[] {
+  let rules: string[] = []
+  let len = css.length
+  let start = 0
+  let depth = 0
+  let quote = 0
+
+  for (let i = 0; i < len; i++) {
+    let ch = css.charCodeAt(i)
+    if (quote !== 0) {
+      if (ch === 92) i++
+      else if (ch === quote) quote = 0
+      continue
+    }
+    if (ch === 47 && css.charCodeAt(i + 1) === 42) {
+      let end = css.indexOf('*/', i + 2)
+      i = end === -1 ? len : end + 1
+      continue
+    }
+    if (ch === 34 || ch === 39) {
+      quote = ch
+      continue
+    }
+    if (ch === 123) {
+      depth++
+    } else if (ch === 125) {
+      if (depth > 0 && --depth === 0) {
+        let rule = css.slice(start, i + 1).trim()
+        if (rule) rules.push(rule)
+        start = i + 1
+      }
+    } else if (ch === 59 && depth === 0) {
+      let rule = css.slice(start, i + 1).trim()
+      if (rule) rules.push(rule)
+      start = i + 1
+    }
+  }
+
+  let tail = css.slice(start).trim()
+  if (tail) rules.push(tail)
+  return rules
+}
+
+function unwrapLayerBlock(css: string, layer: string): string | null {
+  let prefix = `@layer ${layer}`
+  if (!css.startsWith(prefix)) return null
+  let i = prefix.length
+  while (i < css.length && /\s/.test(css[i])) i++
+  if (css[i] !== '{' || css[css.length - 1] !== '}') return null
+  let depth = 0
+  let quote = 0
+  for (let j = i; j < css.length; j++) {
+    let ch = css.charCodeAt(j)
+    if (quote !== 0) {
+      if (ch === 92) j++
+      else if (ch === quote) quote = 0
+      continue
+    }
+    if (ch === 47 && css.charCodeAt(j + 1) === 42) {
+      let end = css.indexOf('*/', j + 2)
+      j = end === -1 ? css.length : end + 1
+      continue
+    }
+    if (ch === 34 || ch === 39) {
+      quote = ch
+      continue
+    }
+    if (ch === 123) {
+      depth++
+    } else if (ch === 125) {
+      depth--
+      if (depth === 0) return j === css.length - 1 ? css.slice(i + 1, j).trim() : null
+    }
+  }
+  return null
+}
+
 export function createStyleManager(): StyleManager {
   let stylesheet: CSSStyleSheet | null = null
+  let layerBlock: CSSGroupingRule | null = null
   let generation = 0
 
   let ruleMap = new Map<string, RuleEntry>()
@@ -64,6 +142,10 @@ export function createStyleManager(): StyleManager {
   function getStylesheet(): CSSStyleSheet {
     if (!stylesheet) {
       stylesheet = new CSSStyleSheet()
+      // Insert the shared @layer block once so later rule mutations stay on Blink's incremental
+      // RuleSetDiff path instead of invalidating the document's CascadeLayerMap.
+      stylesheet.insertRule(`@layer ${REMIX_UI_STYLE_LAYER} {}`, 0)
+      layerBlock = stylesheet.cssRules[0] as CSSGroupingRule
       document.adoptedStyleSheets.push(stylesheet)
     }
     return stylesheet
@@ -75,13 +157,32 @@ export function createStyleManager(): StyleManager {
       (s) => s !== stylesheet,
     )
     stylesheet = null
+    layerBlock = null
   }
 
-  function addRule(className: string, css: string, count: number) {
+  function insertIntoLayer(className: string, css: string, count: number) {
+    getStylesheet()
+    let layer = layerBlock!
+    let rules = splitCssRules(css)
+    let start = layer.cssRules.length
+    let inserted = 0
+    try {
+      for (let i = 0; i < rules.length; i++) {
+        layer.insertRule(rules[i], start + i)
+        inserted++
+      }
+    } catch (error) {
+      for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
+      throw error
+    }
+    ruleMap.set(className, { count, start, length: inserted, inLayer: true })
+  }
+
+  function addSheetRule(className: string, css: string, count: number) {
     let sheet = getStylesheet()
-    let index = sheet.cssRules.length
-    sheet.insertRule(css, index)
-    ruleMap.set(className, { index, count })
+    let start = sheet.cssRules.length
+    sheet.insertRule(css, start)
+    ruleMap.set(className, { count, start, length: 1, inLayer: false })
   }
 
   function adoptServerStyleTag(styleEl: HTMLStyleElement): string | undefined {
@@ -104,7 +205,12 @@ export function createStyleManager(): StyleManager {
         return undefined
       }
       try {
-        addRule(selector, css, Infinity)
+        let unwrapped = unwrapLayerBlock(css, REMIX_UI_STYLE_LAYER)
+        if (unwrapped !== null) {
+          insertIntoLayer(selector, unwrapped, Infinity)
+        } else {
+          addSheetRule(selector, css, Infinity)
+        }
       } catch {
         // Leave the server tag in place if the browser rejects its rule.
         return undefined
@@ -127,7 +233,7 @@ export function createStyleManager(): StyleManager {
     if (entry) {
       entry.count++
     } else {
-      addRule(className, `@layer ${REMIX_UI_STYLE_LAYER}.${className} { ${rule} }`, 1)
+      insertIntoLayer(className, rule, 1)
     }
   }
 
@@ -136,9 +242,16 @@ export function createStyleManager(): StyleManager {
     // Server-adopted rules have an infinite reference count.
     if (!entry || --entry.count > 0) return
     ruleMap.delete(className)
-    stylesheet?.deleteRule(entry.index)
-    for (let data of ruleMap.values()) {
-      if (data.index > entry.index) data.index--
+    let target = entry.inLayer ? layerBlock : stylesheet
+    if (target) {
+      for (let i = 0; i < entry.length; i++) target.deleteRule(entry.start)
+    }
+    if (entry.length > 0) {
+      for (let data of ruleMap.values()) {
+        if (data.inLayer === entry.inLayer && data.start > entry.start) {
+          data.start -= entry.length
+        }
+      }
     }
   }
 

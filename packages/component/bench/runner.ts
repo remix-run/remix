@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 
 import { chromium, type Browser, type Page } from 'playwright'
 
-const PORT = 44100
+const PORT = Number(process.env.PORT || 44100)
 const BASE_URL = `http://localhost:${PORT}`
 const REMIX_RESULTS_FILE = path.join(import.meta.dirname, '.remix-prev-results.json')
 const LAST_ARGS_FILE = path.join(import.meta.dirname, '.last-args.json')
@@ -127,6 +127,7 @@ interface BenchmarkResult {
 
 interface Operation {
   name: string
+  frameworks?: string[]
   setup?: (page: Page) => Promise<void>
   action: (page: Page) => Promise<TimingResult>
   teardown?: (page: Page) => Promise<void>
@@ -477,6 +478,132 @@ const operations: Operation[] = [
       await clear(page)
     },
   },
+  {
+    name: 'toggleDashboardRow',
+    setup: async (page) => {
+      await clear(page)
+      await click(page, '#switchToDashboard')
+    },
+    action: (page) => clickAndMeasure(page, 'tbody tr:first-child', 'toggleDashboardRow'),
+    teardown: async (page) => {
+      await click(page, '#switchToTable')
+      await clear(page)
+    },
+  },
+  {
+    name: 'prepend100',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: create1k,
+    action: (page) => clickAndMeasure(page, '#prepend100', 'prepend100'),
+    teardown: clear,
+  },
+  {
+    name: 'filterHalf',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: create1k,
+    action: (page) => clickAndMeasure(page, '#filterHalf', 'filterHalf'),
+    teardown: clear,
+  },
+  {
+    name: 'createComponents1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToComponents')
+      await click(page, '#clearComp1k')
+    },
+    action: (page) => clickAndMeasure(page, '#createComp1k', 'createComponents1k'),
+    teardown: async (page) => {
+      await click(page, '#clearComp1k')
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'updateComponents1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToComponents')
+      await click(page, '#createComp1k')
+    },
+    action: (page) => clickAndMeasure(page, '#updateComp1k', 'updateComponents1k'),
+    teardown: async (page) => {
+      await click(page, '#clearComp1k')
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'clearComponents1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToComponents')
+      await click(page, '#createComp1k')
+    },
+    action: (page) => clickAndMeasure(page, '#clearComp1k', 'clearComponents1k'),
+    teardown: async (page) => {
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'createMixins1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToMixins')
+      await click(page, '#clearMix1k')
+    },
+    action: (page) => clickAndMeasure(page, '#createMix1k', 'createMixins1k'),
+    teardown: async (page) => {
+      await click(page, '#clearMix1k')
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'updateMixins1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToMixins')
+      await click(page, '#createMix1k')
+    },
+    action: (page) => clickAndMeasure(page, '#updateMix1k', 'updateMixins1k'),
+    teardown: async (page) => {
+      await click(page, '#clearMix1k')
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'clearMixins1k',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToMixins')
+      await click(page, '#createMix1k')
+    },
+    action: (page) => clickAndMeasure(page, '#clearMix1k', 'clearMixins1k'),
+    teardown: async (page) => {
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'updateContext',
+    frameworks: ['remix', 'react', 'solid'],
+    setup: async (page) => {
+      await click(page, '#switchToContext')
+    },
+    action: (page) => clickAndMeasure(page, '#toggleTheme', 'updateContext'),
+    teardown: async (page) => {
+      await click(page, '#switchToTable')
+    },
+  },
+  {
+    name: 'hydrate1k',
+    frameworks: ['remix', 'react'],
+    setup: async (page) => {
+      await click(page, '#switchToHydrate')
+      await click(page, '#prepareHydrate')
+    },
+    action: (page) => clickAndMeasure(page, '#runHydrate', 'hydrate1k'),
+    teardown: async (page) => {
+      await click(page, '#clearHydrate')
+      await click(page, '#switchToTable')
+    },
+  },
 ]
 
 // Start the benchmark server
@@ -747,10 +874,11 @@ async function benchmarkFramework(
   let url = `${BASE_URL}/${framework}/index.html`
 
   // Filter operations if benchmark filter is specified
-  let filteredOperations =
+  let filteredOperations = (
     benchmarkFilter.length > 0
       ? operations.filter((op) => benchmarkFilter.some((filter) => op.name.includes(filter)))
       : operations
+  ).filter((op) => !op.frameworks || op.frameworks.includes(framework))
 
   for (let operation of filteredOperations) {
     let scriptingTimes: number[] = []

@@ -104,10 +104,12 @@ export type Props<T extends keyof JSX.IntrinsicElements> = NormalizeMixProp<
  */
 export function jsx(type: ElementType, props: ElementProps, key?: any): RemixElement {
   // Assigning the symbol after the literal lets V8 use its fast boilerplate path instead of DefineKeyedOwnProperty.
+  let normalizedProps =
+    props && props.mix === undefined && !('mix' in props) ? props : normalizeElementProps(props)
   let el: Omit<RemixElement, typeof REMIX_ELEMENT> & { [REMIX_ELEMENT]?: true } = {
     $rmx: true,
     key,
-    props: normalizeElementProps(props),
+    props: normalizedProps,
     type,
   }
   el[REMIX_ELEMENT] = true
@@ -117,9 +119,11 @@ export function jsx(type: ElementType, props: ElementProps, key?: any): RemixEle
 export { jsx as jsxDEV, jsx as jsxs }
 
 // Shared across module instances, and enumerable so element spreads retain their identity.
-const REMIX_ELEMENT = Symbol.for('remix.element')
+export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
+export const DIRECT_CSS = Symbol.for('remix.directCss')
+export const DIRECT_REF = Symbol.for('remix.directRef')
 export let defaultMixinDriver: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
@@ -159,21 +163,33 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
+const EMPTY_ELEMENT_PROPS: ElementProps = {}
+
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
-  if (!props) return {}
+  if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
     if (!('mix' in props)) return props
-  } else if (Array.isArray(mix) && mix.length > 0) {
-    let allFlat = true
-    for (let i = 0; i < mix.length; i++) {
-      let item = mix[i]
-      if (!item || Array.isArray(item)) {
-        allFlat = false
-        break
+  } else if (Array.isArray(mix)) {
+    let len = mix.length
+    if (len === 1) {
+      let item = mix[0]
+      if (item && !Array.isArray(item)) return props
+    } else if (len === 2) {
+      let a = mix[0]
+      let b = mix[1]
+      if (a && b && !Array.isArray(a) && !Array.isArray(b)) return props
+    } else if (len > 2) {
+      let allFlat = true
+      for (let i = 0; i < len; i++) {
+        let item = mix[i]
+        if (!item || Array.isArray(item)) {
+          allFlat = false
+          break
+        }
       }
+      if (allFlat) return props
     }
-    if (allFlat) return props
   }
 
   let { mix: _mix, ...rest } = props

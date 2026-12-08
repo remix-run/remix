@@ -324,10 +324,17 @@ describe('css mixin', () => {
 })
 
 function countAdoptedRules(): number {
-  return Array.from(document.adoptedStyleSheets).reduce(
-    (count, sheet) => count + sheet.cssRules.length,
-    0,
-  )
+  let count = 0
+  for (let sheet of document.adoptedStyleSheets) {
+    for (let rule of sheet.cssRules) {
+      if ('cssRules' in rule && rule.cssText.startsWith('@layer ')) {
+        count += (rule as CSSGroupingRule).cssRules.length
+      } else {
+        count += 1
+      }
+    }
+  }
+  return count
 }
 
 function ruleTextPresent(text: string): boolean {

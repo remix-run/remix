@@ -26,7 +26,7 @@ describe('createStyleManager', () => {
 
     // Verify layer and content
     let cssText = sheet.cssRules[0]?.cssText || ''
-    expect(cssText.includes('@layer rmx.rmx-a')).toBe(true)
+    expect(cssText.includes('@layer rmx')).toBe(true)
     expect(cssText.includes('.rmx-a')).toBe(true)
     expect(cssText.match(/\n\s+\.rmx-a\s*\{/g)?.length).toBe(1) // Selector rule appears once
 
@@ -109,24 +109,25 @@ describe('createStyleManager', () => {
     mgr.insert('rmx-b', '.rmx-b { color: blue; }')
     mgr.insert('rmx-a', '.rmx-a { color: red; }')
     let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
+    let layer = sheet.cssRules[0] as CSSGroupingRule
 
     // decrement rmx-a once (still present)
     mgr.remove('rmx-a')
     expect(mgr.has('rmx-a')).toBe(true)
-    expect(sheet.cssRules.length).toBe(2)
-    expect(sheet.cssRules[0]?.cssText + sheet.cssRules[1]?.cssText).toContain('.rmx-a')
-    expect(sheet.cssRules[0]?.cssText + sheet.cssRules[1]?.cssText).toContain('.rmx-b')
+    expect(layer.cssRules.length).toBe(2)
+    expect(layer.cssRules[0]?.cssText + layer.cssRules[1]?.cssText).toContain('.rmx-a')
+    expect(layer.cssRules[0]?.cssText + layer.cssRules[1]?.cssText).toContain('.rmx-b')
 
     // remove rmx-b fully
     mgr.remove('rmx-b')
     expect(mgr.has('rmx-b')).toBe(false)
-    expect(sheet.cssRules.length).toBe(1)
-    expect(sheet.cssRules[0]?.cssText).toContain('.rmx-a')
+    expect(layer.cssRules.length).toBe(1)
+    expect(layer.cssRules[0]?.cssText).toContain('.rmx-a')
 
     // remove rmx-a final time
     mgr.remove('rmx-a')
     expect(mgr.has('rmx-a')).toBe(false)
-    expect(sheet.cssRules.length).toBe(0)
+    expect(layer.cssRules.length).toBe(0)
     // cleanup
     mgr.dispose()
   })
@@ -138,12 +139,13 @@ describe('createStyleManager', () => {
     mgr.insert('rmx-b', '.rmx-b { color: blue; }')
     mgr.insert('rmx-c', '.rmx-c { color: green; }')
     let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
-    expect(sheet.cssRules.length).toBe(3)
+    let layer = sheet.cssRules[0] as CSSGroupingRule
+    expect(layer.cssRules.length).toBe(3)
 
     // Remove middle
     mgr.remove('rmx-b')
-    expect(sheet.cssRules.length).toBe(2)
-    let combined = Array.from(sheet.cssRules)
+    expect(layer.cssRules.length).toBe(2)
+    let combined = Array.from(layer.cssRules)
       .map((r) => (r as any).cssText || '')
       .join('\n')
     expect(combined).toContain('.rmx-a')
@@ -151,8 +153,8 @@ describe('createStyleManager', () => {
 
     // Now remove rmx-c; should target the correct (shifted) index
     mgr.remove('rmx-c')
-    expect(sheet.cssRules.length).toBe(1)
-    expect((sheet.cssRules[0] as any).cssText || '').toContain('.rmx-a')
+    expect(layer.cssRules.length).toBe(1)
+    expect((layer.cssRules[0] as any).cssText || '').toContain('.rmx-a')
 
     // cleanup
     mgr.dispose()
@@ -182,22 +184,39 @@ describe('createStyleManager', () => {
     mgr.dispose()
   })
 
-  it('keeps duplicate selectors in their original cascade layer order across managers', () => {
-    let mgr1 = createStyleManager()
-    let mgr2 = createStyleManager()
+  it('keeps rules ordered in the shared @layer rmx below unlayered author styles', () => {
+    let mgr = createStyleManager()
     let el = document.createElement('button')
+    let authorStyle = document.createElement('style')
+    authorStyle.textContent = '.author-override { color: rgb(0, 128, 0); }'
+    document.head.appendChild(authorStyle)
     document.body.appendChild(el)
 
-    mgr1.insert('rmx-base', '.rmx-base { color: rgb(0, 0, 0); }')
-    mgr1.insert('rmx-danger', '.rmx-danger { color: rgb(255, 0, 0); }')
-    mgr2.insert('rmx-base', '.rmx-base { color: rgb(0, 0, 0); }')
+    mgr.insert('rmx-base', '.rmx-base { color: rgb(0, 0, 0); }')
+    mgr.insert('rmx-danger', '.rmx-danger { color: rgb(255, 0, 0); }')
 
     el.className = 'rmx-base rmx-danger'
     expect(getComputedStyle(el).color).toBe('rgb(255, 0, 0)')
 
+    el.className = 'rmx-base rmx-danger author-override'
+    expect(getComputedStyle(el).color).toBe('rgb(0, 128, 0)')
+
+    // Removing a multi-rule entry deletes all of its rules cleanly and shifts later entries
+    mgr.insert(
+      'rmx-multi',
+      '.rmx-multi { color: rgb(1, 2, 3); } .rmx-multi:hover { color: rgb(4, 5, 6); }',
+    )
+    mgr.insert('rmx-after', '.rmx-after { color: rgb(7, 8, 9); }')
+    mgr.remove('rmx-multi')
+    expect(mgr.has('rmx-multi')).toBe(false)
+    el.className = 'rmx-after'
+    expect(getComputedStyle(el).color).toBe('rgb(7, 8, 9)')
+    mgr.remove('rmx-after')
+    expect(mgr.has('rmx-after')).toBe(false)
+
+    authorStyle.remove()
     document.body.removeChild(el)
-    mgr1.dispose()
-    mgr2.dispose()
+    mgr.dispose()
   })
 
   it('adopts server-rendered style tag', () => {

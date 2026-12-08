@@ -85,12 +85,34 @@ export function buildData(count: number) {
   return data
 }
 
+export function get100Rows(): Row[] {
+  return buildData(100)
+}
+
 export function get1000Rows(): Row[] {
   return buildData(1000)
 }
 
 export function get10000Rows(): Row[] {
   return buildData(10000)
+}
+
+export function filterHalf(data: Row[]): Row[] {
+  return data.filter((_, index) => index % 2 === 0)
+}
+
+export function buildHydrationHTML(rows: Row[]): string {
+  let html = '<table class="table table-hover table-striped test-data"><tbody>'
+  for (let i = 0; i < rows.length; i++) {
+    let row = rows[i]
+    html +=
+      `<tr class=""><td class="col-md-1">${row.id}</td>` +
+      `<td class="col-md-4"><a>${row.label}</a></td>` +
+      `<td class="col-md-1"><a><span class="glyphicon glyphicon-remove" aria-hidden="true"></span></a></td>` +
+      `<td class="col-md-6"></td></tr>`
+  }
+  html += '</tbody></table>'
+  return html
 }
 
 export function updatedEvery10thRow(data: Row[]): Row[] {

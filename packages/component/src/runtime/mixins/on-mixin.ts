@@ -20,12 +20,17 @@ export type OnMixinDescriptor = {
 
 type OnArguments = OnMixinDescriptor['args']
 
+export type DirectEventState = OnBinding | OnBinding[]
+
 export type DirectEventSync = (
   dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
+  bindings: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
-) => OnBinding[] | undefined
+) => DirectEventState | undefined
+
+let abortError: DOMException | undefined
+let reentryError: DOMException | undefined
 
 // EventTarget retains the object identity across renders and calls handleEvent on dispatch.
 export class OnBinding {
@@ -41,10 +46,17 @@ export class OnBinding {
   }
 
   handleEvent(event: Event) {
-    this.controller?.abort(new DOMException('', 'EventReentry'))
-    this.controller = new AbortController()
+    if (this.controller) {
+      this.controller.abort((reentryError ??= new DOMException('', 'EventReentry')))
+      this.controller = undefined
+    }
     let handler = this.handler
-    void handler(event, this.controller.signal)
+    if (handler.length >= 2) {
+      this.controller = new AbortController()
+      void handler(event, this.controller.signal)
+    } else {
+      void (handler as (event: Event) => void | Promise<void>)(event)
+    }
   }
 
   attach(node: Element) {
@@ -56,8 +68,10 @@ export class OnBinding {
   }
 
   abort() {
-    this.controller?.abort(new DOMException('', 'AbortError'))
-    this.controller = undefined
+    if (this.controller) {
+      this.controller.abort((abortError ??= new DOMException('', 'AbortError')))
+      this.controller = undefined
+    }
   }
 
   update(node: Element | undefined, args: OnArguments, abortOnRebind = false) {
@@ -74,33 +88,68 @@ export class OnBinding {
 
 function syncDirectEvents(
   dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
+  state: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
-): OnBinding[] | undefined {
-  let count = descriptors?.length ?? 0
-  if (!count && !bindings) return undefined
-  bindings ??= []
-  if (descriptors) {
-    for (let i = 0; i < count; i++) {
-      let args = descriptors[i].args
-      let binding = bindings[i]
-      if (binding) binding.update(dom, args, true)
-      else {
-        binding = bindings[i] = new OnBinding(args)
-        binding.attach(dom)
+): DirectEventState | undefined {
+  if (!descriptors) {
+    if (!state) return undefined
+    if (Array.isArray(state)) {
+      for (let i = 0; i < state.length; i++) {
+        if (detach) state[i].detach(dom)
+        state[i].abort()
       }
+    } else {
+      if (detach) state.detach(dom)
+      state.abort()
+    }
+    return undefined
+  }
+
+  let list = Array.isArray(descriptors) ? descriptors : null
+  let count = list ? list.length : 1
+  if (count === 0) {
+    if (!state) return undefined
+    if (Array.isArray(state)) {
+      for (let i = 0; i < state.length; i++) {
+        if (detach) state[i].detach(dom)
+        state[i].abort()
+      }
+    } else {
+      if (detach) state.detach(dom)
+      state.abort()
+    }
+    return undefined
+  }
+
+  // Fast path: single on() with inline OnBinding storage (0 array allocations).
+  if (count === 1 && !Array.isArray(state)) {
+    let args = list ? list[0].args : (descriptors as OnMixinDescriptor).args
+    if (state) {
+      state.update(dom, args, true)
+      return state
+    }
+    let binding = new OnBinding(args)
+    binding.attach(dom)
+    return binding
+  }
+
+  let bindings = state ? (Array.isArray(state) ? state : [state]) : new Array<OnBinding>(count)
+  for (let i = 0; i < count; i++) {
+    let args = list ? list[i].args : (descriptors as OnMixinDescriptor).args
+    let binding = bindings[i]
+    if (binding) binding.update(dom, args, true)
+    else {
+      binding = bindings[i] = new OnBinding(args)
+      binding.attach(dom)
     }
   }
   for (let i = count; i < bindings.length; i++) {
     if (detach) bindings[i].detach(dom)
     bindings[i].abort()
   }
-  if (count) {
-    bindings.length = count
-    return bindings
-  }
-  return undefined
+  bindings.length = count
+  return bindings
 }
 
 const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => {
