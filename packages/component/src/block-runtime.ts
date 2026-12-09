@@ -19,6 +19,7 @@ export {
   _createRoot,
   _cssDyn,
   _cssDynDispose,
+  _cssPick,
   _cssStatic,
   _cssStaticRemove,
   _ctrl,

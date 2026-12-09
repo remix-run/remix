@@ -12,7 +12,7 @@ import type {
   Statement,
 } from 'oxc-parser'
 
-import { processStyleClass, type CSSProps } from './style/css-mixin.ts'
+import { processStyleClass, type CSSProps } from './style/stylesheet.ts'
 import {
   camelToKebab,
   EXEC_URL_ATTR,
@@ -84,20 +84,26 @@ const SVG_POSSIBLE_TAGS = wordSet(
 const isNamespacedAttr = (n: string) =>
   n.startsWith('xml:') || n.startsWith('xlink:') || NAMESPACED_CAMEL_ATTRS.has(n)
 
-type RemixImports = Record<
-  | 'on'
-  | 'ref'
-  | 'css'
-  | 'createMixin'
-  | 'createRoot'
-  | 'vdomApis'
-  | 'fragment'
-  | 'portal'
-  | 'frame'
-  | 'jsxFns'
-  | 'jsxNamespaces',
-  Set<string>
->
+interface RemixImports {
+  on: Set<string>
+  ref: Set<string>
+  css: Set<string>
+  createMixin: Set<string>
+  createRoot: Set<string>
+  vdomApis: Set<string>
+  fragment: Set<string>
+  portal: Set<string>
+  frame: Set<string>
+  jsxFns: Set<string>
+  jsxNamespaces: Set<string>
+  usesRemixPackage: boolean
+  usesScopedPackage: boolean
+}
+type StaticCssEntry = { selector: string; rule: string }
+type StaticCssBindings = {
+  vars: Map<string, StaticCssEntry[]>
+  maps: Map<string, Map<string, StaticCssEntry>>
+}
 type TextEdit = [start: number, end: number, replacement: string]
 type CompiledMixin =
   | {
@@ -113,6 +119,7 @@ type CompiledMixin =
     }
   | { kind: 'ref'; cbSource: string }
   | { kind: 'css-static'; selector: string; rule: string }
+  | { kind: 'css-pick'; expr: Expression }
   | { kind: 'css-dyn'; styleSource: string }
 
 class ParsedHostAttrs {
@@ -196,13 +203,17 @@ type PlannedChild =
 class FileCompiler {
   source: string
   imports: RemixImports
+  staticCss: StaticCssBindings
   hoistedDecls: string[] = []
   usedRuntime = new Set<string>()
   nextBlockId = 0
   nextCssId = 0
   cssConstMap = new Map<string, [string, string]>()
+  cssPairMap = new Map<string, string>()
+  cssMapConstMap = new Map<string, string>()
   edits: TextEdit[] = []
   renderLocals = new Set<string>()
+  shadowedNames = new Set<string>()
   target: 'client' | 'server'
   includeFallback: boolean
   syncStaticOnHydrate: boolean
@@ -212,12 +223,14 @@ class FileCompiler {
   constructor(
     source: string,
     imports: RemixImports,
+    staticCss: StaticCssBindings,
     target: 'client' | 'server' = 'client',
     includeFallback = false,
     syncStaticOnHydrate = false,
   ) {
     this.source = source
     this.imports = imports
+    this.staticCss = staticCss
     this.target = target
     this.includeFallback = includeFallback
     this.syncStaticOnHydrate = syncStaticOnHydrate
@@ -250,6 +263,104 @@ class FileCompiler {
     )
     this.cssConstMap.set(selector, entry)
     return entry
+  }
+
+  internStaticCssPair(selector: string, rule: string): string {
+    if (!selector) return 'undefined'
+    let existing = this.cssPairMap.get(selector)
+    if (existing) return existing
+    let [selConst, ruleConst] = this.internStaticCss(selector, rule)
+    let name = `_cp${this.cssPairMap.size}`
+    this.hoistedDecls.push(`const ${name} = [${selConst}, ${ruleConst}]`)
+    this.cssPairMap.set(selector, name)
+    return name
+  }
+
+  internCssMap(varName: string): string {
+    let existing = this.cssMapConstMap.get(varName)
+    if (existing) return existing
+    let map = this.staticCss.maps.get(varName)!
+    let props: string[] = []
+    for (let [k, entry] of map) {
+      props.push(`${formatPropKey(k)}: ${this.internStaticCssPair(entry.selector, entry.rule)}`)
+    }
+    let name = `_cm${this.cssMapConstMap.size}`
+    this.hoistedDecls.push(
+      `const ${name} = Object.assign(Object.create(null), { ${props.join(', ')} })`,
+    )
+    this.cssMapConstMap.set(varName, name)
+    return name
+  }
+
+  resolveStaticCss(expr: Expression): StaticCssEntry[] | null {
+    let u = unwrapParens(expr)
+    let direct = tryEvalStaticCssCall(u, this.imports)
+    if (direct) return [direct]
+    if (u.type === 'Identifier' && !this.shadowedNames.has(u.name)) {
+      return this.staticCss.vars.get(u.name) ?? null
+    }
+    if (
+      u.type === 'MemberExpression' &&
+      u.object.type === 'Identifier' &&
+      !this.shadowedNames.has(u.object.name)
+    ) {
+      let map = this.staticCss.maps.get(u.object.name)
+      if (!map) return null
+      let key = getStaticMemberKey(u)
+      if (key !== null) {
+        let entry = map.get(key)
+        return entry ? [entry] : []
+      }
+    }
+    return null
+  }
+
+  canResolveCssPick(expr: Expression): boolean {
+    let u = unwrapParens(expr)
+    if (isFalsyLiteral(u)) return true
+    let stat = this.resolveStaticCss(u)
+    if (stat && stat.length <= 1) return true
+    if (
+      u.type === 'MemberExpression' &&
+      u.computed &&
+      u.object.type === 'Identifier' &&
+      !this.shadowedNames.has(u.object.name) &&
+      this.staticCss.maps.has(u.object.name)
+    ) {
+      return true
+    }
+    if (u.type === 'LogicalExpression' && u.operator === '&&')
+      return this.canResolveCssPick(u.right)
+    if (u.type === 'ConditionalExpression') {
+      return this.canResolveCssPick(u.consequent) && this.canResolveCssPick(u.alternate)
+    }
+    return false
+  }
+
+  emitCssPickPair(expr: Expression): string {
+    let u = unwrapParens(expr)
+    if (isFalsyLiteral(u)) return 'undefined'
+    let stat = this.resolveStaticCss(u)
+    if (stat) {
+      return stat.length === 1
+        ? this.internStaticCssPair(stat[0].selector, stat[0].rule)
+        : 'undefined'
+    }
+    if (
+      u.type === 'MemberExpression' &&
+      u.computed &&
+      u.object.type === 'Identifier' &&
+      this.staticCss.maps.has(u.object.name)
+    ) {
+      return `${this.internCssMap(u.object.name)}[${this.slice(u.property)}]`
+    }
+    if (u.type === 'LogicalExpression' && u.operator === '&&') {
+      return `(${this.slice(u.left)} ? ${this.emitCssPickPair(u.right)} : undefined)`
+    }
+    if (u.type === 'ConditionalExpression') {
+      return `(${this.slice(u.test)} ? ${this.emitCssPickPair(u.consequent)} : ${this.emitCssPickPair(u.alternate)})`
+    }
+    return 'undefined'
   }
 
   compileRenderExpression(expr: Expression, slotVar: string): string {
@@ -432,6 +543,23 @@ class FileCompiler {
     let compiled: CompiledMixin[] = []
     for (let item of items) {
       let u = unwrapParens(item)
+      if (isFalsyLiteral(u)) continue
+
+      let staticEntries = this.resolveStaticCss(u)
+      if (staticEntries !== null) {
+        for (let entry of staticEntries) {
+          if (entry.selector) {
+            compiled.push({ kind: 'css-static', selector: entry.selector, rule: entry.rule })
+          }
+        }
+        continue
+      }
+
+      if (this.canResolveCssPick(u)) {
+        compiled.push({ kind: 'css-pick', expr: u })
+        continue
+      }
+
       if (u.type !== 'CallExpression' || u.callee.type !== 'Identifier') return null
       let callee = u.callee.name
       let args = u.arguments
@@ -465,15 +593,7 @@ class FileCompiler {
         compiled.push({ kind: 'ref', cbSource: this.slice(args[0]) })
       } else if (this.imports.css.has(callee)) {
         if (args.length !== 1 || args[0].type === 'SpreadElement') return null
-        let staticObj = tryEvalStaticStyleObject(args[0])
-        if (staticObj !== null) {
-          let entry = processStyleClass(staticObj as CSSProps, new Map())
-          if (entry.selector) {
-            compiled.push({ kind: 'css-static', selector: entry.selector, rule: entry.css })
-          }
-        } else {
-          compiled.push({ kind: 'css-dyn', styleSource: this.slice(args[0]) })
-        }
+        compiled.push({ kind: 'css-dyn', styleSource: this.slice(args[0]) })
       } else {
         return null
       }
@@ -699,6 +819,11 @@ class FileCompiler {
       if (m.kind === 'css-static') {
         attrs.staticClasses.push(m.selector)
         ctx.staticCss.push(this.internStaticCss(m.selector, m.rule))
+      } else if (m.kind === 'css-pick') {
+        ctx.hasCleanup = true
+        attrs.dynamicClassExprs.push(
+          `${this.use('_cssPick')}(_st, _st._env, ${this.emitCssPickPair(m.expr)}, ${ctx.nextUid++})`,
+        )
       }
     }
 
@@ -1449,6 +1574,8 @@ class FileCompiler {
           attrs.staticClasses.push(m.selector)
           let [selConst, ruleConst] = this.internStaticCss(m.selector, m.rule)
           emitStmt(`${this.use('_ssrCssStatic')}(_c, ${selConst}, ${ruleConst})`)
+        } else if (m.kind === 'css-pick') {
+          dynCssExprs.push(`${this.use('_ssrCssPick')}(_c, ${this.emitCssPickPair(m.expr)})`)
         } else if (m.kind === 'css-dyn') {
           dynCssExprs.push(`${this.use('_ssrCssDyn')}(_c, ${m.styleSource})`)
         }
@@ -1531,11 +1658,39 @@ class FileCompiler {
     return stmts.join('\n')
   }
 
-  transformComponentRenderFn(renderFn: ArrowFunctionExpression | OxcFunction): boolean {
+  transformComponentRenderFn(
+    renderFn: ArrowFunctionExpression | OxcFunction,
+    outerFn?: OxcFunction | ArrowFunctionExpression,
+  ): boolean {
     let body = renderFn.body
     if (!body) return false
     let prevLocals = this.renderLocals
-    this.renderLocals = body.type === 'BlockStatement' ? collectDeclaredNames(body.body) : new Set()
+    let prevShadowed = this.shadowedNames
+    let locals =
+      body.type === 'BlockStatement' ? collectDeclaredNames(body.body) : new Set<string>()
+    this.renderLocals = locals
+    let shadowed = new Set(prevShadowed)
+    for (let name of locals) shadowed.add(name)
+    if (outerFn) {
+      for (let p of outerFn.params) addPatternNames(p, shadowed)
+      if (outerFn.body?.type === 'BlockStatement') {
+        for (let name of collectDeclaredNames(outerFn.body.body)) shadowed.add(name)
+      }
+    }
+    this.shadowedNames = shadowed
+
+    let prevBlockId = this.nextBlockId
+    let prevHoistedLen = this.hoistedDecls.length
+    let prevRuntime = new Set(this.usedRuntime)
+    let prevVdomFallback = this.usesVdomFallback
+    let rollback = () => {
+      this.nextBlockId = prevBlockId
+      this.hoistedDecls.length = prevHoistedLen
+      this.usedRuntime = prevRuntime
+      this.usesVdomFallback = prevVdomFallback
+      return false
+    }
+
     try {
       let isServer = this.target === 'server'
       let wrapName = isServer ? '_ssrCompiled' : '_compiled'
@@ -1543,13 +1698,21 @@ class FileCompiler {
       let fallbackArg = this.includeFallback ? `, ${this.slice(renderFn)}` : ''
       let compileExpr = (e: Expression) =>
         isServer ? this.compileSsrRenderExpression(e) : this.compileRenderExpression(e, '_s')
+      let hasCompiledWork = (code: string) =>
+        isServer
+          ? code.includes('_o.html +=') ||
+            code.includes('_ssrComp(') ||
+            code.includes('_ssrCssStatic(')
+          : this.nextBlockId > prevBlockId || code.includes('_comp(') || code.includes('_empty(')
 
       if (body.type !== 'BlockStatement') {
         if (!containsJsx(body)) return false
+        let compiled = compileExpr(body)
+        if (!hasCompiledWork(compiled)) return rollback()
         this.edits.push([
           renderFn.start,
           renderFn.end,
-          `${this.use(wrapName)}(${params} => {\n${compileExpr(body)}\n}${fallbackArg})`,
+          `${this.use(wrapName)}(${params} => {\n${compiled}\n}${fallbackArg})`,
         ])
         return true
       }
@@ -1558,15 +1721,20 @@ class FileCompiler {
       collectDirectReturns(body.body, returns)
       if (!returns.some((r) => r.argument && containsJsx(r.argument))) return false
 
-      let subEdits: TextEdit[] = returns.map((node) => [
-        node.start,
-        node.end,
-        !node.argument
-          ? isServer
-            ? 'return'
-            : `{ ${this.use('_empty')}(_s); return }`
-          : `{ ${compileExpr(node.argument)}; return }`,
-      ])
+      let anyWork = false
+      let subEdits: TextEdit[] = returns.map((node) => {
+        if (!node.argument) {
+          return [
+            node.start,
+            node.end,
+            isServer ? 'return' : `{ ${this.use('_empty')}(_s); return }`,
+          ]
+        }
+        let compiled = compileExpr(node.argument)
+        if (hasCompiledWork(compiled)) anyWork = true
+        return [node.start, node.end, `{ ${compiled}; return }`]
+      })
+      if (!anyWork) return rollback()
       this.edits.push([
         renderFn.start,
         renderFn.end,
@@ -1575,6 +1743,7 @@ class FileCompiler {
       return true
     } finally {
       this.renderLocals = prevLocals
+      this.shadowedNames = prevShadowed
     }
   }
 }
@@ -1592,11 +1761,6 @@ class FileCompiler {
 export function compileRemixBlocks(source: string, options: CompileOptions = {}): CompileResult {
   let target = options.target ?? 'client'
   let filename = options.filename ?? 'module.tsx'
-  let runtimeImport =
-    options.runtimeImport ??
-    (target === 'server'
-      ? '@remix-run/component/ssr-runtime'
-      : '@remix-run/component/block-runtime')
   let includeFallback = options.includeFallback ?? target === 'server'
   let lang: 'tsx' | 'jsx' | 'ts' | 'js' = filename.endsWith('.tsx')
     ? 'tsx'
@@ -1617,12 +1781,21 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
     REMIX_JSX_RUNTIME_SPECIFIERS.has(spec) ||
     (Boolean(extra?.has(spec)) && /jsx-(?:dev-)?runtime(?:\.[cm]?[jt]s)?$/.test(spec))
   let imports = collectRemixImports(parsed.program, isRemixSpec, isJsxRuntimeSpec)
+  let runtimePrefix =
+    imports.usesRemixPackage && !imports.usesScopedPackage
+      ? 'remix/component'
+      : '@remix-run/component'
+  let runtimeImport =
+    options.runtimeImport ??
+    `${runtimePrefix}/${target === 'server' ? 'ssr-runtime' : 'block-runtime'}`
   if (imports.jsxFns.size > 0 || imports.jsxNamespaces.size > 0) {
     lowerJsxRuntimeCalls(parsed.program, imports, source)
   }
+  let staticCss = collectStaticCssBindings(parsed.program, imports)
   let compiler = new FileCompiler(
     source,
     imports,
+    staticCss,
     target,
     includeFallback,
     Boolean(options.syncStaticOnHydrate),
@@ -1655,7 +1828,7 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
       return
     }
     let renderFn = findReturnedRenderFn(fn)
-    if (renderFn && compiler.transformComponentRenderFn(renderFn)) compiledAny = true
+    if (renderFn && compiler.transformComponentRenderFn(renderFn, fn)) compiledAny = true
   })
 
   if (!compiledAny) return { code: source, changed: false }
@@ -1718,7 +1891,9 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
 
 // -- AST Utilities --
 
-const IMPORT_MAP: Record<string, [keyof RemixImports, boolean?]> = {
+type RemixImportSetKey = Exclude<keyof RemixImports, 'usesRemixPackage' | 'usesScopedPackage'>
+
+const IMPORT_MAP: Record<string, [RemixImportSetKey, boolean?]> = {
   on: ['on'],
   ref: ['ref'],
   css: ['css'],
@@ -1746,10 +1921,17 @@ function collectRemixImports(
     frame: new Set(),
     jsxFns: new Set(),
     jsxNamespaces: new Set(),
+    usesRemixPackage: false,
+    usesScopedPackage: false,
   }
   for (let stmt of program.body) {
     if (stmt.type !== 'ImportDeclaration') continue
     let specVal = stmt.source.value
+    if (specVal === 'remix/component' || specVal.startsWith('remix/component/')) {
+      result.usesRemixPackage = true
+    } else if (specVal === '@remix-run/component' || specVal.startsWith('@remix-run/component/')) {
+      result.usesScopedPackage = true
+    }
     if (isJsxRuntimeSpec(specVal)) {
       for (let spec of stmt.specifiers) {
         if (spec.type === 'ImportNamespaceSpecifier') {
@@ -1777,6 +1959,107 @@ function collectRemixImports(
     }
   }
   return result
+}
+
+function tryEvalStaticCssCall(node: Expression, imports: RemixImports): StaticCssEntry | null {
+  let u = unwrapParens(node)
+  if (
+    u.type !== 'CallExpression' ||
+    u.callee.type !== 'Identifier' ||
+    !imports.css.has(u.callee.name) ||
+    u.arguments.length !== 1 ||
+    u.arguments[0].type === 'SpreadElement'
+  ) {
+    return null
+  }
+  let staticObj = tryEvalStaticStyleObject(u.arguments[0])
+  if (staticObj === null) return null
+  let entry = processStyleClass(staticObj as CSSProps, new Map())
+  return { selector: entry.selector, rule: entry.css }
+}
+
+function collectStaticCssBindings(program: Program, imports: RemixImports): StaticCssBindings {
+  let vars = new Map<string, StaticCssEntry[]>()
+  let maps = new Map<string, Map<string, StaticCssEntry>>()
+  if (imports.css.size === 0) return { vars, maps }
+
+  let resolveInit = (expr: Expression): StaticCssEntry[] | null => {
+    let u = unwrapParens(expr)
+    let direct = tryEvalStaticCssCall(u, imports)
+    if (direct) return [direct]
+    if (u.type === 'Identifier') return vars.get(u.name) ?? null
+    if (u.type === 'ArrayExpression') {
+      let out: StaticCssEntry[] = []
+      for (let el of u.elements) {
+        if (!el || el.type === 'SpreadElement') return null
+        if (isFalsyLiteral(unwrapParens(el))) continue
+        let resolved = resolveInit(el)
+        if (!resolved) return null
+        out.push(...resolved)
+      }
+      return out
+    }
+    return null
+  }
+
+  for (let stmt of program.body) {
+    let decl =
+      stmt.type === 'VariableDeclaration'
+        ? stmt
+        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+          ? stmt.declaration
+          : null
+    if (!decl || decl.kind !== 'const') continue
+    for (let d of decl.declarations) {
+      if (d.id.type !== 'Identifier' || !d.init) continue
+      let resolved = resolveInit(d.init)
+      if (resolved) {
+        vars.set(d.id.name, resolved)
+        continue
+      }
+      let init = unwrapParens(d.init)
+      if (init.type === 'ObjectExpression' && init.properties.length > 0) {
+        let map = new Map<string, StaticCssEntry>()
+        let allStatic = true
+        for (let prop of init.properties) {
+          if (prop.type !== 'Property' || prop.kind !== 'init' || prop.computed) {
+            allStatic = false
+            break
+          }
+          let key = getStaticObjectKey(prop)
+          let val = key !== null ? resolveInit(prop.value) : null
+          if (key === null || !val || val.length !== 1) {
+            allStatic = false
+            break
+          }
+          map.set(key, val[0])
+        }
+        if (allStatic) maps.set(d.id.name, map)
+      }
+    }
+  }
+  return { vars, maps }
+}
+
+function getStaticMemberKey(node: Expression & { type: 'MemberExpression' }): string | null {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name
+  if (
+    node.computed &&
+    node.property.type === 'Literal' &&
+    (typeof node.property.value === 'string' || typeof node.property.value === 'number')
+  ) {
+    return String(node.property.value)
+  }
+  return null
+}
+
+function isFalsyLiteral(node: Expression): boolean {
+  return (
+    (node.type === 'Identifier' && node.name === 'undefined') ||
+    (node.type === 'Literal' &&
+      (node.value === null || node.value === false || node.value === '')) ||
+    (node.type === 'UnaryExpression' && node.operator === 'void')
+  )
 }
 
 function isStaticMemberChain(node: Expression): boolean {
@@ -2079,25 +2362,26 @@ function walkAst(
   return false
 }
 
+function addPatternNames(pat: unknown, names: Set<string>): void {
+  if (!pat || typeof pat !== 'object') return
+  let p = pat as Node & Record<string, unknown>
+  if (p.type === 'Identifier' && typeof p.name === 'string') names.add(p.name)
+  else if (p.type === 'ObjectPattern' && Array.isArray(p.properties)) {
+    for (let prop of p.properties) {
+      let pr = prop as unknown as Record<string, unknown>
+      addPatternNames(pr.type === 'RestElement' ? pr.argument : pr.value, names)
+    }
+  } else if (p.type === 'ArrayPattern' && Array.isArray(p.elements)) {
+    for (let el of p.elements) addPatternNames(el, names)
+  } else if (p.type === 'AssignmentPattern') addPatternNames(p.left, names)
+  else if (p.type === 'RestElement') addPatternNames(p.argument, names)
+}
+
 function collectDeclaredNames(stmts: Statement[]): Set<string> {
   let names = new Set<string>()
-  let addPattern = (pat: unknown): void => {
-    if (!pat || typeof pat !== 'object') return
-    let p = pat as Node & Record<string, unknown>
-    if (p.type === 'Identifier' && typeof p.name === 'string') names.add(p.name)
-    else if (p.type === 'ObjectPattern' && Array.isArray(p.properties)) {
-      for (let prop of p.properties) {
-        let pr = prop as unknown as Record<string, unknown>
-        addPattern(pr.type === 'RestElement' ? pr.argument : pr.value)
-      }
-    } else if (p.type === 'ArrayPattern' && Array.isArray(p.elements)) {
-      for (let el of p.elements) addPattern(el)
-    } else if (p.type === 'AssignmentPattern') addPattern(p.left)
-    else if (p.type === 'RestElement') addPattern(p.argument)
-  }
   for (let stmt of stmts) {
     if (stmt.type === 'VariableDeclaration') {
-      for (let decl of stmt.declarations) addPattern(decl.id)
+      for (let decl of stmt.declarations) addPatternNames(decl.id, names)
     } else if (stmt.type === 'FunctionDeclaration' && stmt.id) names.add(stmt.id.name)
   }
   return names

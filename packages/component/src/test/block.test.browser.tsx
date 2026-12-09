@@ -10,6 +10,7 @@ import {
   _claimTail,
   _comp,
   _compiled,
+  _cssPick,
   _cssStatic,
   _cssStaticRemove,
   _ctrl,
@@ -599,5 +600,43 @@ describe('zero-VDOM compiled block runtime', () => {
     assert.equal(p.getAttribute('data-k'), 'client')
     assert.equal(p.className, 'patched')
     assert.equal(_claimTail(wrapper, 0, 'button', false), btn)
+  })
+
+  it('toggles conditional static css() pairs with _cssPick and cleans up on dispose', () => {
+    let a = processStyleClass({ color: 'rgb(1, 2, 3)' }, new Map())
+    let b = processStyleClass({ color: 'rgb(4, 5, 6)' }, new Map())
+    let pairA = [a.selector, a.css] as const
+    let pairB = [b.selector, b.css] as const
+    let def = _def('<div>Hi</div>', (n0, _env) => ({ n0, _env }))
+
+    function Toggle(handle: Handle<{ mode: 'none' | 'a' | 'b' }>) {
+      return _compiled((slot) =>
+        _block(slot, def, (st, h) => {
+          let cls = _cssPick(
+            st,
+            st._env,
+            handle.props.mode === 'a' ? pairA : handle.props.mode === 'b' ? pairB : undefined,
+            0,
+          )
+          if (h ? st.n0.className !== cls : st.n0.className !== cls) st.n0.className = cls
+        }),
+      )
+    }
+
+    let { container, render, cleanup } = mount(<Toggle mode="none" />)
+    let div = container.firstElementChild as HTMLElement
+    assert.equal(div.className, '')
+
+    render(<Toggle mode="a" />)
+    assert.equal(div.className, a.selector)
+    assert.equal(getComputedStyle(div).color, 'rgb(1, 2, 3)')
+
+    render(<Toggle mode="b" />)
+    assert.equal(div.className, b.selector)
+    assert.equal(getComputedStyle(div).color, 'rgb(4, 5, 6)')
+
+    render(<Toggle mode="none" />)
+    assert.equal(div.className, '')
+    cleanup()
   })
 })

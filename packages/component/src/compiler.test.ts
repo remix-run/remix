@@ -393,4 +393,96 @@ describe('compileRemixBlocks', () => {
     let reactRes = compileRemixBlocks(reactSource, { filename: 'other.js' })
     assert.equal(reactRes.changed, false)
   })
+
+  it('resolves same-file const css() bindings, variant maps, and conditional mixes on client and SSR', async () => {
+    let baseEntry = processStyleClass({ padding: 8 }, new Map())
+    let activeEntry = processStyleClass({ fontWeight: 'bold' }, new Map())
+    let smEntry = processStyleClass({ fontSize: 12 }, new Map())
+    let lgEntry = processStyleClass({ fontSize: 16 }, new Map())
+
+    let source = `
+      import { css } from 'remix/component'
+      import type { Handle } from 'remix/component'
+
+      const cardStyle = css({ padding: 8 })
+      const activeStyle = css({ fontWeight: 'bold' })
+      const sizeStyles = {
+        sm: css({ fontSize: 12 }),
+        lg: css({ fontSize: 16 }),
+      }
+
+      export function Card(handle: Handle<{ active: boolean; size: 'sm' | 'lg' }>) {
+        return () => (
+          <div
+            class="card"
+            mix={[
+              cardStyle,
+              handle.props.active && activeStyle,
+              handle.props.active ? sizeStyles.lg : undefined,
+              sizeStyles[handle.props.size],
+            ]}
+          >
+            Hello
+          </div>
+        )
+      }
+    `
+    let clientCode = compileValid(source, { filename: 'card.tsx', target: 'client' })
+    // Auto-defaults runtimeImport to remix/component/* when the file imports from remix/component
+    assert.ok(clientCode.includes('from "remix/component/block-runtime"'))
+    assert.ok(clientCode.includes(`class=\\"card ${baseEntry.selector}\\"`))
+    assert.ok(clientCode.includes('_cssStatic('))
+    assert.ok(clientCode.includes('_cssPick('))
+    assert.ok(clientCode.includes(activeEntry.selector))
+    assert.ok(clientCode.includes(smEntry.selector))
+    assert.ok(clientCode.includes(lgEntry.selector))
+
+    let serverCode = compileValid(source, { filename: 'card.tsx', target: 'server' })
+    assert.ok(serverCode.includes('from "remix/component/ssr-runtime"'))
+    assert.ok(serverCode.includes('_ssrCssStatic('))
+    assert.ok(serverCode.includes('_ssrCssPick('))
+
+    // Verify _ssrCssPick only injects styles into <head> when the conditional pair is active
+    function ConditionalCard(handle: { props: { active: boolean } }) {
+      return ssrRuntime._ssrCompiled((_c, _o) => {
+        ssrRuntime._ssrCssStatic(_c, baseEntry.selector, baseEntry.css)
+        _o.html +=
+          '<div' +
+          ssrRuntime._ssrClass(
+            `card ${baseEntry.selector}`,
+            undefined,
+            ssrRuntime._ssrCssPick(
+              _c,
+              handle.props.active ? [activeEntry.selector, activeEntry.css] : undefined,
+            ),
+          ) +
+          '>Hello</div>'
+      })
+    }
+
+    let inactiveHtml = await renderToString(createElement(ConditionalCard, { active: false }))
+    assert.ok(inactiveHtml.includes(`data-rmx-style="${baseEntry.selector}"`))
+    assert.ok(!inactiveHtml.includes(activeEntry.selector))
+
+    let activeHtml = await renderToString(createElement(ConditionalCard, { active: true }))
+    assert.ok(activeHtml.includes(`data-rmx-style="${activeEntry.selector}"`))
+    assert.ok(activeHtml.includes(`class="card ${baseEntry.selector} ${activeEntry.selector}"`))
+  })
+
+  it('skips wrapping and returns changed: false when no compiled blocks or static writes are emitted', () => {
+    let source = `
+      import { createMixin } from 'remix/component'
+      const custom = createMixin(() => {})
+      export function SpreadOnly(handle) {
+        return () => <div {...handle.props} mix={custom()}>Hi</div>
+      }
+    `
+    let clientRes = compileRemixBlocks(source, { filename: 'spread.tsx', target: 'client' })
+    assert.equal(clientRes.changed, false)
+    assert.equal(clientRes.code, source)
+
+    let serverRes = compileRemixBlocks(source, { filename: 'spread.tsx', target: 'server' })
+    assert.equal(serverRes.changed, false)
+    assert.equal(serverRes.code, source)
+  })
 })

@@ -57,8 +57,12 @@ import type {
 } from './vdom.ts'
 import { OnBinding } from './mixins/on-mixin.ts'
 import type { RefCallback } from './mixins/ref-mixin.ts'
-import { DirectCssState, type CSSProps } from '../style/css-mixin.ts'
-import { getDefaultStyleManager, type ServerStyleSource } from '../style/stylesheet.ts'
+import {
+  DirectCssState,
+  getDefaultStyleManager,
+  type CSSProps,
+  type ServerStyleSource,
+} from '../style/stylesheet.ts'
 
 const CLEANUP_ALL = 3 // CLEANUP_HAS_WORK | CLEANUP_NO_BULK
 const UNSET = {}
@@ -760,6 +764,10 @@ export function _def<state extends Record<string, any>>(
           }
         }
       }
+      if (st._cp) {
+        let sm = getStyleManager(st._env.reconcile.frame)
+        for (let i = 0; i < st._cp.length; i++) if (st._cp[i]) sm?.remove(st._cp[i])
+      }
       if (dispose) dispose(st)
       if (det) (st.n0 as Element).remove()
     },
@@ -1138,6 +1146,23 @@ export const _cssStatic = (env: BlockEnv, selector: string, rule: string): void 
 }
 export const _cssStaticRemove = (env: BlockEnv, selector: string): void => {
   getStyleManager(env.reconcile.frame)?.remove(selector)
+}
+export function _cssPick(
+  st: Record<string, any>,
+  env: BlockEnv,
+  pair: readonly [string, string] | undefined | null | false,
+  idx: number,
+): string {
+  let active: string[] = (st._cp ??= [])
+  let prev = active[idx] ?? ''
+  let next = pair ? pair[0] : ''
+  if (next !== prev) {
+    let sm = getStyleManager(env.reconcile.frame)
+    if (prev) sm?.remove(prev)
+    if (next) sm?.insert(next, (pair as readonly [string, string])[1])
+    active[idx] = next
+  }
+  return next
 }
 export const _cssDynDispose = (state: DirectCssState | undefined): void => {
   state?.teardown()

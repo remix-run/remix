@@ -32,8 +32,8 @@ import {
   stripFlushMarkers,
 } from '../runtime/stream-protocol.ts'
 import { composeMixedProps } from '../runtime/mixins/mixin.ts'
-import { REMIX_UI_STYLE_LAYER } from '../style/stylesheet.ts'
-import { cssMixinType, processStyleClass, type CSSProps } from '../style/css-mixin.ts'
+import { processStyleClass, REMIX_UI_STYLE_LAYER, type CSSProps } from '../style/stylesheet.ts'
+import { cssMixinType } from '../style/css-mixin.ts'
 import {
   COMPILED_SSR,
   Fragment,
@@ -2653,3 +2653,12 @@ export function _ssrCssStatic(ctx: RenderContext, selector: string, css: string)
 
 export const _ssrCssDyn = (ctx: RenderContext, styles: CSSProps): string =>
   processStyleClass(styles, (ctx.styleCache ??= new Map())).selector
+
+export function _ssrCssPick(
+  ctx: RenderContext,
+  pair: readonly [string, string] | undefined | null | false,
+): string {
+  if (!pair) return ''
+  ;(ctx.styleCache ??= new Map()).set(pair[0], { selector: pair[0], css: pair[1] })
+  return pair[0]
+}
