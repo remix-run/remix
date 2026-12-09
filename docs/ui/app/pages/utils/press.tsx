@@ -75,6 +75,11 @@ export default function PressPage(handle: Handle<PageProps>) {
           true after leaving the host, pointer cancellation such as scrolling, losing focus, Escape,
           host removal, or a completed hold consuming the release click.
         </p>
+        <p>
+          On touch, <code>onPressStart</code> runs before the browser knows whether someone intends
+          to scroll. Cancellation can clear pressed feedback, but it does not undo actions already
+          performed by the start handler.
+        </p>
       </Section>
       <Section id="long-press" title="Long press">
         <p>
