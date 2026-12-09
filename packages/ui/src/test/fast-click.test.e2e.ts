@@ -73,6 +73,8 @@ describe('independent fast click with real browser input', () => {
     expect(await log(page)).toEqual(['click', 'long'])
     await page.mouse.up()
     expect(await log(page)).toEqual(['click', 'long', 'cancel'])
+    // Collection must not disconnect the release-click guard from its cleanup controller.
+    await page.requestGC()
     await page.clock.runFor(1)
     await page.mouse.down()
     await page.mouse.up()

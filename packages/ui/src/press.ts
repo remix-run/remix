@@ -191,9 +191,14 @@ function trackPress(
     session.abort()
     state.tracking = false
     state.cancel = undefined
-    if (consumed) {
+    if (consumed && !lifetime.aborted) {
       let guard = new AbortController()
-      blockClick(host, AbortSignal.any([lifetime, guard.signal]))
+      // WebKit can collect a temporary combined signal and leave its click listener attached.
+      blockClick(host, guard.signal)
+      lifetime.addEventListener('abort', () => guard.abort(), {
+        once: true,
+        signal: guard.signal,
+      })
       // A click, when there is one, is dispatched in the same task as the release.
       setTimeout(() => guard.abort())
     }
