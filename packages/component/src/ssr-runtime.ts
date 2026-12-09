@@ -6,7 +6,6 @@ export {
   _ssrCompiled,
   _ssrCssDyn,
   _ssrCssPick,
-  _ssrCssStatic,
   _ssrNode,
   _ssrStyleAttr,
   _ssrStyleMix,

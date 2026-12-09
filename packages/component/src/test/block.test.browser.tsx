@@ -11,8 +11,6 @@ import {
   _comp,
   _compiled,
   _cssPick,
-  _cssStatic,
-  _cssStaticRemove,
   _ctrl,
   _def,
   _dyn,
@@ -352,7 +350,6 @@ describe('zero-VDOM compiled block runtime', () => {
         let p = _c(n0) as HTMLParagraphElement
         let input = _n(p) as HTMLInputElement
         let s1 = _sl(_n(input) as HTMLDivElement, _env, _h)
-        _cssStatic(_env, styleEntry.selector, styleEntry.css)
         return {
           n0,
           p,
@@ -367,8 +364,9 @@ describe('zero-VDOM compiled block runtime', () => {
       (st) => {
         if (st.r0) _refDispose(st.r0)
         if (st.k0) st.k0.dispose(false)
-        _cssStaticRemove(st._env, styleEntry.selector)
       },
+      0,
+      [[styleEntry.selector, styleEntry.css]],
     )
 
     function VdomChild(handle: Handle<{ msg: string }>) {
@@ -393,14 +391,7 @@ describe('zero-VDOM compiled block runtime', () => {
         _block(slot, boxDef, (st, h) => {
           _sole(st, st.p, handle.props.content, h, 0)
           _ap(st, st.input, 'value', handle.props.inputValue, h, 1, 'input')
-          st.k0 = _ctrl(
-            st.input,
-            'input',
-            st.k0,
-            handle.props.inputValue,
-            undefined,
-            st._env.reconcile.scheduler,
-          )
+          st.k0 = _ctrl(st.input, 'input', st.k0, handle.props.inputValue, undefined, st._env)
           st.r0 = _refBind(
             st.r0,
             st.n0,
@@ -410,7 +401,7 @@ describe('zero-VDOM compiled block runtime', () => {
                 refAborted = true
               })
             },
-            st._env.reconcile.scheduler,
+            st._env,
           )
           _comp(st.s1, VdomChild, (p) => {
             p.msg = 'vdom'
@@ -614,7 +605,6 @@ describe('zero-VDOM compiled block runtime', () => {
         _block(slot, def, (st, h) => {
           let cls = _cssPick(
             st,
-            st._env,
             handle.props.mode === 'a' ? pairA : handle.props.mode === 'b' ? pairB : undefined,
             0,
           )

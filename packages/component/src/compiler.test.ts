@@ -82,7 +82,8 @@ describe('compileRemixBlocks', () => {
       { filename: 'pill.tsx' },
     )
     assert.ok(code.includes(expected.selector))
-    assert.ok(code.includes('_cssStatic('))
+    assert.ok(code.includes(`.${expected.selector}{padding:8px 12px;&:hover{color:red;}}`))
+    assert.ok(code.includes(', 0, 0, [_c0])'))
     assert.ok(code.includes(`class=\\"pill ${expected.selector}\\"`))
     assert.ok(!code.includes('_cssDyn('))
   })
@@ -241,7 +242,7 @@ describe('compileRemixBlocks', () => {
     )
     assert.ok(code.includes('@remix-run/component/ssr-runtime'))
     assert.ok(code.includes('_ssrCompiled('))
-    assert.ok(code.includes('_ssrCssStatic('))
+    assert.ok(code.includes('_ssrCssPick('))
     assert.ok(code.includes('_ssrStyleMix('))
     assert.ok(code.includes('_ssrNode('))
     assert.ok(code.includes('for (let _i0 = 0'))
@@ -293,7 +294,7 @@ describe('compileRemixBlocks', () => {
 
     function CompiledTable(handle: { props: { rows: typeof rows } }) {
       return ssrRuntime._ssrCompiled((_c, _o) => {
-        ssrRuntime._ssrCssStatic(_c, staticStyle.selector, staticStyle.css)
+        ssrRuntime._ssrCssPick(_c, [staticStyle.selector, staticStyle.css])
         _o.html += `<div class="wrap ${staticStyle.selector}"><table><tbody>`
         for (let i = 0; i < handle.props.rows.length; i++) {
           let row = handle.props.rows[i]
@@ -362,7 +363,7 @@ describe('compileRemixBlocks', () => {
     assert.ok(clientCode.includes('_kl('))
     assert.ok(clientCode.includes('_each('))
     assert.ok(clientCode.includes('_on('))
-    assert.ok(clientCode.includes('_cssStatic('))
+    assert.ok(clientCode.includes('[_c0])'))
     assert.ok(clientCode.includes('_sp('))
     // Non-object-literal props falls back cleanly to original _jsx() call
     assert.ok(clientCode.includes("_dyn(_st.s3, _jsx('div', handle.props.dynamicProps))"))
@@ -371,7 +372,7 @@ describe('compileRemixBlocks', () => {
     assert.ok(serverCode.includes('_ssrCompiled('))
     assert.ok(serverCode.includes('_ssrComp(_c, _o, b,'))
     assert.ok(serverCode.includes('_ssrStyleMix('))
-    assert.ok(serverCode.includes('_ssrCssStatic('))
+    assert.ok(serverCode.includes('_ssrCssPick('))
     assert.ok(serverCode.includes('for (let _i0 = 0'))
     assert.ok(serverCode.includes('<p>Footer</p>'))
     assert.ok(serverCode.includes("_ssrNode(_c, _o, _jsx('div', handle.props.dynamicProps))"))
@@ -405,24 +406,26 @@ describe('compileRemixBlocks', () => {
       import type { Handle } from 'remix/component'
 
       const cardStyle = css({ padding: 8 })
+      export const sharedStyle = css({ margin: 4 })
       const activeStyle = css({ fontWeight: 'bold' })
       const sizeStyles = {
         sm: css({ fontSize: 12 }),
         lg: css({ fontSize: 16 }),
       }
 
-      export function Card(handle: Handle<{ active: boolean; size: 'sm' | 'lg' }>) {
+      export function Card(handle: Handle<{ active: boolean; size: 'sm' | 'lg'; href: string }>) {
         return () => (
           <div
             class="card"
             mix={[
               cardStyle,
+              sharedStyle,
               handle.props.active && activeStyle,
               handle.props.active ? sizeStyles.lg : undefined,
               sizeStyles[handle.props.size],
             ]}
           >
-            Hello
+            <a href={handle.props.href}>Hello</a>
           </div>
         )
       }
@@ -430,22 +433,28 @@ describe('compileRemixBlocks', () => {
     let clientCode = compileValid(source, { filename: 'card.tsx', target: 'client' })
     // Auto-defaults runtimeImport to remix/component/* when the file imports from remix/component
     assert.ok(clientCode.includes('from "remix/component/block-runtime"'))
-    assert.ok(clientCode.includes(`class=\\"card ${baseEntry.selector}\\"`))
-    assert.ok(clientCode.includes('_cssStatic('))
+    assert.ok(clientCode.includes(`class=\\"card ${baseEntry.selector}`))
+    assert.ok(clientCode.includes('[_c0, _c1])'))
     assert.ok(clientCode.includes('_cssPick('))
     assert.ok(clientCode.includes(activeEntry.selector))
     assert.ok(clientCode.includes(smEntry.selector))
     assert.ok(clientCode.includes(lgEntry.selector))
+    // Dead non-exported static css() bindings are pruned; exported bindings are preserved
+    assert.ok(!clientCode.includes('const cardStyle'))
+    assert.ok(!clientCode.includes('const activeStyle'))
+    assert.ok(!clientCode.includes('const sizeStyles'))
+    assert.ok(clientCode.includes('export const sharedStyle'))
+    // <a> inside a guaranteed-HTML ancestor does not emit dynamic SVG namespace checks
+    assert.ok(!clientCode.includes('_st._env.svg'))
 
     let serverCode = compileValid(source, { filename: 'card.tsx', target: 'server' })
     assert.ok(serverCode.includes('from "remix/component/ssr-runtime"'))
-    assert.ok(serverCode.includes('_ssrCssStatic('))
     assert.ok(serverCode.includes('_ssrCssPick('))
 
     // Verify _ssrCssPick only injects styles into <head> when the conditional pair is active
     function ConditionalCard(handle: { props: { active: boolean } }) {
       return ssrRuntime._ssrCompiled((_c, _o) => {
-        ssrRuntime._ssrCssStatic(_c, baseEntry.selector, baseEntry.css)
+        ssrRuntime._ssrCssPick(_c, [baseEntry.selector, baseEntry.css])
         _o.html +=
           '<div' +
           ssrRuntime._ssrClass(

@@ -2647,10 +2647,6 @@ export function _ssrStyleMix(staticPrefix: string, ...args: unknown[]): string {
   return ` style="${escapeHtml(out)}"`
 }
 
-export function _ssrCssStatic(ctx: RenderContext, selector: string, css: string): void {
-  ;(ctx.styleCache ??= new Map()).set(selector, { selector, css })
-}
-
 export const _ssrCssDyn = (ctx: RenderContext, styles: CSSProps): string =>
   processStyleClass(styles, (ctx.styleCache ??= new Map())).selector
 

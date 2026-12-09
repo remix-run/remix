@@ -615,33 +615,41 @@ function hashStyle(str: string): string {
   return h1.toString(36) + h2.toString(36)
 }
 
-function styleToCss(styles: StyleObject, selector: string): string {
+function styleToCss(styles: StyleObject, selector: string, compact = false): string {
   let preludeAtRules: string[] = []
   let atRules: string[] = []
-  let body = styleBodyToCss(styles, '  ', (key, record) => {
-    if (!key.startsWith('@')) return nestedRuleToCss(key, record, '  ')
+  let pad = compact ? '' : '  '
+  let ind = (text: string) => (compact ? text : text.replace(/[^\n]+/g, '  $&'))
+  let body = styleBodyToCss(
+    styles,
+    pad,
+    (key, record) => {
+      if (!key.startsWith('@')) return nestedRuleToCss(key, record, pad, compact)
+      if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
+        preludeAtRules.push(ruleToCss(key, ind(keyframesBodyToCss(record, compact)), '', compact))
+      } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
+        let inner = styleToCss(record, selector, compact) || ruleToCss(selector, '', '', compact)
+        atRules.push(ruleToCss(key, ind(inner), '', compact))
+      } else {
+        preludeAtRules.push(ruleToCss(key, atRuleBodyToCss(record, pad, compact), '', compact))
+      }
+    },
+    compact,
+  )
 
-    if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
-      preludeAtRules.push(ruleToCss(key, indent(keyframesBodyToCss(record))))
-    } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
-      let inner = styleToCss(record, selector) || ruleToCss(selector, '')
-      atRules.push(ruleToCss(key, indent(inner)))
-    } else {
-      preludeAtRules.push(ruleToCss(key, atRuleBodyToCss(record)))
-    }
-  })
-
-  if (body) preludeAtRules.push(ruleToCss(selector, body))
-  return preludeAtRules.concat(atRules).join('\n')
+  if (body) preludeAtRules.push(ruleToCss(selector, body, '', compact))
+  return preludeAtRules.concat(atRules).join(compact ? '' : '\n')
 }
 
 function styleBodyToCss(
   styles: StyleObject,
   pad: string,
   renderRule?: (key: string, record: StyleObject) => string | undefined,
+  compact = false,
 ): string {
   let declarations: string[] = []
   let rules: string[] = []
+  let sep = compact ? ':' : ': '
 
   for (let [key, value] of Object.entries(styles)) {
     if (isStyleObject(value)) {
@@ -650,43 +658,56 @@ function styleBodyToCss(
     } else if (typeof value !== 'boolean') {
       let normalizedValue = normalizeCssValue(key, value)
       if (normalizedValue !== undefined) {
-        declarations.push(`${pad}${camelToKebab(key)}: ${normalizedValue};`)
+        declarations.push(`${pad}${camelToKebab(key)}${sep}${normalizedValue};`)
       }
     }
   }
 
-  return [...declarations, ...rules].join('\n')
+  return [...declarations, ...rules].join(compact ? '' : '\n')
 }
 
-function nestedRuleToCss(key: string, styles: StyleObject, pad: string): string | undefined {
-  let bodyPad = pad + '  '
-  let body = styleBodyToCss(styles, bodyPad, (nestedKey, record) =>
-    nestedRuleToCss(nestedKey, record, bodyPad),
+function nestedRuleToCss(
+  key: string,
+  styles: StyleObject,
+  pad: string,
+  compact = false,
+): string | undefined {
+  let bodyPad = compact ? '' : pad + '  '
+  let body = styleBodyToCss(
+    styles,
+    bodyPad,
+    (k, r) => nestedRuleToCss(k, r, bodyPad, compact),
+    compact,
   )
-  if (body) return ruleToCss(key, body, pad)
+  if (body) return ruleToCss(key, body, pad, compact)
 }
 
-function ruleToCss(selector: string, body: string, pad = ''): string {
+function ruleToCss(selector: string, body: string, pad = '', compact = false): string {
+  if (compact) return `${selector}{${body}}`
   return body ? `${pad}${selector} {\n${body}\n${pad}}` : `${pad}${selector} {\n${pad}}`
 }
 
-function indent(text: string): string {
-  return text.replace(/[^\n]+/g, '  $&')
-}
-
-function keyframesBodyToCss(frames: StyleObject): string {
+function keyframesBodyToCss(frames: StyleObject, compact = false): string {
   let blocks: string[] = []
-  for (let [frameSelector, frameValue] of Object.entries(frames)) {
-    if (isStyleObject(frameValue)) {
-      blocks.push(ruleToCss(frameSelector, styleBodyToCss(frameValue, '  ')))
+  for (let [sel, val] of Object.entries(frames)) {
+    if (isStyleObject(val)) {
+      blocks.push(
+        ruleToCss(sel, styleBodyToCss(val, compact ? '' : '  ', undefined, compact), '', compact),
+      )
     }
   }
-  return blocks.join('\n')
+  return blocks.join(compact ? '' : '\n')
 }
 
-function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
-  return styleBodyToCss(styles, pad, (key, record) =>
-    key.startsWith('@') ? ruleToCss(key, atRuleBodyToCss(record, pad + '  '), pad) : undefined,
+function atRuleBodyToCss(styles: StyleObject, pad = '  ', compact = false): string {
+  return styleBodyToCss(
+    styles,
+    pad,
+    (k, r) =>
+      k.startsWith('@')
+        ? ruleToCss(k, atRuleBodyToCss(r, compact ? '' : pad + '  ', compact), pad, compact)
+        : undefined,
+    compact,
   )
 }
 
@@ -697,8 +718,12 @@ function isEmptyStyle(styles: CSSProps): boolean {
   return true
 }
 
-export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
-  let isFrozenClient = cache === clientStyleCache && Object.isFrozen(styles)
+export function processStyleClass(
+  styles: CSSProps,
+  cache: StyleCache,
+  compact = false,
+): StyleEntry {
+  let isFrozenClient = !compact && cache === clientStyleCache && Object.isFrozen(styles)
   if (isFrozenClient) {
     let cached = styleObjectCache.get(styles)
     if (cached) return cached
@@ -709,7 +734,7 @@ export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEnt
   let entry = cache.get(serialized)
   if (!entry) {
     let selector = `rmxc-${hashStyle(serialized)}`
-    entry = { selector, css: styleToCss(styles, `.${selector}`) }
+    entry = { selector, css: styleToCss(styles, `.${selector}`, compact) }
     cache.set(serialized, entry)
   }
   if (isFrozenClient) styleObjectCache.set(styles, entry)
