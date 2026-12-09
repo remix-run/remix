@@ -1,3 +1,1 @@
-Export the `ContextKey` type
-
-Libraries that export their own context keys can now annotate them (for example `export const Database: ContextKey<Database> = createContextKey<Database>()`) instead of hitting TypeScript's "cannot be named" error (TS2883) when emitting declarations.
+The `ContextKey` type is now exported, so libraries that export context keys created with `createContextKey()` can emit portable declarations instead of failing with TypeScript error TS2883.
