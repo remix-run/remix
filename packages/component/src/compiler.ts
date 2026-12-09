@@ -1,3 +1,4 @@
+import MagicString from 'magic-string'
 import { parseSync } from 'oxc-parser'
 import type {
   ArrowFunctionExpression,
@@ -2668,20 +2669,6 @@ const isIdent = (k: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)
 const formatPropKey = (k: string) => (isIdent(k) ? k : JSON.stringify(k))
 const formatPropAccess = (k: string) => (isIdent(k) ? `.${k}` : `[${JSON.stringify(k)}]`)
 
-const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-
-function encodeVlq(value: number): string {
-  let v = value < 0 ? (-value << 1) | 1 : value << 1
-  let out = ''
-  do {
-    let d = v & 31
-    v >>>= 5
-    if (v > 0) d |= 32
-    out += VLQ_CHARS[d]
-  } while (v > 0)
-  return out
-}
-
 function buildOutput(
   source: string,
   edits: TextEdit[],
@@ -2691,124 +2678,38 @@ function buildOutput(
   filename: string,
   includeMap: boolean,
 ): { code: string; map?: SourceMap } {
-  let sorted = [...edits].sort((a, b) => a[0] - b[0])
-  let chunks: string[] = []
-  let hoistChunk = `\n${hoisted}`
-
-  let lineStarts: number[] = []
-  if (includeMap) {
-    lineStarts.push(0)
-    for (let i = source.indexOf('\n'); i !== -1; i = source.indexOf('\n', i + 1)) {
-      lineStarts.push(i + 1)
-    }
+  let ms = new MagicString(source)
+  if (insertPos === 0) {
+    ms.prepend(`${header}\n${hoisted}`)
+  } else {
+    ms.prepend(header)
+    ms.appendRight(insertPos, `\n${hoisted}`)
   }
-  let posOf = (offset: number): [number, number] => {
-    let lo = 0
-    let hi = lineStarts.length - 1
-    while (lo < hi) {
-      let mid = (lo + hi + 1) >> 1
-      if (lineStarts[mid] <= offset) lo = mid
-      else hi = mid - 1
-    }
-    return [lo, offset - lineStarts[lo]]
-  }
-
-  let mappings = ''
-  let genCol = 0
-  let prevGenCol = 0
-  let prevOrigLine = 0
-  let prevOrigCol = 0
-  let lineHasSeg = false
-
-  let seg = (origLine: number, origCol: number) => {
-    if (lineHasSeg) mappings += ','
-    mappings +=
-      encodeVlq(genCol - prevGenCol) +
-      'A' +
-      encodeVlq(origLine - prevOrigLine) +
-      encodeVlq(origCol - prevOrigCol)
-    prevGenCol = genCol
-    prevOrigLine = origLine
-    prevOrigCol = origCol
-    lineHasSeg = true
-  }
-  let newline = () => {
-    mappings += ';'
-    genCol = prevGenCol = 0
-    lineHasSeg = false
-  }
-  let emitLines = (text: string, mode: 'unmapped' | 'generated' | 'verbatim', origOffset = 0) => {
-    if (!text) return
-    chunks.push(text)
-    if (!includeMap) return
-    if (mode === 'unmapped') {
-      if (genCol > 0 && text.charCodeAt(0) !== 10) {
-        if (lineHasSeg) mappings += ','
-        mappings += encodeVlq(genCol - prevGenCol)
-        prevGenCol = genCol
-        lineHasSeg = true
-      }
-      let i = 0
-      for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', i)) {
-        newline()
-        i = nl + 1
-      }
-      genCol += text.length - i
-      return
-    }
-    let [origLine, origCol] = posOf(origOffset)
-    let i = 0
-    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', i)) {
-      if (nl > i) seg(origLine, origCol)
-      newline()
-      if (mode === 'verbatim') {
-        origLine++
-        origCol = 0
-      }
-      i = nl + 1
-    }
-    if (i < text.length) {
-      seg(origLine, origCol)
-      genCol += text.length - i
-    }
-  }
-
-  emitLines(header, 'unmapped')
   let pos = 0
-  let hoistedDone = false
-  let flushHoist = () => {
-    if (hoistedDone) return
-    if (insertPos > pos) {
-      emitLines(source.slice(pos, insertPos), 'verbatim', pos)
-      pos = insertPos
-    }
-    emitLines(hoistChunk, 'unmapped')
-    hoistedDone = true
-  }
-  for (let [start, end, rep] of sorted) {
+  for (let [start, end, rep] of [...edits].sort((a, b) => a[0] - b[0])) {
     if (start < pos) continue
-    if (!hoistedDone && start >= insertPos) flushHoist()
-    if (start > pos) emitLines(source.slice(pos, start), 'verbatim', pos)
-    if (rep) emitLines(rep, 'generated', start)
+    if (start === end) {
+      if (rep) ms.appendLeft(start, rep)
+    } else if (rep) {
+      ms.overwrite(start, end, rep)
+    } else {
+      ms.remove(start, end)
+    }
     pos = end
-    if (!hoistedDone && pos === insertPos) flushHoist()
   }
-  if (!hoistedDone) flushHoist()
-  if (pos < source.length) emitLines(source.slice(pos), 'verbatim', pos)
-
-  let code = chunks.join('')
-  return includeMap
-    ? {
-        code,
-        map: {
-          version: 3,
-          file: filename,
-          sourceRoot: '',
-          sources: [filename],
-          sourcesContent: [source],
-          names: [],
-          mappings,
-        },
-      }
-    : { code }
+  let code = ms.toString()
+  if (!includeMap) return { code }
+  let raw = ms.generateMap({ file: filename, source: filename, includeContent: true })
+  return {
+    code,
+    map: {
+      version: 3,
+      file: filename,
+      sourceRoot: '',
+      sources: raw.sources,
+      sourcesContent: [source],
+      names: raw.names,
+      mappings: raw.mappings,
+    },
+  }
 }

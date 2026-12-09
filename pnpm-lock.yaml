@@ -785,6 +785,9 @@ importers:
       '@types/dom-navigation':
         specifier: ^1.0.7
         version: 1.0.7
+      magic-string:
+        specifier: ^0.30.21
+        version: 0.30.21
     devDependencies:
       '@remix-run/assert':
         specifier: workspace:*

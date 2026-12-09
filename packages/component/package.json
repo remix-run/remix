@@ -114,7 +114,8 @@
     "typescript": "catalog:"
   },
   "dependencies": {
-    "@types/dom-navigation": "^1.0.7"
+    "@types/dom-navigation": "^1.0.7",
+    "magic-string": "^0.30.21"
   },
   "peerDependencies": {
     "oxc-parser": "^0.121.0"
