@@ -62,7 +62,16 @@ const STRING_METHODS = wordSet(
   'toFixed toString toLocaleString toLocaleTimeString toLocaleDateString toUpperCase toLowerCase trim join format',
 )
 const VDOM_ONLY_IMPORTS = wordSet('createRangeRoot run attrs link createElement')
+const JSX_RUNTIME_FNS = wordSet('jsx jsxs jsxDEV')
 const REMIX_COMPONENT_SPECIFIERS = new Set(['@remix-run/component', 'remix/component'])
+const REMIX_JSX_RUNTIME_SPECIFIERS = new Set([
+  '@remix-run/component/jsx-runtime',
+  'remix/component/jsx-runtime',
+  '@remix-run/component/jsx-dev-runtime',
+  'remix/component/jsx-dev-runtime',
+])
+const syntheticComponentTags = new WeakSet<Node>()
+const syntheticHostTags = new WeakSet<Node>()
 const SVG_POSSIBLE_TAGS = wordSet(
   'svg g path circle ellipse line rect polygon polyline defs use symbol marker clipPath mask pattern ' +
     'linearGradient radialGradient stop filter text tspan textPath image foreignObject switch view desc ' +
@@ -84,7 +93,9 @@ type RemixImports = Record<
   | 'vdomApis'
   | 'fragment'
   | 'portal'
-  | 'frame',
+  | 'frame'
+  | 'jsxFns'
+  | 'jsxNamespaces',
   Set<string>
 >
 type TextEdit = [start: number, end: number, replacement: string]
@@ -1569,11 +1580,13 @@ class FileCompiler {
 }
 
 /**
- * Compiles Remix component render functions in a TSX/JSX module into zero-VDOM Slot-Blocks.
- * Unrecognized or dynamic JSX seamlessly falls back to the standard JSX runtime.
+ * Compiles Remix component render functions in a TSX/JSX or transpiled JS module (including
+ * `jsx`/`jsxs`/`jsxDEV` calls imported from the Remix automatic JSX runtime) into zero-VDOM
+ * Slot-Blocks (client) or direct HTML writes (server).
+ * Unrecognized or dynamic patterns seamlessly fall back to the standard JSX runtime.
  *
  * @param source Module source code to transform.
- * @param options Optional filename and runtime import specifier overrides.
+ * @param options Optional filename, target, and runtime import specifier overrides.
  * @returns Transformed source code and whether any component was compiled.
  */
 export function compileRemixBlocks(source: string, options: CompileOptions = {}): CompileResult {
@@ -1585,16 +1598,28 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
       ? '@remix-run/component/ssr-runtime'
       : '@remix-run/component/block-runtime')
   let includeFallback = options.includeFallback ?? target === 'server'
-  let parsed = parseSync(filename, source, {
-    lang: filename.endsWith('.jsx') ? 'jsx' : 'tsx',
-    sourceType: 'module',
-  })
+  let lang: 'tsx' | 'jsx' | 'ts' | 'js' = filename.endsWith('.tsx')
+    ? 'tsx'
+    : filename.endsWith('.jsx')
+      ? 'jsx'
+      : /\.[cm]?ts$/.test(filename)
+        ? 'ts'
+        : /\.[cm]?js$/.test(filename)
+          ? 'js'
+          : 'tsx'
+  let parsed = parseSync(filename, source, { lang, sourceType: 'module' })
   if (parsed.errors.length > 0) return { code: source, changed: false }
 
   let extra = options.componentImportSpecifiers ? new Set(options.componentImportSpecifiers) : null
   let isRemixSpec = (spec: string) =>
     REMIX_COMPONENT_SPECIFIERS.has(spec) || Boolean(extra?.has(spec))
-  let imports = collectRemixImports(parsed.program, isRemixSpec)
+  let isJsxRuntimeSpec = (spec: string) =>
+    REMIX_JSX_RUNTIME_SPECIFIERS.has(spec) ||
+    (Boolean(extra?.has(spec)) && /jsx-(?:dev-)?runtime(?:\.[cm]?[jt]s)?$/.test(spec))
+  let imports = collectRemixImports(parsed.program, isRemixSpec, isJsxRuntimeSpec)
+  if (imports.jsxFns.size > 0 || imports.jsxNamespaces.size > 0) {
+    lowerJsxRuntimeCalls(parsed.program, imports, source)
+  }
   let compiler = new FileCompiler(
     source,
     imports,
@@ -1707,6 +1732,7 @@ const IMPORT_MAP: Record<string, [keyof RemixImports, boolean?]> = {
 function collectRemixImports(
   program: Program,
   isRemixSpec: (spec: string) => boolean,
+  isJsxRuntimeSpec: (spec: string) => boolean,
 ): RemixImports {
   let result: RemixImports = {
     on: new Set(),
@@ -1718,9 +1744,26 @@ function collectRemixImports(
     fragment: new Set(['Fragment']),
     portal: new Set(),
     frame: new Set(),
+    jsxFns: new Set(),
+    jsxNamespaces: new Set(),
   }
   for (let stmt of program.body) {
-    if (stmt.type !== 'ImportDeclaration' || !isRemixSpec(stmt.source.value)) continue
+    if (stmt.type !== 'ImportDeclaration') continue
+    let specVal = stmt.source.value
+    if (isJsxRuntimeSpec(specVal)) {
+      for (let spec of stmt.specifiers) {
+        if (spec.type === 'ImportNamespaceSpecifier') {
+          result.jsxNamespaces.add(spec.local.name)
+        } else if (spec.type === 'ImportSpecifier') {
+          let imported =
+            spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
+          if (JSX_RUNTIME_FNS.has(imported)) result.jsxFns.add(spec.local.name)
+          else if (imported === 'Fragment') result.fragment.add(spec.local.name)
+        }
+      }
+      continue
+    }
+    if (!isRemixSpec(specVal)) continue
     for (let spec of stmt.specifiers) {
       if (spec.type !== 'ImportSpecifier') continue
       let imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
@@ -1734,6 +1777,220 @@ function collectRemixImports(
     }
   }
   return result
+}
+
+function isStaticMemberChain(node: Expression): boolean {
+  if (node.type === 'Identifier') return true
+  return (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.property.type === 'Identifier' &&
+    isStaticMemberChain(node.object)
+  )
+}
+
+function lowerJsxRuntimeCalls(node: unknown, imports: RemixImports, source: string): unknown {
+  if (!node || typeof node !== 'object') return node
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) node[i] = lowerJsxRuntimeCalls(node[i], imports, source)
+    return node
+  }
+  let n = node as Node & Record<string, unknown>
+  for (let key in n) {
+    if (key === 'type' || key === 'start' || key === 'end') continue
+    let val = n[key]
+    if (val && typeof val === 'object') n[key] = lowerJsxRuntimeCalls(val, imports, source)
+  }
+  if (n.type !== 'CallExpression') return n
+
+  let call = n as unknown as CallExpression
+  let callee = call.callee
+  let isJsxCall =
+    (callee.type === 'Identifier' && imports.jsxFns.has(callee.name)) ||
+    (callee.type === 'MemberExpression' &&
+      !callee.computed &&
+      callee.object.type === 'Identifier' &&
+      imports.jsxNamespaces.has(callee.object.name) &&
+      callee.property.type === 'Identifier' &&
+      JSX_RUNTIME_FNS.has(callee.property.name))
+  if (!isJsxCall || call.arguments.length < 2) return n
+  let [rawTag, rawProps, rawKey] = call.arguments
+  if (
+    rawTag.type === 'SpreadElement' ||
+    rawProps.type === 'SpreadElement' ||
+    rawKey?.type === 'SpreadElement'
+  ) {
+    return n
+  }
+
+  let propsArg = unwrapParens(rawProps)
+  if (propsArg.type !== 'ObjectExpression') return n
+  let keyArg =
+    rawKey &&
+    !(rawKey.type === 'Identifier' && rawKey.name === 'undefined') &&
+    !(rawKey.type === 'UnaryExpression' && rawKey.operator === 'void')
+      ? rawKey
+      : null
+
+  let tagArg = unwrapParens(rawTag)
+  let isFragment =
+    (tagArg.type === 'Identifier' && imports.fragment.has(tagArg.name)) ||
+    (tagArg.type === 'MemberExpression' &&
+      !tagArg.computed &&
+      tagArg.object.type === 'Identifier' &&
+      imports.jsxNamespaces.has(tagArg.object.name) &&
+      tagArg.property.type === 'Identifier' &&
+      tagArg.property.name === 'Fragment')
+  if (isFragment && keyArg) return n
+
+  let isHost =
+    tagArg.type === 'Literal' && typeof tagArg.value === 'string' && tagArg.value.length > 0
+  let isComp = !isFragment && !isHost && isStaticMemberChain(tagArg)
+  if (!isFragment && !isHost && !isComp) return n
+
+  let attrs: unknown[] = []
+  let childrenProp: Expression | null = null
+  let sawChildren = false
+
+  for (let prop of propsArg.properties) {
+    if (prop.type === 'SpreadElement') {
+      if (sawChildren) return n
+      attrs.push({
+        type: 'JSXSpreadAttribute',
+        argument: prop.argument,
+        start: prop.start,
+        end: prop.end,
+      })
+      continue
+    }
+    if (prop.kind !== 'init' || prop.computed) return n
+    let keyName = getStaticObjectKey(prop)
+    if (keyName === null) return n
+    if (keyName === 'children') {
+      if (sawChildren) return n
+      sawChildren = true
+      childrenProp = prop.value
+      continue
+    }
+    let colon = keyName.indexOf(':')
+    let attrName =
+      colon > 0
+        ? {
+            type: 'JSXNamespacedName',
+            namespace: {
+              type: 'JSXIdentifier',
+              name: keyName.slice(0, colon),
+              start: prop.key.start,
+              end: prop.key.end,
+            },
+            name: {
+              type: 'JSXIdentifier',
+              name: keyName.slice(colon + 1),
+              start: prop.key.start,
+              end: prop.key.end,
+            },
+            start: prop.key.start,
+            end: prop.key.end,
+          }
+        : { type: 'JSXIdentifier', name: keyName, start: prop.key.start, end: prop.key.end }
+    let attrValue =
+      prop.value.type === 'Literal' && typeof prop.value.value === 'string'
+        ? prop.value
+        : {
+            type: 'JSXExpressionContainer',
+            expression: prop.value,
+            start: prop.value.start,
+            end: prop.value.end,
+          }
+    attrs.push({
+      type: 'JSXAttribute',
+      name: attrName,
+      value: attrValue,
+      start: prop.start,
+      end: prop.end,
+    })
+  }
+
+  if (keyArg) {
+    attrs.push({
+      type: 'JSXAttribute',
+      name: { type: 'JSXIdentifier', name: 'key', start: keyArg.start, end: keyArg.end },
+      value:
+        keyArg.type === 'Literal' && typeof keyArg.value === 'string'
+          ? keyArg
+          : {
+              type: 'JSXExpressionContainer',
+              expression: keyArg,
+              start: keyArg.start,
+              end: keyArg.end,
+            },
+      start: keyArg.start,
+      end: keyArg.end,
+    })
+  }
+
+  let exprToChild = (e: Expression): unknown => {
+    let t = (e as unknown as { type: string }).type
+    if (t === 'JSXElement' || t === 'JSXFragment') return e
+    if (
+      e.type === 'Literal' &&
+      typeof e.value === 'string' &&
+      !e.value.includes('\n') &&
+      !e.value.includes('\r')
+    ) {
+      return { type: 'JSXText', value: e.value, raw: e.raw ?? '', start: e.start, end: e.end }
+    }
+    return { type: 'JSXExpressionContainer', expression: e, start: e.start, end: e.end }
+  }
+
+  let children: unknown[] = []
+  if (childrenProp !== null) {
+    if (
+      childrenProp.type === 'ArrayExpression' &&
+      !childrenProp.elements.some((el) => !el || el.type === 'SpreadElement')
+    ) {
+      children = (childrenProp.elements as Expression[]).map(exprToChild)
+    } else {
+      children = [exprToChild(childrenProp)]
+    }
+  }
+
+  if (isFragment) {
+    if (attrs.length > 0) return n
+    return {
+      type: 'JSXFragment',
+      openingFragment: { type: 'JSXOpeningFragment', start: call.start, end: call.start },
+      closingFragment: { type: 'JSXClosingFragment', start: call.end, end: call.end },
+      children,
+      start: call.start,
+      end: call.end,
+    }
+  }
+
+  let tagNameNode = {
+    type: 'JSXIdentifier',
+    name: isHost ? (tagArg as { value: string }).value : source.slice(tagArg.start, tagArg.end),
+    start: tagArg.start,
+    end: tagArg.end,
+  } as unknown as Node
+  if (isComp) syntheticComponentTags.add(tagNameNode)
+  else syntheticHostTags.add(tagNameNode)
+
+  return {
+    type: 'JSXElement',
+    openingElement: {
+      type: 'JSXOpeningElement',
+      name: tagNameNode,
+      attributes: attrs,
+      selfClosing: children.length === 0,
+      start: call.start,
+      end: call.end,
+    },
+    closingElement: null,
+    children,
+    start: call.start,
+    end: call.end,
+  }
 }
 
 function findReturnedRenderFn(
@@ -1870,6 +2127,8 @@ function getJsxTagInfo(el: JSXElement): { name: string; isComponent: boolean } |
   let nameNode = el.openingElement.name
   if (nameNode.type !== 'JSXIdentifier') return null
   let name = nameNode.name
+  if (syntheticComponentTags.has(nameNode)) return { name, isComponent: true }
+  if (syntheticHostTags.has(nameNode)) return { name, isComponent: false }
   let first = name.charCodeAt(0)
   return { name, isComponent: (first >= 65 && first <= 90) || name === '_' || name === '$' }
 }

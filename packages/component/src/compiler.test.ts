@@ -11,8 +11,14 @@ import { processStyleClass } from './style/css-mixin.ts'
 function compileValid(source: string, options: CompileOptions = {}) {
   let result = compileRemixBlocks(source, options)
   assert.equal(result.changed, true)
-  let reparsed = parseSync(options.filename ?? 'mod.tsx', result.code, {
-    lang: 'tsx',
+  let filename = options.filename ?? 'mod.tsx'
+  let lang: 'tsx' | 'jsx' | 'ts' | 'js' = filename.endsWith('.js')
+    ? 'js'
+    : filename.endsWith('.jsx')
+      ? 'jsx'
+      : 'tsx'
+  let reparsed = parseSync(filename, result.code, {
+    lang,
     sourceType: 'module',
   })
   assert.equal(reparsed.errors.length, 0)
@@ -322,5 +328,69 @@ describe('compileRemixBlocks', () => {
     assert.equal(bodyHtml, expected)
     assert.ok(bodyHtml.includes('Alpha &amp; &lt;Beta&gt;'))
     assert.ok(bodyHtml.includes('Remix has blocked a javascript: URL'))
+  })
+
+  it('compiles published JS modules using automatic jsx/jsxs/jsxDEV runtime calls for client and SSR', () => {
+    let source = `
+      import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from '@remix-run/component/jsx-runtime'
+      import { on, css } from '@remix-run/component'
+
+      let b = (handle) => () => _jsx('span', { class: 'badge', children: handle.props.label })
+
+      export function Card(handle) {
+        return () =>
+          _jsxs('section', {
+            class: 'card',
+            style: { padding: 8, color: handle.props.color },
+            mix: css({ display: 'flex' }),
+            children: [
+              _jsx(b, { label: handle.props.title }),
+              _jsx('ul', {
+                children: handle.props.items.map((item) =>
+                  _jsx('li', { mix: on('click', () => handle.props.onSelect(item.id)), children: item.label }, item.id)
+                ),
+              }),
+              _jsx(_Fragment, { children: _jsx('p', { children: 'Footer' }) }),
+              _jsx('div', handle.props.dynamicProps),
+            ],
+          })
+      }
+    `
+    let clientCode = compileValid(source, { filename: 'card.js', target: 'client' })
+    assert.ok(clientCode.includes('_def('))
+    assert.ok(clientCode.includes('_comp(_st.s0, b,'))
+    assert.ok(clientCode.includes('_kl('))
+    assert.ok(clientCode.includes('_each('))
+    assert.ok(clientCode.includes('_on('))
+    assert.ok(clientCode.includes('_cssStatic('))
+    assert.ok(clientCode.includes('_sp('))
+    // Non-object-literal props falls back cleanly to original _jsx() call
+    assert.ok(clientCode.includes("_dyn(_st.s3, _jsx('div', handle.props.dynamicProps))"))
+
+    let serverCode = compileValid(source, { filename: 'card.js', target: 'server' })
+    assert.ok(serverCode.includes('_ssrCompiled('))
+    assert.ok(serverCode.includes('_ssrComp(_c, _o, b,'))
+    assert.ok(serverCode.includes('_ssrStyleMix('))
+    assert.ok(serverCode.includes('_ssrCssStatic('))
+    assert.ok(serverCode.includes('for (let _i0 = 0'))
+    assert.ok(serverCode.includes('<p>Footer</p>'))
+    assert.ok(serverCode.includes("_ssrNode(_c, _o, _jsx('div', handle.props.dynamicProps))"))
+
+    // Also supports jsxDEV from remix/component/jsx-dev-runtime with void 0 key
+    let devSource = `
+      import { jsxDEV as _jsxDEV } from 'remix/component/jsx-dev-runtime'
+      export const Pill = (handle) => () => _jsxDEV('span', { class: 'pill', children: handle.props.text }, void 0, false)
+    `
+    let devCode = compileValid(devSource, { filename: 'pill.js' })
+    assert.ok(devCode.includes('_def("<span class=\\"pill\\"> </span>"'))
+    assert.ok(devCode.includes('_sole('))
+
+    // Never transforms jsx() imported from non-Remix runtimes
+    let reactSource = `
+      import { jsx as _jsx } from 'react/jsx-runtime'
+      export const Other = (props) => () => _jsx('span', { children: props.label })
+    `
+    let reactRes = compileRemixBlocks(reactSource, { filename: 'other.js' })
+    assert.equal(reactRes.changed, false)
   })
 })
