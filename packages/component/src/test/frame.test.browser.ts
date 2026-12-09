@@ -66,7 +66,9 @@ describe('frames', () => {
       {
         start(controller) {
           controller.enqueue(encoder.encode('<p>İstanbul</p><TeM'))
-          controller.enqueue(encoder.encode('plate id="chunk-split-frame"><b>Ready</b></template>'))
+          controller.enqueue(
+            encoder.encode('plate id="chunk-split-frame" data-rmx-frame><b>Ready</b></template>'),
+          )
         },
         async pull(controller) {
           drained.resolve()
@@ -86,6 +88,29 @@ describe('frames', () => {
       await replacement
     }
     expect(root.innerHTML).toBe('<p>İstanbul</p>')
+  })
+
+  it('keeps application templates in streamed frame html', async (t) => {
+    let root = document.createElement('div')
+    root.innerHTML = '<p>Initial</p>'
+    let frame = createTestFrame(root, { resolveFrame: () => '' })
+    t.after(() => frame.dispose())
+    await frame.ready()
+
+    let encoder = new TextEncoder()
+    let stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('<p>Before</p><template id="row-tem'))
+        controller.enqueue(encoder.encode('plate"><p>Row</p></template><p>After</p>'))
+        controller.close()
+      },
+    })
+    await frame.handle.replace(stream)
+
+    let template = root.querySelector<HTMLTemplateElement>('template#row-template')
+    expect(template?.content.textContent).toBe('Row')
+    expect(root.querySelector('p:last-child')?.textContent).toBe('After')
+    expect(consumeFrameTemplate('row-template')).toBe(null)
   })
 
   it('preserves doctype-looking text in frame script data', async (t) => {
