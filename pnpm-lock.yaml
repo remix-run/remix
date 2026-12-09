@@ -798,6 +798,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.4
+      oxc-parser:
+        specifier: ^0.121.0
+        version: 0.121.0
       playwright:
         specifier: 'catalog:'
         version: 1.63.0
@@ -929,6 +932,15 @@ importers:
         version: 19.2.3(@types/react@19.2.7)
 
   packages/component/bench/frameworks/remix:
+    dependencies:
+      '@remix-run/component':
+        specifier: workspace:^
+        version: link:../../..
+      esbuild:
+        specifier: ^0.27.1
+        version: 0.27.7
+
+  packages/component/bench/frameworks/remix-blocks:
     dependencies:
       '@remix-run/component':
         specifier: workspace:^
@@ -2021,6 +2033,9 @@ importers:
       mysql2:
         specifier: ^3.15.3
         version: 3.16.3
+      oxc-parser:
+        specifier: ^0.121.0
+        version: 0.121.0
       pg:
         specifier: ^8.16.3
         version: 8.18.0

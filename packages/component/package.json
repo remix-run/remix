@@ -29,6 +29,14 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./block-runtime": {
+      "types": "./src/block-runtime.ts",
+      "default": "./src/block-runtime.ts"
+    },
+    "./compiler": {
+      "types": "./src/compiler.ts",
+      "default": "./src/compiler.ts"
+    },
     "./dev/refresh": {
       "types": "./src/dev/refresh.ts",
       "default": "./src/dev/refresh.ts"
@@ -45,6 +53,10 @@
       "types": "./src/server.ts",
       "default": "./src/server.ts"
     },
+    "./ssr-runtime": {
+      "types": "./src/ssr-runtime.ts",
+      "default": "./src/ssr-runtime.ts"
+    },
     "./test": {
       "types": "./src/test.ts",
       "default": "./src/test.ts"
@@ -56,6 +68,14 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./block-runtime": {
+        "types": "./dist/block-runtime.d.ts",
+        "default": "./dist/block-runtime.js"
+      },
+      "./compiler": {
+        "types": "./dist/compiler.d.ts",
+        "default": "./dist/compiler.js"
       },
       "./dev/refresh": {
         "types": "./dist/dev/refresh.d.ts",
@@ -73,6 +93,10 @@
         "types": "./dist/server.d.ts",
         "default": "./dist/server.js"
       },
+      "./ssr-runtime": {
+        "types": "./dist/ssr-runtime.d.ts",
+        "default": "./dist/ssr-runtime.js"
+      },
       "./test": {
         "types": "./dist/test.d.ts",
         "default": "./dist/test.js"
@@ -85,11 +109,20 @@
     "@remix-run/multiple-import-maps-polyfill": "workspace:^",
     "@remix-run/test": "workspace:*",
     "@types/node": "catalog:",
+    "oxc-parser": "^0.121.0",
     "playwright": "catalog:",
     "typescript": "catalog:"
   },
   "dependencies": {
     "@types/dom-navigation": "^1.0.7"
+  },
+  "peerDependencies": {
+    "oxc-parser": "^0.121.0"
+  },
+  "peerDependenciesMeta": {
+    "oxc-parser": {
+      "optional": true
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

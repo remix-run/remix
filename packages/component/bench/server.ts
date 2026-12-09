@@ -79,8 +79,10 @@ router.get(routes.index, () => {
 
 let server = http.createServer(createRequestListener(router.fetch))
 
-server.listen(44100, () => {
-  console.log('Benchmark server running at http://localhost:44100')
+const PORT = Number(process.env.PORT || 44100)
+
+server.listen(PORT, () => {
+  console.log(`Benchmark server running at http://localhost:${PORT}`)
 })
 
 function shutdown() {

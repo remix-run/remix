@@ -1,0 +1,2009 @@
+import { parseSync } from 'oxc-parser'
+import type {
+  ArrowFunctionExpression,
+  CallExpression,
+  Expression,
+  Function as OxcFunction,
+  JSXAttribute,
+  JSXChild,
+  JSXElement,
+  Node,
+  Program,
+  Statement,
+} from 'oxc-parser'
+
+import { processStyleClass, type CSSProps } from './style/css-mixin.ts'
+import {
+  camelToKebab,
+  EXEC_URL_ATTR,
+  isAllowedHostPropName,
+  normalizeAttributeName,
+  normalizeCssValue,
+  sanitizeUrlAttribute,
+  shouldStringifyBooleanAttribute,
+} from './runtime/core.ts'
+
+export interface CompileOptions {
+  filename?: string
+  /** Compilation target: `'client'` (default) emits Slot-Blocks; `'server'` emits direct SSR HTML writes. */
+  target?: 'client' | 'server'
+  runtimeImport?: string
+  /** Additional import specifiers that export Remix built-in mixins/components (e.g. `'../index.ts'`). */
+  componentImportSpecifiers?: readonly string[]
+  /** Keep the original render function as a 0-arg fallback for universal SSR + browser test files. */
+  includeFallback?: boolean
+  /** Re-verify compile-time static attributes and classes on hydration (for static-mismatch tests). */
+  syncStaticOnHydrate?: boolean
+}
+
+export interface CompileResult {
+  code: string
+  changed: boolean
+}
+
+const wordSet = (s: string) => new Set(s.split(' '))
+const VOID_ELEMENTS = wordSet(
+  'area base br col embed hr img input link meta param source track wbr',
+)
+const SKIPPED_HOST_TAGS = wordSet('head html body script style')
+const SSR_SKIPPED_HOST_TAGS = wordSet('head html body script style textarea select option optgroup')
+const SSR_OMITTED_PROPS = wordSet('children mix key animate innerHTML on')
+const RAW_HTML_PROPS = wordSet('innerHTML srcDoc srcdoc outerHTML')
+const NON_REFLECTED_DOM_PROPS = wordSet(
+  'indeterminate muted defaultMuted volume playbackRate defaultPlaybackRate preservesPitch',
+)
+const FORM_SPECIAL_TAGS = wordSet('input textarea select option')
+const FORM_SPECIAL_PROPS = wordSet('value checked defaultValue defaultChecked selected')
+const TAG_ARG_ELEMENTS = wordSet('select option input textarea output audio video object')
+const NAMESPACED_CAMEL_ATTRS = wordSet(
+  'xmlLang xmlSpace xlinkTitle xlinkActuate xlinkArcrole xlinkRole xlinkShow xlinkType',
+)
+const STRING_METHODS = wordSet(
+  'toFixed toString toLocaleString toLocaleTimeString toLocaleDateString toUpperCase toLowerCase trim join format',
+)
+const VDOM_ONLY_IMPORTS = wordSet('createRangeRoot run attrs link createElement')
+const REMIX_COMPONENT_SPECIFIERS = new Set(['@remix-run/component', 'remix/component'])
+const SVG_POSSIBLE_TAGS = wordSet(
+  'svg g path circle ellipse line rect polygon polyline defs use symbol marker clipPath mask pattern ' +
+    'linearGradient radialGradient stop filter text tspan textPath image foreignObject switch view desc ' +
+    'metadata animate animateMotion animateTransform mpath set a title feBlend feColorMatrix ' +
+    'feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight ' +
+    'feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode ' +
+    'feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence',
+)
+
+const isNamespacedAttr = (n: string) =>
+  n.startsWith('xml:') || n.startsWith('xlink:') || NAMESPACED_CAMEL_ATTRS.has(n)
+
+type RemixImports = Record<
+  | 'on'
+  | 'ref'
+  | 'css'
+  | 'createMixin'
+  | 'createRoot'
+  | 'vdomApis'
+  | 'fragment'
+  | 'portal'
+  | 'frame',
+  Set<string>
+>
+type TextEdit = [start: number, end: number, replacement: string]
+type CompiledMixin =
+  | {
+      kind: 'on'
+      eventType: string
+      eventTypeExpr: string
+      handlerNode: Expression
+      handlerSource: string
+      captureExpr: string | null
+      staticType: boolean
+      inlineHandler: boolean
+      noSignal: boolean
+    }
+  | { kind: 'ref'; cbSource: string }
+  | { kind: 'css-static'; selector: string; rule: string }
+  | { kind: 'css-dyn'; styleSource: string }
+
+class ParsedHostAttrs {
+  staticAttrs: string[] = []
+  hydrateStaticAttrs: Array<[string, unknown]> = []
+  staticClasses: string[] = []
+  dynamicClassExprs: string[] = []
+  staticStyleStr: string | null = null
+  staticStyleParts: string[] = []
+  dynamicStyleProps: Array<[string, string]> = []
+  dynamicStyleObjExpr: string | null = null
+  hasStyleObject = false
+  dynamicAttrs: Array<[string, string]> = []
+  mixins: CompiledMixin[] = []
+  valueExpr: string | null = null
+  checkedExpr: string | null = null
+  defaultValueExpr: string | null = null
+  selectedExpr: string | null = null
+
+  needsRef(): boolean {
+    return (
+      this.dynamicClassExprs.length > 0 ||
+      this.dynamicStyleProps.length > 0 ||
+      this.dynamicStyleObjExpr !== null ||
+      this.dynamicAttrs.length > 0 ||
+      this.mixins.length > 0 ||
+      this.staticStyleStr !== null ||
+      this.valueExpr !== null ||
+      this.checkedExpr !== null ||
+      this.defaultValueExpr !== null ||
+      this.selectedExpr !== null
+    )
+  }
+}
+
+class BlockBuildContext {
+  isSvg: boolean
+  loop: { itemParam: string; indexParam: string | null; preambleSource: string } | null
+  htmlParts: string[] = []
+  nodeRefs: Array<{
+    varName: string
+    parentVar: string
+    pathSteps: Array<'c' | 'n'>
+    hydrateExpr?: string
+  }> = []
+  nextNodeId = 0
+  nextValId = 0
+  nextSlotId = 0
+  hasSoleSlot = false
+  nextCacheIdx = 0
+  nextUid = 0
+  staticCss: Array<[string, string]> = []
+  initLines: string[] = []
+  patchLines: string[] = []
+  disposeLines: string[] = []
+  disposableVars: string[] = []
+  initFields: string[] = []
+  hasCleanup = false
+  selectInits: Array<[string, string | null, string | null]> = []
+  optionInits: Array<[string, string]> = []
+
+  constructor(isSvg: boolean, loop: BlockBuildContext['loop']) {
+    this.isSvg = isSvg
+    this.loop = loop
+  }
+}
+
+interface MapCallInfo {
+  arrayExpr: string
+  itemParam: string
+  indexParam: string | null
+  preambleSource: string
+  returnEl: JSXElement
+}
+
+type PlannedChild =
+  | { kind: 'static-text'; text: string }
+  | { kind: 'static-el'; el: JSXElement; isSvg: boolean }
+  | { kind: 'slot'; child: JSXChild }
+
+class FileCompiler {
+  source: string
+  imports: RemixImports
+  hoistedDecls: string[] = []
+  usedRuntime = new Set<string>()
+  nextBlockId = 0
+  nextCssId = 0
+  cssConstMap = new Map<string, [string, string]>()
+  edits: TextEdit[] = []
+  renderLocals = new Set<string>()
+  target: 'client' | 'server'
+  includeFallback: boolean
+  syncStaticOnHydrate: boolean
+  usesVdomFallback = false
+  nextSsrLoopId = 0
+
+  constructor(
+    source: string,
+    imports: RemixImports,
+    target: 'client' | 'server' = 'client',
+    includeFallback = false,
+    syncStaticOnHydrate = false,
+  ) {
+    this.source = source
+    this.imports = imports
+    this.target = target
+    this.includeFallback = includeFallback
+    this.syncStaticOnHydrate = syncStaticOnHydrate
+  }
+
+  use(name: string): string {
+    this.usedRuntime.add(name)
+    return name
+  }
+
+  slice(node: { start: number; end: number }): string {
+    return this.source.slice(node.start, node.end)
+  }
+
+  isSpecialComponent(name: string): boolean {
+    return (
+      this.imports.fragment.has(name) ||
+      this.imports.portal.has(name) ||
+      this.imports.frame.has(name)
+    )
+  }
+
+  internStaticCss(selector: string, rule: string): [string, string] {
+    let existing = this.cssConstMap.get(selector)
+    if (existing) return existing
+    let id = this.nextCssId++
+    let entry: [string, string] = [`_cs${id}`, `_cr${id}`]
+    this.hoistedDecls.push(
+      `const ${entry[0]} = ${JSON.stringify(selector)}, ${entry[1]} = ${JSON.stringify(rule)}`,
+    )
+    this.cssConstMap.set(selector, entry)
+    return entry
+  }
+
+  compileRenderExpression(expr: Expression, slotVar: string): string {
+    let u = unwrapParens(expr)
+    if (
+      (u.type === 'Literal' && (u.value === null || typeof u.value === 'boolean')) ||
+      (u.type === 'Identifier' && u.name === 'undefined')
+    ) {
+      return `${this.use('_empty')}(${slotVar})`
+    }
+    if (u.type === 'ConditionalExpression') {
+      return `if (${this.slice(u.test)}) { ${this.compileRenderExpression(u.consequent, slotVar)} } else { ${this.compileRenderExpression(u.alternate, slotVar)} }`
+    }
+    if (u.type === 'LogicalExpression' && u.operator === '&&') {
+      return `if (${this.slice(u.left)}) { ${this.compileRenderExpression(u.right, slotVar)} } else { ${this.use('_empty')}(${slotVar}) }`
+    }
+    if (u.type === 'JSXElement') return this.compileJsxElementIntoSlot(u, slotVar, false)
+    if (u.type === 'JSXFragment') {
+      let sig = filterSignificantChildren(u.children)
+      if (sig.length === 0) return `${this.use('_empty')}(${slotVar})`
+      if (sig.length === 1) {
+        let only = sig[0]
+        if (only.type === 'JSXElement') return this.compileJsxElementIntoSlot(only, slotVar, false)
+        if (
+          only.type === 'JSXExpressionContainer' &&
+          only.expression.type !== 'JSXEmptyExpression'
+        ) {
+          return this.compileRenderExpression(only.expression, slotVar)
+        }
+      }
+      this.usesVdomFallback = true
+    }
+    return `${this.use('_dyn')}(${slotVar}, ${this.slice(expr)})`
+  }
+
+  compileJsxElementIntoSlot(el: JSXElement, slotVar: string, isSvg: boolean): string {
+    let tagInfo = getJsxTagInfo(el)
+    if (!tagInfo) {
+      this.usesVdomFallback = true
+      return `${this.use('_dyn')}(${slotVar}, ${this.slice(el)})`
+    }
+    if (tagInfo.isComponent) {
+      if (this.isSpecialComponent(tagInfo.name)) {
+        this.usesVdomFallback = true
+        return `${this.use('_dyn')}(${slotVar}, ${this.slice(el)})`
+      }
+      let { hasSpread, propsEntries, spreadParts, keyExpr } = this.extractComponentProps(el, true)
+      if (hasSpread) {
+        return `${this.use('_comp')}(${slotVar}, ${tagInfo.name}, { ${spreadParts.join(', ')} }, ${keyExpr ?? 'undefined'}, true)`
+      }
+      if (propsEntries.length === 0) {
+        return keyExpr
+          ? `${this.use('_comp')}(${slotVar}, ${tagInfo.name}, undefined, ${keyExpr})`
+          : `${this.use('_comp')}(${slotVar}, ${tagInfo.name})`
+      }
+      let setters = propsEntries.map(([k, v]) => `_p${formatPropAccess(k)} = ${v}`).join('; ')
+      return `${this.use('_comp')}(${slotVar}, ${tagInfo.name}, (_p) => { ${setters} }${keyExpr ? `, ${keyExpr}` : ''})`
+    }
+    if (!this.canCompileHostElement(el)) {
+      this.usesVdomFallback = true
+      return `${this.use('_dyn')}(${slotVar}, ${this.slice(el)})`
+    }
+    let compiled = this.compileHostBlock(el, isSvg || tagInfo.name === 'svg', null)
+    let keyExpr = this.getKeyAttrExpr(el)
+    let patchParams = compiled.patchBody.includes('_h') ? '(_st, _h)' : '(_st)'
+    return `${this.use('_block')}(${slotVar}, ${compiled.defName}, ${patchParams} => {\n${compiled.patchBody}\n}${keyExpr ? `, ${keyExpr}` : ''})`
+  }
+
+  extractComponentProps(el: JSXElement, compileJsx: boolean) {
+    let hasSpread = false
+    let propsEntries: Array<[string, string]> = []
+    let spreadParts: string[] = []
+    let keyExpr: string | null = null
+
+    for (let attr of el.openingElement.attributes) {
+      if (attr.type === 'JSXSpreadAttribute') {
+        hasSpread = true
+        spreadParts.push(`...${this.slice(attr.argument)}`)
+        continue
+      }
+      let name = getJsxAttrName(attr)
+      if (!name) continue
+      let valExpr = this.getJsxAttrValueExpr(attr)
+      if (name === 'key') keyExpr = valExpr
+      else {
+        propsEntries.push([name, valExpr])
+        spreadParts.push(`${formatPropKey(name)}: ${valExpr}`)
+      }
+    }
+
+    let childrenExpr = this.compileChildrenExpr(el, compileJsx)
+    if (childrenExpr !== null) {
+      propsEntries.push(['children', childrenExpr])
+      spreadParts.push(`children: ${childrenExpr}`)
+    }
+    return { hasSpread, propsEntries, spreadParts, keyExpr }
+  }
+
+  compileChildrenExpr(el: JSXElement, compileJsx: boolean): string | null {
+    let parts: string[] = []
+    for (let child of filterSignificantChildren(el.children)) {
+      if (child.type === 'JSXText') {
+        let cleaned = cleanJsxText(child.value)
+        if (cleaned) parts.push(JSON.stringify(cleaned))
+      } else if (child.type === 'JSXExpressionContainer') {
+        if (child.expression.type !== 'JSXEmptyExpression') parts.push(this.slice(child.expression))
+      } else if (compileJsx && child.type === 'JSXElement') {
+        let tagInfo = getJsxTagInfo(child)
+        if (tagInfo && !tagInfo.isComponent && this.canCompileHostElement(child)) {
+          let compiled = this.compileHostBlock(child, tagInfo.name === 'svg', null)
+          let keyExpr = this.getKeyAttrExpr(child)
+          let patchParams = compiled.patchBody.includes('_h') ? '(_st, _h)' : '(_st)'
+          parts.push(
+            `${this.use('_thunk')}(${compiled.defName}, ${patchParams} => {\n${compiled.patchBody}\n}${keyExpr ? `, ${keyExpr}` : ''})`,
+          )
+        } else {
+          parts.push(this.slice(child))
+        }
+      } else {
+        parts.push(this.slice(child))
+      }
+    }
+    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : `[${parts.join(', ')}]`
+  }
+
+  getKeyAttrExpr(el: JSXElement): string | null {
+    for (let attr of el.openingElement.attributes) {
+      if (attr.type === 'JSXAttribute' && getJsxAttrName(attr) === 'key') {
+        return this.getJsxAttrValueExpr(attr)
+      }
+    }
+    return null
+  }
+
+  getJsxAttrValueExpr(attr: JSXAttribute): string {
+    if (attr.value === null) return 'true'
+    if (attr.value.type === 'Literal') return JSON.stringify(attr.value.value)
+    if (attr.value.type === 'JSXExpressionContainer') {
+      return attr.value.expression.type === 'JSXEmptyExpression'
+        ? 'undefined'
+        : this.slice(attr.value.expression)
+    }
+    return this.slice(attr.value)
+  }
+
+  canCompileHostElement(el: JSXElement, isSsr = false): boolean {
+    let tagInfo = getJsxTagInfo(el)
+    if (!tagInfo || tagInfo.isComponent) return false
+    if ((isSsr ? SSR_SKIPPED_HOST_TAGS : SKIPPED_HOST_TAGS).has(tagInfo.name.toLowerCase())) {
+      return false
+    }
+    for (let attr of el.openingElement.attributes) {
+      if (attr.type === 'JSXSpreadAttribute') return false
+      let name = getJsxAttrName(attr)
+      if (!name || RAW_HTML_PROPS.has(name)) return false
+      if (name === 'mix' && !this.parseStaticMixAttr(attr)) return false
+      if (
+        isSsr &&
+        tagInfo.name === 'input' &&
+        (name === 'defaultValue' || name === 'defaultChecked')
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  parseStaticMixAttr(attr: JSXAttribute): CompiledMixin[] | null {
+    if (attr.value?.type !== 'JSXExpressionContainer') return null
+    let expr = attr.value.expression
+    if (expr.type === 'JSXEmptyExpression') return []
+    let items: Expression[]
+    if (expr.type === 'ArrayExpression') {
+      if (expr.elements.some((item) => !item || item.type === 'SpreadElement')) return null
+      items = expr.elements as Expression[]
+    } else {
+      items = [expr]
+    }
+
+    let compiled: CompiledMixin[] = []
+    for (let item of items) {
+      let u = unwrapParens(item)
+      if (u.type !== 'CallExpression' || u.callee.type !== 'Identifier') return null
+      let callee = u.callee.name
+      let args = u.arguments
+
+      if (this.imports.on.has(callee)) {
+        if (args.length < 2 || args.length > 3 || args.some((a) => a.type === 'SpreadElement')) {
+          return null
+        }
+        let [typeArg, handlerArg, captureArg] = args as Expression[]
+        let staticType = typeArg.type === 'Literal' && typeof typeArg.value === 'string'
+        let isFn =
+          handlerArg.type === 'ArrowFunctionExpression' || handlerArg.type === 'FunctionExpression'
+        compiled.push({
+          kind: 'on',
+          eventType:
+            typeArg.type === 'Literal' && typeof typeArg.value === 'string' ? typeArg.value : '',
+          eventTypeExpr: this.slice(typeArg),
+          handlerNode: handlerArg,
+          handlerSource: this.slice(handlerArg),
+          captureExpr: captureArg ? this.slice(captureArg) : null,
+          staticType,
+          inlineHandler: isFn,
+          noSignal:
+            (handlerArg.type === 'ArrowFunctionExpression' ||
+              handlerArg.type === 'FunctionExpression') &&
+            handlerArg.params.length < 2 &&
+            !handlerArg.params.some((p) => p.type === 'RestElement'),
+        })
+      } else if (this.imports.ref.has(callee)) {
+        if (args.length !== 1 || args[0].type === 'SpreadElement') return null
+        compiled.push({ kind: 'ref', cbSource: this.slice(args[0]) })
+      } else if (this.imports.css.has(callee)) {
+        if (args.length !== 1 || args[0].type === 'SpreadElement') return null
+        let staticObj = tryEvalStaticStyleObject(args[0])
+        if (staticObj !== null) {
+          let entry = processStyleClass(staticObj as CSSProps, new Map())
+          if (entry.selector) {
+            compiled.push({ kind: 'css-static', selector: entry.selector, rule: entry.css })
+          }
+        } else {
+          compiled.push({ kind: 'css-dyn', styleSource: this.slice(args[0]) })
+        }
+      } else {
+        return null
+      }
+    }
+    return compiled
+  }
+
+  parseHostAttrs(
+    el: JSXElement,
+    tag: string,
+    isSvg: boolean,
+    dynamicSvg: boolean,
+    isSsr: boolean,
+  ): ParsedHostAttrs {
+    let out = new ParsedHostAttrs()
+
+    for (let attr of el.openingElement.attributes) {
+      if (attr.type !== 'JSXAttribute') continue
+      let name = getJsxAttrName(attr)
+      if (!name || name === 'key') continue
+
+      if (name === 'mix') {
+        let parsed = this.parseStaticMixAttr(attr)
+        if (parsed) out.mixins.push(...parsed)
+        continue
+      }
+      if (isSsr && (SSR_OMITTED_PROPS.has(name) || !isAllowedHostPropName(name))) continue
+
+      if (name === 'class' || name === 'className') {
+        if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
+          if (attr.value.value) out.staticClasses.push(attr.value.value)
+        } else {
+          out.dynamicClassExprs.push(this.getJsxAttrValueExpr(attr))
+        }
+        continue
+      }
+
+      if (name === 'style') {
+        if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
+          out.staticStyleStr = attr.value.value
+          out.staticStyleParts.push(attr.value.value)
+          out.hydrateStaticAttrs.push(['style', attr.value.value])
+        } else if (
+          attr.value?.type === 'JSXExpressionContainer' &&
+          attr.value.expression.type === 'ObjectExpression' &&
+          !attr.value.expression.properties.some((p) => p.type === 'SpreadElement')
+        ) {
+          out.hasStyleObject = true
+          let obj = attr.value.expression
+          for (let prop of obj.properties) {
+            if (prop.type !== 'Property') continue
+            let keyName = getStaticObjectKey(prop)
+            if (keyName === null) {
+              out.dynamicStyleObjExpr = this.slice(obj)
+              out.staticStyleParts.length = out.dynamicStyleProps.length = 0
+              out.hasStyleObject = false
+              break
+            }
+            let sv = tryEvalStaticPrimitive(prop.value)
+            if (sv === NOT_STATIC) {
+              out.dynamicStyleProps.push([keyName, this.slice(prop.value)])
+            } else if (sv != null && typeof sv !== 'boolean') {
+              let norm = normalizeCssValue(keyName, sv)
+              if (norm !== undefined) {
+                out.staticStyleParts.push(
+                  isSsr ? `${camelToKebab(keyName)}: ${norm};` : `${camelToKebab(keyName)}:${norm}`,
+                )
+              }
+            }
+          }
+        } else {
+          out.dynamicStyleObjExpr = this.getJsxAttrValueExpr(attr)
+        }
+        continue
+      }
+
+      if (!isSsr && FORM_SPECIAL_TAGS.has(tag)) {
+        if (name === 'value' && tag !== 'option') out.valueExpr = this.getJsxAttrValueExpr(attr)
+        else if (name === 'checked' && tag === 'input')
+          out.checkedExpr = this.getJsxAttrValueExpr(attr)
+        else if (name === 'defaultValue' && tag !== 'option') {
+          out.defaultValueExpr = this.getJsxAttrValueExpr(attr)
+        } else if (name === 'selected' && tag === 'option') {
+          out.selectedExpr = this.getJsxAttrValueExpr(attr)
+        }
+      }
+
+      let canBake = isSsr
+        ? !dynamicSvg || (name === name.toLowerCase() && !name.includes(':'))
+        : !(FORM_SPECIAL_TAGS.has(tag) && FORM_SPECIAL_PROPS.has(name)) &&
+          !NON_REFLECTED_DOM_PROPS.has(name) &&
+          !isNamespacedAttr(name)
+
+      if (canBake) {
+        let sv =
+          attr.value === null
+            ? true
+            : attr.value.type === 'Literal' && typeof attr.value.value === 'string'
+              ? attr.value.value
+              : attr.value.type === 'JSXExpressionContainer' &&
+                  attr.value.expression.type !== 'JSXEmptyExpression'
+                ? tryEvalStaticPrimitive(attr.value.expression)
+                : NOT_STATIC
+
+        if (sv !== NOT_STATIC) {
+          if (sv == null) continue
+          let attrName = normalizeAttributeName(name, isSvg)
+          if (typeof sv === 'boolean') {
+            if (shouldStringifyBooleanAttribute(attrName)) {
+              out.staticAttrs.push(` ${attrName}="${sv}"`)
+              out.hydrateStaticAttrs.push([name, sv])
+            } else if (sv) {
+              out.staticAttrs.push(` ${attrName}`)
+              out.hydrateStaticAttrs.push([name, true])
+            } else if (!isSsr) {
+              out.dynamicAttrs.push([name, 'false'])
+            }
+          } else {
+            let valStr = isSsr
+              ? String(sanitizeUrlAttribute(tag, attrName, String(sv)))
+              : String(sv)
+            out.staticAttrs.push(` ${attrName}="${escapeAttr(valStr)}"`)
+            out.hydrateStaticAttrs.push([name, sv])
+          }
+          continue
+        }
+      }
+
+      out.dynamicAttrs.push([name, this.getJsxAttrValueExpr(attr)])
+    }
+    return out
+  }
+
+  compileHostBlock(
+    rootEl: JSXElement,
+    isSvg: boolean,
+    loop: BlockBuildContext['loop'],
+  ): { defName: string; patchBody: string; clean: boolean } {
+    let ctx = new BlockBuildContext(isSvg, loop)
+
+    let rootTag = getJsxTagInfo(rootEl)!.name
+    this.buildHostElement(ctx, rootEl, null, [], isSvg, undefined, true)
+
+    let defName = `_b${this.nextBlockId++}`
+    let initBody: string[] = []
+    let disposeBody: string[] = []
+
+    for (let ref of ctx.nodeRefs) {
+      if (ref.varName === 'n0') continue
+      let expr = ref.parentVar
+      for (let step of ref.pathSteps) expr = `${this.use(step === 'c' ? '_c' : '_n')}(${expr})`
+      initBody.push(
+        ref.hydrateExpr
+          ? `let ${ref.varName} = _h ? ${ref.hydrateExpr} : ${expr}; if (!${ref.varName}) return null`
+          : `let ${ref.varName} = ${expr}`,
+      )
+    }
+
+    initBody.push(...ctx.initLines)
+    for (let [selConst, ruleConst] of ctx.staticCss) {
+      initBody.push(`${this.use('_cssStatic')}(_env, ${selConst}, ${ruleConst})`)
+      disposeBody.push(`${this.use('_cssStaticRemove')}(_st._env, ${selConst})`)
+    }
+    disposeBody.push(...ctx.disposeLines)
+
+    let patchBody = [
+      ...ctx.patchLines,
+      ...ctx.optionInits.map(([nv, sel]) => `${this.use('_initOption')}(_st.${nv}, ${sel}, _h)`),
+      ...ctx.selectInits.map(
+        ([nv, v, dv]) =>
+          `${this.use('_initSelect')}(_st.${nv}, ${v ?? 'undefined'}, ${dv ?? 'undefined'}, _h)`,
+      ),
+    ].join('\n')
+    let disposeStr = disposeBody.join('; ')
+    let used = new Set(
+      Array.from(`${patchBody}\n${disposeStr}`.matchAll(/\b_st\.(\w+)\b/g), (m) => m[1]),
+    )
+
+    let needsEnv = ctx.staticCss.length > 0 || used.has('_env') || ctx.hasSoleSlot
+    let objFields = ['n0', ...ctx.initFields.filter((f) => !/^n\d+$/.test(f) || used.has(f))]
+    if (ctx.disposableVars.length > 0) objFields.push(`_d: [${ctx.disposableVars.join(', ')}]`)
+    if (needsEnv) objFields.push('_env')
+
+    let clean = !ctx.hasCleanup && ctx.staticCss.length === 0
+    let flags =
+      (clean ? 1 : 0) | (isSvg ? 2 : 0) | (!isSvg && SVG_POSSIBLE_TAGS.has(rootTag) ? 4 : 0)
+    let initParams = initBody.some((l) => l.includes('_h'))
+      ? '(n0, _env, _h)'
+      : needsEnv || initBody.some((l) => l.includes('_env'))
+        ? '(n0, _env)'
+        : '(n0)'
+    let initFn =
+      initBody.length === 0
+        ? `${initParams} => ({ ${objFields.join(', ')} })`
+        : `${initParams} => {\n  ${initBody.join('\n  ')}\n  return { ${objFields.join(', ')} }\n}`
+    let disposeArg = disposeBody.length > 0 ? `(_st) => { ${disposeStr} }` : 'undefined'
+    let tailArgs =
+      flags !== 0 ? `, ${disposeArg}, ${flags}` : disposeBody.length > 0 ? `, ${disposeArg}` : ''
+
+    this.hoistedDecls.push(
+      `const ${defName} = ${this.use('_def')}(${JSON.stringify(ctx.htmlParts.join(''))}, ${initFn}${tailArgs})`,
+    )
+    return { defName, patchBody, clean }
+  }
+
+  buildHostElement(
+    ctx: BlockBuildContext,
+    el: JSXElement,
+    parentVar: string | null,
+    pathFromParent: Array<'c' | 'n'>,
+    parentIsSvg: boolean,
+    hydrateExpr?: string,
+    isRoot = false,
+  ): string | null {
+    let tag = getJsxTagInfo(el)!.name
+    let isSvg = tag === 'svg' ? true : tag === 'foreignObject' ? false : parentIsSvg
+    let dynamicSvg = !isSvg && SVG_POSSIBLE_TAGS.has(tag)
+    let isSvgExpr = isSvg ? 'true' : dynamicSvg ? '_st._env.svg' : 'false'
+    let isVoid = !isSvg && !dynamicSvg && VOID_ELEMENTS.has(tag)
+
+    let attrs = this.parseHostAttrs(el, tag, isSvg, dynamicSvg, false)
+    for (let m of attrs.mixins) {
+      if (m.kind === 'css-static') {
+        attrs.staticClasses.push(m.selector)
+        ctx.staticCss.push(this.internStaticCss(m.selector, m.rule))
+      }
+    }
+
+    let staticClassStr = attrs.staticClasses.join(' ')
+    if (staticClassStr) attrs.staticAttrs.push(` class="${escapeAttr(staticClassStr)}"`)
+    if (attrs.staticStyleParts.length > 0 && attrs.dynamicStyleObjExpr === null) {
+      attrs.staticAttrs.push(` style="${escapeAttr(attrs.staticStyleParts.join(';'))}"`)
+    }
+
+    let sigChildren = isVoid ? [] : filterSignificantChildren(el.children)
+    let isControlledForm =
+      !isSvg &&
+      (tag === 'input' || tag === 'textarea' || tag === 'select') &&
+      (attrs.valueExpr !== null || attrs.checkedExpr !== null)
+    let childPlan = this.planChildren(sigChildren, isSvg)
+
+    let nodeVar: string | null = null
+    if (isRoot) {
+      nodeVar = 'n0'
+      ctx.nodeRefs.push({ varName: 'n0', parentVar: '', pathSteps: [] })
+    } else if (parentVar !== null && (attrs.needsRef() || childPlan.needsParentRef)) {
+      nodeVar = `n${++ctx.nextNodeId}`
+      ctx.nodeRefs.push({
+        varName: nodeVar,
+        parentVar,
+        pathSteps: [...pathFromParent],
+        hydrateExpr,
+      })
+      ctx.initFields.push(nodeVar)
+    }
+
+    ctx.htmlParts.push(`<${tag}${attrs.staticAttrs.join('')}>`)
+
+    if (nodeVar) {
+      let hydrateEditVar: string | null = null
+      if (isControlledForm && tag !== 'select') {
+        hydrateEditVar = `he${ctx.nextUid++}`
+        ctx.initFields.push(hydrateEditVar)
+        ctx.initLines.push(
+          `let ${hydrateEditVar} = _h ? ${this.use('_checkHydrateEdit')}(${nodeVar}, ${JSON.stringify(tag)}, _env.reconcile.scheduler) : undefined`,
+        )
+      }
+
+      let hasDynCss = attrs.mixins.some((m) => m.kind === 'css-dyn')
+      let pureStaticClass = attrs.dynamicClassExprs.length === 0 && !hasDynCss
+      if (
+        this.syncStaticOnHydrate &&
+        (attrs.hydrateStaticAttrs.length > 0 || (staticClassStr && pureStaticClass))
+      ) {
+        ctx.patchLines.push(
+          `if (_h) ${this.use('_hydrateStatic')}(_st.${nodeVar}, ${JSON.stringify(attrs.hydrateStaticAttrs)}, ${JSON.stringify(pureStaticClass ? staticClassStr : '')}, ${isSvgExpr}, ${JSON.stringify(tag)})`,
+        )
+      }
+
+      if (attrs.dynamicClassExprs.length > 0) {
+        let expr =
+          attrs.dynamicClassExprs.length === 1
+            ? attrs.dynamicClassExprs[0]
+            : `[${attrs.dynamicClassExprs.join(', ')}].filter(Boolean).join(' ')`
+        if (!isSvg && !dynamicSvg && !staticClassStr) {
+          ctx.patchLines.push(
+            `${this.use('_cls')}(_st, _st.${nodeVar}, ${expr}, _h, ${ctx.nextCacheIdx++})`,
+          )
+        } else {
+          let v = `v${ctx.nextValId++}`
+          ctx.patchLines.push(
+            `_st.${v} = ${this.use('_class')}(_st.${nodeVar}, _st.${v} ?? ${JSON.stringify(staticClassStr)}, ${expr}, ${JSON.stringify(staticClassStr)}, ${isSvgExpr})`,
+          )
+        }
+      }
+
+      for (let [propName, exprSource] of attrs.dynamicStyleProps) {
+        ctx.patchLines.push(
+          `${this.use('_sp')}(_st, _st.${nodeVar}, ${JSON.stringify(propName)}, ${exprSource}, ${ctx.nextCacheIdx++})`,
+        )
+      }
+      if (attrs.dynamicStyleObjExpr !== null) {
+        let v = `v${ctx.nextValId++}`
+        ctx.patchLines.push(
+          `_st.${v} = ${this.use('_styleObj')}(_st.${nodeVar}, _st.${v}, ${attrs.dynamicStyleObjExpr})`,
+        )
+      }
+
+      let attrTail =
+        isSvg || dynamicSvg
+          ? `, ${JSON.stringify(tag)}, ${isSvgExpr}`
+          : TAG_ARG_ELEMENTS.has(tag) || tag.includes('-')
+            ? `, ${JSON.stringify(tag)}`
+            : ''
+
+      for (let [propName, exprSource] of attrs.dynamicAttrs) {
+        if (tag === 'select' && (propName === 'defaultValue' || propName === 'value')) {
+          if (propName === 'value') {
+            ctx.patchLines.push(
+              `${this.use('_ap')}(_st, _st.${nodeVar}, "value", ${exprSource}, _h, ${ctx.nextCacheIdx++}, "select")`,
+            )
+          }
+          continue
+        }
+        if (tag === 'option' && propName === 'selected') {
+          ctx.optionInits.push([nodeVar, exprSource])
+          ctx.patchLines.push(
+            `if (!_h) ${this.use('_ap')}(_st, _st.${nodeVar}, "selected", ${exprSource}, false, ${ctx.nextCacheIdx++}, "option")`,
+          )
+          continue
+        }
+        let call = `${this.use('_ap')}(_st, _st.${nodeVar}, ${JSON.stringify(propName)}, ${exprSource}, _h, ${ctx.nextCacheIdx++}${attrTail})`
+        ctx.patchLines.push(
+          hydrateEditVar && (propName === 'value' || propName === 'checked')
+            ? `if (!(_h && _st.${hydrateEditVar} === ${JSON.stringify(propName)})) ${call}`
+            : call,
+        )
+      }
+
+      for (let m of attrs.mixins) {
+        if (m.kind === 'on') {
+          let ev = `e${ctx.nextUid++}`
+          if (!m.noSignal) {
+            ctx.hasCleanup = true
+            ctx.disposeLines.push(`_st.${ev}?.abort()`)
+          }
+          let capArg = m.captureExpr ? `, ${m.captureExpr}` : ''
+          let hoisted =
+            ctx.loop && m.staticType && m.inlineHandler
+              ? this.tryBuildLoopHoistedHandler(m.handlerNode, ctx.loop)
+              : null
+          let stable =
+            !ctx.loop &&
+            m.staticType &&
+            !m.captureExpr &&
+            m.inlineHandler &&
+            !referencesAnyIdentifier(m.handlerNode, this.renderLocals)
+          ctx.patchLines.push(
+            hoisted || stable
+              ? `if (!_st.${ev}) _st.${ev} = ${this.use('_on')}(_st.${nodeVar}, ${JSON.stringify(m.eventType)}, ${hoisted ?? m.handlerSource}${hoisted ? capArg : ''})`
+              : `_st.${ev} = ${this.use('_onBind')}(_st.${ev}, _st.${nodeVar}, ${m.staticType ? JSON.stringify(m.eventType) : m.eventTypeExpr}, ${m.handlerSource}${capArg})`,
+          )
+        } else if (m.kind === 'ref') {
+          let rv = `r${ctx.nextUid++}`
+          ctx.hasCleanup = true
+          ctx.patchLines.push(
+            `_st.${rv} = ${this.use('_refBind')}(_st.${rv}, _st.${nodeVar}, ${m.cbSource}, _st._env.reconcile.scheduler)`,
+          )
+          ctx.disposeLines.push(`if (_st.${rv}) ${this.use('_refDispose')}(_st.${rv})`)
+        } else if (m.kind === 'css-dyn') {
+          let cv = `c${ctx.nextUid++}`
+          ctx.hasCleanup = true
+          ctx.patchLines.push(
+            `_st.${cv} = ${this.use('_cssDyn')}(_st.${nodeVar}, _st._env, _st.${cv}, ${m.styleSource}, ${JSON.stringify(staticClassStr)}, ${isSvgExpr})`,
+          )
+          ctx.disposeLines.push(`${this.use('_cssDynDispose')}(_st.${cv})`)
+        }
+      }
+
+      if (isControlledForm) {
+        let kv = `k${ctx.nextUid++}`
+        ctx.hasCleanup = true
+        ctx.patchLines.push(
+          `_st.${kv} = ${this.use('_ctrl')}(_st.${nodeVar}, ${JSON.stringify(tag)}, _st.${kv}, ${attrs.valueExpr ?? 'undefined'}, ${attrs.checkedExpr ?? 'undefined'}, _st._env.reconcile.scheduler)`,
+        )
+        ctx.disposeLines.push(`if (_st.${kv}) _st.${kv}.dispose(false)`)
+      }
+      if (tag === 'select' && (attrs.valueExpr !== null || attrs.defaultValueExpr !== null)) {
+        ctx.selectInits.push([nodeVar, attrs.valueExpr, attrs.defaultValueExpr])
+      }
+    }
+
+    if (!isVoid) {
+      this.emitPlannedChildren(ctx, childPlan, nodeVar, isSvg)
+      ctx.htmlParts.push(`</${tag}>`)
+    }
+    return nodeVar
+  }
+
+  tryBuildLoopHoistedHandler(
+    handlerNode: Expression,
+    loop: NonNullable<BlockBuildContext['loop']>,
+  ): string | null {
+    if (
+      handlerNode.type !== 'ArrowFunctionExpression' &&
+      handlerNode.type !== 'FunctionExpression'
+    ) {
+      return null
+    }
+    let fn = handlerNode as ArrowFunctionExpression | OxcFunction
+    if (!fn.body) return null
+    let prefix = `${fn.async ? 'async ' : ''}(${fn.params.map((p) => this.slice(p)).join(', ')}) => { let ${loop.itemParam} = _st._i; ${loop.indexParam ? `let ${loop.indexParam} = _st._x; ` : ''}${loop.preambleSource ? `${loop.preambleSource}; ` : ''}`
+    return fn.body.type === 'BlockStatement'
+      ? `${prefix}${this.source.slice(fn.body.start + 1, fn.body.end - 1)} }`
+      : `${prefix}return (${this.slice(fn.body)}) }`
+  }
+
+  planChildren(children: JSXChild[], isSvg: boolean) {
+    if (children.length === 0) return { mode: 'empty' as const, needsParentRef: false }
+
+    let allTextOrExpr = true
+    let allGuaranteedText = true
+    let hasDynamic = false
+    let templateParts: string[] = []
+    let mixParts: Array<[isExpr: boolean, value: string]> = []
+    let staticText = ''
+
+    for (let child of children) {
+      if (child.type === 'JSXText') {
+        let cleaned = cleanJsxText(child.value)
+        if (!cleaned) continue
+        staticText += cleaned
+        templateParts.push(escapeTemplateLiteral(cleaned))
+        mixParts.push([false, cleaned])
+      } else if (child.type === 'JSXExpressionContainer') {
+        if (child.expression.type === 'JSXEmptyExpression') continue
+        if (this.tryParseMapCall(child.expression) || containsJsx(child.expression)) {
+          allTextOrExpr = allGuaranteedText = false
+          break
+        }
+        hasDynamic = true
+        let exprSrc = this.slice(child.expression)
+        mixParts.push([true, exprSrc])
+        if (isLikelyTextExpression(child.expression)) templateParts.push(`\${${exprSrc}}`)
+        else allGuaranteedText = false
+      } else {
+        allTextOrExpr = allGuaranteedText = false
+        break
+      }
+    }
+
+    if (allGuaranteedText) {
+      if (!hasDynamic)
+        return { mode: 'static-text' as const, needsParentRef: false, textExpr: staticText }
+      let expr =
+        children.length === 1 &&
+        children[0].type === 'JSXExpressionContainer' &&
+        children[0].expression.type !== 'JSXEmptyExpression'
+          ? this.slice(children[0].expression)
+          : `\`${templateParts.join('')}\``
+      return { mode: 'sole-text' as const, needsParentRef: true, textExpr: expr }
+    }
+    if (allTextOrExpr && mixParts.length === 1 && mixParts[0][0]) {
+      return { mode: 'sole-text' as const, needsParentRef: true, textExpr: mixParts[0][1] }
+    }
+    if (allTextOrExpr && mixParts.length > 1) {
+      return { mode: 'sole-text-mix' as const, needsParentRef: true, mixParts }
+    }
+
+    if (children.length === 1) {
+      let only = children[0]
+      let tagInfo = only.type === 'JSXElement' ? getJsxTagInfo(only) : null
+      if (
+        (only.type === 'JSXExpressionContainer' && only.expression.type !== 'JSXEmptyExpression') ||
+        (only.type === 'JSXElement' &&
+          (!tagInfo || tagInfo.isComponent || !this.canCompileHostElement(only)))
+      ) {
+        return { mode: 'sole-slot' as const, needsParentRef: true, soleChild: only }
+      }
+    }
+
+    let planned: PlannedChild[] = []
+    let needsParentRef = false
+    for (let child of children) {
+      if (child.type === 'JSXText') {
+        let cleaned = cleanJsxText(child.value)
+        if (cleaned) planned.push({ kind: 'static-text', text: cleaned })
+      } else if (child.type === 'JSXElement') {
+        let info = getJsxTagInfo(child)
+        if (info && !info.isComponent && this.canCompileHostElement(child)) {
+          planned.push({ kind: 'static-el', el: child, isSvg })
+          if (this.subtreeNeedsRef(child)) needsParentRef = true
+        } else {
+          planned.push({ kind: 'slot', child })
+          needsParentRef = true
+        }
+      } else {
+        planned.push({ kind: 'slot', child })
+        needsParentRef = true
+      }
+    }
+    return { mode: 'mixed' as const, needsParentRef, items: planned }
+  }
+
+  subtreeNeedsRef(el: JSXElement): boolean {
+    if (!this.canCompileHostElement(el)) return true
+    if (this.parseHostAttrs(el, getJsxTagInfo(el)!.name, false, false, false).needsRef())
+      return true
+    return filterSignificantChildren(el.children).some(
+      (c) => c.type !== 'JSXText' && (c.type !== 'JSXElement' || this.subtreeNeedsRef(c)),
+    )
+  }
+
+  emitPlannedChildren(
+    ctx: BlockBuildContext,
+    plan: ReturnType<FileCompiler['planChildren']>,
+    parentVar: string | null,
+    isSvg: boolean,
+  ): void {
+    if (plan.mode === 'empty') return
+    if (plan.mode === 'static-text') {
+      ctx.htmlParts.push(escapeHtmlText(plan.textExpr!))
+      return
+    }
+    if (plan.mode === 'sole-text' || plan.mode === 'sole-text-mix') {
+      ctx.htmlParts.push(' ')
+      ctx.hasSoleSlot = true
+      let arg =
+        plan.mode === 'sole-text'
+          ? plan.textExpr!
+          : `[${plan.mixParts!.map(([isExpr, v]) => (isExpr ? v : JSON.stringify(v))).join(', ')}]`
+      ctx.patchLines.push(
+        `${this.use(plan.mode === 'sole-text' ? '_sole' : '_soleMix')}(_st, _st.${parentVar}, ${arg}, _h, ${ctx.nextCacheIdx++})`,
+      )
+      return
+    }
+    if (plan.mode === 'sole-slot') {
+      this.emitChildSlot(ctx, plan.soleChild!, parentVar!, true, isSvg, false)
+      return
+    }
+
+    let rawItems = plan.items!
+    let firstSlotIdx = rawItems.findIndex((n) => n.kind === 'slot')
+    let lastSlotIdx = rawItems.findLastIndex((n) => n.kind === 'slot')
+    let items: PlannedChild[] = rawItems.map((item, idx) =>
+      item.kind === 'static-el' && firstSlotIdx >= 0 && idx > firstSlotIdx && idx < lastSlotIdx
+        ? { kind: 'slot', child: item.el }
+        : item,
+    )
+
+    let childCursorVar = firstSlotIdx >= 0 ? `_cc${ctx.nextUid++}` : null
+    let childCursorEmitted = false
+    let domIndex = 0
+    let prevRefVar: string | null = null
+    let prevDomIndex = -1
+    let sawSlot = false
+    let lastLeadingStaticVar: string | null = null
+    let entries: Array<
+      { kind: 'static'; refVar: string | null } | { kind: 'dyn'; varName: string }
+    > = []
+
+    let getPath = (target: number): [string, Array<'c' | 'n'>] =>
+      prevRefVar !== null && prevDomIndex >= 0
+        ? [prevRefVar, Array(target - prevDomIndex).fill('n')]
+        : [parentVar!, ['c', ...Array(target).fill('n')]]
+
+    for (let i = 0; i < items.length; i++) {
+      let item = items[i]
+      let followedByFirstSlot = !sawSlot && i + 1 < items.length && items[i + 1].kind === 'slot'
+
+      if (item.kind === 'static-text') {
+        ctx.htmlParts.push(escapeHtmlText(item.text))
+        let refVar: string | null = null
+        if (sawSlot || followedByFirstSlot) {
+          let [baseVar, steps] = getPath(domIndex)
+          let pathExpr = steps.reduce(
+            (e, s) => `${this.use(s === 'c' ? '_c' : '_n')}(${e})`,
+            baseVar,
+          )
+          refVar = `n${++ctx.nextNodeId}`
+          ctx.initFields.push(refVar)
+          ctx.initLines.push(
+            sawSlot
+              ? `let ${refVar} = _h ? ${this.use('_claimTextCursor')}(${parentVar}, ${childCursorVar}, null, ${JSON.stringify(item.text)}) : ${pathExpr}`
+              : `let ${refVar} = ${pathExpr}`,
+          )
+          if (!sawSlot) lastLeadingStaticVar = refVar
+          prevRefVar = refVar
+          prevDomIndex = domIndex
+        }
+        entries.push({ kind: 'static', refVar })
+        domIndex++
+      } else if (item.kind === 'static-el') {
+        let [baseVar, steps] = getPath(domIndex)
+        let tag = getJsxTagInfo(item.el)!.name
+        let tailHydrateExpr = sawSlot
+          ? `${this.use('_claimTail')}(${parentVar}, ${items.length - 1 - i}, ${JSON.stringify(tag)}, ${item.isSvg})`
+          : undefined
+        let refVar = this.buildHostElement(
+          ctx,
+          item.el,
+          baseVar,
+          steps,
+          item.isSvg,
+          tailHydrateExpr,
+        )
+        if (!refVar && (sawSlot || followedByFirstSlot)) {
+          refVar = `n${++ctx.nextNodeId}`
+          ctx.nodeRefs.push({
+            varName: refVar,
+            parentVar: baseVar,
+            pathSteps: steps,
+            hydrateExpr: tailHydrateExpr,
+          })
+          ctx.initFields.push(refVar)
+        }
+        if (refVar) {
+          prevRefVar = refVar
+          prevDomIndex = domIndex
+          if (!sawSlot) lastLeadingStaticVar = refVar
+        }
+        entries.push({ kind: 'static', refVar })
+        domIndex++
+      } else {
+        if (!childCursorEmitted && childCursorVar) {
+          childCursorEmitted = true
+          ctx.initLines.push(
+            lastLeadingStaticVar
+              ? `let ${childCursorVar} = _h ? { current: ${lastLeadingStaticVar} ? ${lastLeadingStaticVar}.nextSibling : null } : undefined`
+              : `let ${childCursorVar} = _h ? ${this.use('_claimChildCursor')}(${parentVar}) : undefined`,
+          )
+        }
+        sawSlot = true
+        entries.push({
+          kind: 'dyn',
+          varName: this.emitChildSlot(ctx, item.child, parentVar!, false, isSvg, childCursorVar),
+        })
+      }
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      let entry = entries[i]
+      if (entry.kind !== 'dyn') continue
+      let nextDynVars: string[] = []
+      let staticAnchor: string | null = null
+      for (let j = i + 1; j < entries.length; j++) {
+        let next = entries[j]
+        if (next.kind === 'dyn') nextDynVars.push(next.varName)
+        else {
+          staticAnchor = next.refVar
+          break
+        }
+      }
+      if (nextDynVars.length === 0) {
+        if (staticAnchor !== null) ctx.initLines.push(`${entry.varName}.anchor = ${staticAnchor}`)
+      } else {
+        let chain = [...nextDynVars.map((v) => `${v}.edge()`), staticAnchor ?? 'null'].join(' ?? ')
+        ctx.initLines.push(`${entry.varName}.anchorFn = () => ${chain}`)
+      }
+    }
+  }
+
+  emitChildSlot(
+    ctx: BlockBuildContext,
+    child: JSXChild,
+    parentVar: string,
+    soleChild: boolean,
+    isSvg: boolean,
+    childCursorVar: string | false | null,
+  ): string {
+    let envExpr = isSvg !== ctx.isSvg ? `_env.withSvg(${isSvg})` : '_env'
+
+    if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression') {
+      let mapInfo = this.tryParseMapCall(child.expression)
+      if (mapInfo) {
+        let listVar = this.emitMapList(
+          ctx,
+          mapInfo,
+          parentVar,
+          soleChild,
+          envExpr,
+          isSvg,
+          childCursorVar,
+        )
+        if (listVar) return listVar
+      }
+    }
+
+    let slotVar = `s${ctx.nextSlotId++}`
+    ctx.initFields.push(slotVar)
+    ctx.hasCleanup = true
+    let curArg = soleChild ? ', _h' : childCursorVar ? `, ${childCursorVar}` : ''
+    ctx.initLines.push(`let ${slotVar} = ${this.use('_sl')}(${parentVar}, ${envExpr}${curArg})`)
+    ctx.disposableVars.push(slotVar)
+    ctx.patchLines.push(
+      child.type === 'JSXElement'
+        ? this.compileJsxElementIntoSlot(child, `_st.${slotVar}`, isSvg)
+        : child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression'
+          ? this.compileRenderExpression(child.expression, `_st.${slotVar}`)
+          : `${this.use('_dyn')}(_st.${slotVar}, ${this.slice(child)})`,
+    )
+    return slotVar
+  }
+
+  tryParseMapCall(expr: Expression): MapCallInfo | null {
+    let u = unwrapParens(expr)
+    if (
+      u.type !== 'CallExpression' ||
+      u.callee.type !== 'MemberExpression' ||
+      u.callee.computed ||
+      u.callee.property.type !== 'Identifier' ||
+      u.callee.property.name !== 'map' ||
+      u.arguments.length !== 1
+    ) {
+      return null
+    }
+    let cb = u.arguments[0]
+    if (
+      (cb.type !== 'ArrowFunctionExpression' && cb.type !== 'FunctionExpression') ||
+      cb.async ||
+      (cb.type === 'FunctionExpression' && cb.generator) ||
+      cb.params.length < 1 ||
+      cb.params.length > 2 ||
+      !cb.body ||
+      cb.params[0].type !== 'Identifier' ||
+      (cb.params[1] && cb.params[1].type !== 'Identifier')
+    ) {
+      return null
+    }
+
+    let returnEl: JSXElement | null = null
+    let preambleSource = ''
+    if (cb.body.type === 'BlockStatement' && cb.body.body.length > 0) {
+      let last = cb.body.body[cb.body.body.length - 1]
+      let preambleStmts = cb.body.body.slice(0, -1)
+      if (
+        last.type === 'ReturnStatement' &&
+        last.argument &&
+        preambleStmts.every((s) => s.type === 'VariableDeclaration')
+      ) {
+        let ret = unwrapParens(last.argument)
+        if (ret.type === 'JSXElement') {
+          returnEl = ret
+          preambleSource = preambleStmts.map((s) => this.slice(s)).join('; ')
+        }
+      }
+    } else if (cb.body.type !== 'BlockStatement') {
+      let bodyExpr = unwrapParens(cb.body)
+      if (bodyExpr.type === 'JSXElement') returnEl = bodyExpr
+    }
+
+    return returnEl
+      ? {
+          arrayExpr: this.slice(u.callee.object),
+          itemParam: cb.params[0].name,
+          indexParam: cb.params[1]?.type === 'Identifier' ? cb.params[1].name : null,
+          preambleSource,
+          returnEl,
+        }
+      : null
+  }
+
+  emitMapList(
+    ctx: BlockBuildContext,
+    mapInfo: MapCallInfo,
+    parentVar: string,
+    soleChild: boolean,
+    envExpr: string,
+    isSvg: boolean,
+    childCursorVar: string | false | null,
+  ): string | null {
+    let tagInfo = getJsxTagInfo(mapInfo.returnEl)
+    if (!tagInfo) return null
+
+    let keyExpr = this.getKeyAttrExpr(mapInfo.returnEl)
+    let params = mapInfo.indexParam
+      ? `${mapInfo.itemParam}, ${mapInfo.indexParam}`
+      : mapInfo.itemParam
+    let preamble = mapInfo.preambleSource ? `${mapInfo.preambleSource}; ` : ''
+    let keyFnExpr =
+      keyExpr !== null
+        ? mapInfo.preambleSource
+          ? `(${params}) => { ${preamble}return ${keyExpr} }`
+          : `(${params}) => ${keyExpr}`
+        : null
+    let hydrateCursorArg = soleChild
+      ? '_h'
+      : childCursorVar
+        ? `_h ? _st.${childCursorVar} : undefined`
+        : 'undefined'
+    if (!soleChild && childCursorVar && !ctx.initFields.includes(childCursorVar)) {
+      ctx.initFields.push(childCursorVar)
+    }
+
+    if (tagInfo.isComponent) {
+      if (keyFnExpr === null || this.isSpecialComponent(tagInfo.name)) return null
+      let { hasSpread, propsEntries, spreadParts } = this.extractComponentProps(
+        mapInfo.returnEl,
+        true,
+      )
+      let listVar = `l${ctx.nextSlotId++}`
+      ctx.initFields.push(listVar)
+      ctx.hasCleanup = true
+      ctx.initLines.push(
+        `let ${listVar} = ${this.use('_kc')}(${parentVar}, ${soleChild}, ${envExpr})`,
+      )
+      ctx.disposableVars.push(listVar)
+      let setPropsFn = hasSpread
+        ? `(_p, ${params}) => { ${preamble}Object.assign(_p, { ${spreadParts.join(', ')} }) }`
+        : `(_p, ${params}) => { ${preamble}${propsEntries.map(([k, v]) => `_p${formatPropAccess(k)} = ${v}`).join('; ')} }`
+      ctx.patchLines.push(
+        `${this.use('_eachComp')}(_st.${listVar}, ${tagInfo.name}, ${mapInfo.arrayExpr}, ${keyFnExpr}, ${setPropsFn}, ${hydrateCursorArg}${hasSpread ? ', true' : ''})`,
+      )
+      return listVar
+    }
+
+    if (!this.canCompileHostElement(mapInfo.returnEl)) return null
+    let itemBlock = this.compileHostBlock(mapInfo.returnEl, isSvg, mapInfo)
+    let listVar = `l${ctx.nextSlotId++}`
+    ctx.initFields.push(listVar)
+    if (!itemBlock.clean) {
+      ctx.hasCleanup = true
+      ctx.disposableVars.push(listVar)
+    }
+    ctx.initLines.push(
+      `let ${listVar} = ${this.use('_kl')}(${parentVar}, ${soleChild}, ${envExpr}, ${itemBlock.defName})`,
+    )
+    let itemStore = `_st._i = ${mapInfo.itemParam};${mapInfo.indexParam ? ` _st._x = ${mapInfo.indexParam};` : ''}`
+    let patchItemFn = `(_st, ${params}, _h) => {\n  ${itemStore} ${preamble}\n${itemBlock.patchBody}\n}`
+    ctx.patchLines.push(
+      keyFnExpr !== null
+        ? `${this.use('_each')}(_st.${listVar}, ${mapInfo.arrayExpr}, ${keyFnExpr}, ${patchItemFn}, ${hydrateCursorArg})`
+        : `${this.use('_eachUnkeyed')}(_st.${listVar}, ${mapInfo.arrayExpr}, ${patchItemFn}, ${hydrateCursorArg})`,
+    )
+    return listVar
+  }
+
+  compileSsrRenderExpression(expr: Expression, initialIsSvg = false): string {
+    let stmts: string[] = []
+    let exprParts: string[] = []
+    let staticBuf = ''
+    let staticPlainText = ''
+
+    let flushHtml = () => {
+      if (staticBuf) {
+        exprParts.push(JSON.stringify(staticBuf))
+        staticBuf = ''
+      }
+      if (exprParts.length > 0) {
+        stmts.push(`_o.html += ${exprParts.join(' + ')}`)
+        exprParts.length = 0
+      }
+      if (staticPlainText) {
+        stmts.push(
+          `if (_c.optionText !== undefined) _c.optionText += ${JSON.stringify(staticPlainText)}`,
+        )
+        staticPlainText = ''
+      }
+    }
+    let pushHtmlExpr = (code: string) => {
+      if (staticBuf) {
+        exprParts.push(JSON.stringify(staticBuf))
+        staticBuf = ''
+      }
+      exprParts.push(code)
+    }
+    let emitStmt = (code: string) => {
+      flushHtml()
+      stmts.push(code)
+    }
+
+    let emitExpr = (node: Expression, isSvg: boolean, depthBumped: boolean): void => {
+      let u = unwrapParens(node)
+      if (u.type === 'Literal') {
+        if (u.value === null || typeof u.value === 'boolean') return
+        if (typeof u.value === 'string') {
+          if (u.value) {
+            staticBuf += escapeHtmlText(u.value)
+            staticPlainText += u.value
+          }
+          return
+        }
+        if (typeof u.value === 'number' || typeof u.value === 'bigint') {
+          let s = String(u.value)
+          staticBuf += s
+          staticPlainText += s
+          return
+        }
+      }
+      if (u.type === 'Identifier' && u.name === 'undefined') return
+      if (u.type === 'ConditionalExpression') {
+        flushHtml()
+        stmts.push(
+          `if (${this.slice(u.test)}) {\n${this.compileSsrRenderExpression(u.consequent, isSvg)}\n} else {\n${this.compileSsrRenderExpression(u.alternate, isSvg)}\n}`,
+        )
+        return
+      }
+      if (u.type === 'LogicalExpression' && u.operator === '&&') {
+        flushHtml()
+        stmts.push(
+          `if (${this.slice(u.left)}) {\n${this.compileSsrRenderExpression(u.right, isSvg)}\n}`,
+        )
+        return
+      }
+      if (u.type === 'JSXElement') return emitJsxElement(u, isSvg, depthBumped)
+      if (u.type === 'JSXFragment') {
+        return emitChildren(filterSignificantChildren(u.children), isSvg, depthBumped)
+      }
+      let mapInfo = this.tryParseMapCall(u)
+      if (mapInfo) {
+        flushHtml()
+        let lid = this.nextSsrLoopId++
+        let [a, i, l] = [`_a${lid}`, `_i${lid}`, `_l${lid}`]
+        let idxBind = mapInfo.indexParam ? ` let ${mapInfo.indexParam} = ${i};` : ''
+        let preamble = mapInfo.preambleSource ? ` ${mapInfo.preambleSource};` : ''
+        stmts.push(
+          `{ let ${a} = ${mapInfo.arrayExpr}; if (Array.isArray(${a})) { for (let ${i} = 0, ${l} = ${a}.length; ${i} < ${l}; ${i}++) { let ${mapInfo.itemParam} = ${a}[${i}];${idxBind}${preamble}\n${this.compileSsrRenderExpression(mapInfo.returnEl, isSvg)}\n} } else { ${this.use('_ssrNode')}(_c, _o, ${a}.map(${this.slice((u as CallExpression).arguments[0])})) } }`,
+        )
+        return
+      }
+      emitStmt(`${this.use('_ssrNode')}(_c, _o, ${this.slice(node)})`)
+    }
+
+    let emitChildren = (children: JSXChild[], isSvg: boolean, depthBumped: boolean): void => {
+      for (let child of children) {
+        if (child.type === 'JSXText') {
+          let cleaned = cleanJsxText(child.value)
+          if (cleaned) {
+            staticBuf += escapeHtmlText(cleaned)
+            staticPlainText += cleaned
+          }
+        } else if (child.type === 'JSXElement') emitJsxElement(child, isSvg, depthBumped)
+        else if (child.type === 'JSXExpressionContainer') {
+          if (child.expression.type !== 'JSXEmptyExpression')
+            emitExpr(child.expression, isSvg, depthBumped)
+        } else if (child.type === 'JSXFragment') {
+          emitChildren(filterSignificantChildren(child.children), isSvg, depthBumped)
+        } else {
+          emitStmt(`${this.use('_ssrNode')}(_c, _o, ${this.slice(child)})`)
+        }
+      }
+    }
+
+    let emitJsxElement = (el: JSXElement, parentIsSvg: boolean, depthBumped: boolean): void => {
+      let tagInfo = getJsxTagInfo(el)
+      if (!tagInfo) return emitStmt(`${this.use('_ssrNode')}(_c, _o, ${this.slice(el)})`)
+      if (tagInfo.isComponent) {
+        if (this.imports.fragment.has(tagInfo.name)) {
+          return emitChildren(filterSignificantChildren(el.children), parentIsSvg, depthBumped)
+        }
+        if (this.imports.portal.has(tagInfo.name) || this.imports.frame.has(tagInfo.name)) {
+          return emitStmt(`${this.use('_ssrNode')}(_c, _o, ${this.slice(el)})`)
+        }
+        let { spreadParts, keyExpr } = this.extractComponentProps(el, false)
+        return emitStmt(
+          `${this.use('_ssrComp')}(_c, _o, ${tagInfo.name}, { ${spreadParts.join(', ')} }${keyExpr ? `, ${keyExpr}` : ''})`,
+        )
+      }
+
+      let tag = tagInfo.name
+      if (!this.canCompileHostElement(el, true)) {
+        return emitStmt(`${this.use('_ssrNode')}(_c, _o, ${this.slice(el)})`)
+      }
+
+      let isSvg = tag === 'svg' ? true : tag === 'foreignObject' ? false : parentIsSvg
+      let dynamicSvg = !isSvg && SVG_POSSIBLE_TAGS.has(tag)
+      let isVoid = !isSvg && !dynamicSvg && VOID_ELEMENTS.has(tag)
+      let attrs = this.parseHostAttrs(el, tag, isSvg, dynamicSvg, true)
+
+      let dynCssExprs: string[] = []
+      for (let m of attrs.mixins) {
+        if (m.kind === 'css-static') {
+          attrs.staticClasses.push(m.selector)
+          let [selConst, ruleConst] = this.internStaticCss(m.selector, m.rule)
+          emitStmt(`${this.use('_ssrCssStatic')}(_c, ${selConst}, ${ruleConst})`)
+        } else if (m.kind === 'css-dyn') {
+          dynCssExprs.push(`${this.use('_ssrCssDyn')}(_c, ${m.styleSource})`)
+        }
+      }
+
+      let staticClassStr = attrs.staticClasses.join(' ')
+      staticBuf += `<${tag}`
+
+      let joinExprs = (xs: string[]) =>
+        xs.length === 1 ? xs[0] : `[${xs.join(', ')}].filter(Boolean).join(' ')`
+      if (attrs.dynamicClassExprs.length === 0 && dynCssExprs.length === 0) {
+        if (staticClassStr) staticBuf += ` class="${escapeAttr(staticClassStr)}"`
+      } else {
+        let dynClassArg =
+          attrs.dynamicClassExprs.length === 0 ? 'undefined' : joinExprs(attrs.dynamicClassExprs)
+        let dynCssArg = dynCssExprs.length === 0 ? '' : `, ${joinExprs(dynCssExprs)}`
+        pushHtmlExpr(
+          `${this.use('_ssrClass')}(${JSON.stringify(staticClassStr)}, ${dynClassArg}${dynCssArg})`,
+        )
+      }
+
+      if (attrs.staticAttrs.length > 0) staticBuf += attrs.staticAttrs.join('')
+
+      if (attrs.dynamicStyleObjExpr !== null) {
+        pushHtmlExpr(`${this.use('_ssrStyleAttr')}(${attrs.dynamicStyleObjExpr})`)
+      } else if (attrs.staticStyleStr !== null) {
+        staticBuf += ` style="${escapeAttr(attrs.staticStyleStr)}"`
+      } else if (attrs.hasStyleObject) {
+        let joined = attrs.staticStyleParts.join(' ')
+        if (attrs.dynamicStyleProps.length === 0) {
+          staticBuf += ` style="${escapeAttr(joined)}"`
+        } else {
+          let mixArgs = attrs.dynamicStyleProps
+            .map(([p, e]) => `${JSON.stringify(camelToKebab(p))}, ${JSON.stringify(p)}, ${e}`)
+            .join(', ')
+          pushHtmlExpr(`${this.use('_ssrStyleMix')}(${JSON.stringify(joined)}, ${mixArgs})`)
+        }
+      }
+
+      for (let [propName, exprSource] of attrs.dynamicAttrs) {
+        let attrName = !isSvg && !dynamicSvg ? normalizeAttributeName(propName, false) : ''
+        if (
+          attrName &&
+          !EXEC_URL_ATTR.has(attrName) &&
+          !(attrName === 'data' && tag === 'object') &&
+          !shouldStringifyBooleanAttribute(attrName)
+        ) {
+          pushHtmlExpr(`${this.use('_ssrA')}(${JSON.stringify(attrName)}, ${exprSource})`)
+        } else {
+          let svgArg = isSvg ? 'true' : dynamicSvg ? '_c.insideSvg' : 'false'
+          pushHtmlExpr(
+            `${this.use('_ssrAttr')}(${JSON.stringify(tag)}, ${JSON.stringify(propName)}, ${exprSource}, ${svgArg})`,
+          )
+        }
+      }
+
+      if (isVoid) {
+        staticBuf += ' />'
+        return
+      }
+      staticBuf += '>'
+
+      let sigChildren = filterSignificantChildren(el.children)
+      if (sigChildren.length > 0) {
+        let switchesSvg = tag === 'svg' || tag === 'foreignObject'
+        let bumpDepth = !depthBumped && sigChildren.some((c) => c.type !== 'JSXText')
+        let prevSvgVar = switchesSvg ? `_ps${this.nextSsrLoopId++}` : null
+        if (prevSvgVar)
+          emitStmt(`let ${prevSvgVar} = _c.insideSvg; _c.insideSvg = ${tag === 'svg'}`)
+        if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth++')
+        emitChildren(sigChildren, isSvg, depthBumped || bumpDepth || switchesSvg)
+        if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth--')
+        if (prevSvgVar) emitStmt(`_c.insideSvg = ${prevSvgVar}`)
+      }
+      staticBuf += `</${tag}>`
+    }
+
+    emitExpr(expr, initialIsSvg, false)
+    flushHtml()
+    return stmts.join('\n')
+  }
+
+  transformComponentRenderFn(renderFn: ArrowFunctionExpression | OxcFunction): boolean {
+    let body = renderFn.body
+    if (!body) return false
+    let prevLocals = this.renderLocals
+    this.renderLocals = body.type === 'BlockStatement' ? collectDeclaredNames(body.body) : new Set()
+    try {
+      let isServer = this.target === 'server'
+      let wrapName = isServer ? '_ssrCompiled' : '_compiled'
+      let params = isServer ? '(_c, _o)' : '(_s)'
+      let fallbackArg = this.includeFallback ? `, ${this.slice(renderFn)}` : ''
+      let compileExpr = (e: Expression) =>
+        isServer ? this.compileSsrRenderExpression(e) : this.compileRenderExpression(e, '_s')
+
+      if (body.type !== 'BlockStatement') {
+        if (!containsJsx(body)) return false
+        this.edits.push([
+          renderFn.start,
+          renderFn.end,
+          `${this.use(wrapName)}(${params} => {\n${compileExpr(body)}\n}${fallbackArg})`,
+        ])
+        return true
+      }
+
+      let returns: Array<Statement & { type: 'ReturnStatement' }> = []
+      collectDirectReturns(body.body, returns)
+      if (!returns.some((r) => r.argument && containsJsx(r.argument))) return false
+
+      let subEdits: TextEdit[] = returns.map((node) => [
+        node.start,
+        node.end,
+        !node.argument
+          ? isServer
+            ? 'return'
+            : `{ ${this.use('_empty')}(_s); return }`
+          : `{ ${compileExpr(node.argument)}; return }`,
+      ])
+      this.edits.push([
+        renderFn.start,
+        renderFn.end,
+        `${this.use(wrapName)}(${params} => ${applyEditsToRange(this.source, body.start, body.end, subEdits)}${fallbackArg})`,
+      ])
+      return true
+    } finally {
+      this.renderLocals = prevLocals
+    }
+  }
+}
+
+/**
+ * Compiles Remix component render functions in a TSX/JSX module into zero-VDOM Slot-Blocks.
+ * Unrecognized or dynamic JSX seamlessly falls back to the standard JSX runtime.
+ *
+ * @param source Module source code to transform.
+ * @param options Optional filename and runtime import specifier overrides.
+ * @returns Transformed source code and whether any component was compiled.
+ */
+export function compileRemixBlocks(source: string, options: CompileOptions = {}): CompileResult {
+  let target = options.target ?? 'client'
+  let filename = options.filename ?? 'module.tsx'
+  let runtimeImport =
+    options.runtimeImport ??
+    (target === 'server'
+      ? '@remix-run/component/ssr-runtime'
+      : '@remix-run/component/block-runtime')
+  let includeFallback = options.includeFallback ?? target === 'server'
+  let parsed = parseSync(filename, source, {
+    lang: filename.endsWith('.jsx') ? 'jsx' : 'tsx',
+    sourceType: 'module',
+  })
+  if (parsed.errors.length > 0) return { code: source, changed: false }
+
+  let extra = options.componentImportSpecifiers ? new Set(options.componentImportSpecifiers) : null
+  let isRemixSpec = (spec: string) =>
+    REMIX_COMPONENT_SPECIFIERS.has(spec) || Boolean(extra?.has(spec))
+  let imports = collectRemixImports(parsed.program, isRemixSpec)
+  let compiler = new FileCompiler(
+    source,
+    imports,
+    target,
+    includeFallback,
+    Boolean(options.syncStaticOnHydrate),
+  )
+
+  let mixinSetupNames = new Set<string>()
+  walkAst(parsed.program, (node) => {
+    if (node.type === 'CallExpression' && isCreateMixinCall(node as CallExpression, imports)) {
+      let arg = (node as CallExpression).arguments[0]
+      if (arg?.type === 'Identifier') mixinSetupNames.add(arg.name)
+    }
+  })
+
+  let compiledAny = false
+  walkAst(parsed.program, (node, parent) => {
+    if (
+      (node.type !== 'FunctionDeclaration' &&
+        node.type !== 'FunctionExpression' &&
+        node.type !== 'ArrowFunctionExpression') ||
+      (parent?.type === 'CallExpression' && isCreateMixinCall(parent as CallExpression, imports))
+    ) {
+      return
+    }
+    let fn = node as OxcFunction | ArrowFunctionExpression
+    if (
+      (fn.type === 'FunctionDeclaration' && fn.id && mixinSetupNames.has(fn.id.name)) ||
+      fn.params.length > 1 ||
+      fn.async
+    ) {
+      return
+    }
+    let renderFn = findReturnedRenderFn(fn)
+    if (renderFn && compiler.transformComponentRenderFn(renderFn)) compiledAny = true
+  })
+
+  if (!compiledAny) return { code: source, changed: false }
+
+  let rootAliases: string[] = []
+  if (
+    target === 'client' &&
+    !includeFallback &&
+    !compiler.usesVdomFallback &&
+    imports.vdomApis.size === 0 &&
+    imports.createRoot.size > 0
+  ) {
+    for (let stmt of parsed.program.body) {
+      if (stmt.type !== 'ImportDeclaration' || !isRemixSpec(stmt.source.value)) continue
+      let remaining: string[] = []
+      let removedAny = false
+      for (let spec of stmt.specifiers) {
+        if (spec.type === 'ImportSpecifier') {
+          let imported =
+            spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
+          if (imported === 'createRoot') {
+            removedAny = true
+            rootAliases.push(`_createRoot as ${spec.local.name}`)
+            continue
+          }
+        }
+        remaining.push(source.slice(spec.start, spec.end))
+      }
+      if (removedAny) {
+        compiler.edits.push([
+          stmt.start,
+          stmt.end,
+          remaining.length > 0
+            ? `import { ${remaining.join(', ')} } from ${source.slice(stmt.source.start, stmt.source.end)}`
+            : '',
+        ])
+      }
+    }
+  }
+
+  let insertPos = 0
+  for (let stmt of parsed.program.body) {
+    if (stmt.type === 'ImportDeclaration') insertPos = stmt.end
+  }
+  let delta = compiler.edits.reduce(
+    (acc, [s, e, rep]) => (e <= insertPos ? acc + rep.length - (e - s) : acc),
+    0,
+  )
+  let transformed = applyEditsToRange(source, 0, source.length, compiler.edits)
+  let runtimeSpecs = [...Array.from(compiler.usedRuntime).sort(), ...rootAliases]
+  let header = `import { ${runtimeSpecs.join(', ')} } from ${JSON.stringify(runtimeImport)}\n`
+  let hoisted = compiler.hoistedDecls.length > 0 ? `${compiler.hoistedDecls.join('\n')}\n` : ''
+  let adjustedPos = insertPos + delta
+
+  return {
+    code: `${header}${transformed.slice(0, adjustedPos)}\n${hoisted}${transformed.slice(adjustedPos)}`,
+    changed: true,
+  }
+}
+
+// -- AST Utilities --
+
+const IMPORT_MAP: Record<string, [keyof RemixImports, boolean?]> = {
+  on: ['on'],
+  ref: ['ref'],
+  css: ['css'],
+  createRoot: ['createRoot'],
+  Fragment: ['fragment'],
+  createMixin: ['createMixin', true],
+  Portal: ['portal', true],
+  Frame: ['frame', true],
+}
+
+function collectRemixImports(
+  program: Program,
+  isRemixSpec: (spec: string) => boolean,
+): RemixImports {
+  let result: RemixImports = {
+    on: new Set(),
+    ref: new Set(),
+    css: new Set(),
+    createMixin: new Set(['createMixin']),
+    createRoot: new Set(),
+    vdomApis: new Set(),
+    fragment: new Set(['Fragment']),
+    portal: new Set(),
+    frame: new Set(),
+  }
+  for (let stmt of program.body) {
+    if (stmt.type !== 'ImportDeclaration' || !isRemixSpec(stmt.source.value)) continue
+    for (let spec of stmt.specifiers) {
+      if (spec.type !== 'ImportSpecifier') continue
+      let imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
+      let entry = IMPORT_MAP[imported]
+      if (entry) {
+        result[entry[0]].add(spec.local.name)
+        if (entry[1]) result.vdomApis.add(spec.local.name)
+      } else if (VDOM_ONLY_IMPORTS.has(imported)) {
+        result.vdomApis.add(spec.local.name)
+      }
+    }
+  }
+  return result
+}
+
+function findReturnedRenderFn(
+  outer: OxcFunction | ArrowFunctionExpression,
+): ArrowFunctionExpression | OxcFunction | null {
+  let body = outer.body
+  if (!body) return null
+  let isRender = (n: Expression): n is ArrowFunctionExpression | OxcFunction =>
+    (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') &&
+    !n.async &&
+    !(n.type === 'FunctionExpression' && n.generator) &&
+    n.params.length === 0
+  if (body.type !== 'BlockStatement') {
+    let expr = unwrapParens(body)
+    return isRender(expr) ? expr : null
+  }
+  let returns: Array<Statement & { type: 'ReturnStatement' }> = []
+  collectDirectReturns(body.body, returns)
+  if (returns.length !== 1 || !returns[0].argument) return null
+  let unwrapped = unwrapParens(returns[0].argument)
+  return isRender(unwrapped) ? unwrapped : null
+}
+
+function collectDirectReturns(
+  stmts: Statement[],
+  out: Array<Statement & { type: 'ReturnStatement' }>,
+): void {
+  for (let stmt of stmts) {
+    if (stmt.type === 'ReturnStatement') out.push(stmt)
+    else if (stmt.type === 'BlockStatement') collectDirectReturns(stmt.body, out)
+    else if (stmt.type === 'IfStatement') {
+      collectDirectReturns([stmt.consequent], out)
+      if (stmt.alternate) collectDirectReturns([stmt.alternate], out)
+    } else if (stmt.type === 'SwitchStatement') {
+      for (let c of stmt.cases) collectDirectReturns(c.consequent, out)
+    } else if (stmt.type === 'TryStatement') {
+      collectDirectReturns(stmt.block.body, out)
+      if (stmt.handler) collectDirectReturns(stmt.handler.body.body, out)
+      if (stmt.finalizer) collectDirectReturns(stmt.finalizer.body, out)
+    } else if (
+      stmt.type === 'ForStatement' ||
+      stmt.type === 'ForInStatement' ||
+      stmt.type === 'ForOfStatement' ||
+      stmt.type === 'WhileStatement' ||
+      stmt.type === 'DoWhileStatement' ||
+      stmt.type === 'LabeledStatement'
+    ) {
+      collectDirectReturns([stmt.body], out)
+    }
+  }
+}
+
+function isCreateMixinCall(call: CallExpression, imports: RemixImports): boolean {
+  let c = call.callee
+  return (
+    (c.type === 'Identifier' && imports.createMixin.has(c.name)) ||
+    (c.type === 'MemberExpression' &&
+      !c.computed &&
+      c.property.type === 'Identifier' &&
+      c.property.name === 'createMixin')
+  )
+}
+
+function walkAst(
+  node: unknown,
+  visit: (
+    node: Node & Record<string, unknown>,
+    parent: (Node & Record<string, unknown>) | null,
+    key: string,
+  ) => boolean | void,
+  parent: (Node & Record<string, unknown>) | null = null,
+  parentKey = '',
+): boolean {
+  if (!node || typeof node !== 'object') return false
+  if (Array.isArray(node)) {
+    for (let item of node) if (walkAst(item, visit, parent, parentKey)) return true
+    return false
+  }
+  let n = node as Node & Record<string, unknown>
+  if (typeof n.type === 'string' && visit(n, parent, parentKey) === true) return true
+  for (let key in n) {
+    if (key === 'type' || key === 'start' || key === 'end') continue
+    let val = n[key]
+    if (val && typeof val === 'object' && walkAst(val, visit, n, key)) return true
+  }
+  return false
+}
+
+function collectDeclaredNames(stmts: Statement[]): Set<string> {
+  let names = new Set<string>()
+  let addPattern = (pat: unknown): void => {
+    if (!pat || typeof pat !== 'object') return
+    let p = pat as Node & Record<string, unknown>
+    if (p.type === 'Identifier' && typeof p.name === 'string') names.add(p.name)
+    else if (p.type === 'ObjectPattern' && Array.isArray(p.properties)) {
+      for (let prop of p.properties) {
+        let pr = prop as unknown as Record<string, unknown>
+        addPattern(pr.type === 'RestElement' ? pr.argument : pr.value)
+      }
+    } else if (p.type === 'ArrayPattern' && Array.isArray(p.elements)) {
+      for (let el of p.elements) addPattern(el)
+    } else if (p.type === 'AssignmentPattern') addPattern(p.left)
+    else if (p.type === 'RestElement') addPattern(p.argument)
+  }
+  for (let stmt of stmts) {
+    if (stmt.type === 'VariableDeclaration') {
+      for (let decl of stmt.declarations) addPattern(decl.id)
+    } else if (stmt.type === 'FunctionDeclaration' && stmt.id) names.add(stmt.id.name)
+  }
+  return names
+}
+
+function referencesAnyIdentifier(node: unknown, names: Set<string>): boolean {
+  if (names.size === 0) return false
+  return walkAst(node, (n, parent, key) => {
+    if (n.type !== 'Identifier' || typeof n.name !== 'string' || !names.has(n.name)) return
+    if (parent?.type === 'MemberExpression' && key === 'property' && !parent.computed) return
+    if (parent?.type === 'Property' && key === 'key' && !parent.computed && !parent.shorthand)
+      return
+    return true
+  })
+}
+
+const containsJsx = (node: unknown) =>
+  walkAst(node, (n) => n.type === 'JSXElement' || n.type === 'JSXFragment')
+
+function unwrapParens(expr: Expression): Expression {
+  let cur = expr
+  while (cur.type === 'ParenthesizedExpression') cur = cur.expression
+  return cur
+}
+
+function getJsxTagInfo(el: JSXElement): { name: string; isComponent: boolean } | null {
+  let nameNode = el.openingElement.name
+  if (nameNode.type !== 'JSXIdentifier') return null
+  let name = nameNode.name
+  let first = name.charCodeAt(0)
+  return { name, isComponent: (first >= 65 && first <= 90) || name === '_' || name === '$' }
+}
+
+function getJsxAttrName(attr: JSXAttribute): string | null {
+  if (attr.name.type === 'JSXIdentifier') return attr.name.name
+  if (attr.name.type === 'JSXNamespacedName') {
+    return `${attr.name.namespace.name}:${attr.name.name.name}`
+  }
+  return null
+}
+
+function getStaticObjectKey(prop: { key: Expression | Node; computed: boolean }): string | null {
+  if (!prop.computed && prop.key.type === 'Identifier') return prop.key.name
+  if (
+    prop.key.type === 'Literal' &&
+    (typeof prop.key.value === 'string' || typeof prop.key.value === 'number')
+  ) {
+    return String(prop.key.value)
+  }
+  return null
+}
+
+const NOT_STATIC = Symbol('NOT_STATIC')
+
+function tryEvalStaticPrimitive(
+  node: Node,
+): string | number | boolean | null | undefined | typeof NOT_STATIC {
+  if (node.type === 'Literal') {
+    let v = node.value
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      return v
+    }
+  }
+  if (node.type === 'Identifier' && node.name === 'undefined') return undefined
+  if (
+    node.type === 'UnaryExpression' &&
+    node.operator === '-' &&
+    node.argument.type === 'Literal' &&
+    typeof node.argument.value === 'number'
+  ) {
+    return -node.argument.value
+  }
+  if (
+    node.type === 'TemplateLiteral' &&
+    node.expressions.length === 0 &&
+    node.quasis.length === 1
+  ) {
+    return node.quasis[0].value.cooked ?? node.quasis[0].value.raw
+  }
+  return NOT_STATIC
+}
+
+function tryEvalStaticStyleObject(node: Node): Record<string, unknown> | null {
+  if (node.type !== 'ObjectExpression') return null
+  let out: Record<string, unknown> = {}
+  for (let prop of node.properties) {
+    if (prop.type !== 'Property') return null
+    let key = getStaticObjectKey(prop)
+    if (key === null) return null
+    let prim = tryEvalStaticPrimitive(prop.value)
+    if (prim !== NOT_STATIC) out[key] = prim
+    else {
+      let nested = tryEvalStaticStyleObject(prop.value)
+      if (nested === null) return null
+      out[key] = nested
+    }
+  }
+  return out
+}
+
+function isLikelyTextExpression(expr: Expression): boolean {
+  let e = unwrapParens(expr)
+  return (
+    e.type === 'TemplateLiteral' ||
+    e.type === 'Literal' ||
+    e.type === 'BinaryExpression' ||
+    (e.type === 'CallExpression' &&
+      e.callee.type === 'MemberExpression' &&
+      !e.callee.computed &&
+      e.callee.property.type === 'Identifier' &&
+      STRING_METHODS.has(e.callee.property.name))
+  )
+}
+
+const filterSignificantChildren = (children: JSXChild[]) =>
+  children.filter((child) =>
+    child.type === 'JSXText'
+      ? cleanJsxText(child.value) !== ''
+      : child.type !== 'JSXExpressionContainer' || child.expression.type !== 'JSXEmptyExpression',
+  )
+
+function cleanJsxText(raw: string): string {
+  if (!raw.includes('\n') && !raw.includes('\r')) return raw
+  let lines = raw.split(/\r\n|\n|\r/)
+  let lastNonEmpty = 0
+  for (let i = 0; i < lines.length; i++) if (/[^ \t]/.test(lines[i])) lastNonEmpty = i
+  let out = ''
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].replace(/\t/g, ' ')
+    if (i !== 0) line = line.replace(/^ +/, '')
+    if (i !== lines.length - 1) line = line.replace(/ +$/, '')
+    if (line) out += i !== lastNonEmpty ? `${line} ` : line
+  }
+  return out
+}
+
+const escapeHtmlText = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const escapeAttr = (s: string) =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+const escapeTemplateLiteral = (s: string) =>
+  s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${')
+const isIdent = (k: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)
+const formatPropKey = (k: string) => (isIdent(k) ? k : JSON.stringify(k))
+const formatPropAccess = (k: string) => (isIdent(k) ? `.${k}` : `[${JSON.stringify(k)}]`)
+
+function applyEditsToRange(
+  source: string,
+  rangeStart: number,
+  rangeEnd: number,
+  edits: TextEdit[],
+): string {
+  let out = ''
+  let pos = rangeStart
+  for (let [start, end, replacement] of [...edits].sort((a, b) => a[0] - b[0])) {
+    if (start < pos || end > rangeEnd) continue
+    out += source.slice(pos, start) + replacement
+    pos = end
+  }
+  return out + source.slice(pos, rangeEnd)
+}

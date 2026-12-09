@@ -1,0 +1,603 @@
+import * as assert from '@remix-run/assert'
+import { describe, it } from '@remix-run/test'
+
+import { createRangeRoot, createRoot, on, type Handle, type RemixNode } from '../index.ts'
+import {
+  _ap,
+  _block,
+  _c,
+  _claimSoleText,
+  _claimTail,
+  _comp,
+  _compiled,
+  _cssStatic,
+  _cssStaticRemove,
+  _ctrl,
+  _def,
+  _dyn,
+  _each,
+  _eachComp,
+  _empty,
+  _hydrateSoleText,
+  _hydrateStatic,
+  _kc,
+  _kl,
+  _n,
+  _on,
+  _refBind,
+  _refDispose,
+  _sl,
+  _sole,
+  _sp,
+  _thunk,
+} from '../block-runtime.ts'
+import { processStyleClass } from '../style/css-mixin.ts'
+
+function mount(element: RemixNode, initialHtml?: string) {
+  let container = document.createElement('div')
+  if (initialHtml) container.innerHTML = initialHtml
+  document.body.append(container)
+  let root = createRoot(container)
+  let render = (next: RemixNode) => {
+    root.render(next)
+    root.flush()
+  }
+  render(element)
+  let cleanup = () => {
+    root.dispose()
+    container.remove()
+  }
+  return { container, root, render, cleanup }
+}
+
+describe('zero-VDOM compiled block runtime', () => {
+  it('mounts, updates via handle.update(), runs queued tasks, and aborts signal on dispose', () => {
+    let def = _def(
+      '<div class="card"><h2> </h2><button type="button"> </button></div>',
+      (n0) => {
+        let h2 = _c(n0) as HTMLElement
+        return {
+          n0,
+          h2,
+          btn: _n(h2) as HTMLButtonElement,
+          e0: undefined as ReturnType<typeof _on> | undefined,
+        }
+      },
+      undefined,
+      1,
+    )
+
+    let taskCounts: number[] = []
+    let aborted = false
+    function Counter(handle: Handle<{ title: string }>) {
+      let count = 0
+      handle.signal.addEventListener('abort', () => {
+        aborted = true
+      })
+      return _compiled((slot) => {
+        handle.queueTask(() => taskCounts.push(count))
+        _block(slot, def, (st, h) => {
+          _sole(st, st.h2, handle.props.title, h, 0)
+          _sole(st, st.btn, `Count: ${count}`, h, 1)
+          st.e0 ??= _on(st.btn, 'click', () => {
+            count++
+            handle.update()
+          })
+        })
+      })
+    }
+
+    let { container, root, render, cleanup } = mount(<Counter title="Hello" />)
+    assert.equal(container.querySelector('h2')?.textContent, 'Hello')
+    assert.equal(container.querySelector('button')?.textContent, 'Count: 0')
+    assert.deepEqual(taskCounts, [0])
+
+    let buttonEl = container.querySelector('button')!
+    buttonEl.click()
+    root.flush()
+    assert.equal(container.querySelector('button'), buttonEl)
+    assert.equal(buttonEl.textContent, 'Count: 1')
+    assert.deepEqual(taskCounts, [0, 1])
+
+    render(<Counter title="Updated" />)
+    assert.equal(container.querySelector('h2')?.textContent, 'Updated')
+    assert.equal(buttonEl.textContent, 'Count: 1')
+
+    cleanup()
+    assert.equal(aborted, true)
+    assert.equal(container.innerHTML, '')
+  })
+
+  it('propagates context updates across nested compiled components', () => {
+    let wrapDef = _def('<div></div>', (n0, _env, _h) => {
+      let s0 = _sl(n0, _env, _h)
+      return { n0, s0, _d: [s0] }
+    })
+    let leafDef = _def('<span> </span>', (n0) => ({ n0 }), undefined, 1)
+
+    let toggle!: () => void
+    function ThemeProvider(handle: Handle<Record<string, never>, 'light' | 'dark'>) {
+      let theme: 'light' | 'dark' = 'light'
+      handle.context.set(theme)
+      toggle = () => {
+        theme = theme === 'light' ? 'dark' : 'light'
+        handle.context.set(theme)
+        handle.update()
+      }
+      return _compiled((slot) => _block(slot, wrapDef, (st) => _comp(st.s0, Middle)))
+    }
+    function Middle() {
+      return _compiled((slot) => _block(slot, wrapDef, (st) => _comp(st.s0, Leaf)))
+    }
+    function Leaf(handle: Handle) {
+      return _compiled((slot) => {
+        let theme = handle.context.get(ThemeProvider)
+        _block(slot, leafDef, (st, h) => {
+          _sole(st, st.n0, theme, h, 0)
+          _sp(st, st.n0, 'color', theme === 'dark' ? 'white' : 'black', 1)
+        })
+      })
+    }
+
+    let { container, root, cleanup } = mount(<ThemeProvider />)
+    let span = container.querySelector('span')!
+    assert.equal(span.textContent, 'light')
+    assert.equal(span.style.color, 'black')
+
+    toggle()
+    root.flush()
+    assert.equal(container.querySelector('span'), span)
+    assert.equal(span.textContent, 'dark')
+    assert.equal(span.style.color, 'white')
+    cleanup()
+  })
+
+  it('reconciles keyed lists across create, append, prepend, swap, sort, filter, replace, clear and preserves input focus', () => {
+    let itemDef = _def(
+      '<li><span> </span><input type="text"></li>',
+      (n0) => ({ n0, span: _c(n0) as HTMLSpanElement }),
+      undefined,
+      1,
+    )
+    let listDef = _def(
+      '<ul></ul>',
+      (n0, _env) => {
+        let l0 = _kl(n0, true, _env, itemDef)
+        return { n0, l0, _d: [l0] }
+      },
+      undefined,
+      1,
+    )
+
+    type Row = { id: number; label: string }
+    let setRows!: (next: Row[]) => void
+    function ListApp(handle: Handle) {
+      let rows: Row[] = [
+        { id: 1, label: 'A' },
+        { id: 2, label: 'B' },
+        { id: 3, label: 'C' },
+      ]
+      setRows = (next) => {
+        rows = next
+        handle.update()
+      }
+      return _compiled((slot) =>
+        _block(slot, listDef, (st, h) =>
+          _each(
+            st.l0,
+            rows,
+            (r) => r.id,
+            (s, r, _i, rh) => _sole(s, s.span, r.label, rh, 0),
+            h,
+          ),
+        ),
+      )
+    }
+
+    let { container, root, cleanup } = mount(<ListApp />)
+    let inputs = () => Array.from(container.querySelectorAll('input'))
+    let labels = () => Array.from(container.querySelectorAll('span')).map((el) => el.textContent)
+    let apply = (next: Row[]) => {
+      setRows(next)
+      root.flush()
+    }
+
+    assert.deepEqual(labels(), ['A', 'B', 'C'])
+    let inputB = inputs()[1]
+    inputB.value = 'typed'
+    inputB.focus()
+    assert.equal(document.activeElement, inputB)
+
+    // 2-element swap fast path
+    apply([
+      { id: 3, label: 'C' },
+      { id: 2, label: 'B' },
+      { id: 1, label: 'A' },
+    ])
+    assert.deepEqual(labels(), ['C', 'B', 'A'])
+    assert.equal(inputs()[1], inputB)
+    assert.equal(document.activeElement, inputB)
+
+    // Reorder moving focused input B to index 0
+    apply([
+      { id: 2, label: 'B!' },
+      { id: 3, label: 'C' },
+      { id: 1, label: 'A' },
+    ])
+    assert.deepEqual(labels(), ['B!', 'C', 'A'])
+    assert.equal(inputs()[0], inputB)
+    assert.equal(inputB.value, 'typed')
+    assert.equal(document.activeElement, inputB)
+
+    // Prepend + Append
+    apply([
+      { id: 0, label: 'Z' },
+      { id: 2, label: 'B!' },
+      { id: 3, label: 'C' },
+      { id: 1, label: 'A' },
+      { id: 4, label: 'D' },
+    ])
+    assert.deepEqual(labels(), ['Z', 'B!', 'C', 'A', 'D'])
+    assert.equal(inputs()[1], inputB)
+
+    // Filter, replace all, clear
+    apply([
+      { id: 2, label: 'B!' },
+      { id: 4, label: 'D' },
+    ])
+    assert.deepEqual(labels(), ['B!', 'D'])
+    assert.equal(inputs()[0], inputB)
+
+    apply([
+      { id: 10, label: 'X' },
+      { id: 11, label: 'Y' },
+    ])
+    assert.deepEqual(labels(), ['X', 'Y'])
+
+    apply([])
+    assert.equal(container.querySelector('ul')?.childNodes.length, 0)
+    cleanup()
+  })
+
+  it('hydrates SSR DOM in a single pass without replacing nodes and recovers on mismatch', () => {
+    let rowDef = _def(
+      '<tr><td> </td><td><a> </a></td></tr>',
+      (n0) => {
+        let td1 = _c(n0) as HTMLElement
+        return {
+          n0,
+          td1,
+          a: _c(_n(td1)) as HTMLAnchorElement,
+          e0: undefined as ReturnType<typeof _on> | undefined,
+        }
+      },
+      undefined,
+      1,
+    )
+    let tableDef = _def(
+      '<table><tbody></tbody></table>',
+      (n0, _env) => {
+        let l0 = _kl(_c(n0) as HTMLTableSectionElement, true, _env, rowDef)
+        return { n0, l0, _d: [l0] }
+      },
+      undefined,
+      1,
+    )
+
+    let clicked: number[] = []
+    function Table(handle: Handle<{ rows: Array<{ id: number; label: string }> }>) {
+      return _compiled((slot) =>
+        _block(slot, tableDef, (st, h) =>
+          _each(
+            st.l0,
+            handle.props.rows,
+            (r) => r.id,
+            (rSt, r, _idx, rh) => {
+              _sole(rSt, rSt.td1, String(r.id), rh, 0)
+              _sole(rSt, rSt.a, r.label, rh, 1)
+              rSt.e0 ??= _on(rSt.a, 'click', () => {
+                clicked.push(r.id)
+              })
+            },
+            h,
+          ),
+        ),
+      )
+    }
+
+    let container = document.createElement('div')
+    container.innerHTML =
+      '<table><tbody><tr><td>1</td><td><a>One</a></td></tr><tr><td>2</td><td><a>Two</a></td></tr></tbody></table>'
+    document.body.append(container)
+    let serverTable = container.querySelector('table')!
+    let serverRows = Array.from(container.querySelectorAll('tr'))
+    let serverLinks = Array.from(container.querySelectorAll('a'))
+
+    let root = createRoot(container)
+    root.render(
+      <Table
+        rows={[
+          { id: 1, label: 'One' },
+          { id: 2, label: 'Two' },
+        ]}
+      />,
+    )
+    root.flush()
+
+    assert.equal(container.querySelector('table'), serverTable)
+    assert.deepEqual(Array.from(container.querySelectorAll('tr')), serverRows)
+    serverLinks[1].click()
+    assert.deepEqual(clicked, [2])
+
+    root.render(
+      <Table
+        rows={[
+          { id: 1, label: 'One Updated' },
+          { id: 2, label: 'Two' },
+        ]}
+      />,
+    )
+    root.flush()
+    assert.equal(serverLinks[0].textContent, 'One Updated')
+    root.dispose()
+    container.remove()
+  })
+
+  it('supports bidirectional VDOM <-> Block interop, static css(), ref(), and controlled inputs', () => {
+    let styleEntry = processStyleClass({ color: 'rgb(10, 20, 30)' }, new Map())
+    let boxDef = _def(
+      `<div class="${styleEntry.selector}"><p> </p><input type="text"><div></div></div>`,
+      (n0, _env, _h) => {
+        let p = _c(n0) as HTMLParagraphElement
+        let input = _n(p) as HTMLInputElement
+        let s1 = _sl(_n(input) as HTMLDivElement, _env, _h)
+        _cssStatic(_env, styleEntry.selector, styleEntry.css)
+        return {
+          n0,
+          p,
+          input,
+          s1,
+          _d: [s1],
+          _env,
+          r0: undefined as ReturnType<typeof _refBind> | undefined,
+          k0: undefined as ReturnType<typeof _ctrl> | undefined,
+        }
+      },
+      (st) => {
+        if (st.r0) _refDispose(st.r0)
+        if (st.k0) st.k0.dispose(false)
+        _cssStaticRemove(st._env, styleEntry.selector)
+      },
+    )
+
+    function VdomChild(handle: Handle<{ msg: string }>) {
+      let clicks = 0
+      return () => (
+        <button
+          type="button"
+          mix={on('click', () => {
+            clicks++
+            handle.update()
+          })}
+        >
+          {handle.props.msg}:{clicks}
+        </button>
+      )
+    }
+
+    let refNode: Element | null = null
+    let refAborted = false
+    function CompiledParent(handle: Handle<{ content: RemixNode; inputValue: string }>) {
+      return _compiled((slot) =>
+        _block(slot, boxDef, (st, h) => {
+          _sole(st, st.p, handle.props.content, h, 0)
+          _ap(st, st.input, 'value', handle.props.inputValue, h, 1, 'input')
+          st.k0 = _ctrl(
+            st.input,
+            'input',
+            st.k0,
+            handle.props.inputValue,
+            undefined,
+            st._env.reconcile.scheduler,
+          )
+          st.r0 = _refBind(
+            st.r0,
+            st.n0,
+            (node, signal) => {
+              refNode = node
+              signal.addEventListener('abort', () => {
+                refAborted = true
+              })
+            },
+            st._env.reconcile.scheduler,
+          )
+          _comp(st.s1, VdomChild, (p) => {
+            p.msg = 'vdom'
+          })
+        }),
+      )
+    }
+
+    let { container, root, render, cleanup } = mount(
+      <CompiledParent content="plain text" inputValue="abc" />,
+    )
+    assert.equal(container.querySelector('p')?.textContent, 'plain text')
+    assert.equal(container.querySelector('input')?.value, 'abc')
+    assert.equal(container.querySelector('button')?.textContent, 'vdom:0')
+    assert.equal(refNode, container.firstElementChild)
+    assert.equal(getComputedStyle(container.firstElementChild!).color, 'rgb(10, 20, 30)')
+
+    container.querySelector('button')!.click()
+    root.flush()
+    assert.equal(container.querySelector('button')?.textContent, 'vdom:1')
+
+    render(<CompiledParent content={<strong>rich</strong>} inputValue="xyz" />)
+    assert.equal(container.querySelector('p strong')?.textContent, 'rich')
+    assert.equal(container.querySelector('input')?.value, 'xyz')
+
+    render(<CompiledParent content="back to text" inputValue="xyz" />)
+    assert.equal(container.querySelector('p')?.textContent, 'back to text')
+    assert.equal(container.querySelector('p strong'), null)
+
+    cleanup()
+    assert.equal(refAborted, true)
+  })
+
+  it('supports keyed component lists (_eachComp) and block thunks (_thunk) inside VDOM', () => {
+    let badgeDef = _def('<b> </b>', (n0) => ({ n0 }), undefined, 1)
+    let secDef = _def('<section></section>', (n0, _env) => {
+      let l0 = _kc(n0, true, _env)
+      return { n0, l0, _d: [l0] }
+    })
+
+    function Badge(handle: Handle<{ label: string }>) {
+      return _compiled((slot) =>
+        _block(slot, badgeDef, (st, h) => _sole(st, st.n0, handle.props.label, h, 0)),
+      )
+    }
+    function Wrapper(handle: Handle<{ items: Array<{ id: number; label: string }> }>) {
+      return _compiled((slot) =>
+        _block(slot, secDef, (st, h) =>
+          _eachComp(
+            st.l0,
+            Badge,
+            handle.props.items,
+            (i) => i.id,
+            (p, i) => {
+              p.label = i.label
+            },
+            h,
+          ),
+        ),
+      )
+    }
+
+    let { container, render, cleanup } = mount(
+      <Wrapper
+        items={[
+          { id: 1, label: 'First' },
+          { id: 2, label: 'Second' },
+        ]}
+      />,
+    )
+    let firstB = container.querySelectorAll('b')[0]
+    assert.deepEqual(
+      Array.from(container.querySelectorAll('b'), (el) => el.textContent),
+      ['First', 'Second'],
+    )
+
+    render(
+      <Wrapper
+        items={[
+          { id: 2, label: 'Second' },
+          { id: 1, label: 'First!' },
+        ]}
+      />,
+    )
+    assert.equal(container.querySelectorAll('b')[1], firstB)
+    assert.equal(firstB.textContent, 'First!')
+
+    render(
+      <div>
+        {_thunk(badgeDef, (st, h) => _sole(st, st.n0, 'Thunked', h, 0)) as unknown as RemixNode}
+      </div>,
+    )
+    assert.equal(container.querySelector('div b')?.textContent, 'Thunked')
+    cleanup()
+  })
+
+  it('maintains DOM order on self-updates before siblings and inside range roots', () => {
+    let divDef = _def('<div>A</div>', (n0) => ({ n0 }), undefined, 1)
+    let spanDef = _def('<span>B</span>', (n0) => ({ n0 }), undefined, 1)
+
+    let mode: 'empty' | 'div' | 'span' = 'div'
+    let update!: () => void
+    function Switcher(handle: Handle) {
+      update = () => handle.update()
+      return _compiled((slot) => {
+        if (mode === 'empty') _empty(slot)
+        else _block(slot, mode === 'div' ? divDef : spanDef, () => {})
+      })
+    }
+
+    let { container, root, cleanup } = mount(
+      <main>
+        <Switcher />
+        <p>C</p>
+      </main>,
+    )
+    assert.equal(container.innerHTML, '<main><div>A</div><p>C</p></main>')
+    for (let [next, html] of [
+      ['span', '<main><span>B</span><p>C</p></main>'],
+      ['empty', '<main><p>C</p></main>'],
+      ['div', '<main><div>A</div><p>C</p></main>'],
+    ] as const) {
+      mode = next
+      update()
+      root.flush()
+      assert.equal(container.innerHTML, html)
+    }
+    cleanup()
+
+    let rangeContainer = document.createElement('div')
+    let start = document.createComment('start')
+    let end = document.createComment('end')
+    rangeContainer.append(start, end, document.createElement('aside'))
+    let rangeRoot = createRangeRoot([start, end])
+    mode = 'empty'
+    rangeRoot.render(<Switcher />)
+    rangeRoot.flush()
+    assert.equal(rangeContainer.innerHTML, '<!--start--><!--end--><aside></aside>')
+
+    mode = 'span'
+    update()
+    rangeRoot.flush()
+    assert.equal(rangeContainer.innerHTML, '<!--start--><span>B</span><!--end--><aside></aside>')
+    rangeRoot.dispose()
+  })
+
+  it('propagates SVG namespace through compiled components and adopts template nodes into document', () => {
+    let gDef = _def(
+      '<g></g>',
+      (n0, _env, _h) => {
+        assert.equal(n0.ownerDocument, document)
+        let s0 = _sl(n0, _env, _h)
+        return { n0, s0, _d: [s0] }
+      },
+      undefined,
+      4,
+    )
+    function SvgGroup(handle: Handle<{ children?: RemixNode }>) {
+      return _compiled((slot) => _block(slot, gDef, (st) => _dyn(st.s0, handle.props.children)))
+    }
+
+    let { container, cleanup } = mount(
+      <svg>
+        <SvgGroup>
+          <path id="p" />
+        </SvgGroup>
+      </svg>,
+    )
+    assert.equal(container.querySelector('g')?.namespaceURI, 'http://www.w3.org/2000/svg')
+    assert.equal(container.querySelector('path')?.namespaceURI, 'http://www.w3.org/2000/svg')
+    cleanup()
+  })
+
+  it('hydrates static attrs, parser-split text nodes, and trailing static elements after dynamic slots', () => {
+    let p = document.createElement('p')
+    p.setAttribute('data-k', 'server')
+    p.append(document.createTextNode('part1'), document.createTextNode('part2'))
+    let wrapper = document.createElement('div')
+    let btn = document.createElement('button')
+    wrapper.append(document.createElement('output'), btn)
+
+    _hydrateSoleText(p, _claimSoleText(p), 'part1part2')
+    assert.equal(p.childNodes.length, 1)
+    assert.equal(p.textContent, 'part1part2')
+
+    _hydrateStatic(p, [['data-k', 'client']], 'patched', false, 'p')
+    assert.equal(p.getAttribute('data-k'), 'client')
+    assert.equal(p.className, 'patched')
+    assert.equal(_claimTail(wrapper, 0, 'button', false), btn)
+  })
+})

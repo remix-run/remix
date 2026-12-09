@@ -123,7 +123,12 @@ export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
 export const DIRECT_CSS = Symbol.for('remix.directCss')
+export const COMPILED_RENDER = Symbol.for('remix.compiledRender')
+export const COMPILED_SSR = Symbol.for('remix.compiledSsr')
+export const BLOCK_THUNK = Symbol.for('remix.blockThunk')
 export let defaultMixinDriver: unknown
+export let defaultBlockDriver: unknown
+export let defaultVdomBridge: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
 export type ComponentStalenessCheck = (type: Function) => boolean
@@ -136,6 +141,14 @@ export function setComponentStalenessCheck(check: ComponentStalenessCheck): void
 
 export function setDefaultMixinDriver(driver: unknown): void {
   defaultMixinDriver = driver
+}
+
+export function setDefaultBlockDriver(driver: unknown): void {
+  defaultBlockDriver = driver
+}
+
+export function setDefaultVdomBridge(bridge: unknown): void {
+  defaultVdomBridge = bridge
 }
 
 export function setActiveSchedulerUpdateParents(parents: ParentNode[] | undefined): void {
@@ -218,11 +231,20 @@ export function normalizeChildren(children: readonly RemixNode[]): RemixNode[] {
   return children as RemixNode[]
 }
 
+export function isBlockThunk(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<PropertyKey, unknown>)[BLOCK_THUNK] === true
+  )
+}
+
 export function isRemixNode(value: unknown): value is RemixNode {
   return (
     isEmptyChild(value) ||
     isPrimitiveChild(value) ||
     isRemixElement(value) ||
+    isBlockThunk(value) ||
     (Array.isArray(value) && value.every(isRemixNode))
   )
 }

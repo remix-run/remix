@@ -8,7 +8,7 @@ import {
   type DOMStyleProperties,
   type ServerStyleSource,
 } from './stylesheet.ts'
-import { camelToKebab, isStyleObject, normalizeCssValue } from '../runtime/vdom.ts'
+import { camelToKebab, isStyleObject, normalizeCssValue } from '../runtime/core.ts'
 
 export interface CSSProps extends DOMStyleProperties {
   [key: string]: CSSProps | string | number | null | undefined

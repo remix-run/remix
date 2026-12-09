@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 
 import { chromium, type Browser, type Page } from 'playwright'
 
-const PORT = 44100
+const PORT = Number(process.env.PORT || 44100)
 const BASE_URL = `http://localhost:${PORT}`
 const REMIX_RESULTS_FILE = path.join(import.meta.dirname, '.remix-prev-results.json')
 const LAST_ARGS_FILE = path.join(import.meta.dirname, '.last-args.json')
