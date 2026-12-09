@@ -123,7 +123,6 @@ export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
 export const DIRECT_CSS = Symbol.for('remix.directCss')
-export const DIRECT_REF = Symbol.for('remix.directRef')
 export let defaultMixinDriver: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
@@ -163,7 +162,7 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
-const EMPTY_ELEMENT_PROPS: ElementProps = {}
+const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
 
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
   if (!props) return EMPTY_ELEMENT_PROPS

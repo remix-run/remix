@@ -58,9 +58,10 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
 function splitCssRules(css: string): string[] {
   let rules: string[] = []
   let len = css.length
-  let start = 0
+  let start = -1
   let depth = 0
   let quote = 0
+  let inUnquotedUrl = false
 
   for (let i = 0; i < len; i++) {
     let ch = css.charCodeAt(i)
@@ -69,14 +70,54 @@ function splitCssRules(css: string): string[] {
       else if (ch === quote) quote = 0
       continue
     }
+    if (inUnquotedUrl) {
+      if (ch === 92) i++
+      else if (ch === 41) inUnquotedUrl = false // ')'
+      continue
+    }
+    if (ch === 92) {
+      // Backslash escape outside quotes
+      if (start === -1) start = i
+      i++
+      continue
+    }
     if (ch === 47 && css.charCodeAt(i + 1) === 42) {
       let end = css.indexOf('*/', i + 2)
       i = end === -1 ? len : end + 1
       continue
     }
+    if (start === -1) {
+      if (ch <= 32) continue
+      start = i
+    }
     if (ch === 34 || ch === 39) {
       quote = ch
       continue
+    }
+    // Detect unquoted url(...) token so characters like /*, {, }, ; inside URLs don't split rules.
+    if (
+      ch === 40 && // '('
+      i >= 3 &&
+      (css.charCodeAt(i - 1) | 32) === 108 && // 'l'
+      (css.charCodeAt(i - 2) | 32) === 114 && // 'r'
+      (css.charCodeAt(i - 3) | 32) === 117 // 'u'
+    ) {
+      let prev = i >= 4 ? css.charCodeAt(i - 4) : 0
+      let isIdentChar =
+        (prev >= 65 && prev <= 90) ||
+        (prev >= 97 && prev <= 122) ||
+        (prev >= 48 && prev <= 57) ||
+        prev === 45 ||
+        prev === 95
+      if (!isIdentChar) {
+        let j = i + 1
+        while (j < len && css.charCodeAt(j) <= 32) j++
+        let nextCh = j < len ? css.charCodeAt(j) : 0
+        if (nextCh !== 34 && nextCh !== 39) {
+          inUnquotedUrl = true
+          continue
+        }
+      }
     }
     if (ch === 123) {
       depth++
@@ -84,27 +125,20 @@ function splitCssRules(css: string): string[] {
       if (depth > 0 && --depth === 0) {
         let rule = css.slice(start, i + 1).trim()
         if (rule) rules.push(rule)
-        start = i + 1
+        start = -1
       }
     } else if (ch === 59 && depth === 0) {
       let rule = css.slice(start, i + 1).trim()
       if (rule) rules.push(rule)
-      start = i + 1
+      start = -1
     }
   }
 
-  let tail = css.slice(start).trim()
-  if (tail) rules.push(tail)
+  if (start !== -1) {
+    let tail = css.slice(start).trim()
+    if (tail) rules.push(tail)
+  }
   return rules
-}
-
-function unwrapLayerBlock(css: string, layer: string): string | null {
-  let prefix = `@layer ${layer}`
-  if (!css.startsWith(prefix) || !css.endsWith('}')) return null
-  let i = prefix.length
-  while (i < css.length && /\s/.test(css[i])) i++
-  if (css[i] !== '{' || splitCssRules(css).length !== 1) return null
-  return css.slice(i + 1, -1).trim()
 }
 
 export function createStyleManager(): StyleManager {
@@ -117,13 +151,21 @@ export function createStyleManager(): StyleManager {
   function getStylesheet(): CSSStyleSheet {
     if (!stylesheet) {
       stylesheet = new CSSStyleSheet()
-      // Insert the shared @layer block once so later rule mutations stay on Blink's incremental
-      // RuleSetDiff path instead of invalidating the document's CascadeLayerMap.
-      stylesheet.insertRule(`@layer ${REMIX_UI_STYLE_LAYER} {}`, 0)
-      layerBlock = stylesheet.cssRules[0] as CSSGroupingRule
       document.adoptedStyleSheets.push(stylesheet)
     }
     return stylesheet
+  }
+
+  function getLayerBlock(): CSSGroupingRule {
+    let sheet = getStylesheet()
+    if (!layerBlock) {
+      // Insert the shared @layer block once so later rule mutations stay on Blink's incremental
+      // RuleSetDiff path instead of invalidating the document's CascadeLayerMap.
+      let index = sheet.cssRules.length
+      sheet.insertRule(`@layer ${REMIX_UI_STYLE_LAYER} {}`, index)
+      layerBlock = sheet.cssRules[index] as CSSGroupingRule
+    }
+    return layerBlock
   }
 
   function removeStylesheet() {
@@ -135,16 +177,28 @@ export function createStyleManager(): StyleManager {
     layerBlock = null
   }
 
-  function insertIntoLayer(className: string, css: string, count: number) {
-    getStylesheet()
-    let layer = layerBlock!
-    let rules = splitCssRules(css)
+  function insertRulesIntoLayer(
+    className: string,
+    rules: string[],
+    count: number,
+    ignoreSyntaxErrors: boolean,
+  ) {
+    let layer = getLayerBlock()
     let start = layer.cssRules.length
     let inserted = 0
     try {
       for (let i = 0; i < rules.length; i++) {
-        layer.insertRule(rules[i], start + i)
-        inserted++
+        try {
+          layer.insertRule(rules[i], start + inserted)
+          inserted++
+        } catch (error) {
+          // Preserve CSS block-level error recovery for client rules (e.g. @starting-style or
+          // vendor @keyframes on older baseline browsers) instead of discarding valid sibling rules.
+          if (ignoreSyntaxErrors && error instanceof DOMException && error.name === 'SyntaxError') {
+            continue
+          }
+          throw error
+        }
       }
     } catch (error) {
       for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
@@ -180,9 +234,19 @@ export function createStyleManager(): StyleManager {
         return undefined
       }
       try {
-        let unwrapped = unwrapLayerBlock(css, REMIX_UI_STYLE_LAYER)
-        if (unwrapped !== null) {
-          insertIntoLayer(selector, unwrapped, Infinity)
+        let parsedRules = styleEl.sheet.cssRules
+        let singleRule = parsedRules.length === 1 ? parsedRules[0] : undefined
+        if (
+          singleRule &&
+          'cssRules' in singleRule &&
+          'name' in singleRule &&
+          (singleRule as { name: unknown }).name === REMIX_UI_STYLE_LAYER
+        ) {
+          let inner = Array.from(
+            (singleRule as unknown as CSSGroupingRule).cssRules,
+            (r) => r.cssText,
+          )
+          insertRulesIntoLayer(selector, inner, Infinity, false)
         } else {
           addSheetRule(selector, css, Infinity)
         }
@@ -208,7 +272,7 @@ export function createStyleManager(): StyleManager {
     if (entry) {
       entry.count++
     } else {
-      insertIntoLayer(className, rule, 1)
+      insertRulesIntoLayer(className, splitCssRules(rule), 1, true)
     }
   }
 

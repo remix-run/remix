@@ -64,7 +64,7 @@ export type DirectCssSync = (
 ) => DirectCssState | undefined
 
 function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
-  if (a === b) return true
+  if (a === b) return Object.isFrozen(a)
   let k0: string | undefined
   let k1: string | undefined
   let k2: string | undefined
@@ -89,10 +89,8 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
     if (av !== bv) {
       if (
         depth === 0 &&
-        av !== null &&
-        bv !== null &&
-        typeof av === 'object' &&
-        typeof bv === 'object' &&
+        isStyleObject(av) &&
+        isStyleObject(bv) &&
         flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
       ) {
         // Nested rule object matches in exact key order.
@@ -427,13 +425,15 @@ function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
 }
 
 function isEmptyStyle(styles: CSSProps): boolean {
-  for (let _ in styles) return false
+  for (let key in styles) {
+    if (styles[key] !== undefined) return false
+  }
   return true
 }
 
 export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
-  let isDefaultCache = cache === clientStyleCache
-  if (isDefaultCache) {
+  let isFrozenClient = cache === clientStyleCache && Object.isFrozen(styles)
+  if (isFrozenClient) {
     let cached = styleObjectCache.get(styles)
     if (cached) return cached
   }
@@ -447,6 +447,6 @@ export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEnt
     entry = { selector, css: styleToCss(styles, `.${selector}`) }
     cache.set(serialized, entry)
   }
-  if (isDefaultCache) styleObjectCache.set(styles, entry)
+  if (isFrozenClient) styleObjectCache.set(styles, entry)
   return entry
 }

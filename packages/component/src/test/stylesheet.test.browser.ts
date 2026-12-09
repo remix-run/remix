@@ -292,7 +292,7 @@ describe('createStyleManager', () => {
     let serverStyle = document.createElement('style')
     serverStyle.setAttribute('data-rmx-style', 'rmxc-adopt-transition')
     serverStyle.textContent = `
-      @layer rmx.rmxc-adopt-transition {
+      @layer rmx {
         .rmxc-adopt-transition {
           --offset: 8px;
           display: block;
@@ -367,12 +367,19 @@ describe('createStyleManager', () => {
     }
 
     function countRules(selector: string): number {
-      return Array.from(document.adoptedStyleSheets).reduce((count, sheet) => {
-        let matches = Array.from(sheet.cssRules).filter((rule) =>
-          ((rule as any).cssText as string | undefined)?.includes(selector),
-        )
-        return count + matches.length
-      }, 0)
+      let count = 0
+      for (let sheet of document.adoptedStyleSheets) {
+        for (let rule of sheet.cssRules) {
+          if ('cssRules' in rule && rule.cssText.startsWith('@layer ')) {
+            for (let inner of (rule as CSSGroupingRule).cssRules) {
+              if (inner.cssText.includes(selector)) count++
+            }
+          } else if (rule.cssText.includes(selector)) {
+            count++
+          }
+        }
+      }
+      return count
     }
 
     appendStreamedStyle()
@@ -559,6 +566,30 @@ describe('createStyleManager', () => {
     mgr.remove('rmxc-dynamic')
     expect(mgr.has('rmxc-dynamic')).toBe(false)
 
+    mgr.dispose()
+  })
+
+  it('recovers from unrecognized at-rules, trailing comments, and unquoted url() tokens', () => {
+    let mgr = createStyleManager()
+    let el = document.createElement('div')
+    document.body.appendChild(el)
+
+    mgr.insert(
+      'rmx-recover',
+      `
+      @unknown-at-rule foo { .rmx-recover { color: green; } }
+      .rmx-recover {
+        color: rgb(12, 34, 56);
+        background-image: url(https://example.com/a/*b}c.png);
+      }
+      /* trailing comment */
+    `,
+    )
+    el.className = 'rmx-recover'
+    expect(mgr.has('rmx-recover')).toBe(true)
+    expect(getComputedStyle(el).color).toBe('rgb(12, 34, 56)')
+
+    el.remove()
     mgr.dispose()
   })
 })

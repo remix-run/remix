@@ -22,11 +22,18 @@ type OnArguments = OnMixinDescriptor['args']
 
 export type DirectEventState = OnBinding | OnBinding[]
 
+export type CleanupChainNode = {
+  kind: string
+  _cleanup?: number
+  _parent?: CleanupChainNode
+}
+
 export type DirectEventSync = (
   dom: Element,
   bindings: DirectEventState | undefined,
   descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
+  owner?: CleanupChainNode,
 ) => DirectEventState | undefined
 
 let abortError: DOMException | undefined
@@ -38,25 +45,26 @@ export class OnBinding {
   capture: boolean
   handler: OnArguments[1]
   controller?: AbortController
+  owner?: CleanupChainNode
 
-  constructor(args: OnArguments) {
+  constructor(args: OnArguments, owner?: CleanupChainNode) {
     this.type = args[0]
     this.handler = args[1]
     this.capture = !!args[2]
+    this.owner = owner
   }
 
   handleEvent(event: Event) {
     if (this.controller) {
       this.controller.abort((reentryError ??= new DOMException('', 'EventReentry')))
-      this.controller = undefined
     }
-    let handler = this.handler
-    if (handler.length >= 2) {
-      this.controller = new AbortController()
-      void handler(event, this.controller.signal)
-    } else {
-      void (handler as (event: Event) => void | Promise<void>)(event)
+    let controller = (this.controller = new AbortController())
+    for (let cur = this.owner; cur && cur.kind !== 'root'; cur = cur._parent) {
+      let prev = cur._cleanup ?? 0
+      if ((prev & 1) !== 0) break
+      cur._cleanup = prev | 1
     }
+    void this.handler(event, controller.signal)
   }
 
   attach(node: Element) {
@@ -91,6 +99,7 @@ function syncDirectEvents(
   state: DirectEventState | undefined,
   descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
+  owner?: CleanupChainNode,
 ): DirectEventState | undefined {
   if (!descriptors) {
     if (!state) return undefined
@@ -126,10 +135,11 @@ function syncDirectEvents(
   if (count === 1 && !Array.isArray(state)) {
     let args = list ? list[0].args : (descriptors as OnMixinDescriptor).args
     if (state) {
+      state.owner = owner
       state.update(dom, args, true)
       return state
     }
-    let binding = new OnBinding(args)
+    let binding = new OnBinding(args, owner)
     binding.attach(dom)
     return binding
   }
@@ -138,9 +148,11 @@ function syncDirectEvents(
   for (let i = 0; i < count; i++) {
     let args = list ? list[i].args : (descriptors as OnMixinDescriptor).args
     let binding = bindings[i]
-    if (binding) binding.update(dom, args, true)
-    else {
-      binding = bindings[i] = new OnBinding(args)
+    if (binding) {
+      binding.owner = owner
+      binding.update(dom, args, true)
+    } else {
+      binding = bindings[i] = new OnBinding(args, owner)
       binding.attach(dom)
     }
   }

@@ -17,6 +17,7 @@ import {
   HostAux,
   patchHostProps,
   portalRanges,
+  propagateCleanupUp,
   restoreAncestorSelect,
   syncHostControls,
   type CommittedHostNode,
@@ -644,6 +645,9 @@ function createMixinRuntime(
       if (bit) {
         active.mask |= bit
         runtimeMask |= bit
+        if (bit === LISTEN_BEFORE_REMOVE && boundTarget) {
+          propagateCleanupUp(boundTarget, 3)
+        }
       }
       if ((type !== 'beforeUpdate' && type !== 'commit') || phases?.has(type)) return
       ;(phases ??= new Set()).add(type)
@@ -681,7 +685,8 @@ function createMixinRuntime(
       let mixed = composeMixedProps(type, props, (descriptor, index, mixinProps) => {
         count = index + 1
         let slot = runners[index]
-        if (slot?.type !== descriptor.type) {
+        let isNew = slot?.type !== descriptor.type
+        if (isNew) {
           let prev = slot
           if (prev) scheduler.enqueueCommitPhase([() => removeSlot(prev)])
           slot = { type: descriptor.type as AnyMixinType, runner: () => element, mask: 0 }
@@ -695,11 +700,11 @@ function createMixinRuntime(
                 ? () => element
                 : () => setup as AnyMixinRunnerResult
           runners[index] = slot
-          if (boundNode) queueBind(slot, 'insert')
         }
         active = slot
         let result = slot.runner(...descriptor.args, mixinProps)
         active = undefined
+        if (isNew && boundNode) queueBind(slot, 'insert')
         return result
       })
       for (let i = count; i < runners.length; i++) removeSlot(runners[i])

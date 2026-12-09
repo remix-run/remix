@@ -953,4 +953,113 @@ describe('vnode mixins', () => {
 
     root.dispose()
   })
+
+  it('runs beforeRemove persistence after a child component enables it via handle.update()', async () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let exitGate = Promise.withResolvers<void>()
+    let removed = Promise.withResolvers<void>()
+    let persisted = false
+    let enableExit!: () => void
+
+    let exitMixin = createMixin<Element>((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        persisted = true
+        event.persistNode(async () => {
+          await exitGate.promise
+        })
+      })
+      handle.addEventListener('remove', () => {
+        removed.resolve()
+      })
+      return () => handle.element
+    })
+
+    function Child(handle: Handle) {
+      let active = false
+      enableExit = () => {
+        active = true
+        handle.update()
+      }
+      return () => <li mix={active ? [exitMixin()] : undefined}>child</li>
+    }
+
+    function Wrapper(_handle: Handle) {
+      return () => <Child />
+    }
+
+    let root = createRoot(container)
+    root.render(
+      <ul>
+        <Wrapper />
+      </ul>,
+    )
+    root.flush()
+
+    enableExit()
+    root.flush()
+
+    root.render(<ul />)
+    root.flush()
+    expect(persisted).toBe(true)
+    expect(container.querySelector('li')).not.toBeNull()
+
+    exitGate.resolve()
+    await removed.promise
+    expect(container.querySelector('li')).toBeNull()
+    root.dispose()
+    container.remove()
+  })
+
+  it('reclaims a persisted exiting sibling when replacing remaining keyed siblings', async () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let exitGate = Promise.withResolvers<void>()
+
+    let exitMixin = createMixin<Element>((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        event.persistNode(async () => {
+          await exitGate.promise
+        })
+      })
+      return () => handle.element
+    })
+
+    let root = createRoot(container)
+    root.render(
+      <ul>
+        <li key="a" mix={[exitMixin()]}>
+          A
+        </li>
+        <li key="b">B</li>
+      </ul>,
+    )
+    root.flush()
+    let liA = container.querySelector('li')
+    invariant(liA)
+
+    root.render(
+      <ul>
+        <li key="b">B</li>
+      </ul>,
+    )
+    root.flush()
+
+    // While li#a is still exiting, re-add "a" and remove "b"
+    root.render(
+      <ul>
+        <li key="a" mix={[exitMixin()]}>
+          A
+        </li>
+      </ul>,
+    )
+    root.flush()
+    expect(container.querySelector('li')).toBe(liA)
+    expect(liA.isConnected).toBe(true)
+
+    exitGate.resolve()
+    await Promise.resolve()
+    root.dispose()
+    container.remove()
+  })
 })

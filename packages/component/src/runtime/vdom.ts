@@ -23,7 +23,6 @@ import {
   defaultMixinDriver,
   DIRECT_CSS,
   DIRECT_EVENT,
-  DIRECT_REF,
   Fragment,
   FRAME_NODE,
   invariant,
@@ -51,7 +50,6 @@ import {
 } from './vnode.ts'
 import type { MixinDriver, MixinRuntime, MixinRuntimeValue } from './mixins/mixin.ts'
 import type { DirectEventState, DirectEventSync, OnMixinDescriptor } from './mixins/on-mixin.ts'
-import type { DirectRefState, DirectRefSync, RefMixinDescriptor } from './mixins/ref-mixin.ts'
 import type {
   CssMixinRuntimeDescriptor,
   DirectCssState,
@@ -112,15 +110,12 @@ class ComponentContext<C> implements Context<C> {
     this.#instance = instance
   }
 
-  set(value: C): void {
+  set = (value: C): void => {
     this.#instance.setContextValue(value)
   }
 
-  get(type: ElementType | symbol): any {
-    return typeof type === 'function'
-      ? this.#instance.lookupContext(type as ElementFunction)
-      : undefined
-  }
+  get = (type: ElementType | symbol): any =>
+    typeof type === 'function' ? this.#instance.lookupContext(type as ElementFunction) : undefined
 }
 
 class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
@@ -146,7 +141,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   #updateBound: (() => Promise<AbortSignal>) | undefined
   #queueTaskBound: ((task: Task) => void) | undefined
   #contextObj: ComponentContext<C> | undefined
-  #lastRawProps: ElementProps | undefined
+  #hasSyncedProps = false
 
   constructor(
     type: ElementFunction,
@@ -268,10 +263,8 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
       this.#renderController.abort()
       this.#renderController = undefined
     }
-    if (this.#lastRawProps !== nextProps) {
-      syncProps(this.props, nextProps, this.#renderFn === undefined)
-      this.#lastRawProps = nextProps
-    }
+    syncProps(this.props, nextProps, !this.#hasSyncedProps)
+    this.#hasSyncedProps = true
 
     let element: RemixNode
     try {
@@ -300,6 +293,10 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 
   render(nextProps: ElementProps): [RemixNode, Array<() => void>] {
+    if (this.#removed) {
+      console.warn('render called after component was removed, potential application memory leak')
+      return [null, EMPTY_TASKS]
+    }
     let element = this.renderValue(nextProps)
     return [element, this.flushTasks()]
   }
@@ -628,8 +625,6 @@ export function missingFrameRuntime(): never {
 }
 
 type EmptyFn = () => void
-type CommitTarget = { flushBind(): void }
-type CommitQueueEntry = EmptyFn | CommitTarget
 type SchedulerPhaseType = 'beforeUpdate' | 'commit'
 type SchedulerPhaseListener = EventListenerOrEventListenerObject | null
 
@@ -640,7 +635,6 @@ export interface Scheduler {
   enqueue(vnode: CommittedComponentNode, domParent: ParentNode): void
   enqueueWork(newTasks: EmptyFn[]): void
   enqueueCommitPhase(newTasks: EmptyFn[]): void
-  enqueueCommitTarget(target: CommitTarget): void
   enqueueTasks(newTasks: EmptyFn[]): void
   addEventListener(
     type: SchedulerPhaseType,
@@ -672,7 +666,7 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
   void doc
   let scheduled = new Map<CommittedComponentNode, ParentNode>()
   let workTasks: EmptyFn[] = []
-  let commitPhaseTasks: CommitQueueEntry[] = []
+  let commitPhaseTasks: EmptyFn[] = []
   let postCommitTasks: EmptyFn[] = []
   let flushState = 0 // 0=idle, 1=scheduled, 2=flushing
   let cascading:
@@ -719,25 +713,6 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
       return false
     }
     return true
-  }
-
-  function flushCommitQueue(queue: CommitQueueEntry[]) {
-    if (queue.length === 0) return
-    let index = 0
-    try {
-      while (index < queue.length) {
-        let task = queue[index++]
-        try {
-          if (typeof task === 'function') task()
-          else task.flushBind()
-        } catch (error) {
-          dispatchError(error)
-        }
-      }
-    } finally {
-      if (index < queue.length) queue.splice(0, index)
-      else queue.length = 0
-    }
   }
 
   function flushQueue(queue: EmptyFn[]) {
@@ -790,7 +765,8 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
           if (skipped) continue
           if (!trackCascadingUpdate(vnode)) return
           try {
-            renderComponent(vnode._content, vnode, domParent, vnode._context)
+            let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+            if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
             restoreAncestorSelect(domParent)
           } catch (error) {
             dispatchError(error)
@@ -800,7 +776,7 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         flushQueue(workTasks)
         setActiveSchedulerUpdateParents(undefined)
 
-        flushCommitQueue(commitPhaseTasks)
+        flushQueue(commitPhaseTasks)
         dispatchPhase('commit', updateParents)
         flushQueue(postCommitTasks)
       }
@@ -827,10 +803,6 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
     },
     enqueueCommitPhase(tasks) {
       commitPhaseTasks.push(...tasks)
-      scheduleFlush()
-    },
-    enqueueCommitTarget(target) {
-      commitPhaseTasks.push(target)
       scheduleFlush()
     },
     enqueueTasks(tasks) {
@@ -893,7 +865,6 @@ export class HostAux {
   evOwned = false
   css: DirectCssState | undefined = undefined
   cssClass: string | undefined = undefined
-  ref: DirectRefState | undefined = undefined
   ctrl: ControlledState | undefined = undefined
   persisted: HostPersistenceState | undefined = undefined
 }
@@ -1211,19 +1182,31 @@ export function parseHostProps(props: RuntimeElementProps): RuntimeHostProps {
   if (mix !== undefined) {
     if (Array.isArray(mix)) {
       for (let i = 0; i < mix.length; i++) {
-        let item = mix[i] as { type?: Record<PropertyKey, unknown> } | null | undefined
-        let type = item && typeof item === 'object' ? item.type : undefined
-        if (type && (DIRECT_EVENT in type || DIRECT_CSS in type || DIRECT_REF in type)) {
+        let item = mix[i] as { type?: unknown; args?: unknown } | null | undefined
+        let type =
+          item &&
+          typeof item === 'object' &&
+          !isRemixElement(item) &&
+          typeof item.type === 'function' &&
+          Array.isArray(item.args)
+            ? (item.type as unknown as Record<PropertyKey, unknown>)
+            : undefined
+        if (type && (DIRECT_EVENT in type || DIRECT_CSS in type)) {
           continue
         }
         invariant(isMixinDescriptor(item), 'Invalid mix prop')
       }
     } else {
+      let item = mix as unknown as { type?: unknown; args?: unknown } | null | undefined
       let type =
-        mix && typeof mix === 'object'
-          ? (mix as unknown as { type?: Record<PropertyKey, unknown> }).type
+        item &&
+        typeof item === 'object' &&
+        !isRemixElement(item) &&
+        typeof item.type === 'function' &&
+        Array.isArray(item.args)
+          ? (item.type as unknown as Record<PropertyKey, unknown>)
           : undefined
-      if (!(type && (DIRECT_EVENT in type || DIRECT_CSS in type || DIRECT_REF in type))) {
+      if (!(type && (DIRECT_EVENT in type || DIRECT_CSS in type))) {
         invariant(isMixinDescriptor(mix), 'Invalid mix prop')
       }
     }
@@ -1326,16 +1309,23 @@ function setDirectEv(
   return aux
 }
 
+export function propagateCleanupUp(node: VNodeParent, flags: number): void {
+  for (let cur: VNodeParent | undefined = node; cur && cur.kind !== 'root'; cur = cur._parent) {
+    let prev = cur._cleanup ?? CLEANUP_NONE
+    if ((prev & flags) === flags) return
+    cur._cleanup = prev | flags
+  }
+}
+
 function needsDirectEventCleanup(state: DirectEventState | undefined): boolean {
   if (!state) return false
   if (Array.isArray(state)) {
     for (let i = 0; i < state.length; i++) {
-      let b = state[i]
-      if (b.handler.length >= 2 || b.controller !== undefined) return true
+      if (state[i].controller !== undefined) return true
     }
     return false
   }
-  return state.handler.length >= 2 || state.controller !== undefined
+  return state.controller !== undefined
 }
 
 const cursorStack: HydrationCursor[] = []
@@ -1474,11 +1464,7 @@ class CommittedComponentVNode implements CommittedComponentNode {
 }
 
 function isBrandedElement(node: unknown): node is RemixElement {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    (node as Partial<RemixElement>)[REMIX_ELEMENT] === true
-  )
+  return isRemixElement(node)
 }
 
 function isComponentElement(node: unknown): boolean {
@@ -1528,13 +1514,11 @@ function validateRawRoot(node: unknown, hostChild = false): void {
 }
 
 const scratchCssList: CssMixinRuntimeDescriptor[] = []
-const scratchRefList: RefMixinDescriptor[] = []
 
 function clearAuxSlots(
   aux: HostAux | undefined,
   clearMix: boolean,
   clearCss: boolean,
-  clearRef: boolean,
   clearEv: 'none' | 'empty' | 'unset',
 ): void {
   if (!aux) return
@@ -1546,10 +1530,6 @@ function clearAuxSlots(
     aux.css.teardown()
     aux.css = undefined
     aux.cssClass = undefined
-  }
-  if (clearRef && aux.ref) {
-    aux.ref.teardown()
-    aux.ref = undefined
   }
   if (clearEv !== 'none' && aux.evSync) {
     aux.evList = clearEv === 'empty' ? EMPTY_DIRECT_EVENTS : undefined
@@ -1578,22 +1558,6 @@ function setDirectCss(
   return aux
 }
 
-function setDirectRef(
-  node: HostNode | CommittedHostNode,
-  aux: HostAux | undefined,
-  sync: DirectRefSync,
-  descriptors: RefMixinDescriptor | RefMixinDescriptor[],
-): HostAux | undefined {
-  let next = sync(aux?.ref, descriptors)
-  if (next) {
-    let target = aux ?? (node._aux = new HostAux())
-    target.ref = next
-    return target
-  }
-  if (aux) aux.ref = undefined
-  return aux
-}
-
 function resolveWithDriver(
   node: HostNode | CommittedHostNode,
   parent: VNodeParent,
@@ -1603,10 +1567,22 @@ function resolveWithDriver(
   driver: MixinDriver | undefined,
 ): RuntimeHostProps {
   let prevState = aux?.mix
-  clearAuxSlots(aux, false, true, true, 'unset')
+  let prevCss = aux?.css
+  if (aux) {
+    aux.css = undefined
+    aux.cssClass = undefined
+    if (aux.evSync) {
+      aux.evList = undefined
+      aux.evOwned = false
+    }
+  }
   driver ??= defaultMixinDriver as MixinDriver | undefined
   invariant(driver, 'Invalid mix prop')
-  return driver.resolve(node, parent, frame, scheduler, prevState)
+  let result = driver.resolve(node, parent, frame, scheduler, prevState)
+  // Tear down prior direct css AFTER driver.resolve() so shared selectors keep their refcount
+  // and position in @layer rmx instead of being dropped and re-inserted.
+  prevCss?.teardown()
+  return result
 }
 
 function resolveNodeMixProps(
@@ -1620,31 +1596,23 @@ function resolveNodeMixProps(
   let props = node.props
   let aux = curr?._aux
 
-  if (mix || aux?.mix || aux?.evSync || aux?.css || aux?.ref) {
+  if (mix || aux?.mix || aux?.evSync || aux?.css) {
     if (!mix) {
-      clearAuxSlots(aux, true, true, true, 'empty')
+      clearAuxSlots(aux, true, true, 'empty')
     } else if (!Array.isArray(mix) || mix.length === 1) {
       let single = Array.isArray(mix) ? mix[0] : mix
       let type = (single as unknown as { type: Record<PropertyKey, unknown> }).type
       if (DIRECT_EVENT in type) {
-        clearAuxSlots(aux, true, true, true, 'none')
+        clearAuxSlots(aux, true, true, 'none')
         setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
       } else if (DIRECT_CSS in type) {
-        clearAuxSlots(aux, true, false, true, 'empty')
+        clearAuxSlots(aux, true, false, 'empty')
         setDirectCss(
           node,
           aux,
           frame,
           type[DIRECT_CSS] as DirectCssSync,
           single as unknown as CssMixinRuntimeDescriptor,
-        )
-      } else if (DIRECT_REF in type) {
-        clearAuxSlots(aux, true, true, false, 'empty')
-        setDirectRef(
-          node,
-          aux,
-          type[DIRECT_REF] as DirectRefSync,
-          single as unknown as RefMixinDescriptor,
         )
       } else {
         props = resolveWithDriver(
@@ -1660,13 +1628,11 @@ function resolveNodeMixProps(
       let len = mix.length
       let evCount = 0
       let cssCount = 0
-      let refCount = 0
       let allDirect = true
       for (let i = 0; i < len; i++) {
         let type = (mix[i] as { type: Record<PropertyKey, unknown> }).type
         if (DIRECT_EVENT in type) evCount++
         else if (DIRECT_CSS in type) cssCount++
-        else if (DIRECT_REF in type) refCount++
         else {
           allDirect = false
           break
@@ -1674,15 +1640,12 @@ function resolveNodeMixProps(
       }
 
       if (allDirect) {
-        clearAuxSlots(aux, true, cssCount === 0, refCount === 0, evCount === 0 ? 'empty' : 'none')
+        clearAuxSlots(aux, true, cssCount === 0, evCount === 0 ? 'empty' : 'none')
         if (evCount === len) {
           setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
         } else if (cssCount === len) {
           let cssSync = (mix[0].type as unknown as Record<PropertyKey, DirectCssSync>)[DIRECT_CSS]
           setDirectCss(node, aux, frame, cssSync, mix as unknown as CssMixinRuntimeDescriptor[])
-        } else if (refCount === len) {
-          let refSync = (mix[0].type as unknown as Record<PropertyKey, DirectRefSync>)[DIRECT_REF]
-          setDirectRef(node, aux, refSync, mix as unknown as RefMixinDescriptor[])
         } else {
           let singleEv: OnMixinDescriptor | undefined
           let evList: OnMixinDescriptor[] | undefined =
@@ -1693,39 +1656,31 @@ function resolveNodeMixProps(
               : undefined
           let evIdx = 0
           let cssIdx = 0
-          let refIdx = 0
           let cssSync: DirectCssSync | undefined
-          let refSync: DirectRefSync | undefined
-          for (let i = 0; i < len; i++) {
-            let d = mix[i]
-            let type = (d as { type: Record<PropertyKey, unknown> }).type
-            if (DIRECT_EVENT in type) {
-              if (evCount === 1) singleEv = d as unknown as OnMixinDescriptor
-              else evList![evIdx++] = d as unknown as OnMixinDescriptor
-            } else if (DIRECT_CSS in type) {
-              cssSync ??= type[DIRECT_CSS] as DirectCssSync
-              scratchCssList[cssIdx++] = d as unknown as CssMixinRuntimeDescriptor
-            } else {
-              refSync ??= type[DIRECT_REF] as DirectRefSync
-              scratchRefList[refIdx++] = d as unknown as RefMixinDescriptor
+          try {
+            for (let i = 0; i < len; i++) {
+              let d = mix[i]
+              let type = (d as { type: Record<PropertyKey, unknown> }).type
+              if (DIRECT_EVENT in type) {
+                if (evCount === 1) singleEv = d as unknown as OnMixinDescriptor
+                else evList![evIdx++] = d as unknown as OnMixinDescriptor
+              } else {
+                cssSync ??= type[DIRECT_CSS] as DirectCssSync
+                scratchCssList[cssIdx++] = d as unknown as CssMixinRuntimeDescriptor
+              }
             }
-          }
-          if (singleEv) aux = setDirectEv(node, aux, singleEv, false)
-          else if (evList) {
-            evList.length = evIdx
-            aux = setDirectEv(node, aux, evList, true)
-          }
-          if (cssIdx > 0 && cssSync) {
-            let cssInput = cssIdx === 1 ? scratchCssList[0] : scratchCssList
-            scratchCssList.length = cssIdx
-            aux = setDirectCss(node, aux, frame, cssSync, cssInput)
+            if (singleEv) aux = setDirectEv(node, aux, singleEv, false)
+            else if (evList) {
+              evList.length = evIdx
+              aux = setDirectEv(node, aux, evList, true)
+            }
+            if (cssIdx > 0 && cssSync) {
+              let cssInput = cssIdx === 1 ? scratchCssList[0] : scratchCssList
+              scratchCssList.length = cssIdx
+              aux = setDirectCss(node, aux, frame, cssSync, cssInput)
+            }
+          } finally {
             scratchCssList.length = 0
-          }
-          if (refIdx > 0 && refSync) {
-            let refInput = refIdx === 1 ? scratchRefList[0] : scratchRefList
-            scratchRefList.length = refIdx
-            aux = setDirectRef(node, aux, refSync, refInput)
-            scratchRefList.length = 0
           }
         }
       } else {
@@ -1745,7 +1700,7 @@ function resolveNodeMixProps(
 export function syncHostControls(node: CommittedHostNode, scheduler: Scheduler): void {
   let aux = node._aux
   if (aux?.evSync) {
-    aux.evState = aux.evSync(node._dom, aux.evState, aux.evList, true)
+    aux.evState = aux.evSync(node._dom, aux.evState, aux.evList, true, node)
     if (!aux.evState) {
       aux.evSync = undefined
       aux.evList = undefined
@@ -2047,7 +2002,6 @@ function reconcileRaw(
       curr.props = props
       curr._parent = vParent
       curr._svg = vParent._svg
-      curr._ctx = vParent._ctx
       curr._context = context
       if (curr._handle instanceof ComponentInstance) curr._handle.setVParent(vParent)
       return renderComponent(curr._content, curr, domParent, context, fragmentEnd, cursor)
@@ -2200,71 +2154,77 @@ function reconcileRawHost(
   let bindParent: ParentNode | undefined
   let editedBeforeHydration: 'value' | 'checked' | undefined
   let prevProps: RuntimeHostProps = curr ? curr._mp : EMPTY_PROPS
+  let prevKey = curr?.key
+  let prevRawProps = curr?.props
+  let prevSvg = curr?._svg
+  let prevCtx = curr?._ctx
   let currExtraClass = curr?._aux?.cssClass
   let dispatchInline = false
+  let patched = false
+  let lowerTag = svg ? tag : tag.toLowerCase()
   let committed: CommittedHostNode
 
-  if (curr) {
-    dom = curr._dom
-    curr.key = key
-    curr.props = hostProps
-    curr._parent = vParent
-    curr._svg = svg
-    curr._ctx = vParent._ctx
-    committed = curr
-  } else {
-    if (targetHead) {
-      dom = targetHead
-      let h = cursor?.current
-      if (cursor) {
-        childCursor = acquireCursor(h)
-        acquiredCursor = true
-      }
-      if (h != null && h.nodeType === 1 && (h as Element).localName === 'head') {
-        if (childCursor) childCursor.current = h.firstChild
-        let next = h.nextSibling
-        if (h !== targetHead) {
-          while (h.firstChild) targetHead.appendChild(h.firstChild)
-          ;(h as Element).remove()
-        }
-        if (cursor) cursor.current = next
-      }
-    } else {
-      let h = cursor?.current
-      if (h != null && h.nodeType === 1) {
-        let el = h as Element
-        let cursorTag = svg ? el.tagName : el.localName
-        let match: Element | null = cursorTag === tag ? el : null
-        if (!match) {
-          let sib = nextHydrationNode(el.nextSibling, false, anchor)
-          if (sib != null && sib.nodeType === 1) {
-            let sibEl = sib as Element
-            if ((svg ? sibEl.tagName : sibEl.localName) === tag) match = sibEl
-          }
-        }
-        if (match) {
-          dom = match
-          hydratedMatch = true
-          if (hostProps.children !== undefined && !hasInnerHtml) {
-            childCursor = acquireCursor(match.firstChild)
-            acquiredCursor = true
-          }
-          if (cursor) cursor.current = match.nextSibling
-        } else {
-          console.error('Hydration mismatch:', 'tag', cursorTag, tag)
-          if (cursor) cursor.current = undefined
-        }
-      }
-      if (!dom) {
-        dom = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
-        shouldInsertDom = true
-        bindParent = domParent
-      }
-    }
-    committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, svg)
-  }
-
   try {
+    if (curr) {
+      dom = curr._dom
+      curr.key = key
+      curr.props = hostProps
+      curr._parent = vParent
+      curr._svg = svg
+      curr._ctx = vParent._ctx
+      committed = curr
+    } else {
+      if (targetHead) {
+        dom = targetHead
+        let h = cursor?.current
+        if (cursor) {
+          childCursor = acquireCursor(h)
+          acquiredCursor = true
+        }
+        if (h != null && h.nodeType === 1 && (h as Element).localName === 'head') {
+          if (childCursor) childCursor.current = h.firstChild
+          let next = h.nextSibling
+          if (h !== targetHead) {
+            while (h.firstChild) targetHead.appendChild(h.firstChild)
+            ;(h as Element).remove()
+          }
+          if (cursor) cursor.current = next
+        }
+      } else {
+        let h = cursor?.current
+        if (h != null && h.nodeType === 1) {
+          let el = h as Element
+          let cursorTag = svg ? el.tagName : el.localName
+          let match: Element | null = cursorTag === lowerTag ? el : null
+          if (!match) {
+            let sib = nextHydrationNode(el.nextSibling, false, anchor)
+            if (sib != null && sib.nodeType === 1) {
+              let sibEl = sib as Element
+              if ((svg ? sibEl.tagName : sibEl.localName) === lowerTag) match = sibEl
+            }
+          }
+          if (match) {
+            dom = match
+            hydratedMatch = true
+            if (hostProps.children !== undefined && !hasInnerHtml) {
+              childCursor = acquireCursor(match.firstChild)
+              acquiredCursor = true
+            }
+            if (cursor) cursor.current = match.nextSibling
+          } else {
+            console.error('Hydration mismatch:', 'tag', cursorTag, tag)
+            if (cursor) cursor.current = undefined
+          }
+        }
+        if (!dom) {
+          dom = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
+          shouldInsertDom = true
+          bindParent = domParent
+        }
+      }
+      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, svg)
+    }
+
     let resolved: RuntimeHostProps
     let nextExtraClass: string | undefined
     if (
@@ -2289,12 +2249,15 @@ function reconcileRawHost(
         )
         if (dispatchInline) aux.mix.dispatchUpdate('beforeUpdate')
       }
-    } else if (hydratedMatch && (tag === 'option' || tag === 'input' || tag === 'textarea')) {
-      if (tag === 'option' && dom instanceof HTMLOptionElement) {
+    } else if (
+      hydratedMatch &&
+      (lowerTag === 'option' || lowerTag === 'input' || lowerTag === 'textarea')
+    ) {
+      if (lowerTag === 'option' && dom instanceof HTMLOptionElement) {
         patchTargetProps = { ...resolved, selected: undefined }
       }
       if (
-        tag === 'input' &&
+        lowerTag === 'input' &&
         dom instanceof HTMLInputElement &&
         (dom.type === 'checkbox' || dom.type === 'radio')
       ) {
@@ -2320,10 +2283,11 @@ function reconcileRawHost(
         dom,
         svg,
         hydratedMatch,
-        tag,
+        lowerTag,
         currExtraClass,
         nextExtraClass,
       )
+      patched = true
       if (reclaimed) syncHostControls(committed, scheduler)
     }
 
@@ -2357,7 +2321,12 @@ function reconcileRawHost(
       )
     }
 
-    if (!curr && !targetHead && !hydratedMatch && (tag === 'select' || tag === 'option')) {
+    if (
+      !curr &&
+      !targetHead &&
+      !hydratedMatch &&
+      (lowerTag === 'select' || lowerTag === 'option')
+    ) {
       if (dom instanceof HTMLSelectElement) {
         let value = resolved.value ?? resolved.defaultValue
         if (value != null) {
@@ -2379,10 +2348,11 @@ function reconcileRawHost(
         dom,
         svg,
         false,
-        tag,
+        lowerTag,
         currExtraClass,
         nextExtraClass,
       )
+      patched = true
     }
     if (
       !reclaimed &&
@@ -2392,7 +2362,6 @@ function reconcileRawHost(
       aux = committed._aux
     }
     if (aux) {
-      aux.ref?.bind(dom, scheduler)
       aux.mix?.bind(committed, context, reclaimed, bindParent)
       if (curr && (reclaimed ? aux.mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
         let mixRuntime = aux.mix
@@ -2421,10 +2390,10 @@ function reconcileRawHost(
       ])
     }
 
-    let cleanup = CLEANUP_NONE
+    let cleanup = targetHead ? CLEANUP_HAS_WORK | CLEANUP_NO_BULK : CLEANUP_NONE
     if (aux) {
-      if (aux.mix || aux.css || aux.ref || aux.ctrl || needsDirectEventCleanup(aux.evState)) {
-        cleanup = CLEANUP_HAS_WORK
+      if (aux.mix || aux.css || aux.ctrl || needsDirectEventCleanup(aux.evState)) {
+        cleanup |= CLEANUP_HAS_WORK
       }
       if (aux.mix?.hasBeforeRemove) cleanup |= CLEANUP_NO_BULK
     }
@@ -2439,6 +2408,16 @@ function reconcileRawHost(
       else domParent.appendChild(dom)
     }
     return committed
+  } catch (error) {
+    // Restore committed metadata if a child threw before host props were applied to the DOM.
+    if (curr && !patched) {
+      curr.key = prevKey
+      curr.props = prevRawProps!
+      curr._mp = prevProps
+      curr._svg = prevSvg!
+      curr._ctx = prevCtx
+    }
+    throw error
   } finally {
     if (acquiredCursor) releaseCursor()
   }
@@ -2548,17 +2527,13 @@ export function renderComponent(
   if (handle instanceof ComponentInstance) {
     element = handle.renderValue(next.props)
     tasks = handle.flushTasks()
-    if (handle.hasContextValue()) {
-      let parentCtx = next._parent._ctx
-      if (!next._ctx || next._ctx === parentCtx) {
-        let map = new Map(parentCtx)
-        map.set(next.type, handle)
-        next._ctx = map
-      } else {
-        next._ctx.set(next.type, handle)
-      }
+    let parentCtx = next._parent._ctx
+    if (handle.hasContextValue() || parentCtx?.has(next.type)) {
+      let map = new Map(parentCtx)
+      map.set(next.type, handle)
+      next._ctx = map
     } else {
-      next._ctx = next._parent._ctx
+      next._ctx = parentCtx
     }
   } else {
     ;[element, tasks] = handle.render(next.props)
@@ -2672,7 +2647,6 @@ function performHostNodeRemoval(
     if (aux) {
       aux.mix?.teardown()
       aux.css?.teardown()
-      aux.ref?.teardown()
       if (aux.evSync) {
         aux.evState = aux.evSync(node._dom, aux.evState, undefined, isHead)
       }
@@ -2694,6 +2668,32 @@ function getRawType(raw: unknown): CommittedVNode['type'] | undefined {
   return undefined
 }
 
+function hasPersistedChildren(domParent: ParentNode): boolean {
+  let persisted = (defaultMixinDriver as MixinDriver | undefined)?.persistedNodes
+  if (!persisted || persisted.size === 0) return false
+  for (let node of persisted) {
+    if (node._aux?.persisted?.parent === domParent) return true
+  }
+  return false
+}
+
+function canBulkClearParent(
+  domParent: ParentNode,
+  vParent: VNodeParent,
+  anchor: Node | undefined,
+): boolean {
+  return (
+    anchor === undefined &&
+    vParent.kind !== 'fragment' &&
+    !portalRanges?.has(domParent) &&
+    !(
+      vParent.kind === 'host' &&
+      (vParent._mp.innerHTML != null || (vParent.type.length === 4 && isHeadTag(vParent.type)))
+    ) &&
+    !hasPersistedChildren(domParent)
+  )
+}
+
 function clearChildren(
   curr: CommittedVNode[],
   domParent: ParentNode,
@@ -2701,13 +2701,7 @@ function clearChildren(
   context: ReconcileContext,
   anchor?: Node,
 ): CommittedVNode[] {
-  if (
-    anchor === undefined &&
-    vParent.kind !== 'fragment' &&
-    !portalRanges?.has(domParent) &&
-    !(vParent.kind === 'host' && vParent._mp.innerHTML != null) &&
-    canBulkClearList(curr)
-  ) {
+  if (canBulkClearParent(domParent, vParent, anchor) && canBulkClearList(curr)) {
     for (let i = 0; i < curr.length; i++) {
       let child = curr[i]
       if (((child._cleanup ?? CLEANUP_HAS_WORK) & CLEANUP_HAS_WORK) !== 0) {
@@ -2876,6 +2870,7 @@ export function diffRawChildren(
         newEnd--
       }
       if (start > newEnd && start <= oldEnd) {
+        if (vParent.kind !== 'fragment') warnDuplicateRawKeys(list)
         for (let i = start; i <= oldEnd; i++) remove(curr[i], domParent, context)
         let committed = new Array<CommittedVNode>(newLen)
         let delta = oldLen - newLen
@@ -2905,10 +2900,12 @@ export function diffRawChildren(
         }
         return committed
       }
-      if (start > oldEnd && start <= newEnd) {
+      if (start > oldEnd && start <= newEnd && !hasPersistedChildren(domParent)) {
+        let edge = oldEnd + 1 < oldLen ? findEdgeDomNode(curr[oldEnd + 1], false) : undefined
         let suffixAnchor: Node | null | undefined =
-          oldEnd + 1 < oldLen ? findEdgeDomNode(curr[oldEnd + 1], false) : anchor
+          oldEnd + 1 < oldLen ? (edge?.parentNode === domParent ? edge : null) : anchor
         if (oldEnd + 1 === oldLen || suffixAnchor != null) {
+          if (vParent.kind !== 'fragment') warnDuplicateRawKeys(list)
           let committed = new Array<CommittedVNode>(newLen)
           let delta = newLen - oldLen
           let insEnd = suffixAnchor ?? null
@@ -3106,10 +3103,7 @@ function patchKeyedRawChildren(
     if (
       inserted === newLen &&
       oldLen > 0 &&
-      anchor === undefined &&
-      vParent.kind !== 'fragment' &&
-      !portalRanges?.has(domParent) &&
-      !(vParent.kind === 'host' && vParent._mp.innerHTML != null) &&
+      canBulkClearParent(domParent, vParent, anchor) &&
       canBulkClearList(curr)
     ) {
       for (let i = 0; i < oldLen; i++) {
@@ -3145,7 +3139,8 @@ function patchKeyedRawChildren(
       } else if (!oldNode && !cursor && nextStable !== undefined) {
         if (cachedStableIndex !== nextStable) {
           cachedStableIndex = nextStable
-          stableAnchor = findEdgeDomNode(curr[matches[nextStable]], false) ?? anchor
+          let edge = findEdgeDomNode(curr[matches[nextStable]], false)
+          stableAnchor = edge?.parentNode === domParent ? edge : anchor
         }
         insertAnchor = stableAnchor
       }
@@ -3421,6 +3416,7 @@ const BLOCKED_STYLE_PROPS = new Set([
   'item',
   'getPropertyValue',
   'getPropertyPriority',
+  'getPropertyCSSValue',
   'setProperty',
   'removeProperty',
 ])
@@ -3475,8 +3471,11 @@ export function patchHostProps(
 ): void {
   if (curr === next && curr !== EMPTY_PROPS && currExtraClass === nextExtraClass) return
 
+  let localTag = tag ? (isSvg ? tag : tag.toLowerCase()) : ''
   let select =
-    !isSvg && (tag ?? dom.localName) === 'select' && dom instanceof HTMLSelectElement ? dom : null
+    !isSvg && (localTag || dom.localName) === 'select' && dom instanceof HTMLSelectElement
+      ? dom
+      : null
   let wasMultiple = select?.multiple
 
   let currClass: string | undefined
@@ -3510,7 +3509,6 @@ export function patchHostProps(
     }
   }
 
-  let localTag = tag ?? ''
   if (curr === EMPTY_PROPS) {
     for (let name in next) {
       if (name === 'children' || name === 'class' || name === 'mix') continue
@@ -3658,7 +3656,9 @@ function patchHostProp(
         return
       }
       let prevStyle = name === 'style' && isStyleObject(prev) ? prev : undefined
-      if (prev !== undefined && !prevStyle && name === 'style') dom.removeAttribute('style')
+      if (!prevStyle && name === 'style' && (prev !== undefined || dom.hasAttribute('style'))) {
+        dom.removeAttribute('style')
+      }
       patchStyleObject(dom, prevStyle, value)
       return
     }
@@ -3668,6 +3668,7 @@ function patchHostProp(
     value = sanitizeUrlAttribute(localTag || dom.localName, attr, value)
   } else if (
     attr === 'href' ||
+    attr === 'xlink:href' ||
     attr === 'src' ||
     attr === 'action' ||
     attr === 'formaction' ||
@@ -3770,7 +3771,7 @@ function setInlineStyle(style: CSSStyleDeclaration, name: string, value: string)
     if (value) style.setProperty(name, value)
     else style.removeProperty(name)
   } else {
-    if (BLOCKED_STYLE_PROPS.has(name)) return
+    if (BLOCKED_STYLE_PROPS.has(name) || name in Object.prototype) return
     let record = style as unknown as Record<string, unknown>
     try {
       record[name] = value

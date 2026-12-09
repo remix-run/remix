@@ -3,7 +3,6 @@ import {
   defaultMixinDriver,
   invariant,
   isRemixNode,
-  jsx,
   PORTAL_NODE,
   Portal as portalComponent,
   type ElementProps,
@@ -14,7 +13,6 @@ import {
   parseHostProps,
   portalRanges,
   remove,
-  replace,
   restoreAncestorSelect,
   setPortalRanges,
   type CommittedPortalNode,
@@ -117,6 +115,7 @@ function reconcilePortal(
       props: node.props,
       _parent: vParent,
       _svg: false,
+      _ctx: vParent._ctx,
       _container: container,
       _rangeStart: start,
       _rangeEnd: end,
@@ -151,16 +150,11 @@ function reconcilePortal(
         if (current === curr._rangeEnd) break
         current = current.nextSibling
       }
-      return replace(
-        curr,
-        jsx(node.type, node.props, node.key),
-        domParent,
-        vParent,
-        context,
-        anchor,
-      )
+      remove(curr, domParent, context)
+      return reconcilePortal(null, node, domParent, vParent, context, anchor)
     }
     curr._parent = vParent
+    curr._ctx = vParent._ctx
     curr.props = node.props
     curr._children = diffRawChildren(
       curr._children,
