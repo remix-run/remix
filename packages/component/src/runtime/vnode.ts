@@ -164,31 +164,26 @@ export function isRemixElement(node: unknown): node is RemixElement {
 
 const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
 
+let sharedAbortError: DOMException | undefined
+export function getAbortError(): DOMException {
+  return (sharedAbortError ??= new DOMException('', 'AbortError'))
+}
+
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
   if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
     if (!('mix' in props)) return props
-  } else if (Array.isArray(mix)) {
-    let len = mix.length
-    if (len === 1) {
-      let item = mix[0]
-      if (item && !Array.isArray(item)) return props
-    } else if (len === 2) {
-      let a = mix[0]
-      let b = mix[1]
-      if (a && b && !Array.isArray(a) && !Array.isArray(b)) return props
-    } else if (len > 2) {
-      let allFlat = true
-      for (let i = 0; i < len; i++) {
-        let item = mix[i]
-        if (!item || Array.isArray(item)) {
-          allFlat = false
-          break
-        }
+  } else if (Array.isArray(mix) && mix.length > 0) {
+    let allFlat = true
+    for (let i = 0; i < mix.length; i++) {
+      let item = mix[i]
+      if (!item || Array.isArray(item)) {
+        allFlat = false
+        break
       }
-      if (allFlat) return props
     }
+    if (allFlat) return props
   }
 
   let { mix: _mix, ...rest } = props

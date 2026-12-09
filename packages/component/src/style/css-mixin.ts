@@ -63,44 +63,56 @@ export type DirectCssSync = (
   descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
 ) => DirectCssState | undefined
 
+const flatKeys: string[] = []
+
 function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
   if (a === b) return Object.isFrozen(a)
-  let k0: string | undefined
-  let k1: string | undefined
-  let k2: string | undefined
-  let k3: string | undefined
+  let base = depth << 3
   let n = 0
   for (let k in a) {
     if (a[k] === undefined) continue
-    if (n === 0) k0 = k
-    else if (n === 1) k1 = k
-    else if (n === 2) k2 = k
-    else if (n === 3) k3 = k
-    else return false
-    n++
+    if (n === 8) return false
+    flatKeys[base + n++] = k
   }
   let m = 0
   for (let k in b) {
     let bv = b[k]
     if (bv === undefined) continue
-    let expected = m === 0 ? k0 : m === 1 ? k1 : m === 2 ? k2 : m === 3 ? k3 : undefined
-    if (k !== expected) return false
+    if (m === n || k !== flatKeys[base + m]) return false
     let av = a[k]
-    if (av !== bv) {
-      if (
+    if (
+      av !== bv &&
+      !(
         depth === 0 &&
         isStyleObject(av) &&
         isStyleObject(bv) &&
         flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
-      ) {
-        // Nested rule object matches in exact key order.
-      } else {
-        return false
-      }
+      )
+    ) {
+      return false
     }
     m++
   }
   return m === n
+}
+
+function applyStyleSlot(
+  styles: CSSProps,
+  prevSelector: string,
+  prevGen: number,
+  styleManager: StyleManagerLike | undefined,
+  styleCache: StyleCache,
+  styleGeneration: number,
+): string {
+  let entry = processStyleClass(styles, styleCache)
+  let selector = entry.selector
+  if (styleManager) {
+    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
+    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
+      styleManager.insert(selector, entry.css)
+    }
+  }
+  return selector
 }
 
 export class DirectCssState {
@@ -109,148 +121,83 @@ export class DirectCssState {
   #selector = ''
   #generation = -1
   #style?: CSSProps
-  #selectors?: string[]
-  #generations?: number[]
-  #styles?: Array<CSSProps | undefined>
+  #rest?: DirectCssState[]
+
+  #syncOne(
+    nextStyles: CSSProps,
+    styleManager: StyleManagerLike | undefined,
+    styleCache: StyleCache,
+    styleGeneration: number,
+  ): string {
+    this.styleManager = styleManager
+    if (
+      this.#style !== undefined &&
+      this.#generation === styleGeneration &&
+      flatStyleEqual(this.#style, nextStyles)
+    ) {
+      this.#style = nextStyles
+      return this.#selector
+    }
+    let selector = applyStyleSlot(
+      nextStyles,
+      this.#selector,
+      this.#generation,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+    this.#selector = selector
+    this.#generation = selector ? styleGeneration : -1
+    this.#style = nextStyles
+    return selector
+  }
 
   sync(
     frame: FrameHandle,
     descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
   ): boolean {
-    if (!descriptors) {
-      this.teardown()
-      return false
-    }
     let list = Array.isArray(descriptors) ? descriptors : null
-    let count = list ? list.length : 1
+    let count = !descriptors ? 0 : list ? list.length : 1
     if (count === 0) {
       this.teardown()
       return false
     }
 
-    let runtime = frame.$runtime as FrameStyleRuntime
-    invariant(runtime, 'css mixin requires frame runtime')
-    let styleManager = runtime.styleManager
-    if (!styleManager && !runtime.styleCache) {
-      styleManager = runtime.styleManager = getDefaultStyleManager()
-    }
-    if (runtime.styleRoot && styleManager) {
-      styleManager.adoptServerStyles?.(runtime.styleRoot)
-      runtime.styleRoot = undefined
-    }
-    let styleCache = runtime.styleCache ?? clientStyleCache
+    let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(frame)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
-    this.styleManager = styleManager
+    let combined = this.#syncOne(
+      list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0],
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
 
-    // Fast path: single css() with inline storage (0 array allocations).
-    if (count === 1 && !this.#selectors) {
-      let nextStyles = list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0]
-      let prevStyles = this.#style
-      if (
-        prevStyles !== undefined &&
-        this.#generation === styleGeneration &&
-        flatStyleEqual(prevStyles, nextStyles)
-      ) {
-        this.#style = nextStyles
-        return true
+    if (count > 1 || this.#rest) {
+      let rest = (this.#rest ??= [])
+      for (let i = 1; i < count; i++) {
+        let slot = (rest[i - 1] ??= new DirectCssState())
+        let selector = slot.#syncOne(list![i].args[0], styleManager, styleCache, styleGeneration)
+        if (selector) combined = combined ? `${combined} ${selector}` : selector
       }
-      let entry = processStyleClass(nextStyles, styleCache)
-      let selector = entry.selector
-      let prevSelector = this.#selector
-      if (styleManager) {
-        if (prevSelector && prevSelector !== selector) {
-          styleManager.remove(prevSelector)
-        }
-        if (selector && (prevSelector !== selector || this.#generation !== styleGeneration)) {
-          styleManager.insert(selector, entry.css)
-        }
-      }
-      this.#selector = selector
-      this.#generation = selector ? styleGeneration : -1
-      this.#style = nextStyles
-      this.className = selector
-      return true
+      for (let i = count - 1; i < rest.length; i++) rest[i].teardown()
+      rest.length = count - 1
+      if (count === 1) this.#rest = undefined
     }
 
-    let selectors = this.#selectors
-    let generations = this.#generations
-    let prevStylesList = this.#styles
-    if (!selectors) {
-      if (this.#selector || this.#style !== undefined) {
-        selectors = this.#selectors = [this.#selector]
-        generations = this.#generations = [this.#generation]
-        prevStylesList = this.#styles = [this.#style]
-      } else {
-        selectors = this.#selectors = []
-        generations = this.#generations = []
-        prevStylesList = this.#styles = []
-      }
-      this.#selector = ''
-      this.#generation = -1
-      this.#style = undefined
-    }
-    let prevLen = selectors.length
-
-    let combined = ''
-    for (let i = 0; i < count; i++) {
-      let nextStyles = list ? list[i].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0]
-      let prevSelector = i < prevLen ? selectors[i] : ''
-      let prevGen = i < prevLen ? generations![i] : -1
-      let prevStyles = i < prevLen ? prevStylesList![i] : undefined
-      let selector: string
-      if (
-        prevStyles !== undefined &&
-        prevGen === styleGeneration &&
-        flatStyleEqual(prevStyles, nextStyles)
-      ) {
-        selector = prevSelector
-        prevStylesList![i] = nextStyles
-      } else {
-        let entry = processStyleClass(nextStyles, styleCache)
-        selector = entry.selector
-        if (styleManager) {
-          if (prevSelector && prevSelector !== selector) {
-            styleManager.remove(prevSelector)
-          }
-          if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
-            styleManager.insert(selector, entry.css)
-          }
-        }
-        selectors[i] = selector
-        generations![i] = selector ? styleGeneration : -1
-        prevStylesList![i] = nextStyles
-      }
-      if (selector) combined = combined ? `${combined} ${selector}` : selector
-    }
-
-    for (let i = count; i < prevLen; i++) {
-      let prevSelector = selectors[i]
-      if (prevSelector) styleManager?.remove(prevSelector)
-    }
-    selectors.length = count
-    generations!.length = count
-    prevStylesList!.length = count
     this.className = combined
     return true
   }
 
   teardown(): void {
-    let styleManager = this.styleManager
-    let selectors = this.#selectors
-    if (selectors) {
-      if (styleManager) {
-        for (let i = 0; i < selectors.length; i++) {
-          if (selectors[i]) styleManager.remove(selectors[i])
-        }
-      }
-      this.#selectors = undefined
-      this.#generations = undefined
-      this.#styles = undefined
-    } else if (this.#selector) {
-      styleManager?.remove(this.#selector)
+    if (this.#selector) {
+      this.styleManager?.remove(this.#selector)
       this.#selector = ''
       this.#generation = -1
       this.#style = undefined
+    }
+    if (this.#rest) {
+      for (let i = 0; i < this.#rest.length; i++) this.#rest[i].teardown()
+      this.#rest = undefined
     }
     this.className = ''
   }
@@ -282,16 +229,16 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
   return (styles, props) => {
     let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(handle.frame)
-    let { selector, css: cssText } = processStyleClass(styles, styleCache)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
-
+    let selector = applyStyleSlot(
+      styles,
+      activeSelector,
+      activeGeneration,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
     if (styleManager) {
-      if (activeSelector && activeSelector !== selector) {
-        styleManager.remove(activeSelector)
-      }
-      if (selector && (activeSelector !== selector || activeGeneration !== styleGeneration)) {
-        styleManager.insert(selector, cssText)
-      }
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
     }

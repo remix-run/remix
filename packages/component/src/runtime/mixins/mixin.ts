@@ -1,6 +1,7 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
+  getAbortError,
   invariant,
   isMixinDescriptor,
   isRemixElement,
@@ -298,31 +299,17 @@ const LISTEN_INSERT = 1
 const LISTEN_RECLAIMED = 2
 const LISTEN_REMOVE = 4
 const LISTEN_BEFORE_REMOVE = 8
-const LISTEN_BEFORE_UPDATE = 16
-const LISTEN_COMMIT = 32
+const EVENT_BITS: Record<string, number> = Object.assign(Object.create(null), {
+  insert: LISTEN_INSERT,
+  reclaimed: LISTEN_RECLAIMED,
+  remove: LISTEN_REMOVE,
+  beforeRemove: LISTEN_BEFORE_REMOVE,
+  beforeUpdate: 16,
+  commit: 32,
+})
 
 function getEventBit(type: string): number {
-  switch (type) {
-    case 'insert':
-      return LISTEN_INSERT
-    case 'reclaimed':
-      return LISTEN_RECLAIMED
-    case 'remove':
-      return LISTEN_REMOVE
-    case 'beforeRemove':
-      return LISTEN_BEFORE_REMOVE
-    case 'beforeUpdate':
-      return LISTEN_BEFORE_UPDATE
-    case 'commit':
-      return LISTEN_COMMIT
-    default:
-      return 0
-  }
-}
-
-let abortError: DOMException | undefined
-function getAbortError(): DOMException {
-  return (abortError ??= new DOMException('', 'AbortError'))
+  return EVENT_BITS[type] ?? 0
 }
 
 const mixinElementCache = new Map<string, MixinElement<Element, ElementProps>>()

@@ -1,15 +1,10 @@
 import { createMixin, type MixinFactory, type MixinType } from './mixin.ts'
-import type { ElementProps } from '../vnode.ts'
+import { getAbortError, type ElementProps } from '../vnode.ts'
 
 /**
  * Callback invoked with the bound node and a lifetime signal.
  */
 export type RefCallback<node extends EventTarget> = (node: node, signal: AbortSignal) => void
-
-let abortError: DOMException | undefined
-function getAbortError(): DOMException {
-  return (abortError ??= new DOMException('', 'AbortError'))
-}
 
 const refMixinSetup: MixinType<Element, [callback: RefCallback<Element>], ElementProps> = (
   handle,
