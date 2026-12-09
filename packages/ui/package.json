@@ -38,6 +38,10 @@
       "types": "./src/animation.ts",
       "default": "./src/animation.ts"
     },
+    "./autocomplete": {
+      "types": "./src/autocomplete.tsx",
+      "default": "./src/autocomplete.tsx"
+    },
     "./button": {
       "types": "./src/button.ts",
       "default": "./src/button.ts"
@@ -101,6 +105,10 @@
       "./animation": {
         "types": "./dist/animation.d.ts",
         "default": "./dist/animation.js"
+      },
+      "./autocomplete": {
+        "types": "./dist/autocomplete.d.ts",
+        "default": "./dist/autocomplete.js"
       },
       "./button": {
         "types": "./dist/button.d.ts",

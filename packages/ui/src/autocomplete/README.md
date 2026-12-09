@@ -1,0 +1,180 @@
+# autocomplete
+
+`autocomplete` provides headless free-text input primitives with popup suggestions. Use it when the input can hold any user-typed text and suggestions only optionally fill the input. If the user must pick one committed option from a fixed set of values, use `combobox` instead.
+
+## Usage
+
+```tsx
+import { type Handle } from 'remix/component'
+import * as autocomplete from '@remix-run/ui/autocomplete'
+
+let tags = ['feature', 'fix', 'bug', 'docs', 'component: popover', 'component: select']
+
+export function TagAutocomplete(handle: Handle) {
+  let query = ''
+
+  return () => {
+    let matches = tags.filter((tag) => tag.toLowerCase().includes(query.toLowerCase()))
+
+    return (
+      <autocomplete.Context
+        announcement={matches.length === 0 ? 'No tags found.' : ''}
+        name="tag"
+        value={query}
+        onValueChange={(nextValue) => {
+          query = nextValue
+          void handle.update()
+        }}
+      >
+        <input mix={autocomplete.input()} placeholder="Search tags" />
+        <button aria-label="Clear" mix={autocomplete.clear()}>
+          ×
+        </button>
+        <button aria-label="Toggle suggestions" mix={autocomplete.trigger()}>
+          ▾
+        </button>
+
+        <autocomplete.Portal>
+          <autocomplete.PopoverContext>
+            <div mix={autocomplete.popover()}>
+              {matches.length === 0 && <div>No tags found.</div>}
+              <div mix={autocomplete.list()}>
+                {matches.map((tag) => (
+                  <div key={tag} mix={autocomplete.option({ value: tag })}>
+                    {tag}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </autocomplete.PopoverContext>
+        </autocomplete.Portal>
+      </autocomplete.Context>
+    )
+  }
+}
+```
+
+Filtering is consumer-owned, so async server-side search can use `onAutocompleteChange` and its abort `signal` to cancel superseded requests automatically:
+
+```tsx
+<div
+  mix={autocomplete.onAutocompleteChange(async (event, signal) => {
+    if (event.reason === 'option-select') return
+    if (event.reason === 'clear' || event.value.trim() === '') {
+      state = { status: 'idle' }
+      void handle.update()
+      return
+    }
+    state = { status: 'loading' }
+    void handle.update()
+    let results = await fetchSuggestions(event.value, signal)
+    if (signal.aborted) return
+    state = { status: 'ready', results }
+    void handle.update()
+  })}
+>
+  <autocomplete.Context announcement={state.status === 'loading' ? 'Searching…' : ''}>
+    <input mix={autocomplete.input()} placeholder="Search cities" />
+    <autocomplete.Portal>
+      <autocomplete.PopoverContext>
+        <div mix={autocomplete.popover()}>
+          <div mix={autocomplete.list()}>
+            {(state.status === 'ready' ? state.results : []).map((city) => (
+              <div key={city.id} mix={autocomplete.option({ value: city.name })}>
+                {city.name}
+              </div>
+            ))}
+          </div>
+        </div>
+      </autocomplete.PopoverContext>
+    </autocomplete.Portal>
+  </autocomplete.Context>
+</div>
+```
+
+Listen for bubbled value changes on an ancestor:
+
+```tsx
+<div
+  mix={autocomplete.onAutocompleteChange((event) => {
+    console.log(event.value, event.reason)
+  })}
+>
+  {/* autocomplete */}
+</div>
+```
+
+## `@remix-run/ui/autocomplete`
+
+### `autocomplete.Context`
+
+Coordinates the input, popover, listbox, and optional helper controls. Supports both controlled and uncontrolled `value` (`value`, `defaultValue`, `onValueChange`) and `open` (`open`, `defaultOpen`, `onOpenChange`).
+
+Options:
+
+- `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`.
+- `inlineCompletion`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
+- `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
+- `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
+- `disabled`: disables the input, trigger, and clear controls.
+- `readOnly`: keeps the input focusable and selectable while preventing edits and popup opening.
+- `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).
+- `name`: applied to the input for native form submission.
+- `ref`: receives an `AutocompleteHandle` with `value`, `isOpen`, `activeOptionId`, `id`, `open()`, and `close()`.
+
+### `autocomplete.input()`
+
+Turns the host `<input>` into the autocomplete combobox input.
+
+- Keeps focus on the input during list navigation and pointer selection.
+- Wires `role="combobox"`, `aria-autocomplete`, `aria-expanded`, `aria-controls`, `aria-activedescendant`, `autocomplete="off"`, and `name`.
+
+### `autocomplete.PopoverContext`
+
+Wrap the element with `autocomplete.popover()` in `autocomplete.PopoverContext` within the same `autocomplete.Context` instance. Keep this wrapper inside `autocomplete.Portal` when portaled, or omit `Portal` for inline rendering.
+
+### `autocomplete.popover(options?)`
+
+Turns the host into the anchored autocomplete popover surface and syncs its minimum width and `--anchor-width` CSS variable to the input. Accepts optional `AnchorOptions` (defaulting to `placement: 'bottom-start'`). While open, the input also receives `data-popup-side` (`'bottom'` or `'top'`) reflecting the popup's resolved placement.
+
+### `autocomplete.list()`
+
+Turns the host into the popup listbox root, applies the generated list id, and sets `data-empty` when no options are rendered.
+
+### `autocomplete.option(options)`
+
+Registers one suggestion with the listbox layer.
+
+- Accepts `{ value: string, disabled?: boolean }`.
+- Prevents pointer selection from blurring the input before the click commits.
+
+### `autocomplete.trigger()`
+
+Turns a `<button>` into a popup toggle that keeps focus on the input without dismissing the popover as an outside click.
+
+### `autocomplete.clear()`
+
+Turns a `<button>` into a clear control that hides when `value === ''`, resets the value with reason `'clear'`, closes the popup, and keeps focus on the input.
+
+### `autocomplete.Portal`
+
+Portals the popup surface into `document.body` (or a custom light-DOM `container`) while coordinating focus navigation. Keep `autocomplete.PopoverContext` inside it.
+
+### `onAutocompleteChange(handler)`
+
+Listens for bubbling `AutocompleteChangeEvent` (`rmx:autocomplete-change`) events with `event.value` and `event.reason` (`'input' | 'option-select' | 'clear'`).
+
+## Behavior Notes
+
+- Filtering is consumer-owned. Render whichever options match your local filter or async search results.
+- Blur and Escape preserve whatever free-form text the user typed. When `inlineCompletion` is enabled, Escape, blur, outside click, and arrowing back to the input restore the user's typed text from any temporary inline preview.
+- `ArrowDown` and `ArrowUp` loop through the input (`aria-activedescendant` cleared) so keyboard users can return to their typed text without closing the popup.
+- `Enter` selects the highlighted option and prevents form submission. When no option is highlighted, `Enter` closes the popup without preventing default so forms submit normally.
+- Keyboard navigation and dismissal are ignored during IME composition.
+- Selecting an option reports `reason: 'option-select'` so async search handlers can avoid firing redundant requests.
+
+## When To Use Something Else
+
+Use `combobox` when the user must commit one discrete option value (with a separate display label and hidden form value).
+
+Use `select` when you want a button-triggered single-select control without text input.
