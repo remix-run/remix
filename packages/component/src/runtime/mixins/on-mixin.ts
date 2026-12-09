@@ -1,5 +1,5 @@
 import type { MixinDescriptor, MixinType } from './mixin.ts'
-import { DIRECT_EVENT, type ElementProps } from '../vnode.ts'
+import { DIRECT_EVENT, getAbortError, type ElementProps } from '../vnode.ts'
 import type { EnsureEvent, EventMap } from '../event-types.ts'
 
 type SignaledListener<event extends Event> = (
@@ -36,7 +36,6 @@ export type DirectEventSync = (
   owner?: CleanupChainNode,
 ) => DirectEventState | undefined
 
-let abortError: DOMException | undefined
 let reentryError: DOMException | undefined
 
 // EventTarget retains the object identity across renders and calls handleEvent on dispatch.
@@ -77,7 +76,7 @@ export class OnBinding {
 
   abort() {
     if (this.controller) {
-      this.controller.abort((abortError ??= new DOMException('', 'AbortError')))
+      this.controller.abort(getAbortError())
       this.controller = undefined
     }
   }
@@ -94,6 +93,22 @@ export class OnBinding {
   }
 }
 
+function bindOrUpdate(
+  binding: OnBinding | undefined,
+  dom: Element,
+  args: OnArguments,
+  owner?: CleanupChainNode,
+): OnBinding {
+  if (binding) {
+    binding.owner = owner
+    binding.update(dom, args, true)
+    return binding
+  }
+  let next = new OnBinding(args, owner)
+  next.attach(dom)
+  return next
+}
+
 function syncDirectEvents(
   dom: Element,
   state: DirectEventState | undefined,
@@ -101,22 +116,8 @@ function syncDirectEvents(
   detach: boolean,
   owner?: CleanupChainNode,
 ): DirectEventState | undefined {
-  if (!descriptors) {
-    if (!state) return undefined
-    if (Array.isArray(state)) {
-      for (let i = 0; i < state.length; i++) {
-        if (detach) state[i].detach(dom)
-        state[i].abort()
-      }
-    } else {
-      if (detach) state.detach(dom)
-      state.abort()
-    }
-    return undefined
-  }
-
   let list = Array.isArray(descriptors) ? descriptors : null
-  let count = list ? list.length : 1
+  let count = !descriptors ? 0 : list ? list.length : 1
   if (count === 0) {
     if (!state) return undefined
     if (Array.isArray(state)) {
@@ -133,28 +134,22 @@ function syncDirectEvents(
 
   // Fast path: single on() with inline OnBinding storage (0 array allocations).
   if (count === 1 && !Array.isArray(state)) {
-    let args = list ? list[0].args : (descriptors as OnMixinDescriptor).args
-    if (state) {
-      state.owner = owner
-      state.update(dom, args, true)
-      return state
-    }
-    let binding = new OnBinding(args, owner)
-    binding.attach(dom)
-    return binding
+    return bindOrUpdate(
+      state,
+      dom,
+      list ? list[0].args : (descriptors as OnMixinDescriptor).args,
+      owner,
+    )
   }
 
   let bindings = state ? (Array.isArray(state) ? state : [state]) : new Array<OnBinding>(count)
   for (let i = 0; i < count; i++) {
-    let args = list ? list[i].args : (descriptors as OnMixinDescriptor).args
-    let binding = bindings[i]
-    if (binding) {
-      binding.owner = owner
-      binding.update(dom, args, true)
-    } else {
-      binding = bindings[i] = new OnBinding(args, owner)
-      binding.attach(dom)
-    }
+    bindings[i] = bindOrUpdate(
+      bindings[i],
+      dom,
+      list ? list[i].args : (descriptors as OnMixinDescriptor).args,
+      owner,
+    )
   }
   for (let i = count; i < bindings.length; i++) {
     if (detach) bindings[i].detach(dom)
