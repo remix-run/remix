@@ -1,3 +1,4 @@
+export { FastResponse } from './lib/fast-response.ts'
 export { type ClientAddress, type ErrorHandler, type FetchHandler } from './lib/fetch-handler.ts'
 export {
   type RequestListenerOptions,
