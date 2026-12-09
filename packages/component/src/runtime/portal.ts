@@ -9,13 +9,10 @@ import {
 } from './vnode.ts'
 import type { MixinDriver } from './mixins/mixin.ts'
 import {
-  childrenToVNodes,
-  diffChildren,
+  diffRawChildren,
   parseHostProps,
   portalRanges,
-  reconcileVNodes,
   remove,
-  replace,
   restoreAncestorSelect,
   setPortalRanges,
   type CommittedPortalNode,
@@ -61,7 +58,7 @@ const portalNodeRenderer = {
       let persisted = (defaultMixinDriver as MixinDriver | undefined)?.persistedNodes
       if (persisted) {
         for (let child of persisted) {
-          if (child._persisted?.parent !== node._container) continue
+          if (child._aux?.persisted?.parent !== node._container) continue
           if (portalRanges?.ownerOf(child._parent) !== node) continue
           retained ??= new Set()
           retained.add(child._dom)
@@ -118,6 +115,7 @@ function reconcilePortal(
       props: node.props,
       _parent: vParent,
       _svg: false,
+      _ctx: vParent._ctx,
       _container: container,
       _rangeStart: start,
       _rangeEnd: end,
@@ -127,9 +125,15 @@ function reconcilePortal(
     ranges.register(curr)
     context._portals ??= new Set()
     context._portals.add(curr)
-    for (let child of childrenToVNodes(node.props.children)) {
-      curr._children.push(reconcileVNodes(null, child, container, curr, context, end))
-    }
+    curr._children = diffRawChildren(
+      null,
+      node.props.children,
+      container,
+      curr,
+      context,
+      undefined,
+      end,
+    )
   } else {
     // A failed replacement can leave the previous portal in the committed tree after its removal.
     if (
@@ -146,13 +150,15 @@ function reconcilePortal(
         if (current === curr._rangeEnd) break
         current = current.nextSibling
       }
-      return replace(curr, node, domParent, vParent, context, anchor)
+      remove(curr, domParent, context)
+      return reconcilePortal(null, node, domParent, vParent, context, anchor)
     }
     curr._parent = vParent
+    curr._ctx = vParent._ctx
     curr.props = node.props
-    curr._children = diffChildren(
+    curr._children = diffRawChildren(
       curr._children,
-      childrenToVNodes(node.props.children),
+      node.props.children,
       container,
       curr,
       context,

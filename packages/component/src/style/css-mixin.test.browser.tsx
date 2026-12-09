@@ -321,13 +321,41 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('updates styles when a style object is mutated in place', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let boxStyle: { color?: string } = { color: 'rgb(255, 0, 0)' }
+
+    root.render(<div mix={[css(boxStyle)]}>Box</div>)
+    root.flush()
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(getComputedStyle(div).color).toBe('rgb(255, 0, 0)')
+
+    boxStyle.color = 'rgb(0, 0, 255)'
+    root.render(<div mix={[css(boxStyle)]}>Box</div>)
+    root.flush()
+    expect(getComputedStyle(div).color).toBe('rgb(0, 0, 255)')
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {
-  return Array.from(document.adoptedStyleSheets).reduce(
-    (count, sheet) => count + sheet.cssRules.length,
-    0,
-  )
+  let count = 0
+  for (let sheet of document.adoptedStyleSheets) {
+    for (let rule of sheet.cssRules) {
+      if ('cssRules' in rule && rule.cssText.startsWith('@layer ')) {
+        count += (rule as CSSGroupingRule).cssRules.length
+      } else {
+        count += 1
+      }
+    }
+  }
+  return count
 }
 
 function ruleTextPresent(text: string): boolean {
