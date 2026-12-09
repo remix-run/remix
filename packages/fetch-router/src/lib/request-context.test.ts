@@ -384,11 +384,12 @@ describe('new RequestContext()', () => {
 
 describe('ContextKey', () => {
   it('is exported from the package entry so libraries can name the keys they export', () => {
-    let key: ContextKey<string> = createContextKey<string>()
+    let key = createContextKey<string>()
     expectTypeEquality<IsEqual<typeof key, ContextKey<string>>>()
 
-    let context = new RequestContext(new Request('https://remix.run/'))
-    context.set(key, 'value')
-    assert.equal(context.get(key), 'value')
+    let keyWithDefault = createContextKey('default')
+    expectTypeEquality<
+      IsEqual<typeof keyWithDefault, ContextKey<string> & { defaultValue: string }>
+    >()
   })
 })
