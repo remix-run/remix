@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { build, type Plugin } from 'esbuild'
 
-import { compileRemixBlocks } from '../../../src/compiler.ts'
+import { compileRemixBlocks } from '@remix-run/component-compiler'
 
 let isProduction = process.env.NODE_ENV === 'production'
 

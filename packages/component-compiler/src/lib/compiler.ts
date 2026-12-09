@@ -13,16 +13,17 @@ import type {
   Statement,
 } from 'oxc-parser'
 
-import { processStyleClass, type CSSProps } from './style/stylesheet.ts'
 import {
   camelToKebab,
   EXEC_URL_ATTR,
   isAllowedHostPropName,
   normalizeAttributeName,
   normalizeCssValue,
+  processStyleClass,
   sanitizeUrlAttribute,
   shouldStringifyBooleanAttribute,
-} from './runtime/core.ts'
+  type CSSProps,
+} from '@remix-run/component/internal/compiler-helpers'
 
 export interface SourceMap {
   version: 3

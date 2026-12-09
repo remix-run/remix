@@ -36,13 +36,15 @@
     "./auth": "./src/auth.ts",
     "./cli": "./src/cli.ts",
     "./component": "./src/component.ts",
+    "./component-compiler": "./src/component-compiler.ts",
+    "./component-compiler/assets": "./src/component-compiler/assets.ts",
+    "./component-compiler/node": "./src/component-compiler/node.ts",
     "./component-hmr": "./src/component-hmr.ts",
     "./component-hmr/assets": "./src/component-hmr/assets.ts",
     "./component-hmr/node": "./src/component-hmr/node.ts",
     "./component-hmr/runtime/browser": "./src/component-hmr/runtime/browser.ts",
     "./component-hmr/runtime/server": "./src/component-hmr/runtime/server.ts",
     "./component/block-runtime": "./src/component/block-runtime.ts",
-    "./component/compiler": "./src/component/compiler.ts",
     "./component/dev/refresh": "./src/component/dev/refresh.ts",
     "./component/jsx-dev-runtime": "./src/component/jsx-dev-runtime.ts",
     "./component/jsx-runtime": "./src/component/jsx-runtime.ts",
@@ -173,6 +175,18 @@
         "types": "./dist/component.d.ts",
         "default": "./dist/component.js"
       },
+      "./component-compiler": {
+        "types": "./dist/component-compiler.d.ts",
+        "default": "./dist/component-compiler.js"
+      },
+      "./component-compiler/assets": {
+        "types": "./dist/component-compiler/assets.d.ts",
+        "default": "./dist/component-compiler/assets.js"
+      },
+      "./component-compiler/node": {
+        "types": "./dist/component-compiler/node.d.ts",
+        "default": "./dist/component-compiler/node.js"
+      },
       "./component-hmr": {
         "types": "./dist/component-hmr.d.ts",
         "default": "./dist/component-hmr.js"
@@ -196,10 +210,6 @@
       "./component/block-runtime": {
         "types": "./dist/component/block-runtime.d.ts",
         "default": "./dist/component/block-runtime.js"
-      },
-      "./component/compiler": {
-        "types": "./dist/component/compiler.d.ts",
-        "default": "./dist/component/compiler.js"
       },
       "./component/dev/refresh": {
         "types": "./dist/component/dev/refresh.d.ts",
@@ -652,7 +662,8 @@
     "@remix-run/spa": "workspace:^",
     "@remix-run/static-middleware": "workspace:^",
     "@remix-run/multiple-import-maps-polyfill": "workspace:^",
-    "@remix-run/csp-middleware": "workspace:^"
+    "@remix-run/csp-middleware": "workspace:^",
+    "@remix-run/component-compiler": "workspace:^"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-type-only-exports.ts .",
@@ -667,16 +678,12 @@
     "remix": "./src/cli-entry.ts"
   },
   "peerDependencies": {
-    "oxc-parser": "^0.121.0",
     "mysql2": "^3.15.3",
     "pg": "^8.16.3",
     "redis": "^5.10.0",
     "playwright": "^1.60.0"
   },
   "peerDependenciesMeta": {
-    "oxc-parser": {
-      "optional": true
-    },
     "mysql2": {
       "optional": true
     },
@@ -692,10 +699,12 @@
   },
   "sideEffects": [
     "./src/cli-entry.ts",
+    "./src/component-compiler/node.ts",
     "./src/component-hmr/node.ts",
     "./src/node-hmr/runtime.ts",
     "./src/node-tsx.ts",
     "./dist/cli-entry.js",
+    "./dist/component-compiler/node.js",
     "./dist/component-hmr/node.js",
     "./dist/node-hmr/runtime.js",
     "./dist/node-tsx.js"

@@ -785,9 +785,6 @@ importers:
       '@types/dom-navigation':
         specifier: ^1.0.7
         version: 1.0.7
-      magic-string:
-        specifier: ^0.30.21
-        version: 0.30.21
     devDependencies:
       '@remix-run/assert':
         specifier: workspace:*
@@ -801,12 +798,34 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.10.4
-      oxc-parser:
-        specifier: ^0.121.0
-        version: 0.121.0
       playwright:
         specifier: 'catalog:'
         version: 1.63.0
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  packages/component-compiler:
+    dependencies:
+      '@remix-run/component':
+        specifier: workspace:^
+        version: link:../component
+      magic-string:
+        specifier: ^0.30.21
+        version: 0.30.21
+      oxc-parser:
+        specifier: ^0.121.0
+        version: 0.121.0
+    devDependencies:
+      '@remix-run/assert':
+        specifier: workspace:^
+        version: link:../assert
+      '@remix-run/test':
+        specifier: workspace:^
+        version: link:../test
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.10.4
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -948,6 +967,9 @@ importers:
       '@remix-run/component':
         specifier: workspace:^
         version: link:../../..
+      '@remix-run/component-compiler':
+        specifier: workspace:^
+        version: link:../../../../component-compiler
       esbuild:
         specifier: ^0.27.1
         version: 0.27.7
@@ -1907,6 +1929,9 @@ importers:
       '@remix-run/component':
         specifier: workspace:^
         version: link:../component
+      '@remix-run/component-compiler':
+        specifier: workspace:^
+        version: link:../component-compiler
       '@remix-run/component-hmr':
         specifier: workspace:^
         version: link:../component-hmr
@@ -2036,9 +2061,6 @@ importers:
       mysql2:
         specifier: ^3.15.3
         version: 3.16.3
-      oxc-parser:
-        specifier: ^0.121.0
-        version: 0.121.0
       pg:
         specifier: ^8.16.3
         version: 8.18.0

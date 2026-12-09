@@ -3,11 +3,12 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { parseSync } from 'oxc-parser'
 
+import { createElement } from '@remix-run/component'
+import { processStyleClass } from '@remix-run/component/internal/compiler-helpers'
+import { renderToString } from '@remix-run/component/server'
+import * as ssrRuntime from '@remix-run/component/ssr-runtime'
+
 import { compileRemixBlocks, type CompileOptions } from './compiler.ts'
-import { createElement } from './runtime/create-element.ts'
-import { renderToString } from './server/stream.ts'
-import * as ssrRuntime from './ssr-runtime.ts'
-import { processStyleClass } from './style/css-mixin.ts'
 
 function compileValid(source: string, options: CompileOptions = {}) {
   let result = compileRemixBlocks(source, options)
