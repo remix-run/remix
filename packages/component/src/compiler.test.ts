@@ -1,3 +1,4 @@
+import { SourceMap } from 'node:module'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { parseSync } from 'oxc-parser'
@@ -493,5 +494,56 @@ describe('compileRemixBlocks', () => {
     let serverRes = compileRemixBlocks(source, { filename: 'spread.tsx', target: 'server' })
     assert.equal(serverRes.changed, false)
     assert.equal(serverRes.code, source)
+    assert.equal(serverRes.map, undefined)
+  })
+
+  it('generates a valid Source Map v3 when sourceMap: true for client and SSR', () => {
+    let source = [
+      "import { css, on } from 'remix/component'",
+      "const btnStyle = css({ padding: '4px 8px' })",
+      'export function Counter(handle) {',
+      '  let count = 0',
+      '  return () => {',
+      "    let label = 'Count: ' + count",
+      '    return <button mix={[btnStyle, on("click", () => { count++; handle.update() })]}>{label}</button>',
+      '  }',
+      '}',
+    ].join('\n')
+
+    let withoutMap = compileRemixBlocks(source, { filename: 'counter.tsx' })
+    assert.equal(withoutMap.changed, true)
+    assert.equal(withoutMap.map, undefined)
+
+    for (let target of ['client', 'server'] as const) {
+      let res = compileRemixBlocks(source, { filename: 'counter.tsx', target, sourceMap: true })
+      assert.equal(res.changed, true)
+      assert.ok(res.map)
+      assert.equal(res.map.version, 3)
+      assert.deepEqual(res.map.sources, ['counter.tsx'])
+      assert.deepEqual(res.map.sourcesContent, [source])
+
+      let sm = new SourceMap(res.map)
+      let outLines = res.code.split('\n')
+      let origLine = (line: number, col: number) => {
+        let entry = sm.findEntry(line, col)
+        return 'originalLine' in entry ? entry.originalLine : undefined
+      }
+
+      // Injected runtime import on line 0 is unmapped
+      assert.equal(origLine(0, 0), undefined)
+
+      // Setup statement maps back to exact original line (line 3)
+      let setupLine = outLines.findIndex((l) => l.includes('let count = 0'))
+      assert.equal(origLine(setupLine, 2), 3)
+
+      // Statement inside block-body render function maps back to exact original line (line 5)
+      let renderBodyLine = outLines.findIndex((l) => l.includes("let label = 'Count: ' + count"))
+      assert.equal(origLine(renderBodyLine, 4), 5)
+
+      // Compiled return statement maps back to the original return line (line 6)
+      let needle = target === 'client' ? '_block(' : '_o.html +='
+      let compiledReturnLine = outLines.findIndex((l) => l.includes(needle))
+      assert.equal(origLine(compiledReturnLine, 4), 6)
+    }
   })
 })

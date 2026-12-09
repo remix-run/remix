@@ -23,6 +23,16 @@ import {
   shouldStringifyBooleanAttribute,
 } from './runtime/core.ts'
 
+export interface SourceMap {
+  version: 3
+  file: string
+  sourceRoot: string
+  sources: string[]
+  sourcesContent: string[]
+  names: string[]
+  mappings: string
+}
+
 export interface CompileOptions {
   filename?: string
   /** Compilation target: `'client'` (default) emits Slot-Blocks; `'server'` emits direct SSR HTML writes. */
@@ -34,11 +44,14 @@ export interface CompileOptions {
   includeFallback?: boolean
   /** Re-verify compile-time static attributes and classes on hydration (for static-mismatch tests). */
   syncStaticOnHydrate?: boolean
+  /** Generate a Source Map v3 object mapping compiled output back to `source`. */
+  sourceMap?: boolean
 }
 
 export interface CompileResult {
   code: string
   changed: boolean
+  map?: SourceMap
 }
 
 const wordSet = (s: string) => new Set(s.split(' '))
@@ -1783,11 +1796,11 @@ class FileCompiler {
         return [node.start, node.end, `{ ${compiled}; return }`]
       })
       if (!anyWork) return rollback()
-      this.edits.push([
-        renderFn.start,
-        renderFn.end,
-        `${this.use(wrapName)}(${params} => ${applyEditsToRange(this.source, body.start, body.end, subEdits)}${fallbackArg})`,
-      ])
+      this.edits.push(
+        [renderFn.start, body.start, `${this.use(wrapName)}(${params} => `],
+        ...subEdits,
+        [body.end, renderFn.end, `${fallbackArg})`],
+      )
       return true
     } finally {
       this.renderLocals = prevLocals
@@ -1930,20 +1943,20 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
   for (let stmt of parsed.program.body) {
     if (stmt.type === 'ImportDeclaration') insertPos = stmt.end
   }
-  let delta = compiler.edits.reduce(
-    (acc, [s, e, rep]) => (e <= insertPos ? acc + rep.length - (e - s) : acc),
-    0,
-  )
-  let transformed = applyEditsToRange(source, 0, source.length, compiler.edits)
   let runtimeSpecs = [...Array.from(compiler.usedRuntime).sort(), ...rootAliases]
   let header = `import { ${runtimeSpecs.join(', ')} } from ${JSON.stringify(runtimeImport)}\n`
   let hoisted = compiler.hoistedDecls.length > 0 ? `${compiler.hoistedDecls.join('\n')}\n` : ''
-  let adjustedPos = insertPos + delta
+  let { code, map } = buildOutput(
+    source,
+    compiler.edits,
+    header,
+    insertPos,
+    hoisted,
+    filename,
+    Boolean(options.sourceMap),
+  )
 
-  return {
-    code: `${header}${transformed.slice(0, adjustedPos)}\n${hoisted}${transformed.slice(adjustedPos)}`,
-    changed: true,
-  }
+  return map ? { code, changed: true, map } : { code, changed: true }
 }
 
 // -- AST Utilities --
@@ -2655,18 +2668,147 @@ const isIdent = (k: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k)
 const formatPropKey = (k: string) => (isIdent(k) ? k : JSON.stringify(k))
 const formatPropAccess = (k: string) => (isIdent(k) ? `.${k}` : `[${JSON.stringify(k)}]`)
 
-function applyEditsToRange(
-  source: string,
-  rangeStart: number,
-  rangeEnd: number,
-  edits: TextEdit[],
-): string {
+const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+function encodeVlq(value: number): string {
+  let v = value < 0 ? (-value << 1) | 1 : value << 1
   let out = ''
-  let pos = rangeStart
-  for (let [start, end, replacement] of [...edits].sort((a, b) => a[0] - b[0])) {
-    if (start < pos || end > rangeEnd) continue
-    out += source.slice(pos, start) + replacement
-    pos = end
+  do {
+    let d = v & 31
+    v >>>= 5
+    if (v > 0) d |= 32
+    out += VLQ_CHARS[d]
+  } while (v > 0)
+  return out
+}
+
+function buildOutput(
+  source: string,
+  edits: TextEdit[],
+  header: string,
+  insertPos: number,
+  hoisted: string,
+  filename: string,
+  includeMap: boolean,
+): { code: string; map?: SourceMap } {
+  let sorted = [...edits].sort((a, b) => a[0] - b[0])
+  let chunks: string[] = []
+  let hoistChunk = `\n${hoisted}`
+
+  let lineStarts: number[] = []
+  if (includeMap) {
+    lineStarts.push(0)
+    for (let i = source.indexOf('\n'); i !== -1; i = source.indexOf('\n', i + 1)) {
+      lineStarts.push(i + 1)
+    }
   }
-  return out + source.slice(pos, rangeEnd)
+  let posOf = (offset: number): [number, number] => {
+    let lo = 0
+    let hi = lineStarts.length - 1
+    while (lo < hi) {
+      let mid = (lo + hi + 1) >> 1
+      if (lineStarts[mid] <= offset) lo = mid
+      else hi = mid - 1
+    }
+    return [lo, offset - lineStarts[lo]]
+  }
+
+  let mappings = ''
+  let genCol = 0
+  let prevGenCol = 0
+  let prevOrigLine = 0
+  let prevOrigCol = 0
+  let lineHasSeg = false
+
+  let seg = (origLine: number, origCol: number) => {
+    if (lineHasSeg) mappings += ','
+    mappings +=
+      encodeVlq(genCol - prevGenCol) +
+      'A' +
+      encodeVlq(origLine - prevOrigLine) +
+      encodeVlq(origCol - prevOrigCol)
+    prevGenCol = genCol
+    prevOrigLine = origLine
+    prevOrigCol = origCol
+    lineHasSeg = true
+  }
+  let newline = () => {
+    mappings += ';'
+    genCol = prevGenCol = 0
+    lineHasSeg = false
+  }
+  let emitLines = (text: string, mode: 'unmapped' | 'generated' | 'verbatim', origOffset = 0) => {
+    if (!text) return
+    chunks.push(text)
+    if (!includeMap) return
+    if (mode === 'unmapped') {
+      if (genCol > 0 && text.charCodeAt(0) !== 10) {
+        if (lineHasSeg) mappings += ','
+        mappings += encodeVlq(genCol - prevGenCol)
+        prevGenCol = genCol
+        lineHasSeg = true
+      }
+      let i = 0
+      for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', i)) {
+        newline()
+        i = nl + 1
+      }
+      genCol += text.length - i
+      return
+    }
+    let [origLine, origCol] = posOf(origOffset)
+    let i = 0
+    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', i)) {
+      if (nl > i) seg(origLine, origCol)
+      newline()
+      if (mode === 'verbatim') {
+        origLine++
+        origCol = 0
+      }
+      i = nl + 1
+    }
+    if (i < text.length) {
+      seg(origLine, origCol)
+      genCol += text.length - i
+    }
+  }
+
+  emitLines(header, 'unmapped')
+  let pos = 0
+  let hoistedDone = false
+  let flushHoist = () => {
+    if (hoistedDone) return
+    if (insertPos > pos) {
+      emitLines(source.slice(pos, insertPos), 'verbatim', pos)
+      pos = insertPos
+    }
+    emitLines(hoistChunk, 'unmapped')
+    hoistedDone = true
+  }
+  for (let [start, end, rep] of sorted) {
+    if (start < pos) continue
+    if (!hoistedDone && start >= insertPos) flushHoist()
+    if (start > pos) emitLines(source.slice(pos, start), 'verbatim', pos)
+    if (rep) emitLines(rep, 'generated', start)
+    pos = end
+    if (!hoistedDone && pos === insertPos) flushHoist()
+  }
+  if (!hoistedDone) flushHoist()
+  if (pos < source.length) emitLines(source.slice(pos), 'verbatim', pos)
+
+  let code = chunks.join('')
+  return includeMap
+    ? {
+        code,
+        map: {
+          version: 3,
+          file: filename,
+          sourceRoot: '',
+          sources: [filename],
+          sourcesContent: [source],
+          names: [],
+          mappings,
+        },
+      }
+    : { code }
 }
