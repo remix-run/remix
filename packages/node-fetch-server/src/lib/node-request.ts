@@ -172,7 +172,7 @@ function listenToRequestBody(
   function onError(error: Error): void {
     if (done) return
     markRequestAbortReason(error)
-    finishAbort(error, false)
+    finishAbort(error, true)
   }
 
   function onAborted(): void {
@@ -195,7 +195,7 @@ function listenToRequestBody(
   return () => {
     if (done) return
     done = true
-    cleanup(false)
+    cleanup(!ended)
   }
 }
 
@@ -283,7 +283,7 @@ export class FastIncomingMessage extends http.IncomingMessage {
   emit(event: string | symbol, ...args: unknown[]): boolean {
     let direct = this.#directBody
     if (direct !== null) {
-      if (event === 'aborted') {
+      if (event === 'aborted' || (event === 'close' && !this.#directEnded)) {
         this.#failDirect(direct, null)
       } else if (event === 'error') {
         this.#failDirect(direct, args[0] instanceof Error ? args[0] : null)
@@ -312,7 +312,8 @@ export class FastIncomingMessage extends http.IncomingMessage {
   }
 
   _dump(): void {
-    this.#directBody = null
+    let direct = this.#directBody
+    if (direct !== null) this.#failDirect(direct, null)
     let superDump = (http.IncomingMessage.prototype as { _dump?: () => void })._dump
     if (superDump !== undefined) superDump.call(this)
   }
@@ -441,6 +442,7 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
       this.#close()
       return
     }
+    let pausedDuringSetup = false
     if (this.#stopListening === undefined) {
       let req = this.req
       this.#stopListening = listenToRequestBody(req, {
@@ -449,6 +451,7 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
           let buf = toBufferChunk(chunk, req)
           this.#controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
           if (this.#controller.desiredSize != null && this.#controller.desiredSize <= 0) {
+            pausedDuringSetup = true
             req.pause()
           }
         },
@@ -456,13 +459,18 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
         onAbort: (error) => this.#abort(error),
       })
     }
-    this.req.resume()
+    if (!this.#bodyClosed && !pausedDuringSetup) {
+      this.req.resume()
+    }
   }
 
   cancel(): void {
     if (this.#bodyClosed) return
     this.#bodyClosed = true
-    this.#stopListening?.()
+    if (this.#stopListening !== undefined) {
+      this.#stopListening()
+      this.req.pause()
+    }
   }
 
   #close(): void {

@@ -1,0 +1,6 @@
+Fix request/response stream lifecycle and shutdown edge cases in `createRequestListener()`, `sendResponse()`, `FastIncomingMessage`, and `serve()`:
+
+- Cancel unconsumed `ReadableStream` response bodies across `HEAD` requests with standard `Response`, `writeHead()` failures, `res.write()`/`res.end()` errors, `sendResponse()` calls on already-destroyed responses, and dropped `onError()` responses (when the connection closes while `onError()` runs or headers were already sent).
+- Settle pending `FastIncomingMessage` direct body reads (`request.text()`, `json()`, `bytes()`, `arrayBuffer()`, `blob()`) with an `AbortError` when Node dumps an unread request body (`_dump()`) or emits `'close'` prematurely instead of leaving the read promise unresolved.
+- Preserve the error-absorbing listener when cancelling an incomplete `request.body` stream or after an initial request error so late socket errors do not crash the process, and avoid resuming `req` in `RequestBodySource.pull()` after a synchronous backpressure pause or abort.
+- Fix `serve()` `pendingRequests` tracking and `stop()` completion so `onRequestEnd()` decrements immediately when `res` has already closed without `res.destroyed === true`, and `server.stop()` waits for `pendingRequests` to reach `0` before resolving.

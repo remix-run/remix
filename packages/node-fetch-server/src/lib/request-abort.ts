@@ -14,13 +14,16 @@ export class RequestLifecycle {
   #finished = false
   #closed = false
   #observing = false
-  #onEnd: ((res: NodeServerResponse) => void) | undefined
+  #onEnd: ((res: NodeServerResponse, closed: boolean) => void) | undefined
   #res: NodeServerResponse | undefined
   responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
   constructor()
-  constructor(onEnd: (res: NodeServerResponse) => void, res: NodeServerResponse)
-  constructor(onEnd?: (res: NodeServerResponse) => void, res?: NodeServerResponse) {
+  constructor(onEnd: (res: NodeServerResponse, closed: boolean) => void, res: NodeServerResponse)
+  constructor(
+    onEnd?: (res: NodeServerResponse, closed: boolean) => void,
+    res?: NodeServerResponse,
+  ) {
     this.#onEnd = onEnd
     this.#res = res
   }
@@ -57,7 +60,7 @@ export class RequestLifecycle {
       this.#finished = true
     })
     res.once('close', () => this.close())
-    if (res.destroyed) {
+    if (res.destroyed || res.closed) {
       this.close()
     }
   }
@@ -106,7 +109,7 @@ export class RequestLifecycle {
       let res = this.#res
       this.#onEnd = undefined
       this.#res = undefined
-      onEnd(res)
+      onEnd(res, this.#closed)
     }
   }
 }

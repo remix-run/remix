@@ -169,8 +169,19 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
   let sockets = new Set<net.Socket>()
   let pendingRequests = 0
   let stopPromise: Promise<void> | undefined
+  let serverClosed = false
+  let resolveStop: (() => void) | undefined
   let forceStopping = false
   let stopped = false
+
+  function maybeResolveStop(): void {
+    if (serverClosed && pendingRequests === 0 && resolveStop !== undefined) {
+      stopped = true
+      let resolve = resolveStop
+      resolveStop = undefined
+      resolve()
+    }
+  }
 
   let tlsOptions = options.tls
   let isHttps = tlsOptions !== undefined
@@ -189,19 +200,18 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
       onRequestStart() {
         pendingRequests++
       },
-      onRequestEnd(res) {
-        if (res.writableFinished || res.destroyed) {
+      onRequestEnd(res, closed) {
+        let finishRequest = () => {
           pendingRequests--
           if (stopPromise !== undefined && !stopped) {
             server.closeIdleConnections()
+            maybeResolveStop()
           }
+        }
+        if (closed || res.writableFinished || res.destroyed || res.closed) {
+          finishRequest()
         } else {
-          res.once('close', () => {
-            pendingRequests--
-            if (stopPromise !== undefined && !stopped) {
-              server.closeIdleConnections()
-            }
-          })
+          res.once('close', finishRequest)
         }
       },
     },
@@ -257,12 +267,15 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
     }
 
     stopPromise = new Promise<void>((resolve, reject) => {
+      resolveStop = resolve
       server.close((error) => {
-        stopped = true
         if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+          stopped = true
+          resolveStop = undefined
           reject(error)
         } else {
-          resolve()
+          serverClosed = true
+          maybeResolveStop()
         }
       })
     })

@@ -69,7 +69,7 @@ export interface RequestListenerOptions {
 
 interface InternalRequestListenerHooks {
   onRequestStart?: () => void
-  onRequestEnd?: (res: NodeServerResponse) => void
+  onRequestEnd?: (res: NodeServerResponse, closed: boolean) => void
 }
 
 /**
@@ -150,7 +150,7 @@ export function createInternalRequestListener(
       return sendErrorResponse(res, onError, error, lifecycle)
     }
 
-    if (res.destroyed) {
+    if (res.destroyed || res.closed) {
       lifecycle.close()
     }
 
@@ -187,7 +187,7 @@ export function createInternalRequestListener(
 }
 
 function isResponseClosed(res: NodeServerResponse, lifecycle: RequestLifecycle): boolean {
-  return lifecycle.closed || res.destroyed
+  return lifecycle.closed || res.destroyed || res.closed
 }
 
 async function sendErrorResponse(
@@ -198,6 +198,7 @@ async function sendErrorResponse(
 ): Promise<void> {
   let response = await createErrorResponse(onError, error)
   if (isResponseClosed(res, lifecycle) || lifecycle.aborted || hasResponseStarted(res)) {
+    cancelUnconsumedResponseBody(response)
     lifecycle.complete()
     return
   }
@@ -233,6 +234,7 @@ function sendResponseForRequest(
   try {
     pending = startResponseWrite(res, response, lifecycle)
   } catch (error) {
+    cancelUnconsumedResponseBody(response)
     lifecycle.observeResponse(res)
     return handleResponseSendError(res, onError, error, lifecycle)
   }
@@ -257,7 +259,11 @@ function cancelUnconsumedResponseBody(response: Response): void {
     }
     return
   }
-  if (response.body != null && !response.body.locked) {
+  if (
+    response.body != null &&
+    typeof response.body.cancel === 'function' &&
+    !response.body.locked
+  ) {
     void response.body.cancel().catch(() => undefined)
   }
 }
@@ -275,7 +281,7 @@ async function handleResponseSendError(
   if (hasResponseStarted(res)) {
     destroyResponse(res, error)
     lifecycle.complete()
-    void createErrorResponse(onError, error)
+    void createErrorResponse(onError, error).then(cancelUnconsumedResponseBody)
     return
   }
   await sendErrorResponse(res, onError, error, lifecycle)
@@ -845,6 +851,8 @@ async function finishDrainedResponse(
   if (!(lifecycle?.closed ?? false) && !res.destroyed) {
     res.end()
     lifecycle?.complete()
+  } else {
+    lifecycle?.close()
   }
 }
 
@@ -860,6 +868,7 @@ function startResponseWrite(
 
   let contentLength = writeResponseHead(res, response)
   if (response.body == null || res.req.method === 'HEAD') {
+    cancelUnconsumedResponseBody(response)
     res.end()
     lifecycle?.complete()
     return undefined
@@ -872,7 +881,18 @@ async function writeResponse(
   response: Response,
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
-  let pending = startResponseWrite(res, response, lifecycle)
+  if (res.destroyed || (lifecycle?.closed ?? false)) {
+    cancelUnconsumedResponseBody(response)
+    lifecycle?.close()
+    return
+  }
+  let pending: PendingResponseWrite | undefined
+  try {
+    pending = startResponseWrite(res, response, lifecycle)
+  } catch (error) {
+    cancelUnconsumedResponseBody(response)
+    throw error
+  }
   if (pending === undefined) return
   if (pending.kind === 'drain') {
     await finishDrainedResponse(res, lifecycle)
@@ -1176,16 +1196,21 @@ async function writeResponseBody(
   contentLength?: number,
 ): Promise<void> {
   let reader = body.getReader()
-  let responseClosed = lifecycle?.closed ?? false
+  let responseClosed = (lifecycle?.closed ?? false) || res.destroyed
   let cancelBody: (() => void) | undefined
 
   if (lifecycle !== undefined) {
-    if (lifecycle.closed) {
+    if (responseClosed) {
+      lifecycle.close()
       void reader.cancel().catch(() => undefined)
       return
     }
     lifecycle.responseReader = reader
   } else {
+    if (responseClosed) {
+      void reader.cancel().catch(() => undefined)
+      return
+    }
     cancelBody = () => {
       responseClosed = true
       void reader.cancel().catch(() => undefined)
@@ -1193,14 +1218,25 @@ async function writeResponseBody(
     res.once('close', cancelBody)
   }
 
+  let isClosed = () => (lifecycle?.closed ?? responseClosed) || res.destroyed
+  let streamDone = false
+  let streamErrored = false
+
   // Don't call `reader.releaseLock()` after consuming the body: `sendResponse` is the terminal
   // consumer, and Node's WHATWG stream implementation allocates a `TypeError` with a stack trace
   // on every `releaseLock()` call.
   try {
-    if (lifecycle?.closed ?? responseClosed) return
-    let result = await reader.read()
+    if (isClosed()) return
+    let result: ReadableStreamReadResult<Uint8Array>
+    try {
+      result = await reader.read()
+    } catch (error) {
+      streamErrored = true
+      throw error
+    }
     if (result.done) {
-      if (!(lifecycle?.closed ?? responseClosed)) {
+      streamDone = true
+      if (!isClosed()) {
         res.end()
         lifecycle?.complete()
       }
@@ -1212,36 +1248,47 @@ async function writeResponseBody(
       result.value.byteLength === contentLength &&
       fitsWithoutBackpressure(res, result.value.byteLength)
     ) {
-      if (!(lifecycle?.closed ?? responseClosed)) {
+      if (!isClosed()) {
         res.end(result.value)
         lifecycle?.complete()
       }
-      void reader.cancel().catch(() => undefined)
       return
     }
 
-    while (!(lifecycle?.closed ?? responseClosed)) {
+    while (!isClosed()) {
       // @ts-expect-error - Node typings for http2 require a 2nd parameter to write but it's optional
       if (res.write(result.value) === false) {
         await waitForDrainOrClose(res)
-        if ((lifecycle?.closed ?? responseClosed) || res.destroyed) {
-          void reader.cancel().catch(() => undefined)
-          return
-        }
+        if (isClosed()) return
       }
 
-      result = await reader.read()
-      if (result.done) break
+      if (isClosed()) return
+      try {
+        result = await reader.read()
+      } catch (error) {
+        streamErrored = true
+        throw error
+      }
+      if (result.done) {
+        streamDone = true
+        break
+      }
     }
   } finally {
     if (lifecycle !== undefined) {
       lifecycle.responseReader = undefined
+      if (res.destroyed && !lifecycle.closed) {
+        lifecycle.close()
+      }
     } else if (cancelBody !== undefined) {
       res.removeListener('close', cancelBody)
     }
+    if (!streamDone && !streamErrored) {
+      void reader.cancel().catch(() => undefined)
+    }
   }
 
-  if (lifecycle?.closed ?? responseClosed) return
+  if (isClosed()) return
 
   res.end()
   lifecycle?.complete()
