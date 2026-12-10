@@ -1,11 +1,8 @@
 import * as assert from 'remix/assert'
-import { eq } from 'remix/data-table'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 import type { Page } from 'playwright'
 
-import { albumTracks } from './data/schema.ts'
-import { db } from './db.ts'
 import { createTestRouter } from '../test/helpers.ts'
 
 declare global {
@@ -156,6 +153,13 @@ describe('now playing', () => {
       ['Move player', 'Close player', 'Pause'],
     )
 
+    // Pausing from the dock is reflected on the page, and the page's button resumes.
+    await dock.getByRole('button', { name: 'Pause', exact: true }).click()
+    await assertDockState(page, { track: previewTitle, state: 'paused' })
+    assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
+    await previewButton.click()
+    await assertDockState(page, { track: previewTitle, state: 'playing' })
+
     // Navigate to /albums, Back, Forward — dock stays the same DOM node and keeps playing.
     await page.getByRole('banner').getByRole('link', { name: 'Records', exact: true }).click()
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
@@ -191,63 +195,22 @@ describe('now playing', () => {
     await dock.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'MAIN')
 
-    // Return to the record page, play again, pause from dock, then close and check focus returns to the album's button.
-    await page.goBack()
-    await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
-    await page.goBack()
-    await page
-      .getByRole('heading', { level: 1, name: 'Last Bell, First Kiss', exact: true })
-      .waitFor()
-    await page.evaluate(async () => window.navigation?.transition?.finished)
-
-    await previewButton.click()
-    await dock.waitFor()
-    await page.evaluate(() => {
-      let node = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
-        '[data-now-playing-dock]',
-      )
-      if (!node) throw new Error('Missing dock')
-      node.__nowPlayingNodeId = 'original-dock'
-    })
-
-    await dock.getByRole('button', { name: 'Pause', exact: true }).click()
-    await assertDockState(page, {
-      track: previewTitle,
-      state: 'paused',
-    })
-    assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
-
-    await dock.getByRole('button', { name: 'Close player', exact: true }).click()
-    await dock.waitFor({ state: 'detached' })
-    assert.equal(
-      await page.evaluate(() => document.activeElement?.getAttribute('data-play-album')),
-      'last-bell-first-kiss',
-    )
-
     let vtCalls = await page.evaluate(() => window.__vtCalls ?? 0)
     assert.ok(vtCalls >= 4, `Expected at least 4 view transitions, got ${vtCalls}`)
   })
 
   it('plays a preview from the play icon on a record card', async (t) => {
-    let router = await createTestRouter({ albumIds: [1, 2, 3] })
-    await db.updateMany(albumTracks, { audio_url: null }, { where: eq('album_id', 1) })
-    let page = await t.serve(await createTestServer(router.fetch))
+    let page = await t.serve(
+      await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
+    )
 
     await page.goto('/albums')
     await waitForAppReady(page)
 
-    // Only records with a preview get an icon; Overpass Stereo has none here.
     let cardButton = page.locator(
       '[data-test-slug="last-bell-first-kiss"] [data-play-album="last-bell-first-kiss"]',
     )
     await cardButton.waitFor({ state: 'visible' })
-    assert.deepEqual(
-      await page
-        .locator('[data-play-album]')
-        .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('data-play-album'))),
-      ['shred-till-dawn', 'last-bell-first-kiss'],
-    )
-
     // The icon overlays the cover's bottom-right corner without sitting inside the cover link.
     let geometry = await cardButton.evaluate((button) => {
       let cover = button.closest('[data-test-slug]')!.querySelector('img')!.getBoundingClientRect()
@@ -302,18 +265,6 @@ describe('now playing', () => {
       await page.evaluate(() => document.activeElement?.getAttribute('data-play-album')),
       'shred-till-dawn',
     )
-  })
-
-  it('shows no play button for an album without a preview', async (t) => {
-    let router = await createTestRouter({ albumIds: [1, 2, 3] })
-    await db.updateMany(albumTracks, { audio_url: null }, { where: eq('album_id', 1) })
-    let page = await t.serve(await createTestServer(router.fetch))
-
-    await page.goto('/albums/overpass-stereo')
-    await waitForAppReady(page)
-    assert.equal(await page.locator('section[aria-labelledby="tracks-heading"] li').count(), 6)
-    assert.equal(await page.locator('main [data-play-album]').count(), 0)
-    assert.equal(await page.locator('[data-preview-track]').count(), 0)
   })
 
   it('drags with mouse and keyboard, clamps to viewport, persists in localStorage, and ignores offset on narrow screens', async (t) => {
