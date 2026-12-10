@@ -6,8 +6,10 @@ import {
   extractTransitionCoveringTraces,
 } from '../../../../scripts/utils/model-checker.ts'
 import type { Model, TraceStep, Transition } from '../../../../scripts/utils/model-checker.ts'
-import { reloadFrameForNavigation } from '../runtime/frame.ts'
+import type { Handle } from '../runtime/component.ts'
+import { Frame, reloadFrameForNavigation } from '../runtime/frame.ts'
 import { run } from '../runtime/run.ts'
+import { jsx } from '../runtime/vnode.ts'
 
 // Formal model of Frame reload lifecycle in packages/component/src/runtime/frame.ts:
 //   - Direct reloads, navigation reloads with external AbortSignal, and pre-aborted reloads
@@ -36,12 +38,6 @@ interface FrameReloadModelState {
   /** Number of reloadStart / reloadComplete events dispatched while frame is alive. */
   reloadStartCount: number
   reloadCompleteCount: number
-  /** Ghost invariant counters: must stay 0 in every reachable state. */
-  eventsAfterDispose: number
-  resolveCallsAfterDispose: number
-  resolveCallsWhenAborted: number
-  supersededCommitted: boolean
-  newerOverwrittenByOlder: boolean
   /** Bound post-dispose reload checks to at most once so liveness holds cleanly. */
   testedReloadAfterDispose: boolean
 }
@@ -85,11 +81,6 @@ const frameReloadModel: Model<FrameReloadModelState, FrameReloadAction> = {
       renderedContent: 'initial',
       reloadStartCount: 0,
       reloadCompleteCount: 0,
-      eventsAfterDispose: 0,
-      resolveCallsAfterDispose: 0,
-      resolveCallsWhenAborted: 0,
-      supersededCommitted: false,
-      newerOverwrittenByOlder: false,
       testedReloadAfterDispose: false,
     }
   },
@@ -103,9 +94,8 @@ const frameReloadModel: Model<FrameReloadModelState, FrameReloadAction> = {
         for (let kind of ['direct', 'withExternalSignal', 'preAborted'] as const) {
           let id = state.nextReloadId
           if (kind === 'preAborted') {
-            // A pre-aborted navigation reload must abort immediately without calling resolveFrame
-            // and without superseding or breaking disposal invariants. Note: startLoad still
-            // aborts the previous active reload when a new navigation starts.
+            // A pre-aborted direct navigation reload aborts the previous active reload and
+            // settles immediately without calling resolveFrame.
             let nextReloads = setReload(abortActiveIfAny(state.reloads, state.activeReloadId), id, {
               phase: 'aborted',
               resolveCalled: false,
@@ -330,11 +320,19 @@ const frameReloadModel: Model<FrameReloadModelState, FrameReloadAction> = {
   },
 
   invariants: {
-    noEventsAfterDispose: (state) => state.eventsAfterDispose === 0,
-    noResolveAfterDispose: (state) => state.resolveCallsAfterDispose === 0,
-    noResolveWhenAlreadyAborted: (state) => state.resolveCallsWhenAborted === 0,
-    supersededNeverCommits: (state) => !state.supersededCommitted,
-    newerReloadNeverOverwritten: (state) => !state.newerOverwrittenByOlder,
+    atMostOneInFlight: (state) =>
+      Object.values(state.reloads).filter((rec) => rec.phase === 'in_flight').length <= 1,
+    activeReloadMatchesInFlight: (state) =>
+      state.activeReloadId === null
+        ? Object.values(state.reloads).every((rec) => rec.phase !== 'in_flight')
+        : state.reloads[state.activeReloadId]?.phase === 'in_flight',
+    renderedContentWasResolved: (state) =>
+      state.renderedContent === 'initial' ||
+      state.reloads[Number(state.renderedContent.slice(1))]?.phase === 'resolved',
+    announcedMatchesStartCount: (state) =>
+      Object.values(state.reloads).filter((rec) => rec.announced).length === state.reloadStartCount,
+    resolveOnlyWhenAnnounced: (state) =>
+      Object.values(state.reloads).every((rec) => !rec.resolveCalled || rec.announced),
     disposedHasNoActiveReload: (state) => !state.disposed || state.activeReloadId === null,
     completeCountNeverExceedsStartCount: (state) =>
       state.reloadCompleteCount <= state.reloadStartCount,
@@ -354,9 +352,9 @@ const frameReloadModel: Model<FrameReloadModelState, FrameReloadAction> = {
 // --- Deterministic browser replay driver against real run() / createFrame() ---
 
 interface LiveReloadHandle {
-  promise: Promise<AbortSignal>
   settled: PromiseWithResolvers<{ ok: true; signal: AbortSignal } | { ok: false; error: unknown }>
   resolveFrameCalled: boolean
+  announced: boolean
   deferred: PromiseWithResolvers<string>
   externalController?: AbortController
   abortHook?: () => void
@@ -376,8 +374,8 @@ async function replayFrameReloadTrace(
   let resolveCallsWhenAborted = 0
 
   let pendingStartHook: (() => void) | undefined
-  let nextResolveIdQueue: number[] = []
   let liveReloads = new Map<number, LiveReloadHandle>()
+  let announcedFinished: Array<Promise<unknown>> = []
   let expectedNextId = 1
 
   let app = run({
@@ -417,9 +415,13 @@ async function replayFrameReloadTrace(
   await app.ready()
   let top = app.frames.top
 
-  top.addEventListener('reloadStart', () => {
+  top.addEventListener('reloadStart', (event) => {
     if (isDisposed) eventsAfterDispose++
     else reloadStartCount++
+    let id = Number(new URL(event.src, document.baseURI).searchParams.get('id'))
+    let handle = liveReloads.get(id)
+    if (handle) handle.announced = true
+    announcedFinished.push(event.finished.catch(() => {}))
     let hook = pendingStartHook
     pendingStartHook = undefined
     hook?.()
@@ -439,14 +441,13 @@ async function replayFrameReloadTrace(
       { ok: true; signal: AbortSignal } | { ok: false; error: unknown }
     >()
     let handle: LiveReloadHandle = {
-      promise: Promise.resolve(AbortSignal.abort()),
       settled,
       resolveFrameCalled: false,
+      announced: false,
       deferred,
       externalController: options.externalController,
     }
     liveReloads.set(id, handle)
-    nextResolveIdQueue.push(id)
 
     let src = `/frame?id=${id}`
     let promise: Promise<AbortSignal>
@@ -460,7 +461,6 @@ async function replayFrameReloadTrace(
     } else {
       promise = top.reload({ src })
     }
-    handle.promise = promise
     void promise.then(
       (signal) => settled.resolve({ ok: true, signal }),
       (error) => settled.resolve({ ok: false, error }),
@@ -486,6 +486,7 @@ async function replayFrameReloadTrace(
 
       switch (action.type) {
         case 'startReload': {
+          let prevActiveId = prevState.activeReloadId
           let id = expectedNextId++
           if (action.kind === 'preAborted') {
             let controller = new AbortController()
@@ -502,10 +503,22 @@ async function replayFrameReloadTrace(
           } else {
             launchReload(id)
           }
+          if (prevActiveId !== null) {
+            let prevOutcome = await liveReloads.get(prevActiveId)!.settled.promise
+            assert.equal(prevOutcome.ok, true, `${ctx}: superseded reload should settle`)
+            if (prevOutcome.ok) {
+              assert.equal(
+                prevOutcome.signal.aborted,
+                true,
+                `${ctx}: superseded reload should be aborted`,
+              )
+            }
+          }
           break
         }
 
         case 'startWithReloadStartHook': {
+          let prevActiveId = prevState.activeReloadId
           let id = expectedNextId++
           let hookId = action.hook === 'reload' ? expectedNextId++ : undefined
           pendingStartHook = () => {
@@ -520,6 +533,17 @@ async function replayFrameReloadTrace(
           assert.equal(outcome.ok, true, `${ctx}: superseded/disposed reload should resolve`)
           if (outcome.ok) {
             assert.equal(outcome.signal.aborted, true, `${ctx}: expected aborted signal`)
+          }
+          if (prevActiveId !== null) {
+            let prevOutcome = await liveReloads.get(prevActiveId)!.settled.promise
+            assert.equal(prevOutcome.ok, true, `${ctx}: superseded reload should settle`)
+            if (prevOutcome.ok) {
+              assert.equal(
+                prevOutcome.signal.aborted,
+                true,
+                `${ctx}: superseded reload should be aborted`,
+              )
+            }
           }
           break
         }
@@ -544,6 +568,15 @@ async function replayFrameReloadTrace(
               outerOutcome.signal.aborted,
               true,
               `${ctx}: outer reload should be aborted after re-entrant ${action.hook}`,
+            )
+          }
+          let prevOutcome = await prevHandle.settled.promise
+          assert.equal(prevOutcome.ok, true, `${ctx}: superseded reload should settle`)
+          if (prevOutcome.ok) {
+            assert.equal(
+              prevOutcome.signal.aborted,
+              true,
+              `${ctx}: superseded reload should be aborted`,
             )
           }
           break
@@ -630,7 +663,7 @@ async function replayFrameReloadTrace(
         `${ctx}: reloadComplete count mismatch`,
       )
 
-      // Verify per-reload resolveFrame invocation parity
+      // Verify per-reload resolveFrame and reloadStart parity
       for (let [rawId, rec] of Object.entries(state.reloads)) {
         let handle = liveReloads.get(Number(rawId))
         assert.ok(handle, `${ctx}: missing live handle for reload ${rawId}`)
@@ -639,8 +672,14 @@ async function replayFrameReloadTrace(
           rec.resolveCalled,
           `${ctx}: resolveFrameCalled mismatch for reload ${rawId} (action=${JSON.stringify(action)}, actual=${handle.resolveFrameCalled}, expected=${rec.resolveCalled})`,
         )
+        assert.equal(
+          handle.announced,
+          rec.announced,
+          `${ctx}: reloadStart announced mismatch for reload ${rawId}`,
+        )
       }
     }
+    await Promise.all(announcedFinished)
   } finally {
     disposeApp()
   }
@@ -690,6 +729,134 @@ describe('frame reload formal model', () => {
       'reloadAfterDispose',
     ]) {
       assert.ok(covered.has(required), `Expected traces to cover "${required}"`)
+    }
+  })
+
+  it('does not mutate frame.src when reload({ src }) is called after dispose', async () => {
+    document.body.innerHTML = '<main>initial</main>'
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame: () => '<!doctype html><html><head></head><body><main>next</main></body></html>',
+    })
+    await app.ready()
+    let originalSrc = app.frames.top.src
+    app.dispose()
+
+    let signal = await app.frames.top.reload({ src: '/mutated' })
+    assert.equal(signal.aborted, true)
+    assert.equal(app.frames.top.src, originalSrc)
+  })
+
+  it('settles an inherited reload when a client-mounted Frame switches src', async () => {
+    document.body.innerHTML = '<main>initial</main>'
+
+    let setChildSrc: ((src: string) => void) | undefined
+    let childV1 = Promise.withResolvers<string>()
+    let childV2 = Promise.withResolvers<string>()
+    let parentReload = Promise.withResolvers<string>()
+    let childV2Requested = Promise.withResolvers<void>()
+
+    function Host(handle: Handle) {
+      let src = '/child-v1'
+      setChildSrc = (nextSrc: string) => {
+        src = nextSrc
+        handle.update()
+      }
+      return () => jsx('main', { children: jsx(Frame, { name: 'child', src }) })
+    }
+
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame(src) {
+        if (src === '/mount') return jsx(Host, {})
+        if (src === '/child-v1') return childV1.promise
+        if (src === '/child-v2') {
+          childV2Requested.resolve()
+          return childV2.promise
+        }
+        if (src === '/parent-next') return parentReload.promise
+        return '<p>unexpected</p>'
+      },
+    })
+
+    try {
+      await app.ready()
+      let mountPromise = app.frames.top.reload({ src: '/mount' })
+      childV1.resolve('<p>child v1</p>')
+      await mountPromise
+      assert.equal(document.querySelector('main')?.textContent, 'child v1')
+
+      // Start an ancestor reload on the root frame -> child enters inherited reload state
+      let child = app.frames.get('child')!
+      let inheritedFinished: Promise<AbortSignal> | undefined
+      let reloadCompleteFired = false
+      child.addEventListener('reloadStart', (event) => {
+        inheritedFinished = event.finished
+      })
+      child.addEventListener('reloadComplete', () => {
+        reloadCompleteFired = true
+      })
+
+      let parentPromise = app.frames.top.reload({ src: '/parent-next' })
+      assert.ok(inheritedFinished !== undefined, 'child should inherit ancestor reload')
+
+      // Switch client-mounted Frame src while ancestor reload is still pending
+      setChildSrc!('/child-v2')
+      await childV2Requested.promise
+
+      // The superseded inherited reload must settle as aborted without waiting for parentReload
+      let inheritedSignal = await inheritedFinished
+      assert.equal(inheritedSignal.aborted, true)
+      assert.equal(reloadCompleteFired, true)
+
+      childV2.resolve('<p>child v2</p>')
+      parentReload.resolve(
+        '<!doctype html><html><head></head><body><main>parent done</main></body></html>',
+      )
+      await parentPromise
+    } finally {
+      app.dispose()
+    }
+  })
+
+  it('handles synchronous reload() and dispose() triggered from reloadComplete listeners', async () => {
+    document.body.innerHTML = '<main>initial</main>'
+    let v1 = Promise.withResolvers<string>()
+    let v2 = Promise.withResolvers<string>()
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame(src) {
+        if (src.includes('id=1')) return v1.promise
+        return v2.promise
+      },
+    })
+    await app.ready()
+
+    let chained: Promise<AbortSignal> | undefined
+    let textOnFirstComplete: string | null = null
+    app.frames.top.addEventListener(
+      'reloadComplete',
+      () => {
+        textOnFirstComplete = document.querySelector('main')?.textContent ?? null
+        chained = app.frames.top.reload({ src: '/frame?id=2' })
+      },
+      { once: true },
+    )
+
+    try {
+      let first = app.frames.top.reload({ src: '/frame?id=1' })
+      v1.resolve('<!doctype html><html><head></head><body><main>v1</main></body></html>')
+      // The reloadComplete listener synchronously started reload #2, so reload #1's signal aborts
+      // once reload #2 takes ownership while reload #1's rendered DOM ('v1') was committed first.
+      assert.equal((await first).aborted, true)
+      assert.equal(textOnFirstComplete, 'v1')
+      assert.ok(chained !== undefined)
+
+      v2.resolve('<!doctype html><html><head></head><body><main>v2</main></body></html>')
+      assert.equal((await chained).aborted, false)
+      assert.equal(document.querySelector('main')?.textContent, 'v2')
+    } finally {
+      app.dispose()
     }
   })
 })

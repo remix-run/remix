@@ -782,7 +782,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let previous = eventController
     previous?.abort()
     // Aborting can synchronously start another reload or dispose the frame.
-    if (eventController !== previous) return
+    if (eventController !== previous || isRenderAborted()) return
     if (request) return createReloadFinished(request)
     let { controller, disconnect } = createLinkedAbortController(signal)
     return createReloadFinished(controller, disconnect)
@@ -799,27 +799,34 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     signal?: AbortSignal,
     reloadOrigin?: ReloadOrigin,
   ): AbortController {
-    if (isRenderAborted()) return createAbortedController()
+    if (isRenderAborted(origin === 'ancestor' ? signal : undefined)) {
+      return createAbortedController()
+    }
     let previous = activeReload
     let previousRequest = currentRequest
     let previousEventController = eventController
     cancelCommit()
-    if (isRenderAborted()) return createAbortedController()
+    if (
+      isRenderAborted(origin === 'ancestor' ? signal : undefined) ||
+      currentRequest !== previousRequest ||
+      activeReload !== previous ||
+      eventController !== previousEventController
+    ) {
+      return createAbortedController()
+    }
     startRendering()
     if (origin === 'initial') {
-      if (
-        currentRequest !== previousRequest ||
-        activeReload !== previous ||
-        eventController !== previousEventController
-      ) {
-        return createAbortedController()
-      }
       let controller = new AbortController()
       currentRequest = controller
       if (previousRequest) {
         previousRequest.abort()
         completeLoad(previousRequest)
-      } else if (activeReload.status === 'inherited') {
+      }
+      if (
+        currentRequest === controller &&
+        activeReload === previous &&
+        activeReload.status === 'inherited'
+      ) {
         completeInheritedReload({ aborted: true })
       }
       if (isRenderAborted() || currentRequest !== controller) {
@@ -964,22 +971,24 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     leaveReloadState()
     if (failure !== undefined)
       completeSubFrameInheritedReloads(getContentNodes(), failure, finished)
-    if (eventController === finished.controller) frame.dispatchEvent(new Event('reloadComplete'))
+    if (!disposed && eventController === finished.controller) {
+      frame.dispatchEvent(new Event('reloadComplete'))
+    }
   }
 
   function dispose(): void {
     if (disposed) return
     disposed = true
     cancelDeferral()
-    lifecycleController.abort()
-    cancelCommit()
-    clearRmxData(context.data)
     let previousRequest = currentRequest
     currentRequest = undefined
     let previousEventController = eventController
     eventController = undefined
     let previousFinished = activeReload.finished
     leaveReloadState()
+    lifecycleController.abort()
+    cancelCommit()
+    clearRmxData(context.data)
     previousRequest?.abort()
     previousEventController?.abort()
     settleReloadFinished(previousFinished, { aborted: true })
@@ -1068,6 +1077,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
   }
 
   async function reload(options?: FrameReloadOptions): Promise<FrameReloadResult> {
+    if (isRenderAborted()) return { signal: createAbortedController().signal }
     let src = options?.src ?? frame.src
     let method = options?.method?.toLowerCase()
     if (method !== undefined && method !== 'post') method = 'get'
@@ -1136,12 +1146,13 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       serverFrameReload?.origin,
     )
     let { signal } = controller
+    let isStale = () => signal.aborted || currentRequest !== controller || isRenderAborted()
     let frameCommitted = Promise.withResolvers<void>()
     let failure: ReloadFailure | undefined
 
     let resolve = Promise.resolve()
       .then(async () => {
-        if (signal.aborted || currentRequest !== controller || isRenderAborted()) return
+        if (isStale()) return
         let resolution = await runtime.resolveFrame(frameSrc, {
           signal,
           target: getFrameName(node),
@@ -1149,11 +1160,11 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
             ? { navigationType: serverFrameReload.navigationType, from: serverFrameReload.from }
             : {}),
         })
-        if (signal.aborted || currentRequest !== controller || isRenderAborted()) return
+        if (isStale()) return
         await renderResolution(
           resolution,
           signal,
-          () => signal.aborted,
+          isStale,
           () => frameSrc,
           (content, nonce) =>
             render(content, {
@@ -1170,7 +1181,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
         )
       })
       .catch((error) => {
-        if ((serverFrameReload || node.props.loading === 'lazy') && !signal.aborted) {
+        if ((serverFrameReload || node.props.loading === 'lazy') && !isStale()) {
           failure = { error }
           rejectLoad(controller, error)
           runtime.errorTarget.dispatchEvent(createComponentErrorEvent(error))
