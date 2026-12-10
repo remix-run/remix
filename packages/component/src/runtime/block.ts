@@ -1,4 +1,4 @@
-import type { ComponentHandle, FrameHandle, RenderFn } from './component.ts'
+import type { ComponentHandle, RenderFn } from './component.ts'
 import { isEntry } from './client-entries.ts'
 import {
   BLOCK_THUNK,
@@ -23,23 +23,29 @@ import {
 } from './vnode.ts'
 import {
   ComponentInstance,
-  createComponentErrorEvent,
   createControlledStateForElement,
   createFrameHandle,
   createScheduler,
-  getDeepActiveElement,
+  detectHydrateEdit,
+  enqueueHydrateEditReplay,
   getFrameFrames,
   getStableIndexes,
+  hasFocusedDescendant,
+  hasServerContent,
+  isStyleObject,
   nextHydrationNode,
   patchHostProp,
   patchStyleObject,
   placeNodeBefore,
   resolveHostAttr,
+  restoreAncestorSelect,
   ROOT_VNODE,
   setInlineStyle,
   setSelectDefaultValue,
+  SVG_NS,
   syncProps,
   toInlineStyleValue,
+  type ControlledState,
   type VdomBridge,
 } from './core.ts'
 import type {
@@ -56,12 +62,7 @@ import type {
 } from './vdom.ts'
 import { OnBinding } from './mixins/on-mixin.ts'
 import type { RefCallback } from './mixins/ref-mixin.ts'
-import {
-  DirectCssState,
-  getDefaultStyleManager,
-  type CSSProps,
-  type ServerStyleSource,
-} from '../style/stylesheet.ts'
+import { DirectCssState, getFrameStyleRuntime, type CSSProps } from '../style/stylesheet.ts'
 
 const CLEANUP_ALL = 3 // CLEANUP_HAS_WORK | CLEANUP_NO_BULK
 const UNSET = {}
@@ -71,13 +72,12 @@ let soleDynActive = 0
 let refAbortError: DOMException | undefined
 
 function getVdom(): VdomBridge {
-  let bridge = defaultVdomBridge as VdomBridge | undefined
+  let bridge = defaultVdomBridge
   invariant(bridge, 'VDOM runtime bridge is not loaded')
   return bridge
 }
 
 export type CompiledRenderFn = ((slot: Slot) => void) & { [COMPILED_RENDER]: true }
-export type ControlledStateLike = ReturnType<typeof createControlledStateForElement>
 
 export interface BlockDef<state = any> {
   m(env: BlockEnv): state
@@ -99,48 +99,28 @@ interface BlockEnv {
   c: Map<ElementFunction, ComponentHandle> | undefined
   g: ((type: ElementFunction) => unknown) | undefined
   svg: boolean
-  p: CompSlot | null
+  p: { kind: string; _parent?: any } | null
+  o: ComponentInstance | null
 }
 
 interface CompSlot {
   kind: 'component'
   type: ElementFunction
-  _parent: CompSlot | { kind: 'root' }
+  _parent: { kind: string; _parent?: any }
   _blockUpdate(): void
   i: ComponentInstance
   e: BlockEnv
   ce: BlockEnv
+  cb: Map<ElementFunction, ComponentHandle> | undefined
   s: Slot
   fn: ((slot: Slot) => void) | null
   ok: boolean
 }
 
-type StyleManagerLike = {
-  insert(className: string, rule: string): void
-  remove(className: string): void
-  adoptServerStyles?(source: ServerStyleSource): Set<string>
-}
-
-function getStyleManager(frame: FrameHandle): StyleManagerLike | undefined {
-  let rt = frame.$runtime as
-    | { styleManager?: StyleManagerLike; styleRoot?: ServerStyleSource }
-    | undefined
-  if (!rt) return undefined
-  rt.styleManager ??= getDefaultStyleManager()
-  if (rt.styleRoot) {
-    rt.styleManager.adoptServerStyles?.(rt.styleRoot)
-    rt.styleRoot = undefined
-  }
-  return rt.styleManager
-}
-
 function setElClass(el: Element, cls: string, isSvg: boolean): void {
-  if (isSvg) {
-    if (cls) el.setAttribute('class', cls)
-    else el.removeAttribute('class')
-  } else {
-    ;(el as HTMLElement).className = cls
-  }
+  if (!cls) el.removeAttribute('class')
+  else if (isSvg) el.setAttribute('class', cls)
+  else (el as HTMLElement).className = cls
 }
 
 function insertDom(parent: ParentNode, dom: Node, anchor: Node | null): void {
@@ -148,16 +128,19 @@ function insertDom(parent: ParentNode, dom: Node, anchor: Node | null): void {
   else parent.appendChild(dom)
 }
 
-function hasFocusedDescendant(parent: ParentNode): boolean {
-  let active = getDeepActiveElement(parent.getRootNode())
-  return active !== null && active !== parent.ownerDocument?.body && parent.contains(active)
+function isServerStyleEl(node: Node): boolean {
+  return (
+    node.nodeType === 1 &&
+    (node as Element).localName === 'style' &&
+    (node as Element).hasAttribute('data-rmx-style')
+  )
 }
 
 const getAnchor = (x: { anchor: Node | null; anchorFn: (() => Node | null) | null }): Node | null =>
   x.anchorFn ? x.anchorFn() : x.anchor
 
 export const _svg = (env: BlockEnv, svg: boolean): BlockEnv =>
-  env.svg === svg ? env : { r: env.r, c: env.c, g: env.g, svg, p: env.p }
+  env.svg === svg ? env : Object.assign(Object.create(env) as BlockEnv, { svg })
 
 // -- Slot & Component Block Slot --
 
@@ -174,7 +157,6 @@ export class Slot {
   e: BlockEnv
   u: HydrationCursor | undefined
   oc: CompSlot | null = null
-  oi: ComponentInstance | null = null
   ot: ElementFunction | null = null
 
   constructor(p: ParentNode, anchor: Node | null, e: BlockEnv, u?: HydrationCursor) {
@@ -207,13 +189,15 @@ export class Slot {
   }
 }
 
-const slotOwner = (slot: Slot): ComponentInstance | null =>
-  slot.oi ?? slot.oc?.i ?? slot.e.p?.i ?? null
-
 function syncSlotCtx(slot: Slot): void {
   if (slot.oc) syncCompCtx(slot.oc)
-  else if (slot.oi && slot.ot && slot.oi.hasContextValue() && slot.e.c?.get(slot.ot) !== slot.oi) {
-    slot.e.c = new Map(slot.e.c).set(slot.ot, slot.oi)
+  else if (
+    slot.e.o &&
+    slot.ot &&
+    slot.e.o.hasContextValue() &&
+    slot.e.c?.get(slot.ot) !== slot.e.o
+  ) {
+    slot.e.c = new Map(slot.e.c).set(slot.ot, slot.e.o)
   }
 }
 
@@ -254,21 +238,29 @@ function createComp(
     ),
     e: env,
     ce: null!,
+    cb: env.c,
     s: null!,
     fn: null,
     ok: false,
   }
-  c.ce = { r: env.r, c: env.c, g: env.g, svg: env.svg, p: c }
+  c.ce = { r: env.r, c: env.c, g: env.g, svg: env.svg, p: c, o: c.i }
   c.s = new Slot(p, anc, c.ce, cur)
   c.s.oc = c
   return c
 }
 
 function syncCompCtx(c: CompSlot): void {
+  c.ce.g = c.e.g
+  c.ce.svg = c.e.svg
   if (c.i.hasContextValue()) {
-    if (!c.ce.c || c.ce.c === c.e.c) c.ce.c = new Map(c.e.c).set(c.type, c.i)
-    else c.ce.c.set(c.type, c.i)
+    if (!c.ce.c || c.ce.c === c.e.c || c.cb !== c.e.c) {
+      c.cb = c.e.c
+      c.ce.c = new Map(c.e.c).set(c.type, c.i)
+    } else {
+      c.ce.c.set(c.type, c.i)
+    }
   } else if (c.ce.c !== c.e.c) {
+    c.cb = c.e.c
     c.ce.c = c.e.c
   }
 }
@@ -290,6 +282,7 @@ function renderComp(c: CompSlot): void {
   if (c.fn) {
     inst.renderCompiled(c.s, c.fn)
     c.s.u = undefined
+    syncCompCtx(c)
   } else {
     let raw = inst.renderValue()
     syncCompCtx(c)
@@ -329,6 +322,7 @@ function diffSlotVdom(slot: Slot, value: RemixNode, pauseOwner: boolean): void {
     _svg: env.svg,
     _ctx: env.c,
     _getContext: env.g,
+    _blockParent: env.p,
     get _rangeEnd() {
       return getAnchor(slot) ?? undefined
     },
@@ -341,7 +335,7 @@ function diffSlotVdom(slot: Slot, value: RemixNode, pauseOwner: boolean): void {
     _svg: env.svg,
     _ctx: env.c,
   }
-  let owner = pauseOwner ? slotOwner(slot) : null
+  let owner = pauseOwner ? env.o : null
   let prevPhase = owner ? owner.pausePhase() : 0
   try {
     slot.s = getVdom().diffRawNodes(currVNode, value, slot.p, vParent, env.r, getAnchor(slot), cur)
@@ -377,18 +371,10 @@ export function _thunk(
 
 // -- Hydration Claim Helpers --
 
-function claimEl(
-  cursor: HydrationCursor,
-  anchor: Node | null,
-  tag: string,
-  isSvg: boolean,
-): Element | null {
+function claimEl(cursor: HydrationCursor, anchor: Node | null, tag: string): Element | null {
   let h = cursor.current
   let match = (node: Node | null | undefined): Element | null => {
-    if (
-      node?.nodeType === 1 &&
-      (isSvg ? (node as Element).tagName : (node as Element).localName) === tag
-    ) {
+    if (node && node !== anchor && node.nodeType === 1 && (node as Element).localName === tag) {
       cursor.current = node.nextSibling
       return node as Element
     }
@@ -396,85 +382,50 @@ function claimEl(
   }
   let el = match(h)
   if (el) return el
-  let next =
-    h != null
-      ? nextHydrationNode(h.nodeType === 1 ? h.nextSibling : h, false, anchor ?? undefined)
-      : null
+  let next = h != null && h !== anchor ? nextHydrationNode(h, false, anchor ?? undefined) : null
   if ((el = match(next))) return el
 
   let bad =
-    h?.nodeType === 1 &&
-    !((h as Element).localName === 'style' && (h as Element).hasAttribute('data-rmx-style'))
+    h && h !== anchor && h.nodeType === 1 && !isServerStyleEl(h)
       ? (h as Element)
-      : next?.nodeType === 1
+      : next && next !== anchor && next.nodeType === 1
         ? (next as Element)
         : null
-  if (bad) console.error('Hydration mismatch:', 'tag', isSvg ? bad.tagName : bad.localName, tag)
+  if (bad) console.error('Hydration mismatch:', 'tag', bad.localName, tag)
   cursor.current = undefined
   return null
 }
 
-export function _claimTail(
-  parent: Element,
-  trailingStatic: number,
-  tag: string,
-  isSvg: boolean,
-): Element | null {
+export function _claimTail(parent: Element, trailingStatic: number, tag: string): Element | null {
   let node: Node | null = parent.lastChild
   let skip = trailingStatic
   while (node) {
-    if (node.nodeType !== 8 && skip-- <= 0) {
-      return node.nodeType === 1 &&
-        (isSvg ? (node as Element).tagName : (node as Element).localName) === tag
-        ? (node as Element)
-        : null
+    if (node.nodeType !== 8 && !isServerStyleEl(node) && skip-- <= 0) {
+      return node.nodeType === 1 && (node as Element).localName === tag ? (node as Element) : null
     }
     node = node.previousSibling
   }
   return null
 }
 
-export const _claimSoleText = (parent: Element): Text =>
+const claimSoleText = (parent: Element): Text =>
   parent.firstChild?.nodeType === 3 ? (parent.firstChild as Text) : document.createTextNode('')
 
-export function _hydrateSoleText(parent: Element, textNode: Text, expected: string): void {
+function hydrateSoleText(parent: Element, textNode: Text, expected: string): void {
   if (textNode.parentNode !== parent) parent.insertBefore(textNode, parent.firstChild)
-  for (let sib = textNode.nextSibling; sib?.nodeType === 3; ) {
+  for (let sib = textNode.nextSibling; sib; ) {
     let next = sib.nextSibling
-    sib.remove()
+    if (!isServerStyleEl(sib)) sib.remove()
     sib = next
   }
   if (textNode.data !== expected) textNode.data = expected
-}
-
-export function _hydrateStatic(
-  el: Element,
-  attrs: readonly (readonly [string, unknown])[],
-  staticClass: string,
-  isSvg: boolean,
-  tag: string,
-): void {
-  if (staticClass) {
-    let cur = isSvg ? (el.getAttribute('class') ?? '') : (el as HTMLElement).className
-    if (cur !== staticClass) setElClass(el, staticClass, isSvg)
-  }
-  let select = !isSvg && tag === 'select' ? (el as HTMLSelectElement) : null
-  for (let i = 0; i < attrs.length; i++) {
-    let [name, val] = attrs[i]
-    if (name === 'style' && typeof val === 'string') {
-      if (el.getAttribute('style') !== val) el.setAttribute('style', val)
-      continue
-    }
-    let attr = resolveHostAttr(name, isSvg)
-    if (attr !== null) patchHostProp(el, name, attr, val, undefined, isSvg, select, true, tag)
-  }
 }
 
 export const _claimChildCursor = (parent: Element): HydrationCursor => ({
   current: parent.firstChild,
 })
 
-export function _claimTextCursor(
+function claimTextCursor(
   parent: ParentNode,
   cursor: HydrationCursor,
   anchor: Node | null,
@@ -482,9 +433,9 @@ export function _claimTextCursor(
 ): Text {
   let h = cursor.current
   if (!h || h === anchor || h.nodeType !== 3) {
-    h = cursor.current = nextHydrationNode(h ?? null, expectedText === '', anchor ?? undefined)
+    h = cursor.current = nextHydrationNode(h ?? null, true, anchor ?? undefined)
   }
-  if (h?.nodeType === 3) {
+  if (h && h !== anchor && h.nodeType === 3) {
     let dom = h as Text
     if (dom.data !== expectedText) {
       if (dom.data.startsWith(expectedText)) dom.splitText(expectedText.length)
@@ -497,12 +448,16 @@ export function _claimTextCursor(
         ) {
           let sibText = sib as Text
           if (!rem.startsWith(sibText.data)) {
-            if (sibText.data.startsWith(rem)) sibText.deleteData(0, rem.length)
+            if (sibText.data.startsWith(rem)) {
+              sibText.deleteData(0, rem.length)
+              rem = ''
+            }
             break
           }
           rem = rem.slice(sibText.length)
           sibText.remove()
         }
+        if (rem) console.error('Hydration mismatch:', 'text mismatch', dom.data, expectedText)
         dom.data = expectedText
       } else {
         console.error('Hydration mismatch:', 'text mismatch', dom.data, expectedText)
@@ -563,35 +518,35 @@ export function _comp(
     return _dyn(slot, jsx(type, props, key))
   }
   syncSlotCtx(slot)
-  let owner = slotOwner(slot)
+  let comp: CompSlot
+  let isInit = false
+  if (
+    slot.k === 2 &&
+    slot.d === type &&
+    slot.y === key &&
+    !(componentStalenessCheck && componentStalenessCheck(type))
+  ) {
+    comp = slot.s as CompSlot
+    comp.e = slot.e
+    comp.s.anchorFn = slot.anchorFn
+    if (!slot.anchorFn) comp.s.anchor = slot.anchor
+  } else {
+    if (slot.k !== 0) slot.dispose(true)
+    let cur = slot.u
+    slot.u = undefined
+    comp = createComp(type, slot.p, getAnchor(slot), slot.e, cur)
+    comp.s.anchorFn = slot.anchorFn
+    slot.k = 2
+    slot.d = type
+    slot.s = comp
+    slot.y = key
+    isInit = true
+  }
+  if (isSpread) syncProps(comp.i.props, propsOrFn as ElementProps, isInit)
+  else if (propsOrFn) (propsOrFn as (props: ElementProps) => void)(comp.i.props)
+  let owner = slot.e.o
   let prevPhase = owner ? owner.pausePhase() : 0
   try {
-    let comp: CompSlot
-    let isInit = false
-    if (
-      slot.k === 2 &&
-      slot.d === type &&
-      slot.y === key &&
-      !(componentStalenessCheck && componentStalenessCheck(type))
-    ) {
-      comp = slot.s as CompSlot
-      comp.e = slot.e
-      comp.s.anchorFn = slot.anchorFn
-      if (!slot.anchorFn) comp.s.anchor = slot.anchor
-    } else {
-      if (slot.k !== 0) slot.dispose(true)
-      let cur = slot.u
-      slot.u = undefined
-      comp = createComp(type, slot.p, getAnchor(slot), slot.e, cur)
-      comp.s.anchorFn = slot.anchorFn
-      slot.k = 2
-      slot.d = type
-      slot.s = comp
-      slot.y = key
-      isInit = true
-    }
-    if (isSpread) syncProps(comp.i.props, propsOrFn as ElementProps, isInit)
-    else if (propsOrFn) (propsOrFn as (props: ElementProps) => void)(comp.i.props)
     renderComp(comp)
   } finally {
     if (owner) owner.restorePhase(prevPhase)
@@ -618,7 +573,7 @@ export function _dyn(slot: Slot, value: unknown): void {
     let anc = getAnchor(slot)
     let dom =
       cur && cur.current !== undefined
-        ? _claimTextCursor(slot.p, cur, anc, str)
+        ? claimTextCursor(slot.p, cur, anc, str)
         : document.createTextNode(str)
     if (dom.parentNode !== slot.p) insertDom(slot.p, dom, anc)
     slot.k = 3
@@ -657,7 +612,6 @@ export function _def<state extends Record<string, any>>(
   init?: ((n0: any, env: BlockEnv, h: boolean) => state | null) | 0,
   dispose?: ((st: state) => void) | 0,
   flags = 0,
-  css?: readonly (readonly [string, string])[],
 ): BlockDef<state> {
   let forceSvg = (flags & 2) !== 0
   let dynSvg = (flags & 4) !== 0
@@ -665,14 +619,6 @@ export function _def<state extends Record<string, any>>(
   let svgRoot: Node | undefined
   let tag = ''
   let initFn = init || ((n0: any, _env: BlockEnv) => ({ n0, _env }) as unknown as state)
-  let mountCss = (st: state, env: BlockEnv) => {
-    if (css) {
-      let sm = getStyleManager(env.r.frame)
-      if (sm) for (let i = 0; i < css.length; i++) sm.insert(css[i][0], css[i][1])
-      ;(st as Record<string, any>)._env = env
-    }
-    return st
-  }
   let clone = (isSvg: boolean) => {
     let root = isSvg ? svgRoot : htmlRoot
     if (!root) {
@@ -687,18 +633,14 @@ export function _def<state extends Record<string, any>>(
     return root.cloneNode(true)
   }
   let def: BlockDef<state> = {
-    clean: (flags & 1) !== 0 && !css,
-    m: (env) => mountCss(initFn(clone(forceSvg || (dynSvg && env.svg)), env, false)!, env),
+    clean: (flags & 1) !== 0,
+    m: (env) => initFn(clone(forceSvg || (dynSvg && env.svg)), env, false)!,
     h(par, anc, env, cur) {
-      let n0 = claimEl(
-        cur,
-        anc,
-        (tag ||= html.slice(1, html.search(/[\s>/]/))),
-        forceSvg || (dynSvg && env.svg),
-      )
+      let n0 = claimEl(cur, anc, (tag ||= html.slice(1, html.search(/[\s>/]/))))
       if (n0) {
         let st = initFn(n0, env, true)
-        if (st) return mountCss(st, env)
+        if (st) return st
+        n0.remove()
         cur.current = undefined
       }
       let st = def.m(env)
@@ -711,19 +653,21 @@ export function _def<state extends Record<string, any>>(
         for (let i = 0; i < st._s.length; i++) {
           let s = st._s[i]
           if (s) {
-            s.dispose(false)
             st._s[i] = null
-            if (soleDynActive > 0) soleDynActive--
+            try {
+              s.dispose(false)
+            } finally {
+              if (soleDynActive > 0) soleDynActive--
+            }
           }
         }
       }
-      if (css || st._cp) {
-        let sm = getStyleManager(st._env.r.frame)
-        if (sm) {
-          if (css) for (let i = 0; i < css.length; i++) sm.remove(css[i][0])
-          if (st._cp) for (let i = 0; i < st._cp.length; i++) if (st._cp[i]) sm.remove(st._cp[i])
-        }
+      let sm = st._sm as { remove(selector: string): void } | undefined
+      if (sm) {
+        if (st._cs) for (let i = 0; i < st._cs.length; i++) sm.remove(st._cs[i][0])
+        if (st._cp) for (let i = 0; i < st._cp.length; i++) if (st._cp[i]) sm.remove(st._cp[i])
       }
+      if (st._cd) for (let i = 0; i < st._cd.length; i++) st._cd[i]?.teardown()
       if (dispose) dispose(st)
       if (det) (st.n0 as Element).remove()
     },
@@ -746,28 +690,32 @@ export function _sole(
     let str =
       val == null || typeof val === 'boolean' ? '' : typeof val === 'string' ? val : String(val)
     let textNode: Text = ((st._t ??= [])[idx] ??= h
-      ? _claimSoleText(parent)
+      ? claimSoleText(parent)
       : (parent.firstChild as Text))
     let slot: Slot | null | undefined = st._s?.[idx]
     if (slot) {
-      slot.dispose(true)
-      soleDynActive--
       st._s[idx] = null
+      try {
+        slot.dispose(true)
+      } finally {
+        if (soleDynActive > 0) soleDynActive--
+      }
       textNode.data = str
       parent.appendChild(textNode)
-    } else if (h) _hydrateSoleText(parent, textNode, str)
+    } else if (h) hydrateSoleText(parent, textNode, str)
     else if (str !== prev) textNode.data = str
     vals[idx] = val === undefined ? '' : val
     return
   }
   let textNode: Text = ((st._t ??= [])[idx] ??= h
-    ? _claimSoleText(parent)
+    ? claimSoleText(parent)
     : (parent.firstChild as Text))
   let slots: (Slot | null)[] = (st._s ??= [])
   let slot = slots[idx]
   if (!slot) {
     if (!h && textNode.parentNode === parent) textNode.remove()
-    slot = slots[idx] = new Slot(parent, null, st._env, h ? _claimChildCursor(parent) : undefined)
+    let env = _svg(st._env as BlockEnv, parent.namespaceURI === SVG_NS)
+    slot = slots[idx] = new Slot(parent, null, env, h ? _claimChildCursor(parent) : undefined)
     soleDynActive++
   }
   _dyn(slot, val)
@@ -795,14 +743,15 @@ export function _sp(
   el: Element,
   prop: string,
   next: unknown,
+  h: boolean,
   idx: number,
 ): void {
   let vals: unknown[] = (st._v ??= [])
   let prev = vals[idx]
-  if (next === prev) return
+  if (next === prev && !h) return
   let val = toInlineStyleValue(prop, next)
   if (val !== undefined) setInlineStyle((el as HTMLElement).style, prop, val)
-  else if (prev !== undefined) setInlineStyle((el as HTMLElement).style, prop, '')
+  else if (prev !== undefined || h) setInlineStyle((el as HTMLElement).style, prop, '')
   vals[idx] = next
 }
 
@@ -816,13 +765,9 @@ export function _cls(
   isSvg = false,
 ): void {
   let vals: unknown[] = (st._v ??= [])
-  let dyn = typeof next === 'string' ? next : next ? String(next) : ''
+  let dyn = typeof next === 'string' ? next : ''
   let v = staticClass ? (dyn ? `${staticClass} ${dyn}` : staticClass) : dyn
-  let cur = h
-    ? isSvg
-      ? (el.getAttribute('class') ?? '')
-      : (el as HTMLElement).className
-    : vals[idx]
+  let cur = h ? (el.getAttribute('class') ?? '') : vals[idx]
   if (v !== cur) setElClass(el, v, isSvg)
   vals[idx] = v
 }
@@ -858,15 +803,33 @@ export function _ap(
 }
 
 export function _createRoot(container: HTMLElement, options: VirtualRootOptions = {}): VirtualRoot {
-  let bridge = defaultVdomBridge as VdomBridge | undefined
-  if (bridge) return bridge.createRoot(container, options)
+  if (defaultVdomBridge) return defaultVdomBridge.createRoot(container, options)
 
+  let styleRoot: HTMLElement | undefined
+  let hasServer = hasServerContent(container)
+  if (hasServer) {
+    if (options.styleManager) {
+      options.styleManager.adoptServerStyles(container)
+      hasServer = hasServerContent(container)
+    } else {
+      styleRoot = container
+    }
+  }
   let rootTarget = new TypedEventTarget<VirtualRootEventMap>()
   let scheduler =
     options.scheduler ?? createScheduler(container.ownerDocument ?? document, rootTarget)
+  let frame = options.frame ?? createFrameHandle()
+  if (!frame.$runtime) {
+    frame.$runtime = {
+      styleManager: options.styleManager,
+      styleRoot,
+      errorTarget: rootTarget,
+      scheduler,
+    }
+  }
   let context: ReconcileContext = {
     scheduler,
-    frame: options.frame ?? createFrameHandle(),
+    frame,
     rootTarget,
     styles: options.styleManager,
   }
@@ -876,6 +839,7 @@ export function _createRoot(container: HTMLElement, options: VirtualRootOptions 
     g: options.getContext,
     svg: false,
     p: null,
+    o: null,
   })
   let hydrated = false
   let disposed = false
@@ -890,19 +854,17 @@ export function _createRoot(container: HTMLElement, options: VirtualRootOptions 
       scheduler.enqueueWork([
         () => {
           if (disposed) return
-          try {
-            rootSlot.u =
-              isInitial && container.firstChild ? { current: container.firstChild } : undefined
-            if (isRemixElement(element) && typeof element.type === 'function') {
-              _comp(rootSlot, element.type as ElementFunction, element.props, element.key, true)
-            } else {
-              _dyn(rootSlot, element)
-            }
-            rootSlot.u = undefined
-          } catch (error) {
-            console.error(error)
-            rootTarget.dispatchEvent(createComponentErrorEvent(error))
+          rootSlot.u =
+            isInitial && hasServer && container.firstChild
+              ? { current: container.firstChild }
+              : undefined
+          if (isRemixElement(element) && typeof element.type === 'function') {
+            _comp(rootSlot, element.type as ElementFunction, element.props, element.key, true)
+          } else {
+            _dyn(rootSlot, element)
           }
+          rootSlot.u = undefined
+          restoreAncestorSelect(container)
         },
       ])
       scheduler.dequeue()
@@ -927,85 +889,84 @@ export function _createRoot(container: HTMLElement, options: VirtualRootOptions 
 
 // -- Direct DOM, Form & Mixin Helpers --
 
-export function _styleObj(el: Element, prev: unknown, next: unknown): unknown {
-  if (next === prev) return prev
-  if (typeof next === 'string') el.setAttribute('style', next)
-  else if (next && typeof next === 'object') {
-    let prevObj = prev && typeof prev === 'object' ? (prev as Record<string, unknown>) : undefined
-    if (prev !== undefined && !prevObj) el.removeAttribute('style')
-    patchStyleObject(el, prevObj, next as Record<string, unknown>)
-  } else el.removeAttribute('style')
-  return next
+export function _styleObj(
+  st: Record<string, any>,
+  el: Element,
+  next: unknown,
+  h: boolean,
+  idx: number,
+): void {
+  let vals: unknown[] = (st._v ??= [])
+  let prev = vals[idx]
+  if (next === prev && !h) return
+  if (typeof next === 'string') {
+    if (!h || el.getAttribute('style') !== next) el.setAttribute('style', next)
+  } else if (isStyleObject(next)) {
+    let prevObj = isStyleObject(prev) ? prev : undefined
+    if ((prev !== undefined || h) && !prevObj) el.removeAttribute('style')
+    patchStyleObject(el, prevObj, next)
+  } else if (prev !== undefined || (h && el.hasAttribute('style'))) {
+    el.removeAttribute('style')
+  }
+  vals[idx] = next
 }
 
 export function _ctrl(
   el: Element,
   tag: string,
-  state: ControlledStateLike | undefined,
+  state: ControlledState | undefined,
   value: unknown,
   checked: unknown,
   env: BlockEnv,
-): ControlledStateLike | undefined {
-  if (!state && value === undefined && checked === undefined) return state
-  let ctrl = (state ??= createControlledStateForElement(el, env.r.scheduler))
-  ctrl.update(tag, { value, checked })
-  return ctrl
+  hydrateEdit?: 'value' | 'checked',
+): ControlledState | undefined {
+  let hasControlled = state !== undefined || value !== undefined || checked !== undefined
+  if (hasControlled) {
+    let ctrl = (state ??= createControlledStateForElement(el, env.r.scheduler))
+    ctrl.update(tag, { value, checked })
+  }
+  if (hydrateEdit) enqueueHydrateEditReplay(el, env.r.scheduler)
+  return state
 }
 
 export function _initSelect(
+  st: Record<string, any>,
   el: Element,
   value: unknown,
   defaultValue: unknown,
-  hydrated: boolean,
+  h: boolean,
+  idx: number,
 ): void {
-  if (hydrated) return
+  let vals: unknown[] = (st._v ??= [])
+  if (h || vals[idx]) {
+    vals[idx] = 1
+    return
+  }
+  vals[idx] = 1
   let select = el as HTMLSelectElement
   let v = value ?? defaultValue
   if (v != null)
     setSelectDefaultValue(select, v, !select.multiple || (value != null && !Array.isArray(v)))
 }
 
-export const _initOption = (el: Element, selected: unknown, hydrated: boolean): void => {
-  if (!hydrated) (el as HTMLOptionElement).defaultSelected = selected === '' || Boolean(selected)
+export function _initOption(
+  st: Record<string, any>,
+  el: Element,
+  selected: unknown,
+  h: boolean,
+  idx: number,
+): void {
+  let vals: unknown[] = (st._v ??= [])
+  if (h || vals[idx]) {
+    vals[idx] = 1
+    return
+  }
+  vals[idx] = 1
+  ;(el as HTMLOptionElement).defaultSelected = selected === '' || Boolean(selected)
 }
 
-export function _checkHydrateEdit(
-  el: Element,
-  tag: string,
-  env: BlockEnv,
-): 'value' | 'checked' | undefined {
-  let edited: 'value' | 'checked' | undefined
-  let inp = el as HTMLInputElement
-  if (tag === 'input' && (inp.type === 'checkbox' || inp.type === 'radio')) {
-    if (inp.checked !== inp.defaultChecked) edited = 'checked'
-  } else if (tag === 'input' || tag === 'textarea') {
-    let field = el as HTMLInputElement | HTMLTextAreaElement
-    if (field.value !== field.defaultValue) {
-      let pristine = field.cloneNode() as HTMLInputElement | HTMLTextAreaElement
-      pristine.value = field.defaultValue
-      if (pristine.value !== field.value) edited = 'value'
-    }
-  }
-  if (edited) {
-    env.r.scheduler.enqueueTasks([
-      () => {
-        if (
-          !el.isConnected ||
-          (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
-        )
-          return
-        el.dispatchEvent(new Event('input', { bubbles: true }))
-        if (
-          el.ownerDocument.activeElement !== el ||
-          (el instanceof HTMLInputElement && /^(?:checkbox|radio|range|color|file)$/.test(el.type))
-        ) {
-          el.dispatchEvent(new Event('change', { bubbles: true }))
-        }
-      },
-    ])
-  }
-  return edited
-}
+export const _checkHydrateEdit = (el: Element, tag: string): 'value' | 'checked' | undefined =>
+  detectHydrateEdit(el, tag)
 
 type EventHandler = (event: any, signal: AbortSignal) => void | Promise<void>
 
@@ -1028,15 +989,7 @@ export function _onBind(
   capture?: boolean,
 ): OnBinding {
   if (!prev) return _on(el, type, handler, capture)
-  prev.handler = handler
-  let cap = !!capture
-  if (prev.type !== type || prev.capture !== cap) {
-    prev.detach(el)
-    prev.abort()
-    prev.type = type
-    prev.capture = cap
-    prev.attach(el)
-  }
+  prev.update(el, [type, handler, capture], true)
   return prev
 }
 
@@ -1047,6 +1000,7 @@ interface RefState {
   p?: Element
   m: boolean
   flushBind(): void
+  dispose(): void
 }
 
 export function _refBind(
@@ -1062,12 +1016,23 @@ export function _refBind(
       st.p = undefined
       let fn = st.cb
       if (!target || !fn || st.d !== target) return
-      if (fn.length >= 2) fn(target, (st.c = new AbortController()).signal)
-      else (fn as (node: Element) => void)(target)
+      fn(target, (st.c = new AbortController()).signal)
+    },
+    dispose() {
+      st.d = st.p = st.cb = undefined
+      st.m = false
+      if (st.c) {
+        st.c.abort((refAbortError ??= new DOMException('', 'AbortError')))
+        st.c = undefined
+      }
     },
   }
   st.cb = cb
   if (st.d !== el) {
+    if (st.c) {
+      st.c.abort((refAbortError ??= new DOMException('', 'AbortError')))
+      st.c = undefined
+    }
     st.d = el
     st.m = false
   }
@@ -1081,13 +1046,18 @@ export function _refBind(
   return st
 }
 
-export function _refDispose(st: RefState): void {
-  st.d = st.p = st.cb = undefined
-  st.m = false
-  if (st.c) {
-    st.c.abort((refAbortError ??= new DOMException('', 'AbortError')))
-    st.c = undefined
+export function _css<state extends Record<string, any>>(
+  st: state,
+  env: BlockEnv,
+  rules: readonly (readonly [string, string])[],
+): state {
+  let sm = getFrameStyleRuntime(env.r.frame).styleManager
+  if (sm) {
+    for (let i = 0; i < rules.length; i++) sm.insert(rules[i][0], rules[i][1])
+    ;(st as Record<string, any>)._sm = sm
+    ;(st as Record<string, any>)._cs = rules
   }
+  return st
 }
 
 export function _cssPick(
@@ -1099,7 +1069,7 @@ export function _cssPick(
   let prev = active[idx] ?? ''
   let next = pair ? pair[0] : ''
   if (next !== prev) {
-    let sm = getStyleManager(st._env.r.frame)
+    let sm = (st._sm ??= getFrameStyleRuntime((st._env as BlockEnv).r.frame).styleManager)
     if (prev) sm?.remove(prev)
     if (next) sm?.insert(next, (pair as readonly [string, string])[1])
     active[idx] = next
@@ -1107,33 +1077,14 @@ export function _cssPick(
   return next
 }
 
-export const _cssDynDispose = (state: DirectCssState | undefined): void => {
-  state?.teardown()
+export function _cssDyn(st: Record<string, any>, styles: CSSProps, idx: number): string {
+  let states: DirectCssState[] = (st._cd ??= [])
+  let cssState = (states[idx] ??= new DirectCssState())
+  cssState.sync((st._env as BlockEnv).r.frame, { type: null, args: [styles] })
+  return cssState.className
 }
 
-export function _cssDyn(
-  el: Element,
-  env: BlockEnv,
-  state: DirectCssState | undefined,
-  styles: CSSProps,
-  baseClass: string,
-  isSvg: boolean,
-): DirectCssState {
-  let cssState = state ?? new DirectCssState()
-  let prevClass = cssState.className
-  cssState.sync(env.r.frame, { type: null, args: [styles] })
-  if (cssState.className !== prevClass) {
-    let merged = baseClass
-      ? cssState.className
-        ? `${baseClass} ${cssState.className}`
-        : baseClass
-      : cssState.className
-    setElClass(el, merged, isSvg)
-  }
-  return cssState
-}
-
-// -- Compiled Lists (_each / _eachComp / _eachUnkeyed) --
+// -- Compiled Lists (_each / _eachComp) --
 
 function warnDuplicateKeys(keys: readonly Key[]): boolean {
   if (keys.length <= 1) return false
@@ -1193,8 +1144,7 @@ class BlockList<entry = any> {
     let items = this.m
     if (items.length === 0) return
     let clean = Boolean(this.d?.clean) && soleDynActive === 0
-    if (detach && this.s) {
-      if (!clean) for (let i = 0; i < items.length; i++) disposeItem(this, items[i], false)
+    if (detach && this.s && this.d !== null && clean && !this.e.r._portals?.size) {
       this.p.textContent = ''
     } else if (!clean || detach) {
       for (let i = 0; i < items.length; i++) disposeItem(this, items[i], detach)
@@ -1207,6 +1157,19 @@ class BlockList<entry = any> {
 
 const itemEdge = <entry>(list: BlockList<entry>, item: entry, last: boolean): Node | null =>
   list.d ? list.d.f(item) : (item as CompSlot).s.edge(last)
+
+function findAnchorFrom<entry>(
+  list: BlockList<entry>,
+  items: readonly entry[],
+  fromIdx: number,
+  fallback: Node | null,
+): Node | null {
+  for (let i = fromIdx; i < items.length; i++) {
+    let dom = itemEdge(list, items[i], false)
+    if (dom) return dom
+  }
+  return fallback
+}
 
 function disposeItem<entry>(list: BlockList<entry>, item: entry, detach: boolean): void {
   if (list.d) list.d.d(item, detach)
@@ -1222,7 +1185,6 @@ interface KeyedOps<item, entry> {
     cur?: HydrationCursor,
   ): entry
   v(entry: entry, parent: ParentNode, anchor: Node | null, checkFocus: boolean): void
-  a?(entry: entry, parent: ParentNode, anchor: Node | null): void
   s?: boolean
 }
 
@@ -1269,11 +1231,10 @@ function reconcileKeyed<item, entry>(
     push: boolean,
     skipKeys = false,
   ) => {
-    let frag = to > from ? document.createDocumentFragment() : null
+    let frag = ops.s && to > from ? document.createDocumentFragment() : null
     for (let i = from; i <= to; i++) {
       let item = source[i]
       let entry = ops.m(frag ?? parent, frag ? null : insertAnchor, item, i)
-      if (frag && ops.a) ops.a(entry, parent, anchor)
       if (push) {
         if (!skipKeys) keysOut.push(getKey(item, i))
         itemsOut.push(entry)
@@ -1332,7 +1293,7 @@ function reconcileKeyed<item, entry>(
       mountRange(
         start,
         nextEnd,
-        itemEdge(list, prevItems[prevEnd + 1], false) ?? anchor,
+        findAnchorFrom(list, prevItems, prevEnd + 1, anchor),
         nextKeys,
         nextItems,
         false,
@@ -1387,7 +1348,10 @@ function reconcileKeyed<item, entry>(
   let oldMidLen = prevEnd - start + 1
   let newMidLen = nextEnd - start + 1
   let oldKeyMap = new Map<Key, number>()
-  for (let i = start; i <= prevEnd; i++) oldKeyMap.set(prevKeys[i], i)
+  for (let i = start; i <= prevEnd; i++) {
+    let k = prevKeys[i]
+    if (!oldKeyMap.has(k)) oldKeyMap.set(k, i)
+  }
 
   let [nextKeys, nextItems] = allocNext(start, prevEnd, nextEnd)
   let matches = new Int32Array(newMidLen)
@@ -1425,8 +1389,7 @@ function reconcileKeyed<item, entry>(
     else nextItems[idx] = ops.m(null, anchor, source[idx], idx)
   }
 
-  let placementAnchor: Node | null =
-    nextEnd + 1 < nextLen ? (itemEdge(list, nextItems[nextEnd + 1], false) ?? anchor) : anchor
+  let placementAnchor = findAnchorFrom(list, nextItems, nextEnd + 1, anchor)
   let checkFocus = moved && hasFocusedDescendant(parent)
   let stable = moved ? getStableIndexes(matches) : null
   let stableCursor = stable ? stable.length - 1 : -1
@@ -1490,13 +1453,12 @@ export function _eachComp<item>(
   cursor?: HydrationCursor | boolean,
   isSpread = false,
 ): void {
-  if (list.t !== type) {
+  if (list.t !== type || Boolean(componentStalenessCheck?.(type))) {
     if (list.m.length > 0) list.dispose(true)
     list.t = type
   }
   let env = list.e
-  let owner = env.p?.i ?? null
-  let prevPhase = owner ? owner.pausePhase() : 0
+  let owner = env.o
   let applyProps = (comp: CompSlot, item: item, i: number, isInit: boolean) => {
     if (isSpread) {
       let nextObj: ElementProps = {}
@@ -1504,46 +1466,38 @@ export function _eachComp<item>(
       syncProps(comp.i.props, nextObj, isInit)
     } else setProps(comp.i.props, item, i)
   }
-  try {
-    reconcileKeyed(
-      list,
-      source,
-      getKey,
-      (comp, item, i) => {
-        comp.e = env
-        applyProps(comp, item, i, false)
-        renderComp(comp)
-      },
-      {
-        m(par, anc, item, i, cur) {
-          let comp = createComp(type, par ?? list.p, anc, env, cur)
-          applyProps(comp, item, i, true)
-          renderComp(comp)
-          comp.s.anchorFn = () => {
-            let items = list.m
-            let idx = items.indexOf(comp)
-            if (idx >= 0) {
-              for (let j = idx + 1; j < items.length; j++) {
-                let dom = items[j].s.edge(false)
-                if (dom) return dom
-              }
-            }
-            return getAnchor(list)
-          }
-          return comp
-        },
-        a(comp, par, anc) {
-          comp.s.p = par
-          comp.s.anchor = anc
-          comp.i.setScheduleUpdate(env.r.scheduler, comp, par)
-        },
-        v: moveComp,
-      },
-      cursor,
-    )
-  } finally {
-    if (owner) owner.restorePhase(prevPhase)
+  let runRender = (comp: CompSlot) => {
+    let prevPhase = owner ? owner.pausePhase() : 0
+    try {
+      renderComp(comp)
+    } finally {
+      if (owner) owner.restorePhase(prevPhase)
+    }
   }
+  reconcileKeyed(
+    list,
+    source,
+    getKey,
+    (comp, item, i) => {
+      comp.e = env
+      applyProps(comp, item, i, false)
+      runRender(comp)
+    },
+    {
+      m(par, anc, item, i, cur) {
+        let comp = createComp(type, par ?? list.p, anc, env, cur)
+        comp.s.anchorFn = () => {
+          let idx = list.m.indexOf(comp)
+          return idx >= 0 ? findAnchorFrom(list, list.m, idx + 1, getAnchor(list)) : getAnchor(list)
+        }
+        applyProps(comp, item, i, true)
+        runRender(comp)
+        return comp
+      },
+      v: moveComp,
+    },
+    cursor,
+  )
 }
 
 // -- VDOM Bridge Driver --
@@ -1568,6 +1522,7 @@ function bridgeBlock(
     slot.e.c = vParent._ctx
     slot.e.g = getCtx
     slot.e.svg = vParent._svg
+    slot.e.p = vParent
     slot.p = domParent
     slot.u = cursor
     slot.anchor = anchor ?? null
@@ -1575,22 +1530,27 @@ function bridgeBlock(
     slot = new Slot(
       domParent,
       anchor ?? null,
-      { r: context, c: vParent._ctx, g: getCtx, svg: vParent._svg, p: null },
+      { r: context, c: vParent._ctx, g: getCtx, svg: vParent._svg, p: vParent, o: null },
       cursor,
     )
   }
   let target = anchorTarget ?? (reuse ? curr! : undefined)
+  let activeAnchor: Node | null | undefined = anchor
+  let inRun = true
   if (target) {
-    slot.anchorFn =
-      anchorTarget || anchor === undefined
-        ? () => vdom.findNextSiblingDomAnchor(target, anchor)
-        : null
+    slot.anchorFn = () =>
+      inRun
+        ? anchorTarget || activeAnchor === undefined
+          ? vdom.findNextSiblingDomAnchor(target, activeAnchor)
+          : (activeAnchor ?? null)
+        : vdom.findNextSiblingDomAnchor(target)
   }
   try {
     run(slot, reuse)
   } finally {
+    inRun = false
+    activeAnchor = undefined
     slot.u = undefined
-    if (target) slot.anchorFn = () => vdom.findNextSiblingDomAnchor(target)
   }
   if (reuse) {
     let node = curr as CommittedBlockNode
@@ -1598,7 +1558,7 @@ function bridgeBlock(
     node._ctx = vParent._ctx
     node._svg = vParent._svg
     node.type = slot.d
-    if (key !== undefined) node.key = key
+    node.key = key
     return node
   }
   let committed: CommittedBlockNode = {
@@ -1642,7 +1602,7 @@ const blockDriver: BlockDriver = {
       cursor,
       (slot, reuse) => {
         if (!reuse) {
-          slot.oi = handle
+          slot.e.o = handle
           slot.ot = next.type
         }
         handle.renderCompiled(slot, compiledFn as (slot: unknown) => void)

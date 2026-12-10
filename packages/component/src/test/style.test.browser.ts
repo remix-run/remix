@@ -1,7 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { normalizeCssValue } from '../runtime/vdom.ts'
-import { processStyleClass } from '../style/css-mixin.ts'
+import { processStyleClass } from '../style/stylesheet.ts'
 
 describe('processStyleClass', () => {
   it('returns class selectors and css text', () => {

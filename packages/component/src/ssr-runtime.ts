@@ -1,5 +1,4 @@
 export {
-  _ssrA,
   _ssrAttr,
   _ssrClass,
   _ssrComp,
@@ -10,4 +9,3 @@ export {
   _ssrStyleAttr,
   _ssrStyleMix,
 } from './server/stream.ts'
-export type { CompiledSsrRenderFn } from './server/stream.ts'

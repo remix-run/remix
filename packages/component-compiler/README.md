@@ -25,7 +25,10 @@ import { createAssetServer } from 'remix/assets'
 import { componentCompiler } from 'remix/component-compiler/assets'
 
 export const assets = createAssetServer({
+  basePath: '/assets',
   rootDir: import.meta.dirname,
+  allowFiles: ['app/**/*.ts', 'app/**/*.tsx'],
+  allowPackages: ['remix'],
   scripts: {
     loaders: [componentCompiler()],
   },
@@ -52,11 +55,20 @@ let result = compileRemixBlocks(source, {
 })
 ```
 
+`compileRemixBlocks(source, options?)` accepts `CompileOptions`:
+
+- `filename` - Module path used to infer syntax (`.tsx`, `.jsx`, `.ts`, `.js`) and populate source maps
+- `target` - `'client'` (default) emits Slot-Blocks for `remix/component/block-runtime`; `'server'` emits direct SSR HTML writes for `remix/component/ssr-runtime`
+- `runtimeImport` - Override the generated runtime import specifier
+- `sourceMap` - Generate a Source Map v3 object in `result.map`
+
+It returns a `CompileResult` with `{ code, changed, map? }`.
+
 ## Related Packages
 
-- [component](https://github.com/remix-run/remix/tree/main/packages/component) - Component runtime (`remix/component`, `remix/component/block-runtime`, `remix/component/ssr-runtime`)
-- [assets](https://github.com/remix-run/remix/tree/main/packages/assets) - On-demand ESM asset server (`remix/assets`)
-- [component-hmr](https://github.com/remix-run/remix/tree/main/packages/component-hmr) - Hot module replacement transforms and loaders for Remix components
+- [`component`](https://github.com/remix-run/remix/tree/main/packages/component) - Component runtime (`remix/component`, `remix/component/block-runtime`, `remix/component/ssr-runtime`)
+- [`assets`](https://github.com/remix-run/remix/tree/main/packages/assets) - On-demand ESM asset server (`remix/assets`)
+- [`component-hmr`](https://github.com/remix-run/remix/tree/main/packages/component-hmr) - Hot module replacement transforms and loaders for Remix components
 
 ## License
 

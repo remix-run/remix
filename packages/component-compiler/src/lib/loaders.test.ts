@@ -1,4 +1,6 @@
 import { SourceMap } from 'node:module'
+import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
@@ -6,6 +8,9 @@ import {
   createAssetsComponentCompilerLoader,
   createServerComponentCompilerModuleHooks,
 } from './loaders.ts'
+
+const pillUrl = pathToFileURL(path.resolve('pill.tsx')).href
+const mathUrl = pathToFileURL(path.resolve('math.ts')).href
 
 const transpiledJs = [
   "import { jsx as _jsx } from 'remix/component/jsx-runtime'",
@@ -34,9 +39,9 @@ describe('component-compiler loaders', () => {
         mappings: '',
       }),
     ).toString('base64')
-    let result = loader('file:///app/pill.tsx', baseContext, () => ({
+    let result = loader(pillUrl, baseContext, () => ({
       format: 'module',
-      source: `${transpiledJs}\n//# sourceMappingURL=data:application/json;base64,${fakeMap}`,
+      source: `${transpiledJs}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${fakeMap}`,
     }))
 
     assert.equal(typeof result.source, 'string')
@@ -56,7 +61,7 @@ describe('component-compiler loaders', () => {
 
   it('compiles transpiled server modules via Node registerHooks loader for SSR', () => {
     let hooks = createServerComponentCompilerModuleHooks()
-    let result = hooks.load('file:///app/pill.tsx', baseContext, () => ({
+    let result = hooks.load(pillUrl, baseContext, () => ({
       format: 'module',
       source: transpiledJs,
     }))
@@ -71,7 +76,7 @@ describe('component-compiler loaders', () => {
   it('passes non-Remix modules through unchanged', () => {
     let loader = createAssetsComponentCompilerLoader()
     let original = 'export const answer = 42\n'
-    let result = loader('file:///app/math.ts', baseContext, () => ({
+    let result = loader(mathUrl, baseContext, () => ({
       format: 'module',
       source: original,
     }))

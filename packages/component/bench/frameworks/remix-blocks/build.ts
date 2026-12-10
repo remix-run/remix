@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { build, type Plugin } from 'esbuild'
+import { build } from 'esbuild'
+import type { Plugin } from 'esbuild'
 
 import { compileRemixBlocks } from '@remix-run/component-compiler'
 

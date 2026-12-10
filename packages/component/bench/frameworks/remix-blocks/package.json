@@ -10,5 +10,8 @@
     "@remix-run/component": "workspace:^",
     "@remix-run/component-compiler": "workspace:^",
     "esbuild": "^0.27.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
   }
 }

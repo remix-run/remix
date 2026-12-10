@@ -3,6 +3,10 @@
  *
  * Add the returned loader to `createAssetServer({ scripts: { loaders } })`.
  *
+ * @param options Optional compiler options forwarded to `compileRemixBlocks`.
  * @returns A module loader that runs the Remix client block compiler.
  */
-export { createAssetsComponentCompilerLoader as componentCompiler } from './lib/loaders.ts'
+export {
+  createAssetsComponentCompilerLoader as componentCompiler,
+  type ComponentCompilerLoaderOptions,
+} from './lib/loaders.ts'

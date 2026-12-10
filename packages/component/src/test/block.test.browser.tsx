@@ -6,10 +6,12 @@ import {
   _ap,
   _block,
   _c,
-  _claimSoleText,
   _claimTail,
+  _cls,
   _comp,
   _compiled,
+  _css,
+  _cssDyn,
   _cssPick,
   _ctrl,
   _def,
@@ -17,20 +19,18 @@ import {
   _each,
   _eachComp,
   _empty,
-  _hydrateSoleText,
-  _hydrateStatic,
+  _initSelect,
   _kc,
   _kl,
   _n,
   _on,
   _refBind,
-  _refDispose,
   _sl,
   _sole,
   _sp,
   _thunk,
 } from '../block-runtime.ts'
-import { processStyleClass } from '../style/css-mixin.ts'
+import { processStyleClass } from '../style/stylesheet.ts'
 
 function mount(element: RemixNode, initialHtml?: string) {
   let container = document.createElement('div')
@@ -133,7 +133,7 @@ describe('zero-VDOM compiled block runtime', () => {
         let theme = handle.context.get(ThemeProvider)
         _block(slot, leafDef, (st, h) => {
           _sole(st, st.n0, theme, h, 0)
-          _sp(st, st.n0, 'color', theme === 'dark' ? 'white' : 'black', 1)
+          _sp(st, st.n0, 'color', theme === 'dark' ? 'white' : 'black', h, 1)
         })
       })
     }
@@ -350,23 +350,25 @@ describe('zero-VDOM compiled block runtime', () => {
         let p = _c(n0) as HTMLParagraphElement
         let input = _n(p) as HTMLInputElement
         let s1 = _sl(_n(input) as HTMLDivElement, _env, _h)
-        return {
-          n0,
-          p,
-          input,
-          s1,
-          _d: [s1],
+        return _css(
+          {
+            n0,
+            p,
+            input,
+            s1,
+            _d: [s1],
+            _env,
+            r0: undefined as ReturnType<typeof _refBind> | undefined,
+            k0: undefined as ReturnType<typeof _ctrl> | undefined,
+          },
           _env,
-          r0: undefined as ReturnType<typeof _refBind> | undefined,
-          k0: undefined as ReturnType<typeof _ctrl> | undefined,
-        }
+          [[styleEntry.selector, styleEntry.css]],
+        )
       },
       (st) => {
-        if (st.r0) _refDispose(st.r0)
-        if (st.k0) st.k0.dispose(false)
+        st.r0?.dispose()
+        st.k0?.dispose(false)
       },
-      0,
-      [[styleEntry.selector, styleEntry.css]],
     )
 
     function VdomChild(handle: Handle<{ msg: string }>) {
@@ -575,58 +577,92 @@ describe('zero-VDOM compiled block runtime', () => {
     cleanup()
   })
 
-  it('hydrates static attrs, parser-split text nodes, and trailing static elements after dynamic slots', () => {
-    let p = document.createElement('p')
-    p.setAttribute('data-k', 'server')
-    p.append(document.createTextNode('part1'), document.createTextNode('part2'))
-    let wrapper = document.createElement('div')
-    let btn = document.createElement('button')
-    wrapper.append(document.createElement('output'), btn)
-
-    _hydrateSoleText(p, _claimSoleText(p), 'part1part2')
+  it('hydrates parser-split text nodes, claims trailing elements past server styles, and preserves uncontrolled select', () => {
+    let pDef = _def('<p> </p>')
+    function SoleP(handle: Handle<{ text: string }>) {
+      return _compiled((slot) =>
+        _block(slot, pDef, (st, h) => _sole(st, st.n0, handle.props.text, h, 0)),
+      )
+    }
+    let { container, cleanup } = mount(<SoleP text="part1part2" />, '<p>part1<!--x-->part2</p>')
+    let p = container.firstElementChild as HTMLElement
     assert.equal(p.childNodes.length, 1)
     assert.equal(p.textContent, 'part1part2')
+    cleanup()
 
-    _hydrateStatic(p, [['data-k', 'client']], 'patched', false, 'p')
-    assert.equal(p.getAttribute('data-k'), 'client')
-    assert.equal(p.className, 'patched')
-    assert.equal(_claimTail(wrapper, 0, 'button', false), btn)
+    let wrapper = document.createElement('div')
+    let btn = document.createElement('button')
+    let srvStyle = document.createElement('style')
+    srvStyle.setAttribute('data-rmx-style', 'rmxc-test')
+    wrapper.append(document.createElement('output'), btn, srvStyle)
+    assert.equal(_claimTail(wrapper, 0, 'button'), btn)
+
+    let selDef = _def('<select><option value="a">A</option><option value="b">B</option></select>')
+    function UncontrolledSelect(handle: Handle<{ tick: number }>) {
+      return _compiled((slot) =>
+        _block(slot, selDef, (st, h) => {
+          void handle.props.tick
+          _initSelect(st, st.n0, undefined, 'b', h, 0)
+        }),
+      )
+    }
+    let s = mount(<UncontrolledSelect tick={0} />)
+    let sel = s.container.firstElementChild as HTMLSelectElement
+    assert.equal(sel.value, 'b')
+    sel.value = 'a'
+    s.render(<UncontrolledSelect tick={1} />)
+    assert.equal(sel.value, 'a')
+    s.cleanup()
   })
 
-  it('toggles conditional static css() pairs with _cssPick and cleans up on dispose', () => {
+  it('merges _cssPick, _cssDyn, and dynamic className through _cls without clobbering', () => {
     let a = processStyleClass({ color: 'rgb(1, 2, 3)' }, new Map())
     let b = processStyleClass({ color: 'rgb(4, 5, 6)' }, new Map())
     let pairA = [a.selector, a.css] as const
     let pairB = [b.selector, b.css] as const
-    let def = _def('<div>Hi</div>', (n0, _env) => ({ n0, _env }))
+    let def = _def('<div>Hi</div>')
 
-    function Toggle(handle: Handle<{ mode: 'none' | 'a' | 'b' }>) {
+    function Toggle(handle: Handle<{ mode: 'none' | 'a' | 'b'; bg: string; extra: string }>) {
       return _compiled((slot) =>
         _block(slot, def, (st, h) => {
-          let cls = _cssPick(
-            st,
-            handle.props.mode === 'a' ? pairA : handle.props.mode === 'b' ? pairB : undefined,
-            0,
-          )
-          if (h ? st.n0.className !== cls : st.n0.className !== cls) st.n0.className = cls
+          let cls = [
+            handle.props.extra,
+            _cssPick(
+              st,
+              handle.props.mode === 'a' ? pairA : handle.props.mode === 'b' ? pairB : undefined,
+              0,
+            ),
+            _cssDyn(st, { backgroundColor: handle.props.bg }, 0),
+          ]
+            .filter(Boolean)
+            .join(' ')
+          _cls(st, st.n0, cls, h, 0)
         }),
       )
     }
 
-    let { container, render, cleanup } = mount(<Toggle mode="none" />)
+    let { container, render, cleanup } = mount(
+      <Toggle mode="none" bg="rgb(10, 20, 30)" extra="card" />,
+    )
     let div = container.firstElementChild as HTMLElement
-    assert.equal(div.className, '')
+    assert.ok(div.className.startsWith('card rmxc-'))
+    assert.equal(getComputedStyle(div).backgroundColor, 'rgb(10, 20, 30)')
 
-    render(<Toggle mode="a" />)
-    assert.equal(div.className, a.selector)
+    render(<Toggle mode="a" bg="rgb(10, 20, 30)" extra="card" />)
+    assert.ok(div.className.includes('card'))
+    assert.ok(div.className.includes(a.selector))
     assert.equal(getComputedStyle(div).color, 'rgb(1, 2, 3)')
+    assert.equal(getComputedStyle(div).backgroundColor, 'rgb(10, 20, 30)')
 
-    render(<Toggle mode="b" />)
-    assert.equal(div.className, b.selector)
+    render(<Toggle mode="b" bg="rgb(40, 50, 60)" extra="card active" />)
+    assert.ok(div.className.includes('card active'))
+    assert.ok(div.className.includes(b.selector))
     assert.equal(getComputedStyle(div).color, 'rgb(4, 5, 6)')
+    assert.equal(getComputedStyle(div).backgroundColor, 'rgb(40, 50, 60)')
 
-    render(<Toggle mode="none" />)
-    assert.equal(div.className, '')
+    render(<Toggle mode="none" bg="rgb(40, 50, 60)" extra="" />)
+    assert.ok(!div.className.includes('card'))
+    assert.ok(!div.className.includes(b.selector))
     cleanup()
   })
 })

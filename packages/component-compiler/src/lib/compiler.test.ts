@@ -3,8 +3,9 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { parseSync } from 'oxc-parser'
 
-import { createElement } from '@remix-run/component'
+import { css, createElement } from '@remix-run/component'
 import { processStyleClass } from '@remix-run/component/internal/compiler-helpers'
+import * as jsxRuntime from '@remix-run/component/jsx-runtime'
 import { renderToString } from '@remix-run/component/server'
 import * as ssrRuntime from '@remix-run/component/ssr-runtime'
 
@@ -85,7 +86,7 @@ describe('compileRemixBlocks', () => {
     )
     assert.ok(code.includes(expected.selector))
     assert.ok(code.includes(`.${expected.selector}{padding:8px 12px;&:hover{color:red;}}`))
-    assert.ok(code.includes(', 0, 0, [_c0])'))
+    assert.ok(code.includes('_css({ n0 }, _env, [_c0])'))
     assert.ok(code.includes(`class=\\"pill ${expected.selector}\\"`))
     assert.ok(!code.includes('_cssDyn('))
   })
@@ -261,14 +262,17 @@ describe('compileRemixBlocks', () => {
       new Map(),
     )
 
-    function UncompiledTable(handle: { props: { rows: typeof rows } }) {
+    function UncompiledTable(handle: { props: { rows: typeof rows; extraClass?: string } }) {
       return () =>
         createElement(
           'div',
-          { className: `wrap ${staticStyle.selector}` },
+          {
+            className: handle.props.extraClass,
+            mix: css({ padding: '8px 12px', '&:hover': { color: 'red' } }),
+          },
           createElement(
             'table',
-            undefined,
+            { class: '' },
             createElement(
               'tbody',
               undefined,
@@ -294,43 +298,62 @@ describe('compileRemixBlocks', () => {
         )
     }
 
-    function CompiledTable(handle: { props: { rows: typeof rows } }) {
-      return ssrRuntime._ssrCompiled((_c, _o) => {
-        ssrRuntime._ssrCssPick(_c, [staticStyle.selector, staticStyle.css])
-        _o.html += `<div class="wrap ${staticStyle.selector}"><table><tbody>`
-        for (let i = 0; i < handle.props.rows.length; i++) {
-          let row = handle.props.rows[i]
-          _o.html +=
-            '<tr' +
-            ssrRuntime._ssrClass('', row.active ? 'active' : undefined) +
-            '><td' +
-            ssrRuntime._ssrStyleMix(
-              'padding: 12px;',
-              'color',
-              'color',
-              row.active ? 'blue' : 'gray',
-            ) +
-            '>'
-          ssrRuntime._ssrNode(_c, _o, row.id)
-          _o.html += '</td><td><a' + ssrRuntime._ssrAttr('a', 'href', row.url, false) + '>'
-          ssrRuntime._ssrNode(_c, _o, row.label)
-          _o.html +=
-            '</a></td><td><input type="checkbox"' +
-            ssrRuntime._ssrA('disabled', !row.active) +
-            ' /></td></tr>'
-        }
-        _o.html += '</tbody></table></div>'
-      })
-    }
+    // Compile real automatic-JSX source with target: 'server' and execute it directly!
+    let ssrSource = `
+      import { jsx as _jsx, jsxs as _jsxs } from '@remix-run/component/jsx-runtime'
+      import { css } from '@remix-run/component'
+      export function CompiledTable(handle) {
+        return () =>
+          _jsx('div', {
+            className: handle.props.extraClass,
+            mix: css({ padding: '8px 12px', '&:hover': { color: 'red' } }),
+            children: _jsx('table', {
+              class: '',
+              children: _jsx('tbody', {
+                children: handle.props.rows.map((row) =>
+                  _jsxs('tr', {
+                    className: row.active ? 'active' : undefined,
+                    children: [
+                      _jsx('td', { style: { padding: 12, color: row.active ? 'blue' : 'gray' }, children: row.id }),
+                      _jsx('td', { children: _jsx('a', { href: row.url, children: row.label }) }),
+                      _jsx('td', { children: _jsx('input', { type: 'checkbox', disabled: !row.active }) }),
+                    ],
+                  }, row.id),
+                ),
+              }),
+            }),
+          })
+      }
+    `
+    let compiledCode = compileValid(ssrSource, { filename: 'table.js', target: 'server' })
+    let executable = compiledCode
+      .replace(/^\s*import\s+.*$/gm, '')
+      .replace(/export\s+function\s+CompiledTable/, 'function CompiledTable')
+    let runtimeKeys = Object.keys(ssrRuntime)
+    let CompiledTable = new Function(
+      '_jsx',
+      '_jsxs',
+      'css',
+      ...runtimeKeys,
+      `${executable}\nreturn CompiledTable`,
+    )(
+      jsxRuntime.jsx,
+      jsxRuntime.jsxs,
+      css,
+      ...runtimeKeys.map((k) => ssrRuntime[k as keyof typeof ssrRuntime]),
+    )
 
-    let expected = await renderToString(createElement(UncompiledTable, { rows }))
-    let actual = await renderToString(createElement(CompiledTable, { rows }))
+    let expected = await renderToString(
+      createElement(UncompiledTable, { rows, extraClass: 'wrap' }),
+    )
+    let actual = await renderToString(createElement(CompiledTable, { rows, extraClass: 'wrap' }))
 
+    assert.equal(actual, expected)
     assert.ok(actual.startsWith(`<head><style data-rmx-style="${staticStyle.selector}">`))
-    let bodyHtml = actual.slice(actual.indexOf('</head>') + '</head>'.length)
-    assert.equal(bodyHtml, expected)
-    assert.ok(bodyHtml.includes('Alpha &amp; &lt;Beta&gt;'))
-    assert.ok(bodyHtml.includes('Remix has blocked a javascript: URL'))
+    assert.ok(actual.includes(`class="wrap ${staticStyle.selector}"`))
+    assert.ok(actual.includes('<table class="">'))
+    assert.ok(actual.includes('Alpha &amp; &lt;Beta&gt;'))
+    assert.ok(actual.includes('Remix has blocked a javascript: URL'))
   })
 
   it('compiles published JS modules using automatic jsx/jsxs/jsxDEV runtime calls for client and SSR', () => {
@@ -364,7 +387,8 @@ describe('compileRemixBlocks', () => {
     assert.ok(clientCode.includes('_comp(_st.s0, b,'))
     assert.ok(clientCode.includes('_kl('))
     assert.ok(clientCode.includes('_each('))
-    assert.ok(clientCode.includes('_on('))
+    assert.ok(clientCode.includes('_onBind('))
+    assert.ok(clientCode.includes('_css('))
     assert.ok(clientCode.includes('[_c0])'))
     assert.ok(clientCode.includes('_sp('))
     // Non-object-literal props falls back cleanly to original _jsx() call
@@ -546,5 +570,120 @@ describe('compileRemixBlocks', () => {
       let compiledReturnLine = outLines.findIndex((l) => l.includes(needle))
       assert.equal(origLine(compiledReturnLine, 4), 6)
     }
+  })
+
+  it('sanitizes unsafe static attributes and URLs on both client and SSR targets', () => {
+    let source = `
+      function Unsafe() {
+        return () => (
+          <div>
+            <a href="javascript:alert(1)" onclick="alert(2)">Link</a>
+            <object data="javascript:alert(3)" />
+            <div innerhtml="<b>raw</b>" />
+          </div>
+        )
+      }
+    `
+    for (let target of ['client', 'server'] as const) {
+      let code = compileValid(source, { filename: 'unsafe.tsx', target })
+      let compiledPart = target === 'server' ? code.slice(0, code.indexOf(', () => (')) : code
+      assert.ok(!compiledPart.includes('javascript:alert'))
+      assert.ok(!compiledPart.includes('onclick='))
+      assert.ok(compiledPart.includes('Remix has blocked a javascript: URL'))
+      assert.ok(compiledPart.includes('<div innerhtml="<b>raw</b>" />'))
+    }
+
+    // Rejects invalid host tag names in lowered automatic JSX calls
+    let badTag = `
+      import { jsx as _jsx } from '@remix-run/component/jsx-runtime'
+      export function Bad() { return () => _jsx('div><script>alert(1)</script', {}) }
+    `
+    let badRes = compileRemixBlocks(badTag, { filename: 'bad.js', target: 'client' })
+    assert.equal(badRes.changed, false)
+  })
+
+  it('declares leading text refs before trailing element refs and promotes post-slot static text to slots', () => {
+    let code = compileValid(
+      `
+      import type { Handle } from '@remix-run/component'
+      function Badge() { return () => <b>!</b> }
+      function Mixed(handle: Handle<{ val: string }>) {
+        return () => (
+          <div>
+            <p>Label: {handle.props.val}<span>u</span></p>
+            <section><Badge /> items</section>
+          </div>
+        )
+      }
+      `,
+      { filename: 'mixed.tsx' },
+    )
+    let n1Decl = code.indexOf('let n1 =')
+    let n2Decl = code.indexOf('let n2 =')
+    assert.ok(n1Decl > 0 && n2Decl > n1Decl)
+    assert.ok(code.includes('_dyn(_st.s'))
+    assert.ok(code.includes('" items"'))
+  })
+
+  it('emits _empty(_s) on implicit fallthrough in block-body render functions', () => {
+    let code = compileValid(
+      `
+      import type { Handle } from '@remix-run/component'
+      function Maybe(handle: Handle<{ show: boolean }>) {
+        return () => {
+          if (handle.props.show) return <div>Shown</div>
+        }
+      }
+      `,
+      { filename: 'maybe.tsx' },
+    )
+    assert.ok(code.includes('_empty(_s)'))
+  })
+
+  it('handles non-string literals, boolean comparisons, style cascade order, and dynamic css composition', () => {
+    let code = compileValid(
+      `
+      import { css } from '@remix-run/component'
+      import type { Handle } from '@remix-run/component'
+      function Edge(handle: Handle<{ a: number; b: number; cls: string; m: string; c: string }>) {
+        return () => (
+          <div class={handle.props.cls} mix={[css({ padding: 4 }), css({ color: handle.props.c })]}>
+            <p>Flag: {false} Eq: {handle.props.a === handle.props.b}</p>
+            <span style={{ margin: handle.props.m, marginTop: '5px' }}>Order</span>
+          </div>
+        )
+      }
+      `,
+      { filename: 'edge.tsx' },
+    )
+    assert.ok(code.includes('_soleMix('))
+    assert.ok(!code.includes('`Flag:'))
+    assert.ok(code.includes('_styleObj('))
+    assert.ok(code.includes('_cssDyn('))
+    assert.ok(!code.includes('_cssDynDispose'))
+    // User class appears before compiled css classes
+    let clsCall = code.slice(code.indexOf('_cls('))
+    assert.ok(clsCall.indexOf('handle.props.cls') < clsCall.indexOf('_cssDyn('))
+  })
+
+  it('keeps createRoot when uncompiled JSX exists, skips const createMixin setups, and preserves shebangs', () => {
+    let mixinConst = `
+      import { createMixin } from '@remix-run/component'
+      const setup = (handle) => () => <handle.element title="ok" />
+      export const myMixin = createMixin(setup)
+    `
+    assert.equal(compileRemixBlocks(mixinConst, { filename: 'm.tsx' }).changed, false)
+
+    let hostRoot = compileValid(
+      `#!/usr/bin/env node
+      import { createRoot } from '@remix-run/component'
+      function App() { return () => <div>Hi</div> }
+      createRoot(document.body).render(<section><App /></section>)
+      `,
+      { filename: 'cli.tsx' },
+    )
+    assert.ok(hostRoot.startsWith('#!/usr/bin/env node\n'))
+    assert.ok(!hostRoot.includes('_createRoot'))
+    assert.ok(hostRoot.includes("import { createRoot } from '@remix-run/component'"))
   })
 })

@@ -15,7 +15,6 @@ import type {
 
 import {
   camelToKebab,
-  EXEC_URL_ATTR,
   isAllowedHostPropName,
   normalizeAttributeName,
   normalizeCssValue,
@@ -25,6 +24,7 @@ import {
   type CSSProps,
 } from '@remix-run/component/internal/compiler-helpers'
 
+/** Source Map v3 object produced when `sourceMap: true` is passed to `compileRemixBlocks`. */
 export interface SourceMap {
   version: 3
   file: string
@@ -35,24 +35,25 @@ export interface SourceMap {
   mappings: string
 }
 
+/** Options for `compileRemixBlocks`. */
 export interface CompileOptions {
+  /** Module filename used to infer syntax (`.tsx`, `.jsx`, `.ts`, `.js`) and populate source maps. */
   filename?: string
   /** Compilation target: `'client'` (default) emits Slot-Blocks; `'server'` emits direct SSR HTML writes. */
   target?: 'client' | 'server'
+  /** Module specifier for the generated runtime import (defaults to `remix/component/...` or `@remix-run/component/...`). */
   runtimeImport?: string
-  /** Additional import specifiers that export Remix built-in mixins/components (e.g. `'../index.ts'`). */
-  componentImportSpecifiers?: readonly string[]
-  /** Keep the original render function as a 0-arg fallback for universal SSR + browser test files. */
-  includeFallback?: boolean
-  /** Re-verify compile-time static attributes and classes on hydration (for static-mismatch tests). */
-  syncStaticOnHydrate?: boolean
   /** Generate a Source Map v3 object mapping compiled output back to `source`. */
   sourceMap?: boolean
 }
 
+/** Result returned by `compileRemixBlocks`. */
 export interface CompileResult {
+  /** Compiled module source code, or the original `source` unchanged if nothing was compiled. */
   code: string
+  /** Whether any component render function in the module was compiled. */
   changed: boolean
+  /** Source Map v3 mapping `code` back to `source` when `sourceMap: true` and `changed` is `true`. */
   map?: SourceMap
 }
 
@@ -63,7 +64,7 @@ const VOID_ELEMENTS = wordSet(
 const SKIPPED_HOST_TAGS = wordSet('head html body script style')
 const SSR_SKIPPED_HOST_TAGS = wordSet('head html body script style textarea select option optgroup')
 const SSR_OMITTED_PROPS = wordSet('children mix key animate innerHTML on')
-const RAW_HTML_PROPS = wordSet('innerHTML srcDoc srcdoc outerHTML')
+const RAW_HTML_PROPS = wordSet('innerhtml srcdoc outerhtml')
 const NON_REFLECTED_DOM_PROPS = wordSet(
   'indeterminate muted defaultMuted volume playbackRate defaultPlaybackRate preservesPitch',
 )
@@ -74,8 +75,10 @@ const NAMESPACED_CAMEL_ATTRS = wordSet(
   'xmlLang xmlSpace xlinkTitle xlinkActuate xlinkArcrole xlinkRole xlinkShow xlinkType',
 )
 const STRING_METHODS = wordSet(
-  'toFixed toString toLocaleString toLocaleTimeString toLocaleDateString toUpperCase toLowerCase trim join format',
+  'toFixed toString toLocaleString toLocaleTimeString toLocaleDateString toUpperCase toLowerCase trim join',
 )
+const TEXT_BINARY_OPS = new Set(['+', '-', '*', '/', '%', '**', '<<', '>>', '>>>', '&', '|', '^'])
+const HOST_TAG_RE = /^[A-Za-z][A-Za-z0-9-]*$/
 const VDOM_ONLY_IMPORTS = wordSet('createRangeRoot run attrs link createElement')
 const JSX_RUNTIME_FNS = wordSet('jsx jsxs jsxDEV')
 const REMIX_COMPONENT_SPECIFIERS = new Set(['@remix-run/component', 'remix/component'])
@@ -139,8 +142,8 @@ type CompiledMixin =
 
 class ParsedHostAttrs {
   staticAttrs: string[] = []
-  hydrateStaticAttrs: Array<[string, unknown]> = []
   staticClasses: string[] = []
+  hasEmptyStaticClass = false
   dynamicClassExprs: string[] = []
   staticStyleStr: string | null = null
   staticStyleParts: string[] = []
@@ -152,7 +155,6 @@ class ParsedHostAttrs {
   valueExpr: string | null = null
   checkedExpr: string | null = null
   defaultValueExpr: string | null = null
-  selectedExpr: string | null = null
 
   needsRef(): boolean {
     return (
@@ -160,12 +162,11 @@ class ParsedHostAttrs {
       this.dynamicStyleProps.length > 0 ||
       this.dynamicStyleObjExpr !== null ||
       this.dynamicAttrs.length > 0 ||
-      this.mixins.length > 0 ||
+      this.mixins.some((m) => m.kind !== 'css-static') ||
       this.staticStyleStr !== null ||
       this.valueExpr !== null ||
       this.checkedExpr !== null ||
-      this.defaultValueExpr !== null ||
-      this.selectedExpr !== null
+      this.defaultValueExpr !== null
     )
   }
 }
@@ -173,19 +174,14 @@ class ParsedHostAttrs {
 class BlockBuildContext {
   isSvg: boolean
   rootDynamicSvg: boolean
-  loop: { itemParam: string; indexParam: string | null; preambleSource: string } | null
+  inLoop: boolean
   htmlParts: string[] = []
-  nodeRefs: Array<{
-    varName: string
-    parentVar: string
-    pathSteps: Array<'c' | 'n'>
-    hydrateExpr?: string
-  }> = []
   nextNodeId = 0
-  nextValId = 0
   nextSlotId = 0
   needsEnv = false
   nextCacheIdx = 0
+  nextCssPickIdx = 0
+  nextCssDynIdx = 0
   nextUid = 0
   staticCss: string[] = []
   initLines: string[] = []
@@ -197,10 +193,10 @@ class BlockBuildContext {
   selectInits: Array<[string, string | null, string | null]> = []
   optionInits: Array<[string, string]> = []
 
-  constructor(isSvg: boolean, rootDynamicSvg: boolean, loop: BlockBuildContext['loop']) {
+  constructor(isSvg: boolean, rootDynamicSvg: boolean, inLoop: boolean) {
     this.isSvg = isSvg
     this.rootDynamicSvg = rootDynamicSvg
-    this.loop = loop
+    this.inLoop = inLoop
   }
 }
 
@@ -214,6 +210,7 @@ interface MapCallInfo {
 
 type PlannedChild =
   | { kind: 'static-text'; text: string }
+  | { kind: 'slot-text'; text: string }
   | { kind: 'static-el'; el: JSXElement; isSvg: boolean }
   | { kind: 'slot'; child: JSXChild }
 
@@ -232,7 +229,6 @@ class FileCompiler {
   shadowedNames = new Set<string>()
   target: 'client' | 'server'
   includeFallback: boolean
-  syncStaticOnHydrate: boolean
   usesVdomFallback = false
   nextSsrLoopId = 0
 
@@ -242,14 +238,12 @@ class FileCompiler {
     staticCss: StaticCssBindings,
     target: 'client' | 'server' = 'client',
     includeFallback = false,
-    syncStaticOnHydrate = false,
   ) {
     this.source = source
     this.imports = imports
     this.staticCss = staticCss
     this.target = target
     this.includeFallback = includeFallback
-    this.syncStaticOnHydrate = syncStaticOnHydrate
   }
 
   use(name: string): string {
@@ -293,14 +287,14 @@ class FileCompiler {
     return name
   }
 
-  resolveStaticCss(expr: Expression): StaticCssEntry[] | null {
+  resolveStaticCss(expr: Expression, record = false): StaticCssEntry[] | null {
     let u = unwrapParens(expr)
     let direct = tryEvalStaticCssCall(u, this.imports, this.target === 'client')
     if (direct) return [direct]
     if (u.type === 'Identifier' && !this.shadowedNames.has(u.name)) {
       let entries = this.staticCss.vars.get(u.name)
       if (entries) {
-        this.inlinedCssBindings.add(u.name)
+        if (record) this.inlinedCssBindings.add(u.name)
         return entries
       }
       return null
@@ -312,9 +306,9 @@ class FileCompiler {
     ) {
       let map = this.staticCss.maps.get(u.object.name)
       if (!map) return null
-      let key = getStaticMemberKey(u)
+      let key = getStaticKey(u.property, u.computed)
       if (key !== null) {
-        this.inlinedCssBindings.add(u.object.name)
+        if (record) this.inlinedCssBindings.add(u.object.name)
         let entry = map.get(key)
         return entry ? [entry] : []
       }
@@ -322,11 +316,14 @@ class FileCompiler {
     return null
   }
 
-  canResolveCssPick(expr: Expression): boolean {
+  resolveCssPickPair(expr: Expression, emit: boolean): string | null {
     let u = unwrapParens(expr)
-    if (isFalsyLiteral(u)) return true
-    let stat = this.resolveStaticCss(u)
-    if (stat && stat.length <= 1) return true
+    if (isFalsyLiteral(u)) return 'undefined'
+    let stat = this.resolveStaticCss(u, emit)
+    if (stat && stat.length <= 1) {
+      if (!emit) return ''
+      return stat.length === 1 ? this.internStaticCss(stat[0].selector, stat[0].rule) : 'undefined'
+    }
     if (
       u.type === 'MemberExpression' &&
       u.computed &&
@@ -334,39 +331,25 @@ class FileCompiler {
       !this.shadowedNames.has(u.object.name) &&
       this.staticCss.maps.has(u.object.name)
     ) {
-      return true
-    }
-    if (u.type === 'LogicalExpression' && u.operator === '&&')
-      return this.canResolveCssPick(u.right)
-    if (u.type === 'ConditionalExpression') {
-      return this.canResolveCssPick(u.consequent) && this.canResolveCssPick(u.alternate)
-    }
-    return false
-  }
-
-  emitCssPickPair(expr: Expression): string {
-    let u = unwrapParens(expr)
-    if (isFalsyLiteral(u)) return 'undefined'
-    let stat = this.resolveStaticCss(u)
-    if (stat) {
-      return stat.length === 1 ? this.internStaticCss(stat[0].selector, stat[0].rule) : 'undefined'
-    }
-    if (
-      u.type === 'MemberExpression' &&
-      u.computed &&
-      u.object.type === 'Identifier' &&
-      this.staticCss.maps.has(u.object.name)
-    ) {
+      if (!emit) return ''
       this.inlinedCssBindings.add(u.object.name)
       return `${this.internCssMap(u.object.name)}[${this.slice(u.property)}]`
     }
     if (u.type === 'LogicalExpression' && u.operator === '&&') {
-      return `(${this.slice(u.left)} ? ${this.emitCssPickPair(u.right)} : undefined)`
+      let right = this.resolveCssPickPair(u.right, emit)
+      return right === null ? null : emit ? `(${this.slice(u.left)} ? ${right} : undefined)` : ''
     }
     if (u.type === 'ConditionalExpression') {
-      return `(${this.slice(u.test)} ? ${this.emitCssPickPair(u.consequent)} : ${this.emitCssPickPair(u.alternate)})`
+      let consequent = this.resolveCssPickPair(u.consequent, emit)
+      if (consequent === null) return null
+      let alternate = this.resolveCssPickPair(u.alternate, emit)
+      return alternate === null
+        ? null
+        : emit
+          ? `(${this.slice(u.test)} ? ${consequent} : ${alternate})`
+          : ''
     }
-    return 'undefined'
+    return null
   }
 
   compileRenderExpression(expr: Expression, slotVar: string): string {
@@ -429,7 +412,7 @@ class FileCompiler {
       this.usesVdomFallback = true
       return `${this.use('_dyn')}(${slotVar}, ${this.slice(el)})`
     }
-    let compiled = this.compileHostBlock(el, isSvg || tagInfo.name === 'svg', null)
+    let compiled = this.compileHostBlock(el, isSvg || tagInfo.name === 'svg', false)
     let keyExpr = this.getKeyAttrExpr(el)
     if (!compiled.patchBody) {
       return `${this.use('_block')}(${slotVar}, ${compiled.defName}${keyExpr ? `, 0, ${keyExpr}` : ''})`
@@ -447,11 +430,13 @@ class FileCompiler {
     for (let attr of el.openingElement.attributes) {
       if (attr.type === 'JSXSpreadAttribute') {
         hasSpread = true
+        if (compileJsx && containsJsx(attr.argument)) this.usesVdomFallback = true
         spreadParts.push(`...${this.slice(attr.argument)}`)
         continue
       }
       let name = getJsxAttrName(attr)
       if (!name) continue
+      if (compileJsx && attr.value && containsJsx(attr.value)) this.usesVdomFallback = true
       let valExpr = this.getJsxAttrValueExpr(attr)
       if (name === 'key') keyExpr = valExpr
       else {
@@ -475,11 +460,14 @@ class FileCompiler {
         let cleaned = cleanJsxText(child.value)
         if (cleaned) parts.push(JSON.stringify(cleaned))
       } else if (child.type === 'JSXExpressionContainer') {
-        if (child.expression.type !== 'JSXEmptyExpression') parts.push(this.slice(child.expression))
+        if (child.expression.type !== 'JSXEmptyExpression') {
+          if (compileJsx && containsJsx(child.expression)) this.usesVdomFallback = true
+          parts.push(this.slice(child.expression))
+        }
       } else if (compileJsx && child.type === 'JSXElement') {
         let tagInfo = getJsxTagInfo(child)
         if (tagInfo && !tagInfo.isComponent && this.canCompileHostElement(child)) {
-          let compiled = this.compileHostBlock(child, tagInfo.name === 'svg', null)
+          let compiled = this.compileHostBlock(child, tagInfo.name === 'svg', false)
           let keyExpr = this.getKeyAttrExpr(child)
           if (!compiled.patchBody) {
             parts.push(
@@ -492,9 +480,11 @@ class FileCompiler {
             )
           }
         } else {
+          this.usesVdomFallback = true
           parts.push(this.slice(child))
         }
       } else {
+        if (compileJsx && containsJsx(child)) this.usesVdomFallback = true
         parts.push(this.slice(child))
       }
     }
@@ -502,12 +492,13 @@ class FileCompiler {
   }
 
   getKeyAttrExpr(el: JSXElement): string | null {
+    let result: string | null = null
     for (let attr of el.openingElement.attributes) {
       if (attr.type === 'JSXAttribute' && getJsxAttrName(attr) === 'key') {
-        return this.getJsxAttrValueExpr(attr)
+        result = this.getJsxAttrValueExpr(attr)
       }
     }
-    return null
+    return result
   }
 
   getJsxAttrValueExpr(attr: JSXAttribute): string {
@@ -530,8 +521,8 @@ class FileCompiler {
     for (let attr of el.openingElement.attributes) {
       if (attr.type === 'JSXSpreadAttribute') return false
       let name = getJsxAttrName(attr)
-      if (!name || RAW_HTML_PROPS.has(name)) return false
-      if (name === 'mix' && !this.parseStaticMixAttr(attr)) return false
+      if (!name || RAW_HTML_PROPS.has(name.toLowerCase())) return false
+      if (name === 'mix' && !this.parseStaticMixAttr(attr, false)) return false
       if (
         isSsr &&
         tagInfo.name === 'input' &&
@@ -543,7 +534,7 @@ class FileCompiler {
     return true
   }
 
-  parseStaticMixAttr(attr: JSXAttribute): CompiledMixin[] | null {
+  parseStaticMixAttr(attr: JSXAttribute, record: boolean): CompiledMixin[] | null {
     if (attr.value?.type !== 'JSXExpressionContainer') return null
     let expr = attr.value.expression
     if (expr.type === 'JSXEmptyExpression') return []
@@ -560,7 +551,7 @@ class FileCompiler {
       let u = unwrapParens(item)
       if (isFalsyLiteral(u)) continue
 
-      let staticEntries = this.resolveStaticCss(u)
+      let staticEntries = this.resolveStaticCss(u, record)
       if (staticEntries !== null) {
         for (let entry of staticEntries) {
           if (entry.selector) {
@@ -570,7 +561,7 @@ class FileCompiler {
         continue
       }
 
-      if (this.canResolveCssPick(u)) {
+      if (this.resolveCssPickPair(u, false) !== null) {
         compiled.push({ kind: 'css-pick', expr: u })
         continue
       }
@@ -622,6 +613,7 @@ class FileCompiler {
     isSvg: boolean,
     dynamicSvg: boolean,
     isSsr: boolean,
+    record = true,
   ): ParsedHostAttrs {
     let out = new ParsedHostAttrs()
 
@@ -631,15 +623,16 @@ class FileCompiler {
       if (!name || name === 'key') continue
 
       if (name === 'mix') {
-        let parsed = this.parseStaticMixAttr(attr)
+        let parsed = this.parseStaticMixAttr(attr, record)
         if (parsed) out.mixins.push(...parsed)
         continue
       }
-      if (isSsr && (SSR_OMITTED_PROPS.has(name) || !isAllowedHostPropName(name))) continue
+      if (!isAllowedHostPropName(name) || (isSsr && SSR_OMITTED_PROPS.has(name))) continue
 
       if (name === 'class' || name === 'className') {
         if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
           if (attr.value.value) out.staticClasses.push(attr.value.value)
+          else out.hasEmptyStaticClass = true
         } else {
           out.dynamicClassExprs.push(this.getJsxAttrValueExpr(attr))
         }
@@ -650,7 +643,6 @@ class FileCompiler {
         if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
           out.staticStyleStr = attr.value.value
           out.staticStyleParts.push(attr.value.value)
-          out.hydrateStaticAttrs.push(['style', attr.value.value])
         } else if (
           attr.value?.type === 'JSXExpressionContainer' &&
           attr.value.expression.type === 'ObjectExpression' &&
@@ -658,24 +650,38 @@ class FileCompiler {
         ) {
           out.hasStyleObject = true
           let obj = attr.value.expression
+          let seenStyleKeys = new Set<string>()
+          let dynamicKebabKeys: string[] = []
           for (let prop of obj.properties) {
-            if (prop.type !== 'Property') continue
-            let keyName = getStaticObjectKey(prop)
-            if (keyName === null) {
+            if (prop.type !== 'Property' || prop.kind !== 'init' || prop.method) {
               out.dynamicStyleObjExpr = this.slice(obj)
               out.staticStyleParts.length = out.dynamicStyleProps.length = 0
               out.hasStyleObject = false
               break
             }
+            let keyName = getStaticKey(prop.key, prop.computed)
+            if (keyName === null || seenStyleKeys.has(keyName)) {
+              out.dynamicStyleObjExpr = this.slice(obj)
+              out.staticStyleParts.length = out.dynamicStyleProps.length = 0
+              out.hasStyleObject = false
+              break
+            }
+            seenStyleKeys.add(keyName)
+            let kebab = camelToKebab(keyName)
             let sv = tryEvalStaticPrimitive(prop.value)
             if (sv === NOT_STATIC) {
               out.dynamicStyleProps.push([keyName, this.slice(prop.value)])
+              dynamicKebabKeys.push(kebab)
             } else if (sv != null && typeof sv !== 'boolean') {
+              if (dynamicKebabKeys.some((dk) => mayConflictCssProp(dk, kebab))) {
+                out.dynamicStyleObjExpr = this.slice(obj)
+                out.staticStyleParts.length = out.dynamicStyleProps.length = 0
+                out.hasStyleObject = false
+                break
+              }
               let norm = normalizeCssValue(keyName, sv)
               if (norm !== undefined) {
-                out.staticStyleParts.push(
-                  isSsr ? `${camelToKebab(keyName)}: ${norm};` : `${camelToKebab(keyName)}:${norm}`,
-                )
+                out.staticStyleParts.push(isSsr ? `${kebab}: ${norm};` : `${kebab}:${norm}`)
               }
             }
           }
@@ -691,16 +697,15 @@ class FileCompiler {
           out.checkedExpr = this.getJsxAttrValueExpr(attr)
         else if (name === 'defaultValue' && tag !== 'option') {
           out.defaultValueExpr = this.getJsxAttrValueExpr(attr)
-        } else if (name === 'selected' && tag === 'option') {
-          out.selectedExpr = this.getJsxAttrValueExpr(attr)
         }
       }
 
-      let canBake = isSsr
-        ? !dynamicSvg || (name === name.toLowerCase() && !name.includes(':'))
-        : !(FORM_SPECIAL_TAGS.has(tag) && FORM_SPECIAL_PROPS.has(name)) &&
-          !NON_REFLECTED_DOM_PROPS.has(name) &&
-          !isNamespacedAttr(name)
+      let canBake =
+        (!dynamicSvg || (name === name.toLowerCase() && !name.includes(':'))) &&
+        (isSsr ||
+          (!(FORM_SPECIAL_TAGS.has(tag) && FORM_SPECIAL_PROPS.has(name)) &&
+            !NON_REFLECTED_DOM_PROPS.has(name) &&
+            !isNamespacedAttr(name)))
 
       if (canBake) {
         let sv =
@@ -719,19 +724,14 @@ class FileCompiler {
           if (typeof sv === 'boolean') {
             if (shouldStringifyBooleanAttribute(attrName)) {
               out.staticAttrs.push(` ${attrName}="${sv}"`)
-              out.hydrateStaticAttrs.push([name, sv])
             } else if (sv) {
               out.staticAttrs.push(` ${attrName}`)
-              out.hydrateStaticAttrs.push([name, true])
             } else if (!isSsr) {
               out.dynamicAttrs.push([name, 'false'])
             }
           } else {
-            let valStr = isSsr
-              ? String(sanitizeUrlAttribute(tag, attrName, String(sv)))
-              : String(sv)
+            let valStr = String(sanitizeUrlAttribute(tag, attrName, String(sv)))
             out.staticAttrs.push(` ${attrName}="${escapeAttr(valStr)}"`)
-            out.hydrateStaticAttrs.push([name, sv])
           }
           continue
         }
@@ -742,41 +742,45 @@ class FileCompiler {
     return out
   }
 
+  emitNodeRef(
+    ctx: BlockBuildContext,
+    varName: string,
+    parentVar: string,
+    pathSteps: Array<'c' | 'n'>,
+    hydrateExpr?: string,
+  ): void {
+    let expr = pathSteps.reduce((e, s) => `${this.use(s === 'c' ? '_c' : '_n')}(${e})`, parentVar)
+    ctx.initLines.push(
+      hydrateExpr
+        ? `let ${varName} = _h ? ${hydrateExpr} : ${expr}; if (!${varName}) return null`
+        : `let ${varName} = ${expr}`,
+    )
+  }
+
   compileHostBlock(
     rootEl: JSXElement,
     isSvg: boolean,
-    loop: BlockBuildContext['loop'],
+    inLoop: boolean,
   ): { defName: string; patchBody: string; clean: boolean } {
     let rootTag = getJsxTagInfo(rootEl)!.name
     let rootDynamicSvg = !isSvg && SVG_POSSIBLE_TAGS.has(rootTag)
-    let ctx = new BlockBuildContext(isSvg, rootDynamicSvg, loop)
+    let ctx = new BlockBuildContext(isSvg, rootDynamicSvg, inLoop)
 
     this.buildHostElement(ctx, rootEl, null, [], isSvg, !isSvg, undefined, true)
 
     let defName = `_b${this.nextBlockId++}`
-    let initBody: string[] = []
-    let disposeBody: string[] = []
-
-    for (let ref of ctx.nodeRefs) {
-      if (ref.varName === 'n0') continue
-      let expr = ref.parentVar
-      for (let step of ref.pathSteps) expr = `${this.use(step === 'c' ? '_c' : '_n')}(${expr})`
-      initBody.push(
-        ref.hydrateExpr
-          ? `let ${ref.varName} = _h ? ${ref.hydrateExpr} : ${expr}; if (!${ref.varName}) return null`
-          : `let ${ref.varName} = ${expr}`,
-      )
-    }
-
-    initBody.push(...ctx.initLines)
-    disposeBody.push(...ctx.disposeLines)
+    let initBody = ctx.initLines
+    let disposeBody = ctx.disposeLines
 
     let patchBody = [
       ...ctx.patchLines,
-      ...ctx.optionInits.map(([nv, sel]) => `${this.use('_initOption')}(_st.${nv}, ${sel}, _h)`),
+      ...ctx.optionInits.map(
+        ([nv, sel]) =>
+          `${this.use('_initOption')}(_st, _st.${nv}, ${sel}, _h, ${ctx.nextCacheIdx++})`,
+      ),
       ...ctx.selectInits.map(
         ([nv, v, dv]) =>
-          `${this.use('_initSelect')}(_st.${nv}, ${v ?? 'undefined'}, ${dv ?? 'undefined'}, _h)`,
+          `${this.use('_initSelect')}(_st, _st.${nv}, ${v ?? 'undefined'}, ${dv ?? 'undefined'}, _h, ${ctx.nextCacheIdx++})`,
       ),
     ].join('\n')
     let disposeStr = disposeBody.join('; ')
@@ -784,36 +788,36 @@ class FileCompiler {
       Array.from(`${patchBody}\n${disposeStr}`.matchAll(/\b_st\.(\w+)\b/g), (m) => m[1]),
     )
 
+    let hasStaticCss = ctx.staticCss.length > 0
     let needsEnv = used.has('_env') || ctx.needsEnv
     let objFields = ['n0', ...ctx.initFields.filter((f) => !/^n\d+$/.test(f) || used.has(f))]
     if (ctx.disposableVars.length > 0) objFields.push(`_d: [${ctx.disposableVars.join(', ')}]`)
     if (needsEnv) objFields.push('_env')
 
-    let clean = !ctx.hasCleanup && ctx.staticCss.length === 0
+    let clean = !ctx.hasCleanup && !hasStaticCss
     let flags = (clean ? 1 : 0) | (isSvg ? 2 : 0) | (rootDynamicSvg ? 4 : 0)
     let initParams = initBody.some((l) => l.includes('_h'))
       ? '(n0, _env, _h)'
-      : needsEnv || initBody.some((l) => l.includes('_env'))
+      : hasStaticCss || needsEnv || initBody.some((l) => l.includes('_env'))
         ? '(n0, _env)'
         : '(n0)'
     let trivialInit =
+      !hasStaticCss &&
       initBody.length === 0 &&
       (objFields.length === 1 || (objFields.length === 2 && objFields[1] === '_env')) &&
       objFields[0] === 'n0'
+    let retObj = `{ ${objFields.join(', ')} }`
+    let retExpr = hasStaticCss
+      ? `${this.use('_css')}(${retObj}, _env, [${ctx.staticCss.join(', ')}])`
+      : retObj
     let initFn = trivialInit
       ? '0'
       : initBody.length === 0
-        ? `${initParams} => ({ ${objFields.join(', ')} })`
-        : `${initParams} => {\n  ${initBody.join('\n  ')}\n  return { ${objFields.join(', ')} }\n}`
+        ? `${initParams} => (${retExpr})`
+        : `${initParams} => {\n  ${initBody.join('\n  ')}\n  return ${retExpr}\n}`
     let disposeArg = disposeBody.length > 0 ? `(_st) => { ${disposeStr} }` : '0'
-    let cssArg = ctx.staticCss.length > 0 ? `[${ctx.staticCss.join(', ')}]` : ''
-    let tailArgs = cssArg
-      ? `, ${disposeArg}, ${flags}, ${cssArg}`
-      : flags !== 0
-        ? `, ${disposeArg}, ${flags}`
-        : disposeBody.length > 0
-          ? `, ${disposeArg}`
-          : ''
+    let tailArgs =
+      flags !== 0 ? `, ${disposeArg}, ${flags}` : disposeBody.length > 0 ? `, ${disposeArg}` : ''
     let argsStr =
       trivialInit && !tailArgs
         ? JSON.stringify(ctx.htmlParts.join(''))
@@ -840,20 +844,29 @@ class FileCompiler {
     let isVoid = !isSvg && !dynamicSvg && VOID_ELEMENTS.has(tag)
 
     let attrs = this.parseHostAttrs(el, tag, isSvg, dynamicSvg, false)
+    let bakedStaticClasses = [...attrs.staticClasses]
+    let dynClassParts = [...attrs.dynamicClassExprs]
+    let seenDynamicClass = dynClassParts.length > 0
     for (let m of attrs.mixins) {
       if (m.kind === 'css-static') {
-        attrs.staticClasses.push(m.selector)
         let cssName = this.internStaticCss(m.selector, m.rule)
         if (!ctx.staticCss.includes(cssName)) ctx.staticCss.push(cssName)
+        if (!seenDynamicClass) bakedStaticClasses.push(m.selector)
+        else dynClassParts.push(JSON.stringify(m.selector))
       } else if (m.kind === 'css-pick') {
+        seenDynamicClass = true
         ctx.hasCleanup = ctx.needsEnv = true
-        attrs.dynamicClassExprs.push(
-          `${this.use('_cssPick')}(_st, ${this.emitCssPickPair(m.expr)}, ${ctx.nextUid++})`,
+        dynClassParts.push(
+          `${this.use('_cssPick')}(_st, ${this.resolveCssPickPair(m.expr, true)!}, ${ctx.nextCssPickIdx++})`,
         )
+      } else if (m.kind === 'css-dyn') {
+        seenDynamicClass = true
+        ctx.hasCleanup = ctx.needsEnv = true
+        dynClassParts.push(`${this.use('_cssDyn')}(_st, ${m.styleSource}, ${ctx.nextCssDynIdx++})`)
       }
     }
 
-    let staticClassStr = attrs.staticClasses.join(' ')
+    let staticClassStr = bakedStaticClasses.join(' ')
     if (staticClassStr) attrs.staticAttrs.push(` class="${escapeAttr(staticClassStr)}"`)
     if (attrs.staticStyleParts.length > 0 && attrs.dynamicStyleObjExpr === null) {
       attrs.staticAttrs.push(` style="${escapeAttr(attrs.staticStyleParts.join(';'))}"`)
@@ -869,15 +882,9 @@ class FileCompiler {
     let nodeVar: string | null = null
     if (isRoot) {
       nodeVar = 'n0'
-      ctx.nodeRefs.push({ varName: 'n0', parentVar: '', pathSteps: [] })
     } else if (parentVar !== null && (attrs.needsRef() || childPlan.needsParentRef)) {
       nodeVar = `n${++ctx.nextNodeId}`
-      ctx.nodeRefs.push({
-        varName: nodeVar,
-        parentVar,
-        pathSteps: [...pathFromParent],
-        hydrateExpr,
-      })
+      this.emitNodeRef(ctx, nodeVar, parentVar, pathFromParent, hydrateExpr)
       ctx.initFields.push(nodeVar)
     }
 
@@ -889,26 +896,15 @@ class FileCompiler {
         hydrateEditVar = `he${ctx.nextUid++}`
         ctx.initFields.push(hydrateEditVar)
         ctx.initLines.push(
-          `let ${hydrateEditVar} = _h ? ${this.use('_checkHydrateEdit')}(${nodeVar}, ${JSON.stringify(tag)}, _env) : undefined`,
+          `let ${hydrateEditVar} = _h ? ${this.use('_checkHydrateEdit')}(${nodeVar}, ${JSON.stringify(tag)}) : undefined`,
         )
       }
 
-      let hasDynCss = attrs.mixins.some((m) => m.kind === 'css-dyn')
-      let pureStaticClass = attrs.dynamicClassExprs.length === 0 && !hasDynCss
-      if (
-        this.syncStaticOnHydrate &&
-        (attrs.hydrateStaticAttrs.length > 0 || (staticClassStr && pureStaticClass))
-      ) {
-        ctx.patchLines.push(
-          `if (_h) ${this.use('_hydrateStatic')}(_st.${nodeVar}, ${JSON.stringify(attrs.hydrateStaticAttrs)}, ${JSON.stringify(pureStaticClass ? staticClassStr : '')}, ${isSvgExpr}, ${JSON.stringify(tag)})`,
-        )
-      }
-
-      if (attrs.dynamicClassExprs.length > 0) {
+      if (dynClassParts.length > 0) {
         let expr =
-          attrs.dynamicClassExprs.length === 1
-            ? attrs.dynamicClassExprs[0]
-            : `[${attrs.dynamicClassExprs.join(', ')}].filter(Boolean).join(' ')`
+          dynClassParts.length === 1
+            ? dynClassParts[0]
+            : `[${dynClassParts.join(', ')}].filter(Boolean).join(' ')`
         let tail =
           isSvg || dynamicSvg
             ? `, ${JSON.stringify(staticClassStr)}, ${isSvgExpr}`
@@ -922,13 +918,12 @@ class FileCompiler {
 
       for (let [propName, exprSource] of attrs.dynamicStyleProps) {
         ctx.patchLines.push(
-          `${this.use('_sp')}(_st, _st.${nodeVar}, ${JSON.stringify(propName)}, ${exprSource}, ${ctx.nextCacheIdx++})`,
+          `${this.use('_sp')}(_st, _st.${nodeVar}, ${JSON.stringify(propName)}, ${exprSource}, _h, ${ctx.nextCacheIdx++})`,
         )
       }
       if (attrs.dynamicStyleObjExpr !== null) {
-        let v = `v${ctx.nextValId++}`
         ctx.patchLines.push(
-          `_st.${v} = ${this.use('_styleObj')}(_st.${nodeVar}, _st.${v}, ${attrs.dynamicStyleObjExpr})`,
+          `${this.use('_styleObj')}(_st, _st.${nodeVar}, ${attrs.dynamicStyleObjExpr}, _h, ${ctx.nextCacheIdx++})`,
         )
       }
 
@@ -971,19 +966,15 @@ class FileCompiler {
             ctx.disposeLines.push(`_st.${ev}?.abort()`)
           }
           let capArg = m.captureExpr ? `, ${m.captureExpr}` : ''
-          let hoisted =
-            ctx.loop && m.staticType && m.inlineHandler
-              ? this.tryBuildLoopHoistedHandler(m.handlerNode, ctx.loop)
-              : null
           let stable =
-            !ctx.loop &&
+            !ctx.inLoop &&
             m.staticType &&
             !m.captureExpr &&
             m.inlineHandler &&
             !referencesAnyIdentifier(m.handlerNode, this.renderLocals)
           ctx.patchLines.push(
-            hoisted || stable
-              ? `if (!_st.${ev}) _st.${ev} = ${this.use('_on')}(_st.${nodeVar}, ${JSON.stringify(m.eventType)}, ${hoisted ?? m.handlerSource}${hoisted ? capArg : ''})`
+            stable
+              ? `if (!_st.${ev}) _st.${ev} = ${this.use('_on')}(_st.${nodeVar}, ${JSON.stringify(m.eventType)}, ${m.handlerSource})`
               : `_st.${ev} = ${this.use('_onBind')}(_st.${ev}, _st.${nodeVar}, ${m.staticType ? JSON.stringify(m.eventType) : m.eventTypeExpr}, ${m.handlerSource}${capArg})`,
           )
         } else if (m.kind === 'ref') {
@@ -992,22 +983,16 @@ class FileCompiler {
           ctx.patchLines.push(
             `_st.${rv} = ${this.use('_refBind')}(_st.${rv}, _st.${nodeVar}, ${m.cbSource}, _st._env)`,
           )
-          ctx.disposeLines.push(`if (_st.${rv}) ${this.use('_refDispose')}(_st.${rv})`)
-        } else if (m.kind === 'css-dyn') {
-          let cv = `c${ctx.nextUid++}`
-          ctx.hasCleanup = true
-          ctx.patchLines.push(
-            `_st.${cv} = ${this.use('_cssDyn')}(_st.${nodeVar}, _st._env, _st.${cv}, ${m.styleSource}, ${JSON.stringify(staticClassStr)}, ${isSvgExpr})`,
-          )
-          ctx.disposeLines.push(`${this.use('_cssDynDispose')}(_st.${cv})`)
+          ctx.disposeLines.push(`_st.${rv}?.dispose()`)
         }
       }
 
       if (isControlledForm) {
         let kv = `k${ctx.nextUid++}`
         ctx.hasCleanup = true
+        let hydrateArg = hydrateEditVar ? `, _h ? _st.${hydrateEditVar} : undefined` : ''
         ctx.patchLines.push(
-          `_st.${kv} = ${this.use('_ctrl')}(_st.${nodeVar}, ${JSON.stringify(tag)}, _st.${kv}, ${attrs.valueExpr ?? 'undefined'}, ${attrs.checkedExpr ?? 'undefined'}, _st._env)`,
+          `_st.${kv} = ${this.use('_ctrl')}(_st.${nodeVar}, ${JSON.stringify(tag)}, _st.${kv}, ${attrs.valueExpr ?? 'undefined'}, ${attrs.checkedExpr ?? 'undefined'}, _st._env${hydrateArg})`,
         )
         ctx.disposeLines.push(`if (_st.${kv}) _st.${kv}.dispose(false)`)
       }
@@ -1021,24 +1006,6 @@ class FileCompiler {
       ctx.htmlParts.push(`</${tag}>`)
     }
     return nodeVar
-  }
-
-  tryBuildLoopHoistedHandler(
-    handlerNode: Expression,
-    loop: NonNullable<BlockBuildContext['loop']>,
-  ): string | null {
-    if (
-      handlerNode.type !== 'ArrowFunctionExpression' &&
-      handlerNode.type !== 'FunctionExpression'
-    ) {
-      return null
-    }
-    let fn = handlerNode as ArrowFunctionExpression | OxcFunction
-    if (!fn.body) return null
-    let prefix = `${fn.async ? 'async ' : ''}(${fn.params.map((p) => this.slice(p)).join(', ')}) => { let ${loop.itemParam} = _st._i; ${loop.indexParam ? `let ${loop.indexParam} = _st._x; ` : ''}${loop.preambleSource ? `${loop.preambleSource}; ` : ''}`
-    return fn.body.type === 'BlockStatement'
-      ? `${prefix}${this.source.slice(fn.body.start + 1, fn.body.end - 1)} }`
-      : `${prefix}return (${this.slice(fn.body)}) }`
   }
 
   planChildren(children: JSXChild[], isSvg: boolean) {
@@ -1130,8 +1097,9 @@ class FileCompiler {
 
   subtreeNeedsRef(el: JSXElement): boolean {
     if (!this.canCompileHostElement(el)) return true
-    if (this.parseHostAttrs(el, getJsxTagInfo(el)!.name, false, false, false).needsRef())
+    if (this.parseHostAttrs(el, getJsxTagInfo(el)!.name, false, false, false, false).needsRef()) {
       return true
+    }
     return filterSignificantChildren(el.children).some(
       (c) => c.type !== 'JSXText' && (c.type !== 'JSXElement' || this.subtreeNeedsRef(c)),
     )
@@ -1168,8 +1136,16 @@ class FileCompiler {
 
     let rawItems = plan.items!
     let firstSlotIdx = rawItems.findIndex((n) => n.kind === 'slot')
-    let lastSlotIdx = rawItems.findLastIndex((n) => n.kind === 'slot')
-    let items: PlannedChild[] = rawItems.map((item, idx) =>
+    let promotedText: PlannedChild[] =
+      firstSlotIdx >= 0
+        ? rawItems.map((item, idx) =>
+            item.kind === 'static-text' && idx > firstSlotIdx
+              ? { kind: 'slot-text', text: item.text }
+              : item,
+          )
+        : rawItems
+    let lastSlotIdx = promotedText.findLastIndex((n) => n.kind === 'slot' || n.kind === 'slot-text')
+    let items: PlannedChild[] = promotedText.map((item, idx) =>
       item.kind === 'static-el' && firstSlotIdx >= 0 && idx > firstSlotIdx && idx < lastSlotIdx
         ? { kind: 'slot', child: item.el }
         : item,
@@ -1191,27 +1167,33 @@ class FileCompiler {
         ? [prevRefVar, Array(target - prevDomIndex).fill('n')]
         : [parentVar!, ['c', ...Array(target).fill('n')]]
 
+    let ensureChildCursor = () => {
+      if (!childCursorEmitted && childCursorVar) {
+        childCursorEmitted = true
+        ctx.initLines.push(
+          lastLeadingStaticVar
+            ? `let ${childCursorVar} = _h ? { current: ${lastLeadingStaticVar} ? ${lastLeadingStaticVar}.nextSibling : null } : undefined`
+            : `let ${childCursorVar} = _h ? ${this.use('_claimChildCursor')}(${parentVar}) : undefined`,
+        )
+      }
+    }
+
     for (let i = 0; i < items.length; i++) {
       let item = items[i]
-      let followedByFirstSlot = !sawSlot && i + 1 < items.length && items[i + 1].kind === 'slot'
+      let followedByFirstSlot =
+        !sawSlot &&
+        i + 1 < items.length &&
+        (items[i + 1].kind === 'slot' || items[i + 1].kind === 'slot-text')
 
       if (item.kind === 'static-text') {
         ctx.htmlParts.push(escapeHtmlText(item.text))
         let refVar: string | null = null
-        if (sawSlot || followedByFirstSlot) {
+        if (followedByFirstSlot) {
           let [baseVar, steps] = getPath(domIndex)
-          let pathExpr = steps.reduce(
-            (e, s) => `${this.use(s === 'c' ? '_c' : '_n')}(${e})`,
-            baseVar,
-          )
           refVar = `n${++ctx.nextNodeId}`
           ctx.initFields.push(refVar)
-          ctx.initLines.push(
-            sawSlot
-              ? `let ${refVar} = _h ? ${this.use('_claimTextCursor')}(${parentVar}, ${childCursorVar}, null, ${JSON.stringify(item.text)}) : ${pathExpr}`
-              : `let ${refVar} = ${pathExpr}`,
-          )
-          if (!sawSlot) lastLeadingStaticVar = refVar
+          this.emitNodeRef(ctx, refVar, baseVar, steps)
+          lastLeadingStaticVar = refVar
           prevRefVar = refVar
           prevDomIndex = domIndex
         }
@@ -1221,7 +1203,7 @@ class FileCompiler {
         let [baseVar, steps] = getPath(domIndex)
         let tag = getJsxTagInfo(item.el)!.name
         let tailHydrateExpr = sawSlot
-          ? `${this.use('_claimTail')}(${parentVar}, ${items.length - 1 - i}, ${JSON.stringify(tag)}, ${item.isSvg})`
+          ? `${this.use('_claimTail')}(${parentVar}, ${items.length - 1 - i}, ${JSON.stringify(tag)})`
           : undefined
         let refVar = this.buildHostElement(
           ctx,
@@ -1234,12 +1216,7 @@ class FileCompiler {
         )
         if (!refVar && (sawSlot || followedByFirstSlot)) {
           refVar = `n${++ctx.nextNodeId}`
-          ctx.nodeRefs.push({
-            varName: refVar,
-            parentVar: baseVar,
-            pathSteps: steps,
-            hydrateExpr: tailHydrateExpr,
-          })
+          this.emitNodeRef(ctx, refVar, baseVar, steps, tailHydrateExpr)
           ctx.initFields.push(refVar)
         }
         if (refVar) {
@@ -1249,15 +1226,20 @@ class FileCompiler {
         }
         entries.push({ kind: 'static', refVar })
         domIndex++
+      } else if (item.kind === 'slot-text') {
+        ensureChildCursor()
+        sawSlot = true
+        let slotVar = `s${ctx.nextSlotId++}`
+        ctx.initFields.push(slotVar)
+        ctx.hasCleanup = true
+        ctx.initLines.push(
+          `let ${slotVar} = ${this.use('_sl')}(${parentVar}, _env, ${childCursorVar})`,
+        )
+        ctx.disposableVars.push(slotVar)
+        ctx.patchLines.push(`${this.use('_dyn')}(_st.${slotVar}, ${JSON.stringify(item.text)})`)
+        entries.push({ kind: 'dyn', varName: slotVar })
       } else {
-        if (!childCursorEmitted && childCursorVar) {
-          childCursorEmitted = true
-          ctx.initLines.push(
-            lastLeadingStaticVar
-              ? `let ${childCursorVar} = _h ? { current: ${lastLeadingStaticVar} ? ${lastLeadingStaticVar}.nextSibling : null } : undefined`
-              : `let ${childCursorVar} = _h ? ${this.use('_claimChildCursor')}(${parentVar}) : undefined`,
-          )
-        }
+        ensureChildCursor()
         sawSlot = true
         entries.push({
           kind: 'dyn',
@@ -1460,25 +1442,27 @@ class FileCompiler {
     }
 
     if (!this.canCompileHostElement(mapInfo.returnEl)) return null
-    let itemBlock = this.compileHostBlock(mapInfo.returnEl, isSvg, mapInfo)
+    let itemBlock = this.compileHostBlock(mapInfo.returnEl, isSvg, true)
     let listVar = `l${ctx.nextSlotId++}`
     ctx.initFields.push(listVar)
-    if (!itemBlock.clean) {
-      ctx.hasCleanup = true
-      ctx.disposableVars.push(listVar)
-    }
+    ctx.hasCleanup = true
+    ctx.disposableVars.push(listVar)
     ctx.initLines.push(
       `let ${listVar} = ${this.use('_kl')}(${parentVar}, ${soleChild}, ${envExpr}, ${itemBlock.defName})`,
     )
-    let itemStore = `_st._i = ${mapInfo.itemParam};${mapInfo.indexParam ? ` _st._x = ${mapInfo.indexParam};` : ''}`
-    let patchItemFn = `(_st, ${params}, _h) => {\n  ${itemStore} ${preamble}\n${itemBlock.patchBody}\n}`
+    let patchItemFn = `(_st, ${params}, _h) => {\n${preamble ? `  ${preamble}\n` : ''}${itemBlock.patchBody}\n}`
     ctx.patchLines.push(
       `${this.use('_each')}(_st.${listVar}, ${mapInfo.arrayExpr}, ${keyFnExpr ?? '0'}, ${patchItemFn}, ${hydrateCursorArg})`,
     )
     return listVar
   }
 
-  compileSsrRenderExpression(expr: Expression, initialIsSvg = false): string {
+  compileSsrRenderExpression(
+    expr: Expression,
+    initialIsSvg = false,
+    initialMayBeSvg = !initialIsSvg,
+    initialDepthBumped = false,
+  ): string {
     let stmts: string[] = []
     let exprParts: string[] = []
     let staticBuf = ''
@@ -1539,14 +1523,14 @@ class FileCompiler {
       if (u.type === 'ConditionalExpression') {
         flushHtml()
         stmts.push(
-          `if (${this.slice(u.test)}) {\n${this.compileSsrRenderExpression(u.consequent, isSvg)}\n} else {\n${this.compileSsrRenderExpression(u.alternate, isSvg)}\n}`,
+          `if (${this.slice(u.test)}) {\n${this.compileSsrRenderExpression(u.consequent, isSvg, mayBeSvg, depthBumped)}\n} else {\n${this.compileSsrRenderExpression(u.alternate, isSvg, mayBeSvg, depthBumped)}\n}`,
         )
         return
       }
       if (u.type === 'LogicalExpression' && u.operator === '&&') {
         flushHtml()
         stmts.push(
-          `if (${this.slice(u.left)}) {\n${this.compileSsrRenderExpression(u.right, isSvg)}\n}`,
+          `if (${this.slice(u.left)}) {\n${this.compileSsrRenderExpression(u.right, isSvg, mayBeSvg, depthBumped)}\n}`,
         )
         return
       }
@@ -1562,7 +1546,7 @@ class FileCompiler {
         let idxBind = mapInfo.indexParam ? ` let ${mapInfo.indexParam} = ${i};` : ''
         let preamble = mapInfo.preambleSource ? ` ${mapInfo.preambleSource};` : ''
         stmts.push(
-          `{ let ${a} = ${mapInfo.arrayExpr}; if (Array.isArray(${a})) { for (let ${i} = 0, ${l} = ${a}.length; ${i} < ${l}; ${i}++) { let ${mapInfo.itemParam} = ${a}[${i}];${idxBind}${preamble}\n${this.compileSsrRenderExpression(mapInfo.returnEl, isSvg)}\n} } else { ${this.use('_ssrNode')}(_c, _o, ${a}.map(${this.slice((u as CallExpression).arguments[0])})) } }`,
+          `{ let ${a} = ${mapInfo.arrayExpr}; if (Array.isArray(${a})) { for (let ${i} = 0, ${l} = ${a}.length; ${i} < ${l}; ${i}++) { let ${mapInfo.itemParam} = ${a}[${i}];${idxBind}${preamble}\n${this.compileSsrRenderExpression(mapInfo.returnEl, isSvg, mayBeSvg, depthBumped)}\n} } else { ${this.use('_ssrNode')}(_c, _o, ${a}.map(${this.slice((u as CallExpression).arguments[0])})) } }`,
         )
         return
       }
@@ -1630,31 +1614,48 @@ class FileCompiler {
       let isVoid = !isSvg && !dynamicSvg && VOID_ELEMENTS.has(tag)
       let attrs = this.parseHostAttrs(el, tag, isSvg, dynamicSvg, true)
 
-      let dynCssExprs: string[] = []
+      let staticCssClasses: string[] = []
+      let cssClassExprs: string[] = []
+      let hasDynamicCss = false
       for (let m of attrs.mixins) {
         if (m.kind === 'css-static') {
-          attrs.staticClasses.push(m.selector)
+          staticCssClasses.push(m.selector)
+          cssClassExprs.push(JSON.stringify(m.selector))
           emitStmt(`${this.use('_ssrCssPick')}(_c, ${this.internStaticCss(m.selector, m.rule)})`)
         } else if (m.kind === 'css-pick') {
-          dynCssExprs.push(`${this.use('_ssrCssPick')}(_c, ${this.emitCssPickPair(m.expr)})`)
+          hasDynamicCss = true
+          cssClassExprs.push(
+            `${this.use('_ssrCssPick')}(_c, ${this.resolveCssPickPair(m.expr, true)!})`,
+          )
         } else if (m.kind === 'css-dyn') {
-          dynCssExprs.push(`${this.use('_ssrCssDyn')}(_c, ${m.styleSource})`)
+          hasDynamicCss = true
+          cssClassExprs.push(`${this.use('_ssrCssDyn')}(_c, ${m.styleSource})`)
         }
       }
 
-      let staticClassStr = attrs.staticClasses.join(' ')
+      let staticUserClass = attrs.staticClasses.join(' ')
       staticBuf += `<${tag}`
 
       let joinExprs = (xs: string[]) =>
-        xs.length === 1 ? xs[0] : `[${xs.join(', ')}].filter(Boolean).join(' ')`
-      if (attrs.dynamicClassExprs.length === 0 && dynCssExprs.length === 0) {
-        if (staticClassStr) staticBuf += ` class="${escapeAttr(staticClassStr)}"`
+        xs.length === 1 ? xs[0] : `([${xs.join(', ')}].filter(Boolean).join(' ') || undefined)`
+      if (attrs.dynamicClassExprs.length === 0 && !hasDynamicCss) {
+        let allStatic = [...attrs.staticClasses, ...staticCssClasses].join(' ')
+        if (allStatic || attrs.hasEmptyStaticClass) staticBuf += ` class="${escapeAttr(allStatic)}"`
       } else {
-        let dynClassArg =
-          attrs.dynamicClassExprs.length === 0 ? 'undefined' : joinExprs(attrs.dynamicClassExprs)
-        let dynCssArg = dynCssExprs.length === 0 ? '' : `, ${joinExprs(dynCssExprs)}`
+        let dynUserArg =
+          attrs.dynamicClassExprs.length > 0
+            ? joinExprs(attrs.dynamicClassExprs)
+            : attrs.hasEmptyStaticClass
+              ? '""'
+              : 'undefined'
+        let cssArg =
+          cssClassExprs.length === 0
+            ? ''
+            : !hasDynamicCss
+              ? `, ${JSON.stringify(staticCssClasses.join(' '))}`
+              : `, ${joinExprs(cssClassExprs)}`
         pushHtmlExpr(
-          `${this.use('_ssrClass')}(${JSON.stringify(staticClassStr)}, ${dynClassArg}${dynCssArg})`,
+          `${this.use('_ssrClass')}(${JSON.stringify(staticUserClass)}, ${dynUserArg}${cssArg})`,
         )
       }
 
@@ -1670,27 +1671,17 @@ class FileCompiler {
           staticBuf += ` style="${escapeAttr(joined)}"`
         } else {
           let mixArgs = attrs.dynamicStyleProps
-            .map(([p, e]) => `${JSON.stringify(camelToKebab(p))}, ${JSON.stringify(p)}, ${e}`)
+            .map(([p, e]) => `${JSON.stringify(camelToKebab(p))}, ${e}`)
             .join(', ')
           pushHtmlExpr(`${this.use('_ssrStyleMix')}(${JSON.stringify(joined)}, ${mixArgs})`)
         }
       }
 
       for (let [propName, exprSource] of attrs.dynamicAttrs) {
-        let attrName = !isSvg && !dynamicSvg ? normalizeAttributeName(propName, false) : ''
-        if (
-          attrName &&
-          !EXEC_URL_ATTR.has(attrName) &&
-          !(attrName === 'data' && tag === 'object') &&
-          !shouldStringifyBooleanAttribute(attrName)
-        ) {
-          pushHtmlExpr(`${this.use('_ssrA')}(${JSON.stringify(attrName)}, ${exprSource})`)
-        } else {
-          let svgArg = isSvg ? 'true' : dynamicSvg ? '_c.insideSvg' : 'false'
-          pushHtmlExpr(
-            `${this.use('_ssrAttr')}(${JSON.stringify(tag)}, ${JSON.stringify(propName)}, ${exprSource}, ${svgArg})`,
-          )
-        }
+        let svgArg = isSvg ? ', true' : dynamicSvg ? ', _c.insideSvg' : ''
+        pushHtmlExpr(
+          `${this.use('_ssrAttr')}(${JSON.stringify(tag)}, ${JSON.stringify(propName)}, ${exprSource}${svgArg})`,
+        )
       }
 
       if (isVoid) {
@@ -1704,17 +1695,24 @@ class FileCompiler {
         let switchesSvg = tag === 'svg' || tag === 'foreignObject'
         let bumpDepth = !depthBumped && sigChildren.some((c) => c.type !== 'JSXText')
         let prevSvgVar = switchesSvg ? `_ps${this.nextSsrLoopId++}` : null
-        if (prevSvgVar)
-          emitStmt(`let ${prevSvgVar} = _c.insideSvg; _c.insideSvg = ${tag === 'svg'}`)
-        if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth++')
-        emitChildren(sigChildren, isSvg, dynamicSvg, depthBumped || bumpDepth || switchesSvg)
-        if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth--')
-        if (prevSvgVar) emitStmt(`_c.insideSvg = ${prevSvgVar}`)
+        if (prevSvgVar || bumpDepth) {
+          if (prevSvgVar) emitStmt(`let ${prevSvgVar} = _c.insideSvg`)
+          emitStmt('try {')
+          if (prevSvgVar) emitStmt(`_c.insideSvg = ${tag === 'svg'}`)
+          if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth++')
+          emitChildren(sigChildren, isSvg, dynamicSvg, depthBumped || bumpDepth || switchesSvg)
+          emitStmt('} finally {')
+          if (bumpDepth) emitStmt('if (_c.documentSegments.depth !== undefined) _c.elementDepth--')
+          if (prevSvgVar) emitStmt(`_c.insideSvg = ${prevSvgVar}`)
+          emitStmt('}')
+        } else {
+          emitChildren(sigChildren, isSvg, dynamicSvg, depthBumped)
+        }
       }
       staticBuf += `</${tag}>`
     }
 
-    emitExpr(expr, initialIsSvg, !initialIsSvg, false)
+    emitExpr(expr, initialIsSvg, initialMayBeSvg, initialDepthBumped)
     flushHtml()
     return stmts.join('\n')
   }
@@ -1743,13 +1741,12 @@ class FileCompiler {
     let prevBlockId = this.nextBlockId
     let prevHoistedLen = this.hoistedDecls.length
     let prevRuntime = new Set(this.usedRuntime)
-    let prevVdomFallback = this.usesVdomFallback
     let prevInlinedCss = new Set(this.inlinedCssBindings)
     let rollback = () => {
       this.nextBlockId = prevBlockId
       this.hoistedDecls.length = prevHoistedLen
       this.usedRuntime = prevRuntime
-      this.usesVdomFallback = prevVdomFallback
+      this.usesVdomFallback = true
       this.inlinedCssBindings = prevInlinedCss
       return false
     }
@@ -1798,9 +1795,16 @@ class FileCompiler {
         return [node.start, node.end, `{ ${compiled}; return }`]
       })
       if (!anyWork) return rollback()
+      let endsWithReturn =
+        body.body.length > 0 && body.body[body.body.length - 1].type === 'ReturnStatement'
+      let fallthroughEdit: TextEdit[] =
+        !isServer && !endsWithReturn
+          ? [[body.end - 1, body.end - 1, `\n${this.use('_empty')}(_s)\n`]]
+          : []
       this.edits.push(
         [renderFn.start, body.start, `${this.use(wrapName)}(${params} => `],
         ...subEdits,
+        ...fallthroughEdit,
         [body.end, renderFn.end, `${fallbackArg})`],
       )
       return true
@@ -1818,13 +1822,13 @@ class FileCompiler {
  * Unrecognized or dynamic patterns seamlessly fall back to the standard JSX runtime.
  *
  * @param source Module source code to transform.
- * @param options Optional filename, target, and runtime import specifier overrides.
- * @returns Transformed source code and whether any component was compiled.
+ * @param options Optional filename, target, runtime import, and source map settings.
+ * @returns Transformed source code, whether any component was compiled, and an optional source map.
  */
 export function compileRemixBlocks(source: string, options: CompileOptions = {}): CompileResult {
   let target = options.target ?? 'client'
   let filename = options.filename ?? 'module.tsx'
-  let includeFallback = options.includeFallback ?? target === 'server'
+  let includeFallback = target === 'server'
   let lang: 'tsx' | 'jsx' | 'ts' | 'js' = filename.endsWith('.tsx')
     ? 'tsx'
     : filename.endsWith('.jsx')
@@ -1837,12 +1841,8 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
   let parsed = parseSync(filename, source, { lang, sourceType: 'module' })
   if (parsed.errors.length > 0) return { code: source, changed: false }
 
-  let extra = options.componentImportSpecifiers ? new Set(options.componentImportSpecifiers) : null
-  let isRemixSpec = (spec: string) =>
-    REMIX_COMPONENT_SPECIFIERS.has(spec) || Boolean(extra?.has(spec))
-  let isJsxRuntimeSpec = (spec: string) =>
-    REMIX_JSX_RUNTIME_SPECIFIERS.has(spec) ||
-    (Boolean(extra?.has(spec)) && /jsx-(?:dev-)?runtime(?:\.[cm]?[jt]s)?$/.test(spec))
+  let isRemixSpec = (spec: string) => REMIX_COMPONENT_SPECIFIERS.has(spec)
+  let isJsxRuntimeSpec = (spec: string) => REMIX_JSX_RUNTIME_SPECIFIERS.has(spec)
   let imports = collectRemixImports(parsed.program, isRemixSpec, isJsxRuntimeSpec)
   let runtimePrefix =
     imports.usesRemixPackage && !imports.usesScopedPackage
@@ -1855,14 +1855,7 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
     lowerJsxRuntimeCalls(parsed.program, imports, source)
   }
   let staticCss = collectStaticCssBindings(parsed.program, imports, target === 'client')
-  let compiler = new FileCompiler(
-    source,
-    imports,
-    staticCss,
-    target,
-    includeFallback,
-    Boolean(options.syncStaticOnHydrate),
-  )
+  let compiler = new FileCompiler(source, imports, staticCss, target, includeFallback)
 
   let mixinSetupNames = new Set<string>()
   walkAst(parsed.program, (node) => {
@@ -1883,15 +1876,28 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
       return
     }
     let fn = node as OxcFunction | ArrowFunctionExpression
+    let varInitId =
+      parent?.type === 'VariableDeclarator' &&
+      (parent as { id?: { type?: string; name?: string } }).id?.type === 'Identifier'
+        ? (parent as { id: { name: string } }).id.name
+        : null
     if (
       (fn.type === 'FunctionDeclaration' && fn.id && mixinSetupNames.has(fn.id.name)) ||
+      (varInitId !== null && mixinSetupNames.has(varInitId)) ||
+      (fn.type !== 'ArrowFunctionExpression' && fn.generator) ||
       fn.params.length > 1 ||
       fn.async
     ) {
       return
     }
     let renderFn = findReturnedRenderFn(fn)
-    if (renderFn && compiler.transformComponentRenderFn(renderFn, fn)) compiledAny = true
+    if (
+      renderFn &&
+      !compiler.edits.some(([s, e]) => s < e && renderFn.start >= s && renderFn.end <= e) &&
+      compiler.transformComponentRenderFn(renderFn, fn)
+    ) {
+      compiledAny = true
+    }
   })
 
   if (!compiledAny) return { code: source, changed: false }
@@ -1911,14 +1917,17 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
     !includeFallback &&
     !compiler.usesVdomFallback &&
     imports.vdomApis.size === 0 &&
-    imports.createRoot.size > 0
+    imports.createRoot.size > 0 &&
+    !hasUncompiledNonRootJsx(parsed.program, compiler.edits)
   ) {
     for (let stmt of parsed.program.body) {
-      if (stmt.type !== 'ImportDeclaration' || !isRemixSpec(stmt.source.value)) continue
+      if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') continue
+      if (!isRemixSpec(stmt.source.value)) continue
+      if (stmt.specifiers.some((s) => s.type !== 'ImportSpecifier')) continue
       let remaining: string[] = []
       let removedAny = false
       for (let spec of stmt.specifiers) {
-        if (spec.type === 'ImportSpecifier') {
+        if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
           let imported =
             spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
           if (imported === 'createRoot') {
@@ -1985,10 +1994,10 @@ function collectRemixImports(
     on: new Set(),
     ref: new Set(),
     css: new Set(),
-    createMixin: new Set(['createMixin']),
+    createMixin: new Set(),
     createRoot: new Set(),
     vdomApis: new Set(),
-    fragment: new Set(['Fragment']),
+    fragment: new Set(),
     portal: new Set(),
     frame: new Set(),
     jsxFns: new Set(),
@@ -2004,11 +2013,12 @@ function collectRemixImports(
     } else if (specVal === '@remix-run/component' || specVal.startsWith('@remix-run/component/')) {
       result.usesScopedPackage = true
     }
+    if (stmt.importKind === 'type') continue
     if (isJsxRuntimeSpec(specVal)) {
       for (let spec of stmt.specifiers) {
         if (spec.type === 'ImportNamespaceSpecifier') {
           result.jsxNamespaces.add(spec.local.name)
-        } else if (spec.type === 'ImportSpecifier') {
+        } else if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
           let imported =
             spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
           if (JSX_RUNTIME_FNS.has(imported)) result.jsxFns.add(spec.local.name)
@@ -2019,7 +2029,7 @@ function collectRemixImports(
     }
     if (!isRemixSpec(specVal)) continue
     for (let spec of stmt.specifiers) {
-      if (spec.type !== 'ImportSpecifier') continue
+      if (spec.type !== 'ImportSpecifier' || spec.importKind === 'type') continue
       let imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
       let entry = IMPORT_MAP[imported]
       if (entry) {
@@ -2106,9 +2116,9 @@ function collectStaticCssBindings(
             allStatic = false
             break
           }
-          let key = getStaticObjectKey(prop)
-          let val = key !== null ? resolveInit(prop.value) : null
-          if (key === null || !val || val.length !== 1) {
+          let key = getStaticKey(prop.key, prop.computed)
+          let val = key !== null && key !== '__proto__' ? resolveInit(prop.value) : null
+          if (key === null || key === '__proto__' || !val || val.length !== 1) {
             allStatic = false
             break
           }
@@ -2121,16 +2131,25 @@ function collectStaticCssBindings(
   return { vars, maps }
 }
 
-function getStaticMemberKey(node: Expression & { type: 'MemberExpression' }): string | null {
-  if (!node.computed && node.property.type === 'Identifier') return node.property.name
-  if (
-    node.computed &&
-    node.property.type === 'Literal' &&
-    (typeof node.property.value === 'string' || typeof node.property.value === 'number')
-  ) {
-    return String(node.property.value)
-  }
-  return null
+function hasUncompiledNonRootJsx(program: Program, edits: TextEdit[]): boolean {
+  let ranges = edits.filter(([s, e]) => s < e)
+  return walkAst(program, (node, parent, key) => {
+    if (node.type !== 'JSXElement' && node.type !== 'JSXFragment') return
+    if (ranges.some(([s, e]) => node.start >= s && node.end <= e)) return
+    if (node.type === 'JSXElement' && parent?.type === 'CallExpression' && key === 'arguments') {
+      let callee = (parent as unknown as CallExpression).callee
+      if (
+        callee.type === 'MemberExpression' &&
+        !callee.computed &&
+        callee.property.type === 'Identifier' &&
+        callee.property.name === 'render'
+      ) {
+        let info = getJsxTagInfo(node as unknown as JSXElement)
+        if (info?.isComponent) return
+      }
+    }
+    return true
+  })
 }
 
 function isFalsyLiteral(node: Expression): boolean {
@@ -2204,7 +2223,7 @@ function lowerJsxRuntimeCalls(node: unknown, imports: RemixImports, source: stri
   if (isFragment && keyArg) return n
 
   let isHost =
-    tagArg.type === 'Literal' && typeof tagArg.value === 'string' && tagArg.value.length > 0
+    tagArg.type === 'Literal' && typeof tagArg.value === 'string' && HOST_TAG_RE.test(tagArg.value)
   let isComp = !isFragment && !isHost && isStaticMemberChain(tagArg)
   if (!isFragment && !isHost && !isComp) return n
 
@@ -2235,7 +2254,7 @@ function lowerJsxRuntimeCalls(node: unknown, imports: RemixImports, source: stri
       continue
     }
     if (prop.kind !== 'init' || prop.computed) return n
-    let keyName = getStaticObjectKey(prop)
+    let keyName = getStaticKey(prop.key, prop.computed)
     if (keyName === null) return n
     if (keyName === 'children') {
       if (sawChildren) return n
@@ -2290,6 +2309,7 @@ function lowerJsxRuntimeCalls(node: unknown, imports: RemixImports, source: stri
     childrenProp === null
       ? []
       : childrenProp.type === 'ArrayExpression' &&
+          (!isComp || childrenProp.elements.length >= 2) &&
           !childrenProp.elements.some((el) => !el || el.type === 'SpreadElement')
         ? (childrenProp.elements as Expression[]).map(exprToChild)
         : [exprToChild(childrenProp)]
@@ -2429,12 +2449,46 @@ function addPatternNames(pat: unknown, names: Set<string>): void {
   else if (p.type === 'RestElement') addPatternNames(p.argument, names)
 }
 
-function collectDeclaredNames(stmts: Statement[]): Set<string> {
-  let names = new Set<string>()
+function collectDeclaredNames(stmts: Statement[], names = new Set<string>()): Set<string> {
   for (let stmt of stmts) {
     if (stmt.type === 'VariableDeclaration') {
       for (let decl of stmt.declarations) addPatternNames(decl.id, names)
-    } else if (stmt.type === 'FunctionDeclaration' && stmt.id) names.add(stmt.id.name)
+    } else if (
+      (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
+      stmt.id
+    ) {
+      names.add(stmt.id.name)
+    } else if (stmt.type === 'BlockStatement') {
+      collectDeclaredNames(stmt.body, names)
+    } else if (stmt.type === 'IfStatement') {
+      collectDeclaredNames([stmt.consequent], names)
+      if (stmt.alternate) collectDeclaredNames([stmt.alternate], names)
+    } else if (stmt.type === 'SwitchStatement') {
+      for (let c of stmt.cases) collectDeclaredNames(c.consequent, names)
+    } else if (stmt.type === 'TryStatement') {
+      collectDeclaredNames(stmt.block.body, names)
+      if (stmt.handler) {
+        if (stmt.handler.param) addPatternNames(stmt.handler.param, names)
+        collectDeclaredNames(stmt.handler.body.body, names)
+      }
+      if (stmt.finalizer) collectDeclaredNames(stmt.finalizer.body, names)
+    } else if (stmt.type === 'ForStatement') {
+      if (stmt.init?.type === 'VariableDeclaration') {
+        for (let decl of stmt.init.declarations) addPatternNames(decl.id, names)
+      }
+      collectDeclaredNames([stmt.body], names)
+    } else if (stmt.type === 'ForInStatement' || stmt.type === 'ForOfStatement') {
+      if (stmt.left.type === 'VariableDeclaration') {
+        for (let decl of stmt.left.declarations) addPatternNames(decl.id, names)
+      }
+      collectDeclaredNames([stmt.body], names)
+    } else if (
+      stmt.type === 'WhileStatement' ||
+      stmt.type === 'DoWhileStatement' ||
+      stmt.type === 'LabeledStatement'
+    ) {
+      collectDeclaredNames([stmt.body], names)
+    }
   }
   return names
 }
@@ -2560,15 +2614,23 @@ function getJsxAttrName(attr: JSXAttribute): string | null {
   return null
 }
 
-function getStaticObjectKey(prop: { key: Expression | Node; computed: boolean }): string | null {
-  if (!prop.computed && prop.key.type === 'Identifier') return prop.key.name
-  if (
-    prop.key.type === 'Literal' &&
-    (typeof prop.key.value === 'string' || typeof prop.key.value === 'number')
-  ) {
-    return String(prop.key.value)
+function getStaticKey(key: Expression | Node, computed: boolean): string | null {
+  if (!computed && key.type === 'Identifier') return key.name
+  if (key.type === 'Literal' && (typeof key.value === 'string' || typeof key.value === 'number')) {
+    return String(key.value)
   }
   return null
+}
+
+function mayConflictCssProp(a: string, b: string): boolean {
+  if (a === b || a === 'all' || b === 'all') return true
+  if (a.startsWith(`${b}-`) || b.startsWith(`${a}-`)) return true
+  return (
+    (a === 'gap' && (b === 'row-gap' || b === 'column-gap')) ||
+    (b === 'gap' && (a === 'row-gap' || a === 'column-gap')) ||
+    (a === 'inset' && /^(?:top|right|bottom|left)$/.test(b)) ||
+    (b === 'inset' && /^(?:top|right|bottom|left)$/.test(a))
+  )
 }
 
 const NOT_STATIC = Symbol('NOT_STATIC')
@@ -2605,8 +2667,8 @@ function tryEvalStaticStyleObject(node: Node): Record<string, unknown> | null {
   if (node.type !== 'ObjectExpression') return null
   let out: Record<string, unknown> = {}
   for (let prop of node.properties) {
-    if (prop.type !== 'Property') return null
-    let key = getStaticObjectKey(prop)
+    if (prop.type !== 'Property' || prop.kind !== 'init' || prop.method) return null
+    let key = getStaticKey(prop.key, prop.computed)
     if (key === null) return null
     let prim = tryEvalStaticPrimitive(prop.value)
     if (prim !== NOT_STATIC) out[key] = prim
@@ -2623,8 +2685,11 @@ function isLikelyTextExpression(expr: Expression): boolean {
   let e = unwrapParens(expr)
   return (
     e.type === 'TemplateLiteral' ||
-    e.type === 'Literal' ||
-    e.type === 'BinaryExpression' ||
+    (e.type === 'Literal' &&
+      (typeof e.value === 'string' ||
+        typeof e.value === 'number' ||
+        typeof e.value === 'bigint')) ||
+    (e.type === 'BinaryExpression' && TEXT_BINARY_OPS.has(e.operator)) ||
     (e.type === 'CallExpression' &&
       e.callee.type === 'MemberExpression' &&
       !e.callee.computed &&
@@ -2680,10 +2745,17 @@ function buildOutput(
   includeMap: boolean,
 ): { code: string; map?: SourceMap } {
   let ms = new MagicString(source)
+  let shebangEnd = 0
+  if (source.startsWith('#!')) {
+    let nl = source.indexOf('\n')
+    shebangEnd = nl === -1 ? source.length : nl + 1
+  }
   if (insertPos === 0) {
-    ms.prepend(`${header}\n${hoisted}`)
+    if (shebangEnd > 0) ms.appendLeft(shebangEnd, `${header}\n${hoisted}`)
+    else ms.prepend(`${header}\n${hoisted}`)
   } else {
-    ms.prepend(header)
+    if (shebangEnd > 0) ms.appendLeft(shebangEnd, header)
+    else ms.prepend(header)
     ms.appendRight(insertPos, `\n${hoisted}`)
   }
   let pos = 0

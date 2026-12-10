@@ -64,6 +64,7 @@ For the ideas behind these principles, read [Wake up, Remix!](https://remix.run/
 - [auth-middleware](packages/auth-middleware): Pluggable authentication middleware for Remix
 - [cli](packages/cli): Command-line interface for Remix
 - [component](packages/component): Component runtime with server rendering and browser hydration
+- [component-compiler](packages/component-compiler): Zero-VDOM Oxc compiler and module loaders for Remix components
 - [component-hmr](packages/component-hmr): Hot module replacement runtime and transforms for Remix components
 - [compression-middleware](packages/compression-middleware): Middleware for compressing HTTP responses
 - [cookie](packages/cookie): A toolkit for working with cookies in JavaScript

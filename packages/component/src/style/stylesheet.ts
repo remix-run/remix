@@ -470,16 +470,8 @@ export class DirectCssState {
       return false
     }
 
-    let runtime = frame.$runtime as FrameStyleRuntime
-    invariant(runtime, 'css mixin requires frame runtime')
+    let runtime = getFrameStyleRuntime(frame)
     let styleManager = runtime.styleManager
-    if (!styleManager && !runtime.styleCache) {
-      styleManager = runtime.styleManager = getDefaultStyleManager()
-    }
-    if (runtime.styleRoot && styleManager) {
-      styleManager.adoptServerStyles?.(runtime.styleRoot)
-      runtime.styleRoot = undefined
-    }
     let styleCache = runtime.styleCache ?? clientStyleCache
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
     this.styleManager = styleManager
@@ -616,99 +608,76 @@ function hashStyle(str: string): string {
 }
 
 function styleToCss(styles: StyleObject, selector: string, compact = false): string {
-  let preludeAtRules: string[] = []
-  let atRules: string[] = []
-  let pad = compact ? '' : '  '
-  let ind = (text: string) => (compact ? text : text.replace(/[^\n]+/g, '  $&'))
-  let body = styleBodyToCss(
-    styles,
-    pad,
-    (key, record) => {
-      if (!key.startsWith('@')) return nestedRuleToCss(key, record, pad, compact)
-      if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
-        preludeAtRules.push(ruleToCss(key, ind(keyframesBodyToCss(record, compact)), '', compact))
-      } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
-        let inner = styleToCss(record, selector, compact) || ruleToCss(selector, '', '', compact)
-        atRules.push(ruleToCss(key, ind(inner), '', compact))
-      } else {
-        preludeAtRules.push(ruleToCss(key, atRuleBodyToCss(record, pad, compact), '', compact))
-      }
-    },
-    compact,
-  )
-
-  if (body) preludeAtRules.push(ruleToCss(selector, body, '', compact))
-  return preludeAtRules.concat(atRules).join(compact ? '' : '\n')
-}
-
-function styleBodyToCss(
-  styles: StyleObject,
-  pad: string,
-  renderRule?: (key: string, record: StyleObject) => string | undefined,
-  compact = false,
-): string {
-  let declarations: string[] = []
-  let rules: string[] = []
+  let nl = compact ? '' : '\n'
   let sep = compact ? ':' : ': '
+  let step = compact ? '' : '  '
+  let rule = (sel: string, body: string, pad = '') =>
+    compact
+      ? `${sel}{${body}}`
+      : body
+        ? `${pad}${sel} {\n${body}\n${pad}}`
+        : `${pad}${sel} {\n${pad}}`
+  let indent = (text: string) => (compact ? text : text.replace(/[^\n]+/g, '  $&'))
 
-  for (let [key, value] of Object.entries(styles)) {
-    if (isStyleObject(value)) {
-      let rule = renderRule?.(key, value)
-      if (rule) rules.push(rule)
-    } else if (typeof value !== 'boolean') {
-      let normalizedValue = normalizeCssValue(key, value)
-      if (normalizedValue !== undefined) {
-        declarations.push(`${pad}${camelToKebab(key)}${sep}${normalizedValue};`)
+  function bodyToCss(
+    obj: StyleObject,
+    pad: string,
+    renderRule?: (key: string, record: StyleObject) => string | undefined,
+  ): string {
+    let declarations: string[] = []
+    let rules: string[] = []
+    for (let [key, value] of Object.entries(obj)) {
+      if (isStyleObject(value)) {
+        let nested = renderRule?.(key, value)
+        if (nested) rules.push(nested)
+      } else if (typeof value !== 'boolean') {
+        let norm = normalizeCssValue(key, value)
+        if (norm !== undefined) {
+          // Preserve a space token for empty CSS custom properties (`--flag: ;`) in compact mode.
+          let declSep = compact && norm === '' && key.startsWith('--') ? ': ' : sep
+          declarations.push(`${pad}${camelToKebab(key)}${declSep}${norm};`)
+        }
       }
     }
+    return [...declarations, ...rules].join(nl)
   }
 
-  return [...declarations, ...rules].join(compact ? '' : '\n')
-}
-
-function nestedRuleToCss(
-  key: string,
-  styles: StyleObject,
-  pad: string,
-  compact = false,
-): string | undefined {
-  let bodyPad = compact ? '' : pad + '  '
-  let body = styleBodyToCss(
-    styles,
-    bodyPad,
-    (k, r) => nestedRuleToCss(k, r, bodyPad, compact),
-    compact,
-  )
-  if (body) return ruleToCss(key, body, pad, compact)
-}
-
-function ruleToCss(selector: string, body: string, pad = '', compact = false): string {
-  if (compact) return `${selector}{${body}}`
-  return body ? `${pad}${selector} {\n${body}\n${pad}}` : `${pad}${selector} {\n${pad}}`
-}
-
-function keyframesBodyToCss(frames: StyleObject, compact = false): string {
-  let blocks: string[] = []
-  for (let [sel, val] of Object.entries(frames)) {
-    if (isStyleObject(val)) {
-      blocks.push(
-        ruleToCss(sel, styleBodyToCss(val, compact ? '' : '  ', undefined, compact), '', compact),
-      )
-    }
+  function nestedRule(key: string, obj: StyleObject, pad: string): string | undefined {
+    let bodyPad = pad + step
+    let body = bodyToCss(obj, bodyPad, (k, r) => nestedRule(k, r, bodyPad))
+    if (body) return rule(key, body, pad)
   }
-  return blocks.join(compact ? '' : '\n')
-}
 
-function atRuleBodyToCss(styles: StyleObject, pad = '  ', compact = false): string {
-  return styleBodyToCss(
-    styles,
-    pad,
-    (k, r) =>
-      k.startsWith('@')
-        ? ruleToCss(k, atRuleBodyToCss(r, compact ? '' : pad + '  ', compact), pad, compact)
-        : undefined,
-    compact,
-  )
+  function atRuleBody(obj: StyleObject, pad = step): string {
+    return bodyToCss(obj, pad, (k, r) =>
+      k.startsWith('@') ? rule(k, atRuleBody(r, pad + step), pad) : undefined,
+    )
+  }
+
+  function renderTop(obj: StyleObject): string {
+    let preludeAtRules: string[] = []
+    let atRules: string[] = []
+    let body = bodyToCss(obj, step, (key, record) => {
+      if (!key.startsWith('@')) return nestedRule(key, record, step)
+      if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
+        let blocks: string[] = []
+        for (let [frameSel, frameVal] of Object.entries(record)) {
+          if (isStyleObject(frameVal)) blocks.push(rule(frameSel, bodyToCss(frameVal, step)))
+        }
+        preludeAtRules.push(rule(key, indent(blocks.join(nl))))
+      } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
+        let inner = renderTop(record) || rule(selector, '')
+        atRules.push(rule(key, indent(inner)))
+      } else {
+        // Descriptor and generic at-rules (e.g. @property, @font-face, @page, @function)
+        preludeAtRules.push(rule(key, atRuleBody(record)))
+      }
+    })
+    if (body) preludeAtRules.push(rule(selector, body))
+    return preludeAtRules.concat(atRules).join(nl)
+  }
+
+  return renderTop(styles)
 }
 
 function isEmptyStyle(styles: CSSProps): boolean {
@@ -731,11 +700,12 @@ export function processStyleClass(
   if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
 
   let serialized = JSON.stringify(styles)
-  let entry = cache.get(serialized)
+  let cacheKey = compact ? `\0${serialized}` : serialized
+  let entry = cache.get(cacheKey)
   if (!entry) {
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = { selector, css: styleToCss(styles, `.${selector}`, compact) }
-    cache.set(serialized, entry)
+    cache.set(cacheKey, entry)
   }
   if (isFrozenClient) styleObjectCache.set(styles, entry)
   return entry

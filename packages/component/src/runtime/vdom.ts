@@ -24,6 +24,7 @@ import {
   componentStalenessCheck,
   defaultBlockDriver,
   defaultMixinDriver,
+  defaultVdomBridge,
   DIRECT_CSS,
   DIRECT_EVENT,
   Fragment,
@@ -58,8 +59,8 @@ import type {
   CssMixinRuntimeDescriptor,
   DirectCssState,
   DirectCssSync,
-} from '../style/css-mixin.ts'
-import type { StyleManager } from '../style/stylesheet.ts'
+  StyleManager,
+} from '../style/stylesheet.ts'
 
 import {
   ComponentInstance,
@@ -67,11 +68,15 @@ import {
   createControlledStateForElement,
   createFrameHandle,
   createScheduler,
+  detectHydrateEdit,
   EMPTY_PROPS,
+  enqueueHydrateEditReplay,
   excludePortalRanges,
   getDeepActiveElement,
   getFrameFrames,
   getStableIndexes,
+  hasFocusedDescendant,
+  hasServerContent,
   isElementNode,
   isStyleObject,
   nextHydrationNode,
@@ -227,13 +232,6 @@ export function createRoot(container: HTMLElement, options: VirtualRootOptions =
   return createVirtualRoot(container, start, options, undefined, undefined, undefined, styleRoot)
 }
 
-function hasServerContent(container: HTMLElement): boolean {
-  // Templates serialize their content fragment. For ordinary elements, a child tag
-  // proves there is markup without serializing the entire subtree.
-  if (container.localName !== 'template' && container.firstElementChild) return true
-  return container.innerHTML.trim() !== ''
-}
-
 function createVirtualRoot(
   parent: ParentNode,
   hydrationStart: Node | null,
@@ -243,6 +241,7 @@ function createVirtualRoot(
   pendingHydrationId?: string,
   styleRoot?: HTMLElement,
 ): VirtualRoot {
+  if (!defaultVdomBridge) setDefaultVdomBridge(vdomBridge)
   let vroot: CommittedVNode | null = null
   let currentElement: RemixNode | undefined
   let styles = options.styleManager
@@ -589,6 +588,7 @@ export type RootVNode = {
   _rangeEnd?: Node
   _hid?: string
   _nonces?: ResourceNonces
+  _blockParent?: { kind: string; _parent?: any } | null
 }
 
 export interface ReconcileContext {
@@ -1767,20 +1767,7 @@ function reconcileRawHost(
       if (lowerTag === 'option' && dom instanceof HTMLOptionElement) {
         patchTargetProps = { ...resolved, selected: undefined }
       }
-      if (
-        lowerTag === 'input' &&
-        dom instanceof HTMLInputElement &&
-        (dom.type === 'checkbox' || dom.type === 'radio')
-      ) {
-        if (dom.checked !== dom.defaultChecked) editedBeforeHydration = 'checked'
-      } else if (
-        (dom instanceof HTMLInputElement || dom instanceof HTMLTextAreaElement) &&
-        dom.value !== dom.defaultValue
-      ) {
-        let pristine = dom.cloneNode() as HTMLInputElement | HTMLTextAreaElement
-        pristine.value = dom.defaultValue
-        if (pristine.value !== dom.value) editedBeforeHydration = 'value'
-      }
+      editedBeforeHydration = detectHydrateEdit(dom, lowerTag)
       if (editedBeforeHydration) {
         patchTargetProps = { ...patchTargetProps, [editedBeforeHydration]: undefined }
       }
@@ -1880,26 +1867,7 @@ function reconcileRawHost(
       }
     }
 
-    if (editedBeforeHydration) {
-      let el = dom
-      scheduler.enqueueTasks([
-        () => {
-          if (
-            !el.isConnected ||
-            (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
-          )
-            return
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-          if (
-            el.ownerDocument.activeElement !== el ||
-            (el instanceof HTMLInputElement &&
-              /^(?:checkbox|radio|range|color|file)$/.test(el.type))
-          ) {
-            el.dispatchEvent(new Event('change', { bubbles: true }))
-          }
-        },
-      ])
-    }
+    if (editedBeforeHydration) enqueueHydrateEditReplay(dom, scheduler)
 
     let cleanup = targetHead ? CLEANUP_HAS_WORK | CLEANUP_NO_BULK : CLEANUP_NONE
     if (aux) {
@@ -2006,20 +1974,21 @@ export function renderComponent(
   if (handle instanceof ComponentInstance) {
     let fn = handle.ensureSetup(next.props)
     if (COMPILED_RENDER in fn) {
-      let driver = defaultBlockDriver as BlockDriver | undefined
+      let driver = defaultBlockDriver
       invariant(driver, 'Compiled block runtime is not loaded')
-      if (handle.hasContextValue()) {
+      let syncCtx = () => {
         let parentCtx = next._parent._ctx
-        if (!next._ctx || next._ctx === parentCtx) {
-          let map = new Map(parentCtx)
-          map.set(next.type, handle)
-          next._ctx = map
+        if (handle.hasContextValue()) {
+          if (!next._ctx || next._ctx === parentCtx) {
+            next._ctx = new Map(parentCtx).set(next.type, handle)
+          } else {
+            next._ctx.set(next.type, handle)
+          }
         } else {
-          next._ctx.set(next.type, handle)
+          next._ctx = parentCtx
         }
-      } else {
-        next._ctx = next._parent._ctx
       }
+      syncCtx()
       let committed = next as CommittedComponentNode
       committed._content = driver.renderCompiledComponent(
         currContent,
@@ -2031,6 +2000,7 @@ export function renderComponent(
         anchor,
         cursor,
       )
+      syncCtx()
       committed._cleanup =
         CLEANUP_HAS_WORK | (committed._content._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK)
       handle.setScheduleUpdate(scheduler, committed, domParent)
@@ -2038,7 +2008,7 @@ export function renderComponent(
       if (compiledTasks.length > 0) scheduler.enqueueTasks(compiledTasks)
       return committed
     }
-    element = handle.renderValue(next.props)
+    element = handle.renderValue()
     tasks = handle.flushTasks()
     let parentCtx = next._parent._ctx
     if (handle.hasContextValue() || parentCtx?.has(next.type)) {
@@ -2173,11 +2143,14 @@ function performHostNodeRemoval(
 }
 
 function getRawKey(raw: unknown): Key | undefined {
-  return isBrandedElement(raw) ? raw.key : undefined
+  if (isBrandedElement(raw)) return raw.key
+  if (isBlockThunk(raw)) return (raw as { key?: Key }).key
+  return undefined
 }
 
 function getRawType(raw: unknown): CommittedVNode['type'] | undefined {
   if (isBrandedElement(raw)) return raw.type as CommittedVNode['type']
+  if (isBlockThunk(raw)) return (raw as { def: unknown }).def
   if (isEmptyChild(raw)) return false
   if (isPrimitiveChild(raw)) return null
   if (Array.isArray(raw)) return Fragment
@@ -2677,9 +2650,7 @@ function patchKeyedRawChildren(
 
   stableCursor = stableIndexes.length - 1
   let placementAnchor: Node | null = anchor ?? null
-  let focused = getDeepActiveElement(domParent.getRootNode())
-  let body = domParent.ownerDocument?.body
-  let checkFocus = !!(focused && focused !== body && domParent.contains(focused))
+  let checkFocus = hasFocusedDescendant(domParent)
   for (let i = newLen - 1; i >= 0; i--) {
     let nextNode = result[i]
     if (stableIndexes[stableCursor] === i) stableCursor--
@@ -2928,5 +2899,3 @@ const vdomBridge: VdomBridge = {
   findNextSiblingDomAnchor,
   findContextFromAncestry,
 }
-
-setDefaultVdomBridge(vdomBridge)

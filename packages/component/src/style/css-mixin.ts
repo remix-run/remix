@@ -9,16 +9,7 @@ import {
   processStyleClass,
   type CssMixinRuntimeDescriptor,
   type CSSProps,
-  type DirectCssSync,
 } from './stylesheet.ts'
-
-export {
-  DirectCssState,
-  processStyleClass,
-  type CssMixinRuntimeDescriptor,
-  type CSSProps,
-  type DirectCssSync,
-}
 
 /**
  * Descriptor produced by `css(...)` for composing generated styles with other host mixins.

@@ -183,7 +183,7 @@ const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => 
 }
 
 // Keep the browser's direct event path tied to the setup identity without pulling in MixinRuntime.
-const onMixinType = Object.assign(onMixinSetup, {
+const onMixinType = /* @__PURE__ */ Object.assign(onMixinSetup, {
   __rmxMixinSsr: false,
   [DIRECT_EVENT]: syncDirectEvents,
 })

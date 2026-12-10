@@ -1,54 +1,22 @@
+import type { LoadHookContext, LoadFnOutput } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import { compileRemixBlocks, type CompileOptions } from './compiler.ts'
 
-interface ModuleLoadContext {
-  conditions: string[]
-  format: string | null | undefined
-  importAttributes: Record<string, string | undefined>
-  moduleUrl?: string
-}
-
-type ModuleFloat16Array = typeof globalThis extends {
-  Float16Array: { prototype: infer array }
-}
-  ? array
-  : never
-
-type ModuleTypedArray =
-  | Uint8Array
-  | Uint8ClampedArray
-  | Uint16Array
-  | Uint32Array
-  | Int8Array
-  | Int16Array
-  | Int32Array
-  | BigUint64Array
-  | BigInt64Array
-  | ModuleFloat16Array
-  | Float32Array
-  | Float64Array
-
-type ModuleLoadSource = string | ArrayBuffer | ModuleTypedArray
-
-interface ModuleLoadResult {
-  format: string | null | undefined
-  shortCircuit?: boolean
-  source?: ModuleLoadSource
-}
-
-type NextModuleLoader = (url: string, context?: Partial<ModuleLoadContext>) => ModuleLoadResult
-
+type ModuleLoadContext = LoadHookContext & { moduleUrl?: string }
+type NextModuleLoader = (url: string, context?: Partial<ModuleLoadContext>) => LoadFnOutput
 type ModuleLoader = (
   url: string,
   context: ModuleLoadContext,
   nextLoad: NextModuleLoader,
-) => ModuleLoadResult
+) => LoadFnOutput
 
+/** Options accepted by {@link createAssetsComponentCompilerLoader} and {@link createServerComponentCompilerModuleHooks}. */
 export type ComponentCompilerLoaderOptions = Omit<CompileOptions, 'filename' | 'target'>
 
+const textDecoder = new TextDecoder()
 const INLINE_SOURCE_MAP_RE =
-  /(?:\/\/# sourceMappingURL=data:application\/json;base64,[A-Za-z0-9+/=]+|\/\*# sourceMappingURL=data:application\/json;base64,[A-Za-z0-9+/=]+ \*\/)\s*$/
+  /(?:\/\/# sourceMappingURL=data:application\/json;(?:charset=utf-8;)?base64,[A-Za-z0-9+/=]+|\/\*# sourceMappingURL=data:application\/json;(?:charset=utf-8;)?base64,[A-Za-z0-9+/=]+ \*\/)\s*$/
 
 /**
  * Creates a `remix/assets` module loader that compiles browser modules with `compileRemixBlocks`.
@@ -79,26 +47,45 @@ export function createServerComponentCompilerModuleHooks(
   }
 }
 
+function fileUrlToFilename(url: string, format: string | null | undefined): string {
+  let filePath: string
+  try {
+    filePath = fileURLToPath(url)
+  } catch {
+    filePath = new URL(url).pathname
+  }
+  let normalized = filePath.replaceAll('\\', '/')
+  return format === 'module-typescript' ? normalized : normalized.replace(/\.[cm]?[jt]sx?$/, '.js')
+}
+
 function transformLoadResult(
   url: string,
   context: ModuleLoadContext,
-  result: ModuleLoadResult,
+  result: LoadFnOutput,
   target: 'client' | 'server',
   options: ComponentCompilerLoaderOptions,
-): ModuleLoadResult {
+): LoadFnOutput {
   if (!url.startsWith('file:')) return result
-  if (result.format !== undefined && result.format !== null && result.format !== 'module') {
+  if (url.includes('/node_modules/') && !url.includes('/@remix-run/ui/')) return result
+  if (
+    result.format !== undefined &&
+    result.format !== null &&
+    result.format !== 'module' &&
+    result.format !== 'module-typescript'
+  ) {
     return result
   }
   if (result.source === undefined || result.source === null) return result
 
   let rawSource =
-    typeof result.source === 'string' ? result.source : new TextDecoder().decode(result.source)
-  if (!rawSource.includes('jsx') && !rawSource.includes('component')) return result
+    typeof result.source === 'string' ? result.source : textDecoder.decode(result.source)
+  if (!rawSource.includes('remix/component') && !rawSource.includes('@remix-run/component')) {
+    return result
+  }
 
   let hadInlineMap = INLINE_SOURCE_MAP_RE.test(rawSource)
   let stripped = hadInlineMap ? rawSource.replace(INLINE_SOURCE_MAP_RE, '') : rawSource
-  let filename = fileURLToPath(url).replace(/\.[cm]?[jt]sx?$/, '.js')
+  let filename = fileUrlToFilename(url, result.format)
   let compiled = compileRemixBlocks(stripped, {
     ...options,
     filename,

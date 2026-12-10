@@ -201,10 +201,6 @@ export class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
     this.#vParent = vParent
   }
 
-  setContextOverride(fn: ((type: ElementFunction) => unknown) | undefined): void {
-    this.#getContextOverride = fn
-  }
-
   ensureSetup(nextProps?: ElementProps): RenderFn {
     if (nextProps !== undefined) {
       syncProps(this.props, nextProps, !this.#hasSyncedProps)
@@ -522,7 +518,12 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
 
         for (let [vnode, domParent] of batch) {
           let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+          for (
+            let p: { kind: string; _parent?: any; _blockParent?: any } | null | undefined =
+              vnode._parent;
+            p;
+            p = p.kind === 'root' ? p._blockParent : p._parent
+          ) {
             if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
               skipped = true
               break
@@ -535,12 +536,7 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
             if (blockTarget._blockUpdate) {
               blockTarget._blockUpdate()
             } else {
-              ;(defaultVdomBridge as VdomBridge | undefined)?.renderComponent(
-                vnode._content,
-                vnode,
-                domParent,
-                vnode._context,
-              )
+              defaultVdomBridge?.renderComponent(vnode._content, vnode, domParent, vnode._context)
             }
             restoreAncestorSelect(domParent)
           } catch (error) {
@@ -871,7 +867,13 @@ const BOOLEANISH_ATTR = new Set([
   'symmetric',
 ])
 const UNSAFE_PROP = /^on|[\0\t\n\f\r "'/>=]/i
-export const EXEC_URL_ATTR = new Set(['href', 'src', 'action', 'formaction', 'xlink:href'])
+export const EXEC_URL_ATTR: ReadonlySet<string> = new Set([
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'xlink:href',
+])
 const BLOCKED_JS_URL =
   "javascript:throw new Error('Remix has blocked a javascript: URL as a security precaution.')"
 const VENDOR_STYLE_PREFIX = /^(?:-?(?:webkit|moz|ms|o)-|(?:[Ww]ebkit|[Mm]oz|[Mm]s|[Oo])(?=[A-Z]))/
@@ -1222,6 +1224,52 @@ function sanitizeUrlValue(value: unknown): unknown {
   }
   // Browsers ignore leading C0 controls and spaces, plus tabs and newlines within URL schemes.
   return /^javascript:/i.test(str.replace(/^[\0- ]+|[\r\n\t]/g, '')) ? BLOCKED_JS_URL : value
+}
+
+export function hasFocusedDescendant(parent: ParentNode): boolean {
+  let focused = getDeepActiveElement(parent.getRootNode())
+  return focused !== null && focused !== parent.ownerDocument?.body && parent.contains(focused)
+}
+
+export function hasServerContent(container: HTMLElement): boolean {
+  if (container.localName !== 'template' && container.firstElementChild) return true
+  return container.innerHTML.trim() !== ''
+}
+
+export function detectHydrateEdit(el: Element, lowerTag: string): 'value' | 'checked' | undefined {
+  if (
+    lowerTag === 'input' &&
+    el instanceof HTMLInputElement &&
+    (el.type === 'checkbox' || el.type === 'radio')
+  ) {
+    return el.checked !== el.defaultChecked ? 'checked' : undefined
+  }
+  if (
+    (lowerTag === 'input' || lowerTag === 'textarea') &&
+    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+    el.value !== el.defaultValue
+  ) {
+    let pristine = el.cloneNode() as HTMLInputElement | HTMLTextAreaElement
+    pristine.value = el.defaultValue
+    if (pristine.value !== el.value) return 'value'
+  }
+  return undefined
+}
+
+export function enqueueHydrateEditReplay(el: Element, scheduler: Scheduler): void {
+  scheduler.enqueueTasks([
+    () => {
+      if (!el.isConnected || (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked))
+        return
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      if (
+        el.ownerDocument.activeElement !== el ||
+        (el instanceof HTMLInputElement && /^(?:checkbox|radio|range|color|file)$/.test(el.type))
+      ) {
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    },
+  ])
 }
 
 export function sanitizeUrlAttribute(tagName: string, attrName: string, value: unknown): unknown {

@@ -1,5 +1,8 @@
 import type * as dom from './dom.d.ts'
 import type { FragmentProps, Handle, PortalProps, RenderFn } from './component.ts'
+import type { VdomBridge } from './core.ts'
+import type { BlockDriver } from './vdom.ts'
+import type { MixinDriver } from './mixins/mixin.ts'
 
 export type ElementFunction = ((...args: never[]) => unknown) & { readonly name?: string }
 
@@ -126,9 +129,9 @@ export const DIRECT_CSS = Symbol.for('remix.directCss')
 export const COMPILED_RENDER = Symbol.for('remix.compiledRender')
 export const COMPILED_SSR = Symbol.for('remix.compiledSsr')
 export const BLOCK_THUNK = Symbol.for('remix.blockThunk')
-export let defaultMixinDriver: unknown
-export let defaultBlockDriver: unknown
-export let defaultVdomBridge: unknown
+export let defaultMixinDriver: MixinDriver | undefined
+export let defaultBlockDriver: BlockDriver | undefined
+export let defaultVdomBridge: VdomBridge | undefined
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
 export type ComponentStalenessCheck = (type: Function) => boolean
@@ -139,15 +142,15 @@ export function setComponentStalenessCheck(check: ComponentStalenessCheck): void
   componentStalenessCheck = check
 }
 
-export function setDefaultMixinDriver(driver: unknown): void {
+export function setDefaultMixinDriver(driver: MixinDriver): void {
   defaultMixinDriver = driver
 }
 
-export function setDefaultBlockDriver(driver: unknown): void {
+export function setDefaultBlockDriver(driver: BlockDriver): void {
   defaultBlockDriver = driver
 }
 
-export function setDefaultVdomBridge(bridge: unknown): void {
+export function setDefaultVdomBridge(bridge: VdomBridge): void {
   defaultVdomBridge = bridge
 }
 
@@ -175,9 +178,9 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
-const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
+const EMPTY_ELEMENT_PROPS: ElementProps = /* @__PURE__ */ Object.freeze({})
 
-function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
+export function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
   if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
