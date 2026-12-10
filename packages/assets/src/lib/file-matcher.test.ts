@@ -26,6 +26,13 @@ describe('createFileMatcher', () => {
     assert.equal(matcher('/srv/app (copy)2'), false)
   })
 
+  it('matches patterns against the full file path, including the root directory', () => {
+    let matcher = createFileMatcher('**/(?<!public/)*.map', '/srv/public')
+
+    assert.equal(matcher('/srv/public/nested/bundle.map'), true)
+    assert.equal(matcher('/srv/public/bundle.map'), false)
+  })
+
   it('matches files under a Windows drive root directory whose name contains parentheses', () => {
     let matcher = createFileMatcher('app/**', 'C:\\proj (1)')
 

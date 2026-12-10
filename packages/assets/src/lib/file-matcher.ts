@@ -53,11 +53,10 @@ export function createFileMatcher(
     return (filePath) => filePath === resolvedPatternPath
   }
 
-  // A plain stand-in segment replaces the literal prefix on both sides, so picomatch still sees a
-  // directory for the glob to hang off (e.g. `**` keeps matching the shared directory itself).
-  let globMatcher = picomatch(`/_${globPattern}`, { dot: true })
-  return (filePath) =>
-    filePath.startsWith(literalPrefix) && globMatcher(`/_${filePath.slice(literalPrefix.length)}`)
+  let globMatcher = picomatch(literalPrefix.replace(/[*?[\]{}()!+@|]/g, '\\$&') + globPattern, {
+    dot: true,
+  })
+  return (filePath) => globMatcher(filePath)
 }
 
 function containsGlobSyntax(pattern: string): boolean {
