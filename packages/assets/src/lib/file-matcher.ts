@@ -32,8 +32,11 @@ export function createFileMatcher(
   }
   let literalPrefix = patternSegments.slice(0, literalSegmentCount).join('/')
   let globPattern = resolvedPatternPath.slice(literalPrefix.length)
+  let escapedLiteralPrefix = literalPrefix.replace(/["*?[\]{}()!+@|]/g, '\\$&')
 
-  if (!containsGlobSyntax(globPattern)) {
+  // When the shared segments needed escaping, their glob characters must not make a plain path
+  // look like a glob, so only the rest of the pattern is checked.
+  if (!containsGlobSyntax(escapedLiteralPrefix === literalPrefix ? pattern : globPattern)) {
     try {
       resolvedPatternPath = normalizeFilePath(fs.realpathSync(resolvedPatternPath))
     } catch (error) {
@@ -53,9 +56,7 @@ export function createFileMatcher(
     return (filePath) => filePath === resolvedPatternPath
   }
 
-  let globMatcher = picomatch(literalPrefix.replace(/[*?[\]{}()!+@|]/g, '\\$&') + globPattern, {
-    dot: true,
-  })
+  let globMatcher = picomatch(escapedLiteralPrefix + globPattern, { dot: true })
   return (filePath) => globMatcher(filePath)
 }
 

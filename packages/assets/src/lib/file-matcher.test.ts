@@ -47,6 +47,13 @@ describe('createFileMatcher', () => {
     assert.equal(matcher('//server/share/proj 1/app/entry.ts'), false)
   })
 
+  it('matches files under a root directory whose name contains double quotes', () => {
+    let matcher = createFileMatcher('app/**', '/srv/app "(copy)"')
+
+    assert.equal(matcher('/srv/app "(copy)"/app/entry.ts'), true)
+    assert.equal(matcher('/srv/app (copy)/app/entry.ts'), false)
+  })
+
   it('matches files under a root directory whose name contains brackets', () => {
     let matcher = createFileMatcher('app/**', '/srv/with [brackets]')
 
