@@ -468,6 +468,8 @@ export function startNavigationListener(
     },
   })
 
+  // Register once at startup so Remix settles event.finished before user navigatesuccess listeners
+  // can start a follow-up navigation that aborts currentCommitNavigation.
   navigation.addEventListener(
     'navigatesuccess',
     () => {
@@ -540,9 +542,14 @@ export function startNavigationListener(
         frameRedirectEventSignals.set(redirect, event.signal)
         if (redirectCommit) setFrameCommitNavigation(event.signal, redirectCommit)
         let redirectScroll: NavigationInterceptOptions['scroll'] =
-          redirect.resetScroll !== 'manual' && event.hashChange ? 'after-transition' : 'manual'
+          redirect.resetScroll !== 'manual' &&
+          (event.hashChange || Boolean(new URL(event.destination.url).hash))
+            ? 'after-transition'
+            : 'manual'
         interceptNavigation(navigation, event, redirect.resetScroll !== 'manual', {
-          async handler() {},
+          async handler() {
+            if (redirectCommit) redirectCommit.redirectTransition = navigation.transition
+          },
           scroll: redirectScroll,
           focusReset: redirect.resetFocus,
         })
@@ -578,11 +585,12 @@ export function startNavigationListener(
 
       if (event.signal.aborted) return
 
+      let shouldReplacePush = event.navigationType === 'push' && replaceHistory
       let usePrecommitReplace =
-        replaceHistory &&
+        shouldReplacePush &&
         !replayedSubmission &&
         typeof Reflect.get(window, 'NavigationPrecommitController') === 'function'
-      if (replaceHistory && !replayedSubmission && !usePrecommitReplace && event.cancelable) {
+      if (shouldReplacePush && !replayedSubmission && !usePrecommitReplace && event.cancelable) {
         // Earlier engines replay the navigation with the original form or link information before
         // taking ownership of the current navigation state.
         event.preventDefault()
@@ -729,9 +737,8 @@ export function startNavigationListener(
             void redirected?.committed?.catch(() => {})
             if (redirected?.finished) {
               let redirectSignal = frameRedirectEventSignals.get(info)
-              operation.redirectTransition = navigation.transition
               void redirected.finished.then(resolveSuccess, (error) => {
-                if (!redirectSignal || redirectSignal.aborted) {
+                if (!redirectSignal || operation.signal.aborted || isAbortError(error)) {
                   operation.controller.abort(error)
                 } else {
                   completion.reject(error)
@@ -986,6 +993,12 @@ function resetsScrollToTop(event: NavigateEvent): boolean {
   return (
     (event.navigationType === 'push' || event.navigationType === 'replace') &&
     !new URL(event.destination.url).hash
+  )
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
   )
 }
 

@@ -16,7 +16,7 @@ import { trackUnhandledRejections } from './utils.ts'
 //   - unrenderedEntry replacement upgrade (preventing duplicate broken history entries)
 //   - needsFrameReload gating of #hash navigations
 //   - server redirects (same-origin path redirects and same-path #hash redirects)
-//   - earlier navigate listener calling event.preventDefault() during an active navigation
+//   - earlier navigate listener calling event.preventDefault() while idle (portable across engines)
 //   - independent frame.reload() superseding an in-flight navigation
 //   - rmx:navigation listener synchronously starting a superseding navigation
 //   - app.dispose() mid-navigation and post-dispose navigation
@@ -227,17 +227,21 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
           let newKey = `e${state.nextEntryId}`
 
           if (!state.needsFrameReload) {
+            let nextHistory = [
+              ...state.history.slice(0, state.currentIndex + 1),
+              { key: newKey, path: hashTarget },
+            ]
             transitions.push({
               action: { type: 'navigateHash' },
               next: {
                 ...state,
-                history: [
-                  ...state.history.slice(0, state.currentIndex + 1),
-                  { key: newKey, path: hashTarget },
-                ],
+                history: nextHistory,
                 currentIndex: state.currentIndex + 1,
                 nextEntryId: state.nextEntryId + 1,
                 opsLeft: state.opsLeft - 1,
+                unrenderedKey: nextHistory.some((e) => e.key === state.unrenderedKey)
+                  ? state.unrenderedKey
+                  : null,
               },
             })
           } else {
@@ -283,19 +287,20 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
           }
         }
 
-        // 4. An earlier navigate listener calls event.preventDefault():
-        //    Chromium aborts any in-flight NavigateEvent before dispatch, while Remix must ignore
-        //    the prevented event without throwing, mutating history/needsFrameReload, or emitting
-        //    rmx:navigation.
-        transitions.push({
-          action: { type: 'preventedNavigate' },
-          next: {
-            ...state,
-            opsLeft: state.opsLeft - 1,
-            activeNavId: null,
-            navs: abortActiveNav(state.navs, state.activeNavId),
-          },
-        })
+        // 4. An earlier navigate listener calls event.preventDefault() while idle:
+        //    Scoped to activeNavId === null because Chromium aborts an in-flight NavigateEvent
+        //    before dispatching a prevented navigation, whereas Firefox and WebKit leave the
+        //    in-flight NavigateEvent active. In all engines, Remix must ignore the prevented
+        //    event without throwing, mutating history/needsFrameReload, or emitting rmx:navigation.
+        if (state.activeNavId === null) {
+          transitions.push({
+            action: { type: 'preventedNavigate' },
+            next: {
+              ...state,
+              opsLeft: state.opsLeft - 1,
+            },
+          })
+        }
 
         // 5. rmx:navigation listener synchronously triggers a superseding navigation
         if (state.activeNavId === null) {
@@ -449,8 +454,21 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
     needsReloadWheneverInFlight: (state) =>
       state.activeNavId === null || state.needsFrameReload === true,
 
-    announcedCountMatchesNavEvents: (state) =>
-      Object.values(state.navs).filter((nav) => nav.announced).length === state.navEventCount,
+    renderedPathWasResolved: (state) =>
+      state.renderedPath === '/p0' ||
+      Object.values(state.navs).some(
+        (nav) =>
+          nav.phase === 'resolved' && (nav.redirectedTo ?? nav.targetPath) === state.renderedPath,
+      ),
+
+    unrenderedKeyInHistory: (state) =>
+      state.unrenderedKey === null ||
+      state.history.some((entry) => entry.key === state.unrenderedKey),
+
+    needsReloadWhenCurrentUnrendered: (state) =>
+      state.unrenderedKey === null ||
+      state.history[state.currentIndex].key !== state.unrenderedKey ||
+      state.needsFrameReload === true,
 
     disposedHasNoActiveNav: (state) => !state.disposed || state.activeNavId === null,
   },
@@ -504,8 +522,9 @@ async function replayNavigationTrace(
   traceIndex: number,
   flushAnimationFrames: () => void,
 ): Promise<void> {
-  let baseUrl = window.location.href
-  window.history.replaceState(null, '', '/p0')
+  if (toPathnameAndHash(window.location.href) !== '/p0') {
+    window.history.replaceState(null, '', '/p0')
+  }
   document.body.innerHTML = '<main>/p0</main>'
   let baselineSheets = document.adoptedStyleSheets.length
   let modelKeyToRealKey = new Map<string, string>([['e0', window.navigation.currentEntry!.key]])
@@ -581,7 +600,7 @@ async function replayNavigationTrace(
         let nextHandle = createLiveNavHandle()
         liveNavs.set(nextId, nextHandle)
         currentExpectedNavId = nextId
-        void navigate(nextTarget, { history: 'push' }).catch(() => {})
+        failHandleOnReject(nextHandle, navigate(nextTarget, { history: 'push' }))
       }
     },
     { signal: navListenerController.signal },
@@ -597,6 +616,18 @@ async function replayNavigationTrace(
       resolveCalled: false,
       resolveDeferred: Promise.withResolvers<string | Response>(),
     }
+  }
+
+  function failHandleOnReject(
+    handle: LiveNavHandle,
+    promise: Promise<unknown> | undefined,
+    expectResolve = true,
+  ): void {
+    if (!promise) return
+    void promise.catch((error) => {
+      handle.announced.reject(error)
+      if (expectResolve) handle.resolveEntered.reject(error)
+    })
   }
 
   function disposeAll(): void {
@@ -631,7 +662,7 @@ async function replayNavigationTrace(
           currentExpectedNavId = id
           let prevActiveId = prevState.activeNavId
 
-          void navigate(action.target, { history: action.kind }).catch(() => {})
+          failHandleOnReject(handle, navigate(action.target, { history: action.kind }))
           await handle.announced.promise
           await handle.resolveEntered.promise
 
@@ -652,7 +683,9 @@ async function replayNavigationTrace(
             stripHash(prevEntry.path) === stripHash(curEntry.path) && !prevState.needsFrameReload
 
           if (isHashOnlyBack) {
-            await window.navigation.back().finished
+            let t = window.navigation.back()
+            void t.committed?.catch(() => {})
+            await t.finished
           } else {
             let id = nextNavId++
             let handle = createLiveNavHandle()
@@ -661,7 +694,8 @@ async function replayNavigationTrace(
             let prevActiveId = prevState.activeNavId
 
             let t = window.navigation.back()
-            void t.finished?.catch(() => {})
+            void t.committed?.catch(() => {})
+            failHandleOnReject(handle, t.finished)
             await handle.announced.promise
             await handle.resolveEntered.promise
 
@@ -687,7 +721,7 @@ async function replayNavigationTrace(
             currentExpectedNavId = id
             let prevActiveId = prevState.activeNavId
 
-            void navigate(targetHash, { history: 'push' }).catch(() => {})
+            failHandleOnReject(handle, navigate(targetHash, { history: 'push' }))
             await handle.announced.promise
             await handle.resolveEntered.promise
 
@@ -703,16 +737,8 @@ async function replayNavigationTrace(
         }
 
         case 'preventedNavigate': {
-          let prevActiveId = prevState.activeNavId
           preventNextNavigate = true
           await navigate('/blocked', { history: 'push' }).catch(() => {})
-          if (prevActiveId !== null) {
-            let prevOutcome = await liveNavs.get(prevActiveId)!.finishedOutcome.promise
-            assert.equal(prevOutcome.ok, true, `${ctx}: aborted nav should resolve`)
-            if (prevOutcome.ok) {
-              assert.equal(prevOutcome.signal.aborted, true, `${ctx}: aborted nav must abort`)
-            }
-          }
           break
         }
 
@@ -726,7 +752,8 @@ async function replayNavigationTrace(
           currentExpectedNavId = id1
           pendingNavSupersedeTarget = target2
 
-          void navigate(target1, { history: 'push' }).catch(() => {})
+          failHandleOnReject(handle1, navigate(target1, { history: 'push' }), false)
+          await handle1.announced.promise
           let outcome1 = await handle1.finishedOutcome.promise
           assert.equal(outcome1.ok, true, `${ctx}: superseded nav1 should resolve`)
           if (outcome1.ok) {
@@ -876,8 +903,6 @@ async function replayNavigationTrace(
   } finally {
     window.removeEventListener('error', onError)
     disposeAll()
-    // Reset history back to test runner URL
-    window.history.replaceState(null, '', baseUrl)
     // Flush scheduled scroll-style cleanup frames deterministically without waiting on real vsync
     flushAnimationFrames()
   }
@@ -889,6 +914,98 @@ async function replayNavigationTrace(
   )
 }
 
+function classifyTransition(
+  prev: NavigationModelState,
+  action: NavigationAction,
+): { actionClass: string; protocolClass: string } {
+  let actionClass: string
+  if (action.type === 'navigate') {
+    actionClass = `navigate:${action.kind}`
+  } else if (action.type === 'resolveActive') {
+    actionClass = `resolveActive:${action.redirect}`
+  } else if (action.type === 'navigateHash') {
+    actionClass = prev.needsFrameReload ? 'navigateHash:reload' : 'navigateHash:skip'
+  } else if (action.type === 'navigateBack') {
+    let prevEntry = prev.history[prev.currentIndex - 1]
+    let curEntry = prev.history[prev.currentIndex]
+    let isHashOnly =
+      stripHash(prevEntry.path) === stripHash(curEntry.path) && !prev.needsFrameReload
+    actionClass = isHashOnly ? 'navigateBack:hash' : 'navigateBack:full'
+  } else {
+    actionClass = action.type
+  }
+
+  let prevActive = prev.activeNavId !== null ? 'active' : 'idle'
+  let prevReload = prev.needsFrameReload ? 'dirty' : 'clean'
+  let prevUnrendered =
+    prev.unrenderedKey !== null && prev.history[prev.currentIndex].key === prev.unrenderedKey
+      ? 'unrendered'
+      : 'rendered'
+
+  return {
+    actionClass,
+    protocolClass: `${prevActive}:${prevReload}:${prevUnrendered}:${actionClass}`,
+  }
+}
+
+// Greedy weighted set-cover over transition-covering traces: covers 100% of reachable protocol
+// transition classes (control state x action) while keeping total browser history mutations well
+// under WebKit's 100-per-10s and Firefox's 100-per-30s history update rate limits.
+function selectProtocolCoveringTraces(
+  allTraces: Array<Array<TraceStep<NavigationModelState, NavigationAction>>>,
+): {
+  selected: Array<Array<TraceStep<NavigationModelState, NavigationAction>>>
+  totalProtocolClasses: number
+  coveredProtocolClasses: Set<string>
+} {
+  let traceClasses = allTraces.map((trace) => {
+    let classes = new Set<string>()
+    for (let stepIdx = 1; stepIdx < trace.length; stepIdx++) {
+      let { protocolClass } = classifyTransition(trace[stepIdx - 1].state, trace[stepIdx].action!)
+      classes.add(protocolClass)
+    }
+    return classes
+  })
+
+  let universe = new Set<string>()
+  for (let classes of traceClasses) {
+    for (let c of classes) universe.add(c)
+  }
+
+  let covered = new Set<string>()
+  let selected: Array<Array<TraceStep<NavigationModelState, NavigationAction>>> = []
+  let used = new Set<number>()
+
+  while (covered.size < universe.size) {
+    let bestIdx = -1
+    let bestScore = -1
+    for (let i = 0; i < allTraces.length; i++) {
+      if (used.has(i)) continue
+      let gain = 0
+      for (let c of traceClasses[i]) {
+        if (!covered.has(c)) gain++
+      }
+      if (gain === 0) continue
+      // Prefer more newly covered protocol classes per trace step
+      let score = gain / allTraces[i].length
+      if (score > bestScore) {
+        bestScore = score
+        bestIdx = i
+      }
+    }
+    if (bestIdx === -1) break
+    used.add(bestIdx)
+    selected.push(allTraces[bestIdx])
+    for (let c of traceClasses[bestIdx]) covered.add(c)
+  }
+
+  return {
+    selected,
+    totalProtocolClasses: universe.size,
+    coveredProtocolClasses: covered,
+  }
+}
+
 describe('navigation formal model', () => {
   it('exhaustively verifies navigation safety invariants and liveness', () => {
     let result = checkModel(navigationModel)
@@ -896,13 +1013,23 @@ describe('navigation formal model', () => {
     assert.ok(result.stats.distinctStates > 50)
   })
 
-  it('replays 100% of reachable transitions against real run() and Navigation API', async (t) => {
+  it('replays 100% of reachable protocol transition classes against real run() and Navigation API', async (t) => {
     let getUnhandledRejections = trackUnhandledRejections(t)
     let result = checkModel(navigationModel)
     assert.equal(result.ok, true)
 
-    let traces = extractTransitionCoveringTraces(result.graph)
-    assert.ok(traces.length > 0)
+    let allTraces = extractTransitionCoveringTraces(result.graph)
+    assert.ok(allTraces.length > 0)
+    let {
+      selected: traces,
+      totalProtocolClasses,
+      coveredProtocolClasses,
+    } = selectProtocolCoveringTraces(allTraces)
+    assert.equal(
+      coveredProtocolClasses.size,
+      totalProtocolClasses,
+      'selected traces must cover 100% of reachable protocol transition classes',
+    )
 
     let rafCallbacks: FrameRequestCallback[] = []
     t.mock.method(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -915,28 +1042,21 @@ describe('navigation formal model', () => {
       }
     }
 
+    let baseUrl = window.location.href
     let covered = new Set<string>()
-    for (let i = 0; i < traces.length; i++) {
-      for (let stepIdx = 1; stepIdx < traces[i].length; stepIdx++) {
-        let act = traces[i][stepIdx].action!
-        let prev = traces[i][stepIdx - 1].state
-        if (act.type === 'navigate') {
-          covered.add(`navigate:${act.kind}`)
-        } else if (act.type === 'resolveActive') {
-          covered.add(`resolveActive:${act.redirect}`)
-        } else if (act.type === 'navigateHash') {
-          covered.add(prev.needsFrameReload ? 'navigateHash:reload' : 'navigateHash:skip')
-        } else if (act.type === 'navigateBack') {
-          let prevEntry = prev.history[prev.currentIndex - 1]
-          let curEntry = prev.history[prev.currentIndex]
-          let isHashOnly =
-            stripHash(prevEntry.path) === stripHash(curEntry.path) && !prev.needsFrameReload
-          covered.add(isHashOnly ? 'navigateBack:hash' : 'navigateBack:full')
-        } else {
-          covered.add(act.type)
+    try {
+      for (let i = 0; i < traces.length; i++) {
+        for (let stepIdx = 1; stepIdx < traces[i].length; stepIdx++) {
+          let { actionClass } = classifyTransition(
+            traces[i][stepIdx - 1].state,
+            traces[i][stepIdx].action!,
+          )
+          covered.add(actionClass)
         }
+        await replayNavigationTrace(traces[i], i, flushAnimationFrames)
       }
-      await replayNavigationTrace(traces[i], i, flushAnimationFrames)
+    } finally {
+      window.history.replaceState(null, '', baseUrl)
     }
 
     for (let required of [
@@ -1137,13 +1257,13 @@ describe('navigation formal model', () => {
       assert.equal(commitSignal.aborted, false)
 
       // Click a same-origin download link while post-swap commit animation is still running
-      let sawDownload = false
+      let downloadEventSeen = Promise.withResolvers<void>()
       window.navigation.addEventListener(
         'navigate',
         (event) => {
           if (event.downloadRequest != null) {
-            sawDownload = true
             event.preventDefault()
+            downloadEventSeen.resolve()
           }
         },
         { signal: cancelDownload.signal },
@@ -1153,9 +1273,9 @@ describe('navigation formal model', () => {
       link.download = 'report.txt'
       document.body.append(link)
       link.click()
+      await downloadEventSeen.promise
       link.remove()
 
-      assert.equal(sawDownload, true, 'expected a real downloadRequest navigate event to fire')
       assert.equal(
         commitSignal.aborted,
         false,
@@ -1172,7 +1292,7 @@ describe('navigation formal model', () => {
     }
   })
 
-  it('intercepts same-path #hash redirects with matching scroll behavior and resolves aborted without unhandled rejections if prevented', async (t) => {
+  it('intercepts #hash redirects with matching scroll behavior, aborts when prevented, and rejects on handler failure', async (t) => {
     let getUnhandledRejections = trackUnhandledRejections(t)
     let baseUrl = window.location.href
     window.history.replaceState(null, '', '/start')
@@ -1181,21 +1301,30 @@ describe('navigation formal model', () => {
     let listenerController = new AbortController()
     let interceptedScrollOptions: Array<NavigationInterceptOptions['scroll']> = []
     let blockRedirect = false
+    let failRedirect = false
     // Register BEFORE run() so we wrap event.intercept before Remix's navigate listener runs
     window.navigation.addEventListener(
       'navigate',
       (event) => {
         let dest = new URL(event.destination.url)
-        if (dest.hash === '#manual' || dest.hash === '#auto') {
+        if (dest.hash === '#manual' || dest.hash === '#auto' || dest.hash === '#cross') {
           let originalIntercept = event.intercept.bind(event)
-          event.intercept = (options) => {
+          t.mock.method(event, 'intercept', (options?: NavigationInterceptOptions) => {
             interceptedScrollOptions.push(options?.scroll)
             return originalIntercept(options)
-          }
+          })
         }
         if (blockRedirect && dest.pathname === '/blocked-redirect') {
           blockRedirect = false
           event.preventDefault()
+        }
+        if (failRedirect && dest.pathname === '/failing-redirect') {
+          failRedirect = false
+          event.intercept({
+            async handler() {
+              throw new Error('redirect handler failed')
+            },
+          })
         }
       },
       { signal: listenerController.signal },
@@ -1213,9 +1342,17 @@ describe('navigation formal model', () => {
           let redirectedUrl = new URL('/target-auto#auto', window.location.origin).href
           return redirectedHtmlResponse('/target-auto#auto', redirectedUrl)
         }
+        if (url.pathname === '/from-a') {
+          let redirectedUrl = new URL('/to-b#cross', window.location.origin).href
+          return redirectedHtmlResponse('/to-b#cross', redirectedUrl)
+        }
         if (url.pathname === '/to-blocked') {
           let redirectedUrl = new URL('/blocked-redirect', window.location.origin).href
           return redirectedHtmlResponse('/blocked-redirect', redirectedUrl)
+        }
+        if (url.pathname === '/to-failing') {
+          let redirectedUrl = new URL('/failing-redirect', window.location.origin).href
+          return redirectedHtmlResponse('/failing-redirect', redirectedUrl)
         }
         return htmlPage(url.pathname)
       },
@@ -1234,19 +1371,31 @@ describe('navigation formal model', () => {
       assert.equal((await navEvents[0].finished).aborted, false)
       assert.equal(toPathnameAndHash(window.location.href), '/target-manual#manual')
 
-      // 2. Default resetScroll: 'after-transition' preserves fragment scrolling on #hash redirects
+      // 2. Default resetScroll: 'after-transition' preserves fragment scrolling on same-path #hash redirects
       await navigate('/target-auto', { history: 'push' }).catch(() => {})
       assert.equal((await navEvents[1].finished).aborted, false)
       assert.equal(toPathnameAndHash(window.location.href), '/target-auto#auto')
 
-      assert.deepEqual(interceptedScrollOptions, ['manual', 'after-transition'])
+      // 3. Cross-path #hash redirect (/from-a -> /to-b#cross) also preserves fragment scrolling
+      await navigate('/from-a', { history: 'push' }).catch(() => {})
+      assert.equal((await navEvents[2].finished).aborted, false)
+      assert.equal(toPathnameAndHash(window.location.href), '/to-b#cross')
 
-      // 3. If a follow-up redirect navigation is prevented, event.finished resolves aborted with no unhandled rejection
+      assert.deepEqual(interceptedScrollOptions, ['manual', 'after-transition', 'after-transition'])
+
+      // 4. If a follow-up redirect navigation is prevented, event.finished resolves aborted with no unhandled rejection
       blockRedirect = true
       await navigate('/to-blocked', { history: 'push' }).catch(() => {})
-      assert.equal(navEvents.length, 3)
-      let blockedSignal = await navEvents[2].finished
+      assert.equal(navEvents.length, 4)
+      let blockedSignal = await navEvents[3].finished
       assert.equal(blockedSignal.aborted, true)
+
+      // 5. If another listener's redirect intercept handler throws a non-AbortError, event.finished rejects with it
+      failRedirect = true
+      await navigate('/to-failing', { history: 'push' }).catch(() => {})
+      assert.equal(navEvents.length, 5)
+      await assert.rejects(navEvents[4].finished, /redirect handler failed/)
+
       assert.deepEqual(await getUnhandledRejections(), [])
     } finally {
       listenerController.abort()
@@ -1264,18 +1413,20 @@ describe('navigation formal model', () => {
     let listenerController = new AbortController()
     let throwNextIntercept = false
     let blockReplayedReplace = false
+    let replayedReplaceBlocked = Promise.withResolvers<void>()
     window.navigation.addEventListener(
       'navigate',
       (event) => {
         if (throwNextIntercept) {
           throwNextIntercept = false
-          event.intercept = () => {
+          t.mock.method(event, 'intercept', () => {
             event.preventDefault()
             throw new DOMException('Intercept failed', 'InvalidStateError')
-          }
+          })
         } else if (blockReplayedReplace && event.navigationType === 'replace') {
           blockReplayedReplace = false
           event.preventDefault()
+          replayedReplaceBlocked.resolve()
         }
       },
       { signal: listenerController.signal },
@@ -1327,7 +1478,9 @@ describe('navigation formal model', () => {
       link.setAttribute('data-rmx-history', 'replace')
       document.body.append(link)
       link.click()
+      await replayedReplaceBlocked.promise
       link.remove()
+      assert.equal(blockReplayedReplace, false)
 
       await navigate('/start#after-legacy-prevent', { history: 'push' })
       assert.equal(resolveCalls, 0)
@@ -1335,6 +1488,8 @@ describe('navigation formal model', () => {
     } finally {
       if (precommitDescriptor) {
         Object.defineProperty(window, 'NavigationPrecommitController', precommitDescriptor)
+      } else {
+        Reflect.deleteProperty(window, 'NavigationPrecommitController')
       }
       window.removeEventListener('error', onError)
       listenerController.abort()
