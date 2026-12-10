@@ -686,4 +686,95 @@ describe('compileRemixBlocks', () => {
     assert.ok(!hostRoot.includes('_createRoot'))
     assert.ok(hostRoot.includes("import { createRoot } from '@remix-run/component'"))
   })
+
+  it('supports namespace imports for Remix APIs and respects local shadowing', () => {
+    let nsCode = compileValid(
+      `
+      import * as rmx from 'remix/component'
+      const pillStyle = rmx.css({ padding: 4 })
+      const myMixin = rmx.createMixin((h) => () => <h.element title="x" />)
+      export function Pill(handle: rmx.Handle<{ onClick: () => void }>) {
+        return () => <button mix={[pillStyle, rmx.on('click', handle.props.onClick)]}>Go</button>
+      }
+      `,
+      { filename: 'ns.tsx' },
+    )
+    assert.ok(nsCode.includes('_css('))
+    assert.ok(nsCode.includes('_onBind('))
+    // createMixin call via namespace is not compiled as a component
+    assert.ok(nsCode.includes('<h.element title="x" />'))
+
+    // Local variable shadowing `css` falls back to _dyn instead of pre-hashing as Remix css()
+    let shadowedCode = compileValid(
+      `
+      import { css } from 'remix/component'
+      export function Shadowed() {
+        let css = (v: unknown) => v
+        return () => (
+          <div>
+            <span mix={css({ color: 'red' })}>Shadowed</span>
+          </div>
+        )
+      }
+      `,
+      { filename: 'shadowed.tsx' },
+    )
+    assert.ok(shadowedCode.includes('_dyn('))
+    assert.ok(!shadowedCode.includes('_css('))
+  })
+
+  it('avoids identifier collisions when user code uses reserved _ names on client and SSR', async () => {
+    let clientCode = compileValid(
+      `
+      import type { Handle } from 'remix/component'
+      function Child(handle: Handle<{ label: string }>) {
+        return () => <span>{handle.props.label}</span>
+      }
+      export function Collide(handle: Handle<{ label: string }>) {
+        let _s = 'slot'
+        let _st = 'state'
+        let _h = 'hydrated'
+        let _p = 'props'
+        let _$ = 'dollar'
+        return () => (
+          <div data-s={_s} data-st={_st} data-h={_h} data-d={_$}>
+            <Child label={_p} />
+          </div>
+        )
+      }
+      `,
+      { filename: 'collide.tsx', target: 'client' },
+    )
+    assert.ok(clientCode.includes('_compiled as _$$compiled'))
+    assert.ok(clientCode.includes('_block as _$$block'))
+    assert.ok(clientCode.includes('(_$$s) =>'))
+    assert.ok(clientCode.includes('(_$$st, _$$h) =>'))
+    assert.ok(clientCode.includes('(_$$p) =>'))
+    assert.ok(clientCode.includes('data-s={_s}') === false)
+
+    // Verify collided SSR component executes end-to-end with user `_c` and `_o` locals intact
+    let ssrSource = `
+      import { jsx as _jsx } from '@remix-run/component/jsx-runtime'
+      export function SsrCollide(handle) {
+        let _c = handle.props.c
+        let _o = handle.props.o
+        return () => _jsx('p', { title: _c, children: _o })
+      }
+    `
+    let ssrCode = compileValid(ssrSource, { filename: 'ssr-collide.js', target: 'server' })
+    assert.ok(ssrCode.includes('_ssrCompiled as _$ssrCompiled'))
+    assert.ok(ssrCode.includes('(_$c, _$o) =>'))
+    let executable = ssrCode
+      .replace(/^\s*import\s+.*$/gm, '')
+      .replace(/export\s+function\s+SsrCollide/, 'function SsrCollide')
+    let runtimeKeys = Object.keys(ssrRuntime)
+    let SsrCollide = new Function(
+      '_jsx',
+      ...runtimeKeys.map((k) => `_$${k.slice(1)}`),
+      `${executable}\nreturn SsrCollide`,
+    )(jsxRuntime.jsx, ...runtimeKeys.map((k) => ssrRuntime[k as keyof typeof ssrRuntime]))
+
+    let html = await renderToString(createElement(SsrCollide, { c: 'ctx-val', o: 'out-val' }))
+    assert.equal(html, '<p title="ctx-val">out-val</p>')
+  })
 })
