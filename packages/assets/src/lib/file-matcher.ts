@@ -1,12 +1,7 @@
 import * as fs from 'node:fs'
 import picomatch from 'picomatch'
 
-import {
-  isAbsoluteFilePath,
-  normalizeFilePath,
-  resolveFilePath,
-  isSameOrDescendantPath,
-} from './paths.ts'
+import { normalizeFilePath, resolveFilePath, isSameOrDescendantPath } from './paths.ts'
 import { isNoEntityError } from './fs-errors.ts'
 
 export type FileMatcher = (filePath: string) => boolean
@@ -23,7 +18,22 @@ export function createFileMatcher(
   let allowDirectories = options.allowDirectories ?? true
   let allowMissing = options.allowMissing ?? true
 
-  if (!containsGlobSyntax(pattern)) {
+  // Leading path segments shared with `rootDir` name real directories, so glob
+  // characters in them (e.g. the parentheses in `app (copy)`) are literal. Only
+  // the rest of the pattern is treated as a glob.
+  let rootSegments = normalizeFilePath(rootDir).split('/')
+  let patternSegments = resolvedPatternPath.split('/')
+  let literalSegmentCount = 0
+  while (
+    literalSegmentCount < rootSegments.length &&
+    patternSegments[literalSegmentCount] === rootSegments[literalSegmentCount]
+  ) {
+    literalSegmentCount++
+  }
+  let literalPrefix = patternSegments.slice(0, literalSegmentCount).join('/')
+  let globPattern = resolvedPatternPath.slice(literalPrefix.length)
+
+  if (!containsGlobSyntax(globPattern)) {
     try {
       resolvedPatternPath = normalizeFilePath(fs.realpathSync(resolvedPatternPath))
     } catch (error) {
@@ -43,43 +53,9 @@ export function createFileMatcher(
     return (filePath) => filePath === resolvedPatternPath
   }
 
-  let globMatcher = picomatch(escapeRootDirGlobSyntax(resolvedPatternPath, pattern, rootDir), {
-    dot: true,
-  })
-  return (filePath) => globMatcher(filePath)
-}
-
-// The resolved pattern joins `rootDir` with the user's pattern, so any glob
-// syntax in the root directory's own name (e.g. the parentheses in
-// `app (copy)`) would otherwise be compiled as part of the glob: a `(copy)`
-// group matches `copy` without the parentheses, and the project's own files
-// stop matching. Escape the root directory portion so only the
-// user-supplied pattern is treated as a glob. Absolute patterns are the
-// user's own glob and are used verbatim.
-function escapeRootDirGlobSyntax(
-  resolvedPatternPath: string,
-  pattern: string,
-  rootDir: string,
-): string {
-  if (isAbsoluteFilePath(pattern)) {
-    return resolvedPatternPath
-  }
-
-  let normalizedRootDir = resolveFilePath(rootDir, '.')
-  let rootPrefix = normalizedRootDir === '/' ? '/' : `${normalizedRootDir}/`
-
-  if (resolvedPatternPath !== normalizedRootDir && !resolvedPatternPath.startsWith(rootPrefix)) {
-    // The pattern resolves outside the root directory (e.g. `../packages/**`),
-    // so there is no root directory portion to escape.
-    return resolvedPatternPath
-  }
-
-  let escapedRootDir = escapeGlobSyntax(normalizedRootDir)
-  return escapedRootDir + resolvedPatternPath.slice(normalizedRootDir.length)
-}
-
-function escapeGlobSyntax(value: string): string {
-  return value.replace(/[\\*?[\]{}()!+@]/g, '\\$&')
+  let globMatcher = picomatch(globPattern, { dot: true })
+  return (filePath) =>
+    filePath.startsWith(literalPrefix) && globMatcher(filePath.slice(literalPrefix.length))
 }
 
 function containsGlobSyntax(pattern: string): boolean {
