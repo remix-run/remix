@@ -328,11 +328,240 @@ function getMixinElement(hostType: string): MixinElement<Element, ElementProps> 
   return cached
 }
 
+type MixinListenerEntry = {
+  listener: EventListenerOrEventListenerObject
+  capture: boolean
+  once: boolean
+  removed?: boolean
+  signalCleanup?: () => void
+}
+
+// Lightweight lifecycle event passed to mixin `insert`/`remove`/phase listeners
+// without allocating native DOM `Event` wrappers on every host mount/unmount.
+class MixinLifecycleEvent {
+  readonly type: string
+  #stoppedImmediate = false
+
+  constructor(type: string, props?: object) {
+    this.type = type
+    if (props) Object.assign(this, props)
+  }
+
+  get bubbles(): boolean {
+    return false
+  }
+
+  get cancelable(): boolean {
+    return false
+  }
+
+  get composed(): boolean {
+    return false
+  }
+
+  get defaultPrevented(): boolean {
+    return false
+  }
+
+  get isTrusted(): boolean {
+    return false
+  }
+
+  get eventPhase(): number {
+    return 0
+  }
+
+  get target(): EventTarget | null {
+    return null
+  }
+
+  get currentTarget(): EventTarget | null {
+    return null
+  }
+
+  get timeStamp(): number {
+    return performance.now()
+  }
+
+  composedPath(): EventTarget[] {
+    return []
+  }
+
+  preventDefault(): void {}
+
+  stopPropagation(): void {}
+
+  stopImmediatePropagation(): void {
+    this.#stoppedImmediate = true
+  }
+
+  static isStoppedImmediate(event: MixinLifecycleEvent): boolean {
+    return event.#stoppedImmediate
+  }
+}
+
+// Plain-JS EventTarget for per-slot mixin lifecycle events: avoids allocating a
+// native DOM `EventTarget` wrapper and crossing into C++ on every custom mixin host.
+class MixinEventTarget {
+  #listeners: Record<string, MixinListenerEntry | MixinListenerEntry[] | undefined> =
+    Object.create(null)
+
+  addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: AddEventListenerOptions | boolean,
+  ): void {
+    let capture = typeof options === 'boolean' ? options : !!options?.capture
+    let once = typeof options === 'object' && !!options?.once
+    let signal = typeof options === 'object' ? options?.signal : undefined
+    if (signal?.aborted) return
+
+    let existing = this.#listeners[type]
+    if (existing) {
+      if (Array.isArray(existing)) {
+        for (let i = 0; i < existing.length; i++) {
+          if (existing[i].listener === listener && existing[i].capture === capture) return
+        }
+      } else if (existing.listener === listener && existing.capture === capture) {
+        return
+      }
+    }
+
+    let entry: MixinListenerEntry = { listener, capture, once }
+    if (signal) {
+      let onAbort = () => this.removeEventListener(type, listener, capture)
+      signal.addEventListener('abort', onAbort, { once: true })
+      entry.signalCleanup = () => signal.removeEventListener('abort', onAbort)
+    }
+
+    if (!existing) {
+      this.#listeners[type] = entry
+    } else if (Array.isArray(existing)) {
+      existing.push(entry)
+    } else {
+      this.#listeners[type] = [existing, entry]
+    }
+  }
+
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: EventListenerOptions | boolean,
+  ): void {
+    if (!listener) return
+    let existing = this.#listeners[type]
+    if (!existing) return
+    let capture = typeof options === 'boolean' ? options : !!options?.capture
+    if (!Array.isArray(existing)) {
+      if (existing.listener === listener && existing.capture === capture) {
+        existing.removed = true
+        existing.signalCleanup?.()
+        this.#listeners[type] = undefined
+      }
+      return
+    }
+    for (let i = 0; i < existing.length; i++) {
+      let entry = existing[i]
+      if (entry.listener === listener && entry.capture === capture) {
+        entry.removed = true
+        entry.signalCleanup?.()
+        existing.splice(i, 1)
+        if (existing.length === 0) this.#listeners[type] = undefined
+        else if (existing.length === 1) this.#listeners[type] = existing[0]
+        return
+      }
+    }
+  }
+
+  has(type: string): boolean {
+    return this.#listeners[type] !== undefined
+  }
+
+  dispatchEvent(event: Event | MixinLifecycleEvent): boolean {
+    let existing = this.#listeners[event.type]
+    if (!existing) return !event.defaultPrevented
+    if (!Array.isArray(existing)) {
+      if (existing.once) {
+        existing.removed = true
+        existing.signalCleanup?.()
+        this.#listeners[event.type] = undefined
+      }
+      invokeMixinListener(existing.listener, event as Event)
+      return !event.defaultPrevented
+    }
+    let snapshot = existing.slice()
+    if (event instanceof MixinLifecycleEvent) {
+      for (let i = 0; i < snapshot.length; i++) {
+        let entry = snapshot[i]
+        if (entry.removed) continue
+        if (entry.once) this.removeEventListener(event.type, entry.listener, entry.capture)
+        invokeMixinListener(entry.listener, event as unknown as Event)
+        if (MixinLifecycleEvent.isStoppedImmediate(event)) break
+      }
+      return !event.defaultPrevented
+    }
+    let stopped = false
+    let hadOwnStop = Object.hasOwn(event, 'stopImmediatePropagation')
+    let originalStop = event.stopImmediatePropagation
+    let patched = false
+    try {
+      event.stopImmediatePropagation = function () {
+        stopped = true
+        originalStop.call(this)
+      }
+      patched = true
+    } catch {
+      // Frozen or non-writable event object
+    }
+    try {
+      for (let i = 0; i < snapshot.length; i++) {
+        let entry = snapshot[i]
+        if (entry.removed) continue
+        if (entry.once) this.removeEventListener(event.type, entry.listener, entry.capture)
+        invokeMixinListener(entry.listener, event)
+        if (stopped) break
+      }
+    } finally {
+      if (patched) {
+        if (hadOwnStop) event.stopImmediatePropagation = originalStop
+        else delete (event as { stopImmediatePropagation?: unknown }).stopImmediatePropagation
+      }
+    }
+    return !event.defaultPrevented
+  }
+
+  clear(): void {
+    for (let type in this.#listeners) {
+      let existing = this.#listeners[type]
+      if (!existing) continue
+      if (Array.isArray(existing)) {
+        for (let i = 0; i < existing.length; i++) {
+          existing[i].removed = true
+          existing[i].signalCleanup?.()
+        }
+      } else {
+        existing.removed = true
+        existing.signalCleanup?.()
+      }
+      this.#listeners[type] = undefined
+    }
+  }
+}
+
+function invokeMixinListener(listener: EventListenerOrEventListenerObject, event: Event): void {
+  try {
+    if (typeof listener === 'function') listener(event)
+    else listener.handleEvent(event)
+  } catch (error) {
+    reportError(error)
+  }
+}
+
 type MixinSlot = {
   type: AnyMixinType
   runner: AnyMixinRunner
   active: boolean
-  target?: EventTarget
+  target?: MixinEventTarget
   controller?: AbortController
   mask: number
 }
@@ -557,7 +786,7 @@ class HostMixinRuntime implements MixinRuntime {
     ) => {
       invariant(this.#active)
       if (!listener || (typeof options === 'object' && options?.signal?.aborted)) return
-      ;(this.#active.target ??= new EventTarget()).addEventListener(type, listener, options)
+      ;(this.#active.target ??= new MixinEventTarget()).addEventListener(type, listener, options)
       let bit = getEventBit(type)
       if (bit) {
         this.#active.mask |= bit
@@ -596,7 +825,7 @@ class HostMixinRuntime implements MixinRuntime {
   get dispatchEvent(): AnyMixinHandle['dispatchEvent'] {
     return (this.#dispatchEvent ??= (event) => {
       invariant(this.#active)
-      return this.#active.target?.dispatchEvent(event) ?? false
+      return this.#active.target?.dispatchEvent(event) ?? !event.defaultPrevented
     })
   }
 
@@ -613,13 +842,13 @@ class HostMixinRuntime implements MixinRuntime {
   }
 
   #dispatch(slot: MixinSlot, type: keyof MixinHandleEventMap<Element>, props?: object): void {
-    if (!slot.target || !slot.active) return
+    if (!slot.active || !slot.target?.has(type)) return
     let bit = getEventBit(type)
     if (bit && !(slot.mask & bit)) return
     let prev = this.#active
     this.#active = slot
     try {
-      slot.target.dispatchEvent(props ? Object.assign(new Event(type), props) : new Event(type))
+      slot.target.dispatchEvent(new MixinLifecycleEvent(type, props))
     } finally {
       this.#active = prev
     }
@@ -639,6 +868,7 @@ class HostMixinRuntime implements MixinRuntime {
   #release(slot: MixinSlot): void {
     if (!slot.active) return
     slot.active = false
+    slot.target?.clear()
     slot.controller?.abort()
     this.#activeCount--
     if (slot === this.#active) this.#active = undefined
