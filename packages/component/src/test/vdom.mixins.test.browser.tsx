@@ -1515,4 +1515,174 @@ describe('vnode mixins', () => {
     expect(frozenCalls).toBe(4)
     root.dispose()
   })
+
+  it('preserves FIFO insert and remove commit order across batched sibling hosts', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', (event) => {
+        events.push(`insert:${current}:${event.node.tagName}:${event.key ?? ''}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['insert:a:DIV:a', 'insert:b:DIV:b', 'insert:c:DIV:c'])
+
+    events = []
+    root.render(<div />)
+    root.flush()
+
+    expect(events).toEqual(['remove:a', 'remove:b', 'remove:c'])
+    root.dispose()
+  })
+
+  it('coalesces concurrent handle.update() calls on a mixin host and resolves both callers', async () => {
+    let renders = 0
+    let trigger: (() => Promise<AbortSignal>) | undefined
+
+    let counter = createMixin<HTMLDivElement>((handle) => {
+      trigger = handle.update
+      return () => {
+        renders++
+        return <handle.element data-renders={String(renders)} />
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={counter()} />)
+    root.flush()
+
+    expect(renders).toBe(1)
+    invariant(trigger)
+    let first = trigger()
+    let second = trigger()
+    expect(first).toBe(second)
+
+    let [s1, s2] = await Promise.all([first, second])
+    expect(s1).toBe(s2)
+    expect(s1.aborted).toBe(false)
+    expect(renders).toBe(2)
+    expect(container.querySelector('div')?.getAttribute('data-renders')).toBe('2')
+
+    root.dispose()
+    expect(s1.aborted).toBe(true)
+  })
+
+  it('preserves FIFO order across interleaved insert, inline commit, and remove ops', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', () => {
+        events.push(`insert:${current}`)
+      })
+      handle.addEventListener('commit', () => {
+        events.push(`commit:${current}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="b" mix={track('b')} />
+        <div key="d" mix={track('d')} />
+      </div>,
+    )
+    root.flush()
+
+    events = []
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['remove:d', 'insert:a', 'commit:b', 'insert:c'])
+    root.dispose()
+  })
+
+  it('fires inline commit when a newly added mixin slot registers a commit listener in insert', () => {
+    let events: string[] = []
+    let passive = createMixin<HTMLDivElement>((handle) => () => handle.element)
+    let dynamicCommit = createMixin<HTMLDivElement>((handle) => {
+      handle.addEventListener('insert', () => {
+        events.push('insert')
+        handle.addEventListener('commit', () => {
+          events.push('commit')
+        })
+      })
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={passive()} />)
+    root.flush()
+
+    root.render(<div mix={dynamicCommit()} />)
+    root.flush()
+
+    expect(events).toEqual(['insert', 'commit'])
+    root.dispose()
+  })
+
+  it('omits inherited prototype properties and preserves own __proto__ in mixin props', () => {
+    let seen: Record<string, unknown> | undefined
+    let inspect = createMixin<HTMLDivElement>((handle) => (props) => {
+      seen = props
+      return handle.element
+    })
+
+    let protoPayload = { safe: true }
+    let props = Object.create({ inherited: 'should-not-copy' }) as Record<string, unknown>
+    props.title = 'ok'
+    props.mix = inspect()
+    Object.defineProperty(props, '__proto__', {
+      value: protoPayload,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(createElement('div', props))
+    root.flush()
+
+    invariant(seen)
+    expect(seen.title).toBe('ok')
+    expect('inherited' in seen).toBe(false)
+    expect(Object.getPrototypeOf(seen)).toBe(Object.prototype)
+    expect(Object.hasOwn(seen, '__proto__')).toBe(true)
+    expect(Object.getOwnPropertyDescriptor(seen, '__proto__')?.value).toBe(protoPayload)
+    root.dispose()
+  })
 })

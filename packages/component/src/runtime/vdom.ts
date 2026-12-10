@@ -123,6 +123,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   #updateVNode: CommittedComponentNode | undefined
   #updateDomParent: ParentNode | undefined
   #tasks: Task[] | undefined
+  #pendingUpdate: Promise<AbortSignal> | undefined
   #updateBound: (() => Promise<AbortSignal>) | undefined
   #queueTaskBound: ((task: Task) => void) | undefined
   #contextObj: Context<C> | undefined
@@ -194,13 +195,16 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
         `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
       )
     }
+    if (this.#pendingUpdate) return this.#pendingUpdate
     let queue = this.#updateQueue
     let vnode = this.#updateVNode
     let domParent = this.#updateDomParent
-    return new Promise((resolve) => {
+    let promise = new Promise<AbortSignal>((resolve) => {
       ;(this.#tasks ??= []).push(resolve)
       queue.enqueue(vnode, domParent)
     })
+    this.#pendingUpdate = promise
+    return promise
   }
 
   setVParent(vParent: VNodeParent): void {
@@ -248,6 +252,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
       console.warn('render called after component was removed, potential application memory leak')
       return null
     }
+    this.#pendingUpdate = undefined
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
@@ -288,12 +293,18 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   remove(): Array<() => void> {
     if (this.#removed) return EMPTY_TASKS
     this.#removed = true
+    this.#pendingUpdate = undefined
     this.#connectedController?.abort()
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
     }
+    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
     return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
+  }
+
+  clearPendingUpdate(): void {
+    this.#pendingUpdate = undefined
   }
 
   setScheduleUpdate(queue: UpdateQueue, vnode: object, domParent: ParentNode): void {
@@ -736,22 +747,37 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         setActiveSchedulerUpdateParents(updateParents)
         dispatchPhase('beforeUpdate', updateParents)
 
-        for (let [vnode, domParent] of batch) {
-          let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-            if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-              skipped = true
-              break
+        let hadFailure = false
+        try {
+          for (let [vnode, domParent] of batch) {
+            let skipped = false
+            for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+              if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
+                skipped = true
+                break
+              }
+            }
+            if (skipped) continue
+            if (!trackCascadingUpdate(vnode)) {
+              hadFailure = true
+              return
+            }
+            try {
+              let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+              if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+              restoreAncestorSelect(domParent)
+            } catch (error) {
+              hadFailure = true
+              dispatchError(error)
             }
           }
-          if (skipped) continue
-          if (!trackCascadingUpdate(vnode)) return
-          try {
-            let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
-            if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
-            restoreAncestorSelect(domParent)
-          } catch (error) {
-            dispatchError(error)
+        } finally {
+          if (hadFailure) {
+            for (let vnode of batch.keys()) {
+              if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
+                vnode._handle.clearPendingUpdate()
+              }
+            }
           }
         }
 
@@ -2305,8 +2331,7 @@ function reconcileRawHost(
     if (aux) {
       aux.mix?.bind(committed, context, reclaimed, bindParent)
       if (curr && (reclaimed ? aux.mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
-        let mixRuntime = aux.mix
-        scheduler.enqueueCommitPhase([() => mixRuntime?.dispatchUpdate('commit')])
+        aux.mix?.enqueueCommitUpdate()
       }
     }
 
