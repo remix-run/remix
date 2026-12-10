@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { createHmrReadyFetch, run } from './index.ts'
+import { run } from './index.ts'
 import { createHmrSupervisor, getSupervisorWatchEvents } from './lib/runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -1591,27 +1591,6 @@ describe('node-hmr', () => {
       )
       let serverUpdate = await readNextDataEvent('server:update')
       assert.deepEqual(serverUpdate, { type: 'server:update' })
-
-      // Verify createHmrReadyFetch serves the fetch-mode SSE endpoint without calling appFetch.
-      let appFetchCount = 0
-      let readyFetch = createHmrReadyFetch(
-        {
-          close: () => supervisor.stop(),
-          fetch: supervisor.fetch,
-          get generation() {
-            return supervisor.generation
-          },
-          ready: () => supervisor.ready(),
-        },
-        () => {
-          appFetchCount += 1
-          return new Response('app')
-        },
-      )
-      let sseViaReadyFetch = await readyFetch(new Request('https://remix.run/__hmr'))
-      assert.equal(sseViaReadyFetch.status, 200)
-      assert.equal(appFetchCount, 0)
-      await sseViaReadyFetch.body!.cancel()
 
       await supervisor.stop()
       await closed

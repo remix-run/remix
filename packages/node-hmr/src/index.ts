@@ -150,18 +150,16 @@ export interface HmrReadyFetchOptions {
 }
 
 /**
- * Wraps a fetch handler so it is ready for HMR in front of a supervised child server.
+ * Wraps a fetch handler so requests wait for the current HMR generation to be ready.
  *
- * Requests owned by the runner (such as the same-origin browser HMR event stream when
- * `browserHmrChannel` is configured with `mode: 'fetch'`) are served immediately via
- * `runner.fetch(request)` without waiting for child readiness. All other requests wait for
- * `runner.ready()` before calling `fetch`, and retryable responses or errors are retried only when
- * the runner moved to a new generation while the request was in flight.
+ * If the wrapped fetch handler returns a retryable response or throws a retryable error, the
+ * request is attempted again only when the runner moved to a new generation while the request was
+ * in flight.
  *
- * @param runner HMR runner that owns parent HMR endpoints and controls server readiness.
+ * @param runner HMR runner that controls server readiness.
  * @param fetch Fetch handler to call once the runner is ready.
  * @param options Retry behavior for responses and thrown errors.
- * @returns A fetch handler that serves runner-owned HMR requests and waits for readiness before forwarding other requests.
+ * @returns A fetch handler that waits for HMR readiness before forwarding requests.
  */
 export function createHmrReadyFetch(
   runner: NodeHmrRunner,
@@ -171,11 +169,6 @@ export function createHmrReadyFetch(
   let shouldRetry = options.shouldRetry ?? shouldRetrySafeUnavailableRequest
 
   return async (request) => {
-    let runnerResponse = runner.fetch?.(request)
-    if (runnerResponse !== null && runnerResponse !== undefined) {
-      return runnerResponse
-    }
-
     while (true) {
       await runner.ready()
       let generation = runner.generation
