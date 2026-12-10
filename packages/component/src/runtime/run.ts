@@ -116,6 +116,9 @@ export interface DefaultResolveFrameOverrides {
   commit?: FrameCommit
 }
 
+// A navigation can also fail while rendering a nested frame. Identify the GET that failed.
+const serverErrorGetRequests = new WeakMap<Error, AbortSignal>()
+
 /**
  * Fetches frame HTML with default request encoding and response validation.
  *
@@ -167,7 +170,13 @@ export async function defaultResolveFrame(
   }
   let response = await fetchFrame(src, options?.target, request, overrides?.fetch)
   if (response.status >= 500 || (response.status >= 300 && !isHtmlResponse(response))) {
-    throw new Error(`Failed to resolve frame: ${response.status} ${response.statusText}`.trimEnd())
+    let error = new Error(
+      `Failed to resolve frame: ${response.status} ${response.statusText}`.trimEnd(),
+    )
+    if (response.status >= 500 && options?.signal && (method ?? 'get').toLowerCase() === 'get') {
+      serverErrorGetRequests.set(error, options.signal)
+    }
+    throw error
   }
 
   if (overrides?.commit) setFrameCommit(response, overrides.commit)
@@ -224,7 +233,7 @@ export function run(init: RunInit): AppRuntime {
       signal,
     })
   }
-  startNavigationListener(signal, frames)
+  startNavigationListener(signal, { ...frames, resolveFrame })
   startPrefetching(signal, init.prefetch)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
@@ -415,7 +424,10 @@ function dispatchNavigationEvent(init: NavigationEventInit, signal: AbortSignal)
  */
 export function startNavigationListener(
   signal: AbortSignal,
-  options: Handle['frames'] & { reloadFrame?: typeof reloadFrameForNavigation },
+  options: Handle['frames'] & {
+    resolveFrame?: ResolveFrame
+    reloadFrame?: typeof reloadFrameForNavigation
+  },
 ) {
   let reloadFrame = options.reloadFrame ?? reloadFrameForNavigation
   let navigation = getInterceptableNavigation()
@@ -752,6 +764,37 @@ export function startNavigationListener(
           }
         } catch (error) {
           if (commitNavigation) completion.reject(error)
+          if (
+            commitNavigation?.transition &&
+            options.resolveFrame === defaultResolveFrame &&
+            frame === topFrame &&
+            (event.navigationType === 'push' || event.navigationType === 'replace') &&
+            reloadSignal &&
+            error instanceof Error &&
+            serverErrorGetRequests.get(error) === reloadSignal &&
+            isCurrent() &&
+            !signal.aborted
+          ) {
+            // Let the navigation report the 5xx first. An error listener may navigate elsewhere.
+            let superseded = false
+            navigation.addEventListener(
+              'navigate',
+              () => {
+                superseded = true
+              },
+              { once: true, signal },
+            )
+            void commitNavigation.transition.finished.catch((reason) => {
+              if (
+                reason === error &&
+                !superseded &&
+                !signal.aborted &&
+                location.href === event.destination.url
+              ) {
+                reloadCurrentDocument(document)
+              }
+            })
+          }
           throw error
         } finally {
           release()

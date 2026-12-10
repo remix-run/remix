@@ -1397,6 +1397,7 @@ Every request sends `X-Remix-Frame: true`. Named frames also send `X-Remix-Targe
 
 - GET form values are already encoded in `src`. POST submissions use `URLSearchParams` for `application/x-www-form-urlencoded`, CRLF-delimited text for `text/plain`, or `FormData` for `multipart/form-data`. Fetch generates multipart boundaries.
 - The resolver accepts `2xx` responses and HTML `3xx` or `4xx` responses, matching `text/html` case-insensitively. It rejects other `3xx` or `4xx` responses and all `5xx` responses with their status and status text.
+- When a top-frame GET pushes or replaces a history entry and the default resolver receives a `5xx`, the browser requests the committed URL again as a document and follows any redirects. An error handler can start another navigation to take over. Use `data-rmx-document` on a form when the browser should display the server’s error document from the original submission.
 - The default fetch uses `same-origin` mode, which rejects cross-origin sources and redirects even when the destination allows CORS.
 
 To use another body encoding or response policy, provide `resolveFrame` without delegating. It can return frame content directly or a `Response` with any status to stream its body. When Fetch follows a redirect, frames other than the top frame render the final content without changing the frame source or browser URL.
