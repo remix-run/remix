@@ -644,6 +644,7 @@ export interface MixinRuntime {
     ) => void,
   ): boolean
   dispatchUpdate(type: SchedulerPhaseType): void
+  enqueueCommitUpdate(): void
 }
 
 export interface MixinDriver {
@@ -877,14 +878,15 @@ class HostMixinRuntime implements MixinRuntime {
     return this.#removal === 'removed'
   }
 
+  #canDispatch(slot: MixinSlot, type: string, bit: number): boolean {
+    return slot.active && (slot.mask & bit) !== 0 && (slot.target?.has(type) ?? false)
+  }
+
   #dispatchEventObj(slot: MixinSlot, event: MixinLifecycleEvent): void {
-    if (!slot.active || !slot.target?.has(event.type)) return
-    let bit = getEventBit(event.type)
-    if (bit && !(slot.mask & bit)) return
     let prev = this.#active
     this.#active = slot
     try {
-      slot.target.dispatchEvent(event)
+      slot.target!.dispatchEvent(event)
     } finally {
       this.#active = prev
     }
@@ -912,7 +914,9 @@ class HostMixinRuntime implements MixinRuntime {
   }
 
   #removeSlot(slot: MixinSlot): void {
-    if (slot.mask & LISTEN_REMOVE) this.#dispatchEventObj(slot, new MixinLifecycleEvent('remove'))
+    if (this.#canDispatch(slot, 'remove', LISTEN_REMOVE)) {
+      this.#dispatchEventObj(slot, new MixinLifecycleEvent('remove'))
+    }
     this.#release(slot)
   }
 
@@ -946,7 +950,7 @@ class HostMixinRuntime implements MixinRuntime {
     let runners = this.#runners
     for (let i = 0; i < runners.length; i++) {
       let slot = runners[i]
-      if (slot.mask & LISTEN_BEFORE_REMOVE) {
+      if (this.#canDispatch(slot, 'beforeRemove', LISTEN_BEFORE_REMOVE)) {
         this.#dispatchEventObj(slot, new MixinBeforeRemoveLifecycleEvent(persistNode))
       }
     }
@@ -964,13 +968,13 @@ class HostMixinRuntime implements MixinRuntime {
       return Promise.resolve(this.#getLifetime())
     }
     if (this.#pendingUpdate) return this.#pendingUpdate
-    let node = this.#boundNode
-    let target = this.#boundTarget
     let promise = new Promise<AbortSignal>((resolve) => {
       this.#scheduler.enqueueWork([
         () => {
           this.#pendingUpdate = undefined
-          if (this.#removal !== 'active') return resolve(this.#getLifetime())
+          let node = this.#boundNode
+          let target = this.#boundTarget
+          if (this.#removal !== 'active' || !node || !target) return resolve(this.#getLifetime())
           this.dispatchUpdate('beforeUpdate')
           let prev = target._mp
           let next = mixinDriver.resolve(target, target._parent, this.frame, this.#scheduler, this)
@@ -1090,12 +1094,22 @@ class HostMixinRuntime implements MixinRuntime {
 
   teardown(): void {
     this.#boundNode = this.#boundParent = this.#boundTarget = undefined
+    this.#pendingUpdate = undefined
     this.#prepareRemoval()
     if (typeof this.#removal === 'object') {
       this.#removal.controller.abort(getAbortError())
       this.#removal = 'removing'
     }
     enqueueMixinCommit(this.#scheduler, COMMIT_TEARDOWN, this)
+  }
+
+  enqueueCommitUpdate(): void {
+    if (
+      this.#phases?.has('commit') ||
+      (this.#runtimeMask & (LISTEN_INSERT | LISTEN_RECLAIMED | LISTEN_REMOVE)) !== 0
+    ) {
+      enqueueMixinCommit(this.#scheduler, COMMIT_UPDATE, this)
+    }
   }
 
   flushCommitOp(
@@ -1111,7 +1125,7 @@ class HostMixinRuntime implements MixinRuntime {
       let runners = this.#runners
       for (let i = 0; i < runners.length; i++) {
         let runner = runners[i]
-        if (runner.mask & bit) {
+        if (this.#canDispatch(runner, type, bit)) {
           this.#dispatchEventObj(runner, new MixinBindLifecycleEvent(type, node!, parent!, key))
         }
       }
@@ -1122,7 +1136,7 @@ class HostMixinRuntime implements MixinRuntime {
       if (this.#runtimeMask & LISTEN_REMOVE) {
         for (let i = 0; i < runners.length; i++) {
           let runner = runners[i]
-          if (runner.mask & LISTEN_REMOVE) {
+          if (this.#canDispatch(runner, 'remove', LISTEN_REMOVE)) {
             this.#dispatchEventObj(runner, new MixinLifecycleEvent('remove'))
           }
         }
@@ -1138,8 +1152,15 @@ class HostMixinRuntime implements MixinRuntime {
       this.#removeSlot(slot!)
       return
     }
+    if (kind === COMMIT_UPDATE) {
+      this.dispatchUpdate('commit')
+      return
+    }
     let type: 'insert' | 'reclaimed' = kind === COMMIT_SLOT_RECLAIMED ? 'reclaimed' : 'insert'
-    this.#dispatchEventObj(slot!, new MixinBindLifecycleEvent(type, node!, parent!, key))
+    let bit = kind === COMMIT_SLOT_RECLAIMED ? LISTEN_RECLAIMED : LISTEN_INSERT
+    if (this.#canDispatch(slot!, type, bit)) {
+      this.#dispatchEventObj(slot!, new MixinBindLifecycleEvent(type, node!, parent!, key))
+    }
   }
 
   deferRemoval(
@@ -1179,7 +1200,7 @@ class HostMixinRuntime implements MixinRuntime {
     let runners = this.#runners
     for (let i = 0; i < runners.length; i++) {
       let slot = runners[i]
-      if (slot.mask & bit) {
+      if (this.#canDispatch(slot, type, bit)) {
         this.#dispatchEventObj(slot, new MixinUpdateLifecycleEvent(type, node))
       }
     }
@@ -1192,6 +1213,7 @@ const COMMIT_TEARDOWN = 2
 const COMMIT_SLOT_REMOVE = 3
 const COMMIT_SLOT_INSERT = 4
 const COMMIT_SLOT_RECLAIMED = 5
+const COMMIT_UPDATE = 6
 
 type CommitOpKind =
   | typeof COMMIT_BIND_INSERT
@@ -1200,6 +1222,7 @@ type CommitOpKind =
   | typeof COMMIT_SLOT_REMOVE
   | typeof COMMIT_SLOT_INSERT
   | typeof COMMIT_SLOT_RECLAIMED
+  | typeof COMMIT_UPDATE
 
 type MixinCommitBatch = {
   kinds: CommitOpKind[]
@@ -1232,7 +1255,6 @@ function getCommitBatch(scheduler: Scheduler): MixinCommitBatch {
       keys,
       scheduled: false,
       flush() {
-        batch!.scheduled = false
         let index = 0
         try {
           while (index < kinds.length) {
@@ -1253,7 +1275,6 @@ function getCommitBatch(scheduler: Scheduler): MixinCommitBatch {
             nodes.splice(0, index)
             parents.splice(0, index)
             keys.splice(0, index)
-            batch!.scheduled = true
             scheduler.enqueueCommitPhase([batch!.flush])
           } else {
             kinds.length = 0
@@ -1262,6 +1283,7 @@ function getCommitBatch(scheduler: Scheduler): MixinCommitBatch {
             nodes.length = 0
             parents.length = 0
             keys.length = 0
+            batch!.scheduled = false
           }
         }
       },
@@ -1450,6 +1472,7 @@ function omitMixAndContentProps(props: ElementProps): ElementProps {
   let output: ElementProps = {}
   for (let key in props) {
     if (
+      !Object.hasOwn(props, key) ||
       key === 'mix' ||
       key === 'children' ||
       key === 'innerHTML' ||
@@ -1459,7 +1482,16 @@ function omitMixAndContentProps(props: ElementProps): ElementProps {
     ) {
       continue
     }
-    output[key] = props[key]
+    if (key === '__proto__') {
+      Object.defineProperty(output, key, {
+        value: props[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    } else {
+      output[key] = props[key]
+    }
   }
   return output
 }

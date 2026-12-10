@@ -303,6 +303,10 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
     return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
   }
 
+  clearPendingUpdate(): void {
+    this.#pendingUpdate = undefined
+  }
+
   setScheduleUpdate(queue: UpdateQueue, vnode: object, domParent: ParentNode): void {
     this.#updateQueue = queue
     this.#updateVNode = vnode as CommittedComponentNode
@@ -743,22 +747,37 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         setActiveSchedulerUpdateParents(updateParents)
         dispatchPhase('beforeUpdate', updateParents)
 
-        for (let [vnode, domParent] of batch) {
-          let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-            if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-              skipped = true
-              break
+        let hadFailure = false
+        try {
+          for (let [vnode, domParent] of batch) {
+            let skipped = false
+            for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+              if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
+                skipped = true
+                break
+              }
+            }
+            if (skipped) continue
+            if (!trackCascadingUpdate(vnode)) {
+              hadFailure = true
+              return
+            }
+            try {
+              let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+              if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+              restoreAncestorSelect(domParent)
+            } catch (error) {
+              hadFailure = true
+              dispatchError(error)
             }
           }
-          if (skipped) continue
-          if (!trackCascadingUpdate(vnode)) return
-          try {
-            let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
-            if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
-            restoreAncestorSelect(domParent)
-          } catch (error) {
-            dispatchError(error)
+        } finally {
+          if (hadFailure) {
+            for (let vnode of batch.keys()) {
+              if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
+                vnode._handle.clearPendingUpdate()
+              }
+            }
           }
         }
 
@@ -2312,8 +2331,7 @@ function reconcileRawHost(
     if (aux) {
       aux.mix?.bind(committed, context, reclaimed, bindParent)
       if (curr && (reclaimed ? aux.mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
-        let mixRuntime = aux.mix
-        scheduler.enqueueCommitPhase([() => mixRuntime?.dispatchUpdate('commit')])
+        aux.mix?.enqueueCommitUpdate()
       }
     }
 
