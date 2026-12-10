@@ -367,6 +367,7 @@ export class Database<dialect extends string = string> {
   #token?: TransactionToken
   #now: () => unknown
   #savepointCounter: SavepointCounter
+  #savepointQueue: Promise<void> = Promise.resolve()
 
   /**
    * Creates a database backed by a driver.
@@ -946,34 +947,57 @@ export class Database<dialect extends string = string> {
       throw new DataTableQueryError('Nested transactions require database savepoint support')
     }
 
-    let savepointName = 'sp_' + String(this.#savepointCounter.value)
-    this.#savepointCounter.value += 1
+    // Serialize sibling savepoints on this transaction scope so SQL's LIFO savepoint stack
+    // cannot be corrupted by concurrent nested transactions (e.g. Promise.all).
+    let previous = this.#savepointQueue
+    let releaseQueue!: () => void
+    this.#savepointQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve
+    })
 
-    await this.#driver.createSavepoint(this.#token, savepointName)
+    await previous
 
-    let result: result
     try {
-      result = await callback(this)
-    } catch (error) {
-      let failures: unknown[] = [error]
-      try {
-        await this.#driver.rollbackToSavepoint(this.#token, savepointName)
-      } catch (rollbackError) {
-        failures.push(rollbackError)
-      }
-      try {
-        await this.#driver.releaseSavepoint(this.#token, savepointName)
-      } catch (releaseError) {
-        failures.push(releaseError)
-      }
-      if (failures.length > 1) {
-        throw new AggregateError(failures, 'Nested transaction cleanup failed', { cause: error })
-      }
-      throw error
-    }
+      let savepointName = 'sp_' + String(this.#savepointCounter.value)
+      this.#savepointCounter.value += 1
 
-    await this.#driver.releaseSavepoint(this.#token, savepointName)
-    return result
+      await this.#driver.createSavepoint(this.#token, savepointName)
+
+      let nestedTx = Database.#createInternalDatabase(
+        this.#driver,
+        { now: this.#now },
+        {
+          token: this.#token,
+          savepointCounter: this.#savepointCounter,
+        },
+      )
+
+      let result: result
+      try {
+        result = await callback(nestedTx)
+      } catch (error) {
+        let failures: unknown[] = [error]
+        try {
+          await this.#driver.rollbackToSavepoint(this.#token, savepointName)
+        } catch (rollbackError) {
+          failures.push(rollbackError)
+        }
+        try {
+          await this.#driver.releaseSavepoint(this.#token, savepointName)
+        } catch (releaseError) {
+          failures.push(releaseError)
+        }
+        if (failures.length > 1) {
+          throw new AggregateError(failures, 'Nested transaction cleanup failed', { cause: error })
+        }
+        throw error
+      }
+
+      await this.#driver.releaseSavepoint(this.#token, savepointName)
+      return result
+    } finally {
+      releaseQueue()
+    }
   }
 
   async #executeOperation(operation: DataManipulationOperation): Promise<DataManipulationResult> {
