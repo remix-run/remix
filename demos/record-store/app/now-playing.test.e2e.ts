@@ -108,6 +108,21 @@ describe('now playing', () => {
     let previewButton = page.locator('main [data-play-album="last-bell-first-kiss"]')
     await previewButton.waitFor({ state: 'visible' })
     assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
+    // The button overlays the bottom-right corner of the cover image, above the carousel's dots.
+    assert.deepEqual(
+      await previewButton.evaluate((button) => {
+        let carousel = document
+          .querySelector('[aria-label="Record images"]')!
+          .getBoundingClientRect()
+        let rect = button.getBoundingClientRect()
+        let imageBottom = carousel.top + carousel.width
+        return {
+          nearRight: carousel.right - rect.right >= 0 && carousel.right - rect.right < 16,
+          nearImageBottom: imageBottom - rect.bottom >= 0 && imageBottom - rect.bottom < 16,
+        }
+      }),
+      { nearRight: true, nearImageBottom: true },
+    )
     assert.equal(await previewButton.getAttribute('title'), `Play preview: ${previewTitle}`)
     let clipResponse = page.waitForResponse((response) =>
       response.url().endsWith('/audio/last-bell-first-kiss-a-1.mp3'),

@@ -60,12 +60,6 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               },
             })}
           >
-            {preview ? (
-              // Floated so it shares the title's row while the title stays a child of the card.
-              <div mix={css({ float: 'right', marginLeft: '1rem' })}>
-                <PlayPreviewButton album={preview} />
-              </div>
-            ) : null}
             <h1>{album.title}</h1>
             <p class="artist" mix={css({ fontSize: '1.2rem', margin: '0.5rem 0' })}>
               by {album.artist}
@@ -98,6 +92,23 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               })}
             >
               <ImageCarousel albumSlug={album.slug} images={imageUrls} startIndex={startIndex} />
+              {preview ? (
+                // Covers the carousel's square image, not its dots, so the button sits in the
+                // image's corner. Clicks elsewhere pass through to the carousel.
+                <div
+                  mix={css({
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    aspectRatio: '1 / 1',
+                    pointerEvents: 'none',
+                    '& button': { pointerEvents: 'auto' },
+                  })}
+                >
+                  <PlayPreviewButton album={preview} overlay />
+                </div>
+              ) : null}
             </div>
 
             <p class="price" mix={css({ fontSize: '2rem', margin: '1rem 0' })}>
