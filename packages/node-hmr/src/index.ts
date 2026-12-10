@@ -8,10 +8,12 @@ import { createHmrSupervisor } from './lib/runner.ts'
  */
 export interface RunOptions {
   /**
-   * Configures the parent-owned EventSource server used to coordinate browser HMR, or disables it
-   * with `false`. Enabled with default options when omitted or set to `true`.
+   * Configures the parent-owned EventSource channel used to coordinate browser HMR, or disables it
+   * with `false`. Pass `'fetch'` (or `{ mode: 'fetch', ... }`) to handle the stream through
+   * `runner.fetch(request)` instead of starting a separate HTTP server. Enabled with default
+   * standalone server options when omitted or set to `true`.
    */
-  browserHmrChannel?: boolean | BrowserHmrChannelOptions
+  browserHmrChannel?: boolean | 'server' | 'fetch' | BrowserHmrChannelOptions
   /** Working directory used to resolve the entry path and relative watch options. (`process.cwd()`) */
   cwd?: string
   /** Arguments passed to the entry module after the entry path. */
@@ -216,7 +218,7 @@ export function createHmrReadyFetch(
 export function run(
   entry: string,
   options: RunOptions & {
-    browserHmrChannel: Extract<BrowserHmrChannelOptions, { mode: 'fetch' }>
+    browserHmrChannel: 'fetch' | Extract<BrowserHmrChannelOptions, { mode: 'fetch' }>
   },
 ): NodeHmrRunner & { fetch(request: Request): Response | null }
 export function run(entry: string, options?: RunOptions): NodeHmrRunner
@@ -280,7 +282,8 @@ function normalizeBrowserHmrChannelOptions(
   options: RunOptions['browserHmrChannel'],
 ): BrowserHmrChannelOptions | null {
   if (options === false) return null
-  if (options === undefined || options === true) return {}
+  if (options === undefined || options === true || options === 'server') return {}
+  if (options === 'fetch') return { mode: 'fetch' }
 
   if (options.pathname !== undefined && !options.pathname.startsWith('/')) {
     throw new TypeError(
