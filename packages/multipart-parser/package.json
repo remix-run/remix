@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/multipart-parser",
-  "version": "1.0.0",
+  "version": "1.1.3",
   "description": "A fast, efficient parser for multipart streams in any JavaScript environment",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "repository": {
@@ -19,9 +19,13 @@
   ],
   "type": "module",
   "sideEffects": false,
+  "engines": {
+    "bun": ">=1.4.3"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./node": "./src/node.ts",
+    "./future": "./src/future.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -33,6 +37,10 @@
       "./node": {
         "types": "./dist/node.d.ts",
         "default": "./dist/node.js"
+      },
+      "./future": {
+        "types": "./dist/future.d.ts",
+        "default": "./dist/future.js"
       },
       "./package.json": "./package.json"
     }
@@ -47,18 +55,18 @@
     "typescript": "catalog:"
   },
   "scripts": {
-    "bench": "pnpm run bench:node && pnpm run bench:bun && pnpm run bench:deno",
+    "bench": "pnpm run bench:node && pnpm run bench:bun",
     "bench:bun": "bun run ./bench/runner.ts",
-    "bench:deno": "deno run --allow-sys ./bench/runner.ts",
     "bench:node": "node ./bench/runner.ts",
     "bench:node:single": "node ./bench/runner.ts",
     "bench:node:profile": "node --cpu-prof --heap-prof ./bench/runner.ts",
     "bench:node:steady": "node --expose-gc ./bench/runner.ts --steady --metrics",
+    "bench:update-readme": "node ./bench/update-readme.ts",
     "build": "tsc -p tsconfig.build.json",
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

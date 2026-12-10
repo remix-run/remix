@@ -6,11 +6,12 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packageDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const lexerPath = fileURLToPath(import.meta.resolve('es-module-lexer'))
+const lexerPath = fileURLToPath(import.meta.resolve('es-module-lexer/minimal/js'))
 
 declare global {
   interface Window {
     continuePreloadTest(): void
+    moduleExecutions: Record<string, number>
   }
 }
 
@@ -32,7 +33,7 @@ describe('multiple import map polyfill', () => {
           return html(`<!doctype html><html><head>
         <base href="/app/">
         <script type="importmap">${JSON.stringify({
-          imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' },
+          imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' },
           scopes: {
             '/app/': { shared: '/app/shared.js' },
             '/feature/': { shared: '/feature/shared.js' },
@@ -76,10 +77,14 @@ describe('multiple import map polyfill', () => {
 
   it('preloads only the requested modules and reuses their fetches', async (t) => {
     let requests = new Map<string, number>()
+    let sourceFetches = new Map<string, number>()
     let page = await t.serve(
       await createTestServer(async (request) => {
         let url = new URL(request.url)
         requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
+        if (request.headers.get('Sec-Fetch-Dest') === 'empty') {
+          sourceFetches.set(url.pathname, (sourceFetches.get(url.pathname) ?? 0) + 1)
+        }
 
         if (url.pathname === '/') return html(preloadDocument)
         if (url.pathname === '/dist/index.js') return file('dist/index.js')
@@ -103,8 +108,19 @@ describe('multiple import map polyfill', () => {
     await page.locator('#preload-result').waitFor({ state: 'attached' })
 
     assert.equal(await page.locator('#preload-result').textContent(), 'parent:child')
-    assert.equal(requests.get('/preload-parent.hash.js'), 1)
-    assert.equal(requests.get('/preload-child.hash.js'), 1)
+    assert.equal(await page.locator('#preload-result').getAttribute('data-same-module'), 'true')
+    assert.deepEqual(await page.evaluate(() => window.moduleExecutions), {
+      preloadParent: 1,
+      preloadChild: 1,
+    })
+    // WebKit's ephemeral contexts can fetch source again through the native module loader.
+    // The polyfill must still fetch once, with at most one additional native request.
+    let maxRequests = page.context().browser()?.browserType().name() === 'webkit' ? 2 : 1
+    for (let pathname of ['/preload-parent.hash.js', '/preload-child.hash.js']) {
+      assert.equal(sourceFetches.get(pathname), 1, pathname)
+      let count = requests.get(pathname) ?? 0
+      assert.ok(count >= 1 && count <= maxRequests, `${pathname}: ${count} requests`)
+    }
   })
 
   it('ignores preload failures and reports them when importing', async (t) => {
@@ -136,10 +152,14 @@ describe('multiple import map polyfill', () => {
 
   it('loads JavaScript graphs and preloads modules through import maps appended at runtime', async (t) => {
     let requests = new Map<string, number>()
+    let sourceFetches = new Map<string, number>()
     let page = await t.serve(
       await createTestServer(async (request) => {
         let url = new URL(request.url)
         requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
+        if (request.headers.get('Sec-Fetch-Dest') === 'empty') {
+          sourceFetches.set(url.pathname, (sourceFetches.get(url.pathname) ?? 0) + 1)
+        }
 
         if (url.pathname === '/') return html(testDocument)
         if (url.pathname === '/dist/index.js') return file('dist/index.js')
@@ -164,9 +184,17 @@ describe('multiple import map polyfill', () => {
     assert.equal(await page.locator('script[noshim]').count(), 0)
 
     assert.equal(requests.get('/feature.hash.js'), 1)
-    assert.equal(requests.get('/late.hash.js'), 1)
-    assert.equal(requests.get('/cycle-a.hash.js'), 1)
-    assert.equal(requests.get('/cycle-b.hash.js'), 1)
+    assert.deepEqual(await page.evaluate(() => window.moduleExecutions), {
+      late: 1,
+      cycleA: 1,
+      cycleB: 1,
+    })
+    let maxRequests = page.context().browser()?.browserType().name() === 'webkit' ? 2 : 1
+    for (let pathname of ['/late.hash.js', '/cycle-a.hash.js', '/cycle-b.hash.js']) {
+      assert.equal(sourceFetches.get(pathname), 1, pathname)
+      let count = requests.get(pathname) ?? 0
+      assert.ok(count >= 1 && count <= maxRequests, `${pathname}: ${count} requests`)
+    }
   })
 
   it('uses native loading when supported and the polyfill for late maps otherwise', async (t) => {
@@ -235,6 +263,32 @@ describe('multiple import map polyfill', () => {
     assert.equal(requests.get('/dist/lib/core.js') ?? 0, supportsMultiple ? 0 : 1)
   })
 
+  it('runs feature detection once', async (t) => {
+    let page = await t.serve(
+      await createTestServer(async (request) => {
+        let url = new URL(request.url)
+        if (url.pathname === '/') return html(detectionDocument)
+        if (url.pathname === '/dist/index.js') return file('dist/index.js')
+        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
+        if (url.pathname === '/vendor/es-module-lexer.js') {
+          return javascript(await fs.readFile(lexerPath, 'utf8'))
+        }
+        return new Response('Not Found', { status: 404 })
+      }),
+    )
+
+    // Retriggering the detection iframe's early onload after setting srcdoc ran the feature test
+    // in the initial about:blank document, and the srcdoc navigation canceled its module import.
+    let failedRequests: string[] = []
+    page.on('requestfailed', (request) => {
+      failedRequests.push(`${request.url()}: ${request.failure()?.errorText}`)
+    })
+    await page.goto('/')
+    await page.locator('#support').waitFor({ state: 'attached' })
+
+    assert.deepEqual(failedRequests, [])
+  })
+
   it('detects support when Trusted Types enforcement allows its policy', async (t) => {
     let page = await t.serve(
       await createTestServer(async (request) => {
@@ -243,7 +297,7 @@ describe('multiple import map polyfill', () => {
           return html(trustedTypesDocument, {
             headers: {
               'Content-Security-Policy':
-                "script-src 'self' 'nonce-n0nce' blob: 'wasm-unsafe-eval'; connect-src 'self' blob:; require-trusted-types-for 'script'; trusted-types remix/multiple-import-maps-polyfill",
+                "script-src 'self' 'nonce-n0nce' blob:; connect-src 'self' blob:; require-trusted-types-for 'script'; trusted-types remix/multiple-import-maps-polyfill",
             },
           })
         }
@@ -253,12 +307,22 @@ describe('multiple import map polyfill', () => {
           return javascript(await fs.readFile(lexerPath, 'utf8'))
         }
         if (url.pathname === '/csp-module.js') {
+          return javascript("export { value } from '/csp-dependency.js'")
+        }
+        if (url.pathname === '/csp-dependency.js') {
           return javascript("export let value = 'csp'")
         }
         return new Response('Not Found', { status: 404 })
       }),
     )
 
+    await page.addInitScript(() => {
+      let violations: string[] = []
+      Reflect.set(window, 'cspViolations', violations)
+      document.addEventListener('securitypolicyviolation', (event) => {
+        violations.push(`${event.effectiveDirective}: ${event.blockedURI}`)
+      })
+    })
     await page.goto('/')
     await page.locator('#support, #error').waitFor({ state: 'attached' })
 
@@ -267,6 +331,46 @@ describe('multiple import map polyfill', () => {
       await page.locator('#support, #error').textContent(),
       `${String(browserName !== 'firefox')}:csp`,
     )
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'cspViolations')), [])
+  })
+
+  it('loads module graphs under a Content Security Policy without eval or Wasm', async (t) => {
+    let page = await t.serve(
+      await createTestServer(async (request) => {
+        let url = new URL(request.url)
+        if (url.pathname === '/') {
+          return html(strictCspDocument, {
+            headers: { 'Content-Security-Policy': "script-src 'self' 'nonce-n0nce' blob:" },
+          })
+        }
+        if (url.pathname === '/dist/index.js') return file('dist/index.js')
+        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
+        if (url.pathname === '/vendor/es-module-lexer.js') {
+          return javascript(await fs.readFile(lexerPath, 'utf8'))
+        }
+        if (url.pathname === '/csp-entry.js') {
+          return javascript(
+            "import { value } from './csp-static.js'; export { value }; export let load = () => import('./csp-dynamic.js')",
+          )
+        }
+        if (url.pathname === '/csp-static.js') return javascript("export let value = 'static'")
+        if (url.pathname === '/csp-dynamic.js') return javascript("export let value = 'dynamic'")
+        return new Response('Not Found', { status: 404 })
+      }),
+    )
+
+    await page.addInitScript(() => {
+      let violations: string[] = []
+      Reflect.set(window, 'cspViolations', violations)
+      document.addEventListener('securitypolicyviolation', (event) => {
+        violations.push(`${event.effectiveDirective}: ${event.blockedURI}`)
+      })
+    })
+    await page.goto('/')
+    await page.locator('#result, #error').waitFor({ state: 'attached' })
+
+    assert.equal(await page.locator('#result, #error').textContent(), 'static:dynamic:0')
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'cspViolations')), [])
   })
 
   it('rejects non-JavaScript module responses', async (t) => {
@@ -405,7 +509,7 @@ describe('multiple import map polyfill', () => {
 
 const initialImportMap = {
   imports: {
-    'es-module-lexer': '/vendor/es-module-lexer.js',
+    'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js',
     '/shared.js': '/shared.hash.js',
   },
   scopes: {
@@ -442,9 +546,10 @@ const preloadDocument = `
     await new Promise((resolve) => (window.continuePreloadTest = resolve))
 
     let module = await importShim('/preload-parent.js')
+    let repeated = await importShim('/preload-parent.js')
     document.body.insertAdjacentHTML(
       'beforeend',
-      '<div id="preload-result">' + module.value + '</div>',
+      '<div id="preload-result" data-same-module="' + (module === repeated) + '">' + module.value + '</div>',
     )
   </script>
 </body>
@@ -455,7 +560,7 @@ const preloadFailureDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -595,7 +700,7 @@ const helperDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -632,7 +737,7 @@ const detectionDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -649,7 +754,7 @@ const trustedTypesDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap" nonce="n0nce">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap" nonce="n0nce">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
   <script type="importmap" nonce="n0nce">${JSON.stringify({ imports: { 'csp-module': '/csp-module.js' } })}</script>
 </head>
 <body>
@@ -673,11 +778,41 @@ const trustedTypesDocument = `
 </html>
 `
 
+const strictCspDocument = `
+<!doctype html>
+<html>
+<head>
+  <script type="importmap" nonce="n0nce">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
+</head>
+<body>
+  <script type="module" nonce="n0nce">
+    import { importShim } from '/dist/index.js'
+
+    let violations = 0
+    document.addEventListener('securitypolicyviolation', () => violations++)
+    try {
+      let module = await importShim('/csp-entry.js')
+      let dynamic = await module.load()
+      let result = document.createElement('div')
+      result.id = 'result'
+      result.textContent = module.value + ':' + dynamic.value + ':' + violations
+      document.body.append(result)
+    } catch (error) {
+      let result = document.createElement('div')
+      result.id = 'error'
+      result.textContent = String(error)
+      document.body.append(result)
+    }
+  </script>
+</body>
+</html>
+`
+
 const nonJavaScriptDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -702,7 +837,7 @@ const nativeModuleTypesDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -739,7 +874,7 @@ const wasmSourceDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -786,7 +921,7 @@ const integrityDocument = `
 <!doctype html>
 <html>
 <head>
-  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer': '/vendor/es-module-lexer.js' } })}</script>
+  <script type="importmap">${JSON.stringify({ imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' } })}</script>
 </head>
 <body>
   <script type="module">
@@ -830,7 +965,11 @@ const modules: Record<string, string> = {
     export const value = 'shared'
   `,
   '/initial.hash.js': `export const value = 'initial'`,
-  '/late.hash.js': `export const value = 'late'`,
+  '/late.hash.js': `
+    globalThis.moduleExecutions ??= {}
+    globalThis.moduleExecutions.late = (globalThis.moduleExecutions.late ?? 0) + 1
+    export const value = 'late'
+  `,
   '/latest.hash.js': `export const value = 'latest'`,
   '/nested.hash.js': `export const value = 'nested'`,
   '/dynamic-late.hash.js': `export const value = 'dynamic'`,
@@ -847,21 +986,31 @@ const modules: Record<string, string> = {
     export function loadNested() { return import('/nested.js') }
   `,
   '/cycle-a.hash.js': `
+    globalThis.moduleExecutions ??= {}
+    globalThis.moduleExecutions.cycleA = (globalThis.moduleExecutions.cycleA ?? 0) + 1
     import { b, readA } from '/cycle-b.js'
     export const a = 'a'
     export { readA }
     export function readB() { return b }
   `,
   '/cycle-b.hash.js': `
+    globalThis.moduleExecutions ??= {}
+    globalThis.moduleExecutions.cycleB = (globalThis.moduleExecutions.cycleB ?? 0) + 1
     import { a } from '/cycle-a.js'
     export const b = 'b'
     export function readA() { return a }
   `,
   '/preload-parent.hash.js': `
+    globalThis.moduleExecutions ??= {}
+    globalThis.moduleExecutions.preloadParent = (globalThis.moduleExecutions.preloadParent ?? 0) + 1
     import { value as child } from '/preload-child.js'
     export const value = 'parent:' + child
   `,
-  '/preload-child.hash.js': `export const value = 'child'`,
+  '/preload-child.hash.js': `
+    globalThis.moduleExecutions ??= {}
+    globalThis.moduleExecutions.preloadChild = (globalThis.moduleExecutions.preloadChild ?? 0) + 1
+    export const value = 'child'
+  `,
   '/declarative.js': `globalThis.declarativeModuleExecuted = true`,
   '/helper.hash.js': `export const value = 'helper'`,
 }

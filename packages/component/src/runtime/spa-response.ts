@@ -1,11 +1,5 @@
-import type { RemixNode } from './jsx.ts'
-
-type SPAResponseData = {
-  node: RemixNode
-  redirectedTo?: string
-}
-
-let spaResponses: WeakMap<Response, SPAResponseData> | undefined
+import type { RemixNode } from './vnode.ts'
+import { spaResponses } from './frame-runtime.ts'
 
 /**
  * Creates and finalizes responses carrying renderable Remix nodes for the SPA runtime.
@@ -25,8 +19,7 @@ export const spaResponse = {
     }
 
     let response = new Response(null, init)
-    let responses = (spaResponses ??= new WeakMap())
-    responses.set(response, { node })
+    spaResponses.set(response, { node })
     return response
   },
 
@@ -39,7 +32,7 @@ export const spaResponse = {
    * @throws {TypeError} When the response was not created by `spaResponse.create()`.
    */
   finalize(response: Response, redirectedTo?: string): Response {
-    let data = getSpaResponseData(response)
+    let data = spaResponses.get(response)
     if (!data) throw new TypeError('Expected a Remix SPA response')
 
     if (redirectedTo === undefined) {
@@ -49,8 +42,4 @@ export const spaResponse = {
     }
     return response
   },
-}
-
-export function getSpaResponseData(response: Response): SPAResponseData | undefined {
-  return spaResponses?.get(response)
 }

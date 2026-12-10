@@ -1,6 +1,9 @@
 import { isSafeHtml, type SafeHtml } from '@remix-run/html-template'
 
 const DOCTYPE = '<!DOCTYPE html>'
+const DOCTYPE_SNIFF_BYTES = 64
+const DOCTYPE_BYTES = new TextEncoder().encode(DOCTYPE)
+const DEFAULT_HTML_HEADERS = { 'Content-Type': 'text/html; charset=UTF-8' }
 
 type HtmlBody = string | SafeHtml | Blob | BufferSource | ReadableStream<Uint8Array>
 
@@ -15,7 +18,14 @@ type HtmlBody = string | SafeHtml | Blob | BufferSource | ReadableStream<Uint8Ar
 export function createHtmlResponse(body: HtmlBody, init?: ResponseInit): Response {
   let payload: BodyInit = ensureDoctype(body)
 
-  let headers = new Headers(init?.headers)
+  if (init?.headers == null) {
+    return new Response(
+      payload,
+      init ? { ...init, headers: DEFAULT_HTML_HEADERS } : { headers: DEFAULT_HTML_HEADERS },
+    )
+  }
+
+  let headers = new Headers(init.headers)
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'text/html; charset=UTF-8')
   }
@@ -53,8 +63,17 @@ function startsWithDoctype(str: string): boolean {
   return /^\s*<!doctype html/i.test(str)
 }
 
+function startsWithDoctypeBytes(bytes: Uint8Array): boolean {
+  let decoder = new TextDecoder()
+  let prefix = decoder.decode(bytes.subarray(0, DOCTYPE_SNIFF_BYTES), { stream: true })
+  // Long leading whitespace or a partial declaration needs the rest of the chunk.
+  if (bytes.length > DOCTYPE_SNIFF_BYTES && prefix.trimStart().length < '<!doctype html'.length) {
+    prefix += decoder.decode(bytes.subarray(DOCTYPE_SNIFF_BYTES), { stream: true })
+  }
+  return startsWithDoctype(prefix)
+}
+
 function prependDoctypeToStream(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-  let doctypeBytes = new TextEncoder().encode(DOCTYPE)
   let reader = stream.getReader()
 
   return new ReadableStream({
@@ -64,21 +83,22 @@ function prependDoctypeToStream(stream: ReadableStream<Uint8Array>): ReadableStr
         let firstChunk = await reader.read()
 
         if (firstChunk.done) {
-          // Empty stream, just add DOCTYPE
-          controller.enqueue(doctypeBytes)
+          // Empty stream, just add DOCTYPE (copy so consumers cannot mutate shared bytes)
+          controller.enqueue(DOCTYPE_BYTES.slice())
           controller.close()
           return
         }
 
         // Check if the first chunk starts with DOCTYPE
-        let text = new TextDecoder().decode(firstChunk.value, { stream: true })
-        if (startsWithDoctype(text)) {
+        if (startsWithDoctypeBytes(firstChunk.value)) {
           // Already has DOCTYPE, pass through
           controller.enqueue(firstChunk.value)
         } else {
-          // Prepend DOCTYPE
-          controller.enqueue(doctypeBytes)
-          controller.enqueue(firstChunk.value)
+          // Combine DOCTYPE with the first chunk to avoid an extra write.
+          let combined = new Uint8Array(DOCTYPE_BYTES.byteLength + firstChunk.value.byteLength)
+          combined.set(DOCTYPE_BYTES, 0)
+          combined.set(firstChunk.value, DOCTYPE_BYTES.byteLength)
+          controller.enqueue(combined)
         }
 
         // Pass through remaining chunks
@@ -94,6 +114,9 @@ function prependDoctypeToStream(stream: ReadableStream<Uint8Array>): ReadableStr
       } catch (error) {
         controller.error(error)
       }
+    },
+    cancel(reason) {
+      return reader.cancel(reason).catch(() => {})
     },
   })
 }

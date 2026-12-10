@@ -29,7 +29,7 @@ function createTransformedModule(): TransformedModule {
 function createEmittedModule(): EmittedModule {
   return {
     code: {
-      content: 'export const value = 1',
+      content: new TextEncoder().encode('export const value = 1'),
       etag: 'W/"code"',
       fingerprint: 'code',
     },
@@ -361,6 +361,60 @@ describe('createModuleStore', () => {
     assert.equal(store.isResolvedFresh(store.get('/app/unrelated.ts')), true)
   })
 
+  it('keeps importer transforms fresh when a dependency changes', () => {
+    let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>({
+      getDependencies(resolved) {
+        return resolved.deps
+      },
+      invalidateImportersOnFileEvent: true,
+    })
+    store.setTransformed('/app/entry.ts', createTransformedModule(), [
+      { trackedFiles: ['/app/entry.ts'] },
+    ])
+    store.setResolved(
+      '/app/entry.ts',
+      createResolvedModule({ deps: ['/app/value.ts'], identityPath: '/app/entry.ts' }),
+      [{ trackedFiles: ['/app/entry.ts'] }],
+    )
+    store.setTransformed('/app/value.ts', createTransformedModule(), [
+      { trackedFiles: ['/app/value.ts'] },
+    ])
+    store.setResolved('/app/value.ts', createResolvedModule({ identityPath: '/app/value.ts' }), [
+      { trackedFiles: ['/app/value.ts'] },
+    ])
+
+    store.invalidateForFileEvent('/app/value.ts', 'change')
+
+    assert.equal(store.isTransformedFresh(store.get('/app/value.ts')), false)
+    assert.equal(store.isTransformedFresh(store.get('/app/entry.ts')), true)
+    assert.equal(store.isResolvedFresh(store.get('/app/entry.ts')), false)
+    assert.equal(store.isEmittedFresh(store.get('/app/entry.ts')), false)
+  })
+
+  it('invalidates importer transforms when one of their own tracked files changes', () => {
+    let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>({
+      getDependencies(resolved) {
+        return resolved.deps
+      },
+      invalidateImportersOnFileEvent: true,
+    })
+    store.setTransformed('/app/entry.ts', createTransformedModule(), [
+      { trackedFiles: ['/app/entry.ts', '/app/tsconfig.json'] },
+    ])
+    store.setResolved(
+      '/app/entry.ts',
+      createResolvedModule({ deps: ['/app/value.ts'], identityPath: '/app/entry.ts' }),
+      [{ trackedFiles: ['/app/entry.ts', '/app/tsconfig.json'] }],
+    )
+    store.setResolved('/app/value.ts', createResolvedModule({ identityPath: '/app/value.ts' }), [
+      { trackedFiles: ['/app/value.ts', '/app/tsconfig.json'] },
+    ])
+
+    store.invalidateForFileEvent('/app/tsconfig.json', 'change')
+
+    assert.equal(store.isTransformedFresh(store.get('/app/entry.ts')), false)
+  })
+
   it('does not invalidate importers after file events by default', () => {
     let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>({
       getDependencies(resolved) {
@@ -458,13 +512,13 @@ describe('createModuleStore', () => {
     assert.deepEqual([...store.getAcceptedImporters('/app/value.ts')], ['/app/entry.ts'])
   })
 
-  it('clears HMR update timestamps across graph invalidations', () => {
+  it('retains HMR update timestamps across graph invalidations', () => {
     let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>()
 
     store.setHmrUpdateTimestamp('/app/entry.ts', 123)
     store.invalidateAll()
 
-    assert.equal(store.getHmrUpdateTimestamp('/app/entry.ts'), undefined)
+    assert.equal(store.getHmrUpdateTimestamp('/app/entry.ts'), 123)
   })
 
   it('retains stale resolved modules and links when all records are invalidated', () => {
@@ -493,5 +547,62 @@ describe('createModuleStore', () => {
     assert.deepEqual([...record.links.acceptedDependencies], ['/app/value.ts'])
     assert.deepEqual([...store.getImporters('/app/value.ts')], ['/app/entry.ts'])
     assert.deepEqual([...store.getAcceptedImporters('/app/value.ts')], ['/app/entry.ts'])
+  })
+
+  it('drops intermediate transformed and lastResolved records when retention is disabled', () => {
+    let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>({
+      retainIntermediate: false,
+    })
+    let transformed = createTransformedModule()
+    let resolved = createResolvedModule()
+
+    store.setTransformed('/app/entry.ts', transformed, [transformed])
+    store.setResolved('/app/entry.ts', resolved, [resolved])
+
+    let record = store.get('/app/entry.ts')
+    assert.equal(record.transformed, undefined)
+    assert.equal(record.resolved, resolved)
+    assert.equal(store.getLastResolved('/app/entry.ts'), undefined)
+  })
+
+  it('evicts least recently used emitted assets when exceeding maxEmittedBytes', () => {
+    let evicted: string[] = []
+    let store = createModuleStore<TransformedModule, ResolvedModule, EmittedModule>({
+      getEmittedByteSize(emitted) {
+        return emitted.code.content.byteLength
+      },
+      maxEmittedBytes: 20,
+      onEmittedEvicted(identityPath) {
+        evicted.push(identityPath)
+      },
+      retainIntermediate: false,
+    })
+
+    let makeEmitted = (text: string): EmittedModule => ({
+      code: {
+        content: new TextEncoder().encode(text),
+        etag: `W/"${text}"`,
+        fingerprint: text,
+      },
+      fingerprint: null,
+      sourceMap: null,
+    })
+
+    store.setResolved('/app/a.ts', createResolvedModule({ identityPath: '/app/a.ts' }), [])
+    store.setEmitted('/app/a.ts', makeEmitted('1234567890'), null)
+    store.setResolved('/app/b.ts', createResolvedModule({ identityPath: '/app/b.ts' }), [])
+    store.setEmitted('/app/b.ts', makeEmitted('abcdefghij'), null)
+
+    // Refresh a.ts so b.ts becomes the least recently used entry.
+    store.touchEmitted('/app/a.ts')
+
+    store.setResolved('/app/c.ts', createResolvedModule({ identityPath: '/app/c.ts' }), [])
+    store.setEmitted('/app/c.ts', makeEmitted('klmnopqrst'), null)
+
+    assert.deepEqual(evicted, ['/app/b.ts'])
+    assert.equal(store.get('/app/b.ts').emitted, undefined)
+    assert.equal(store.get('/app/b.ts').resolved, undefined)
+    assert.ok(store.get('/app/a.ts').emitted)
+    assert.ok(store.get('/app/c.ts').emitted)
   })
 })

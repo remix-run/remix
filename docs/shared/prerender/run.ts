@@ -16,6 +16,8 @@ export interface PrerenderOptions {
   paths?: string[]
   crawlOptions?: Omit<CrawlOptions, 'paths'>
   pagefindSiteDir?: string
+  // The site's asset folder, where Pagefind writes its bundle. Defaults to `assets`.
+  assetsDir?: string
   onFinally?: () => void | Promise<void>
 }
 
@@ -23,37 +25,65 @@ export async function prerender<context extends RequestContext<any, any>>(
   router: Router<context>,
   options: PrerenderOptions,
 ): Promise<void> {
-  let { outputDir, publicDirs = [], paths, crawlOptions, pagefindSiteDir, onFinally } = options
+  let {
+    outputDir,
+    publicDirs = [],
+    paths,
+    crawlOptions,
+    pagefindSiteDir,
+    assetsDir = 'assets',
+    onFinally,
+  } = options
 
   try {
     for (let publicDir of publicDirs) {
       await fs.cp(publicDir, outputDir, { recursive: true })
     }
 
+    let concurrency = crawlOptions?.concurrency ?? 16
+    let createdDirs = new Map<string, Promise<unknown>>()
+    let pendingWrites = new Set<Promise<void>>()
+    let writeError: unknown
+
     for await (let { pathname, filepath, response } of crawl(router, {
       ...crawlOptions,
+      concurrency,
       paths,
     })) {
-      await writeResult(outputDir, pathname, filepath, response)
+      if (writeError) break
+      let write = writeResult(outputDir, pathname, filepath, response, createdDirs)
+        .catch((error) => {
+          writeError ??= error
+        })
+        .finally(() => {
+          pendingWrites.delete(write)
+        })
+      pendingWrites.add(write)
+      if (pendingWrites.size >= concurrency) {
+        await Promise.race(pendingWrites)
+      }
     }
 
+    await Promise.all(pendingWrites)
+    if (writeError) throw writeError
+
     if (pagefindSiteDir != null) {
-      await runPagefind(pagefindSiteDir)
+      await runPagefind(pagefindSiteDir, assetsDir)
     }
   } finally {
     await onFinally?.()
   }
 }
 
-async function runPagefind(siteDir: string): Promise<void> {
+async function runPagefind(siteDir: string, assetsDir: string): Promise<void> {
   let pagefindArgs = [
     'exec',
     'pagefind',
     '--site',
     siteDir,
     '--output-subdir',
-    path.join(siteDir, 'assets', 'pagefind'),
+    path.join(siteDir, assetsDir, 'pagefind'),
   ]
   console.log(`Running Pagefind:\n  pnpm ${pagefindArgs.join(' ')}`)
-  await execFile('pnpm', pagefindArgs)
+  await execFile('pnpm', pagefindArgs, { shell: process.platform === 'win32' })
 }

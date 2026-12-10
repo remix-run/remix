@@ -1,20 +1,14 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { IfNoneMatch } from '@remix-run/headers/if-none-match'
 import { getTsconfig } from 'get-tsconfig'
 
 import { createAssetServerCompilationError } from '../compilation-error.ts'
 import { createFileMatcher } from '../file-matcher.ts'
-import {
-  formatFingerprintedPathname,
-  getFingerprintRequestCacheControl,
-  parseFingerprintSuffix,
-} from '../fingerprint.ts'
+import { formatFingerprintedPathname } from '../fingerprint.ts'
 import { emitResolvedModule } from './emit.ts'
 import { createBarrelFileImportOptimizer } from './optimize-barrel-file-imports.ts'
-import { normalizeFilePath, resolveFilePath } from '../paths.ts'
+import { normalizeFilePath, resolveInputFilePath } from '../paths.ts'
 import {
   resolveModule,
   resolverExtensionAlias,
@@ -38,7 +32,19 @@ import { createTsconfigTransformOptionsResolver, transformModule } from './trans
 import type { ResolveModuleResult, TransformArgs, TransformedModule } from './transform.ts'
 import { ResolverFactory } from 'oxc-resolver'
 import type { NapiResolveOptions } from 'oxc-resolver'
-import type { EmittedAsset, EmittedModule } from './emit.ts'
+import type { EmittedModule } from './emit.ts'
+import type { EmittedAsset } from '../fingerprint.ts'
+import {
+  appendTimestampQuery,
+  createRealFilePathCache,
+  getCacheKey,
+  getCompiledAssetByteSize,
+  getEmittedAssetForRequest,
+  getFileSnapshot,
+  getNotModifiedResult,
+  isFresh,
+  mapWithConcurrency,
+} from '../compiler-utils.ts'
 
 type ScriptRecord = ModuleRecord<TransformedModule, ResolvedModule, EmittedModule>
 type ScriptStore = ModuleStore<TransformedModule, ResolvedModule, EmittedModule>
@@ -76,7 +82,6 @@ type ScriptCompilerOptions = {
   fingerprintAssets: boolean
   hmr?: {
     clientPathname: string
-    send(updates: ScriptHmrUpdate[]): void
   }
   isAllowed(absolutePath: string): boolean
   minify: boolean
@@ -94,25 +99,21 @@ type ScriptCompilerOptions = {
 
 type ScriptCompiler = {
   getScript(filePath: string, options: ScriptGetOptions): Promise<ScriptGetResult>
+  getScriptEntry(
+    filePath: string,
+    options?: { extraImportMapRoots?: readonly string[] },
+  ): Promise<{ href: string; importMap: ScriptImportMap; preloads: string[] }>
   getPreloadLayers(filePath: string | readonly string[]): Promise<string[][]>
   getImportMap(filePath: string | readonly string[]): Promise<ScriptImportMap>
   getHref(filePath: string): Promise<string>
   resolveSpecifierFromRoot(specifier: string): Promise<ResolvedScriptSpecifier>
   classifyHmrFileEvent(filePath: string, event: ModuleWatchEvent): Promise<ScriptHmrUpdate[]>
   invalidateFileEvent(filePath: string, event: ModuleWatchEvent): void
-  parseRequestPathname(pathname: string): ParsedRequestPathname | null
 }
 
 type ResolvedScriptSpecifier = {
   href: string
   identityPath: string
-}
-
-type ParsedRequestPathname = {
-  cacheControl: string
-  filePath: string
-  isSourceMapRequest: boolean
-  requestedFingerprint: string | null
 }
 
 export type ScriptHmrUpdate =
@@ -144,6 +145,7 @@ type DirectoryTsconfig = {
 
 const supportedScriptExtensionSet = new Set<string>(supportedScriptExtensions)
 const scriptConcurrency = Math.max(1, Math.min(8, os.availableParallelism() - 1))
+const maxScriptEmittedBytes = 128 * 1024 * 1024
 
 export function createScriptCompiler(options: ScriptCompilerOptions): ScriptCompiler {
   let resolvedOptions = {
@@ -153,6 +155,9 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       createFileMatcher(pattern, options.rootDir),
     ),
   }
+  let barrelFileImportOptimizer = createBarrelFileImportOptimizer()
+  let realPathCache = createRealFilePathCache()
+  let nearestPackageJsonByDir = new Map<string, string | null>()
   let scriptStore: ScriptStore = createModuleStore<
     TransformedModule,
     ResolvedModule,
@@ -164,9 +169,15 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     getDependencies(resolvedModule) {
       return resolvedModule.deps
     },
+    getEmittedByteSize: getCompiledAssetByteSize,
     invalidateImportersOnFileEvent: true,
+    maxEmittedBytes: maxScriptEmittedBytes,
+    onEmittedEvicted(identityPath) {
+      barrelFileImportOptimizer.invalidate(identityPath)
+    },
     onWatchDirectoriesChange: options.onWatchDirectoriesChange,
     onWatchFilesChange: options.onWatchFilesChange,
+    retainIntermediate: resolvedOptions.watchMode,
   })
   let tsconfigTransformOptionsResolver = createTsconfigTransformOptionsResolver()
   let resolverOptions = {
@@ -183,7 +194,6 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
   let resolveInFlightByCacheKey = new Map<string, Promise<ResolvedModule>>()
   let emitInFlightByCacheKey = new Map<string, Promise<EmittedModule>>()
   let hasResolvedScripts = false
-  let barrelFileImportOptimizer = createBarrelFileImportOptimizer()
 
   let transformArgs: TransformArgs = {
     define: resolvedOptions.define ?? null,
@@ -191,7 +201,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     isWatchIgnored,
     minify: resolvedOptions.minify,
     loaders: resolvedOptions.loaders,
-    resolveActualPath,
+    resolveActualPath: realPathCache.resolve,
     routes: resolvedOptions.routes,
     sourceMapSourcePaths: resolvedOptions.sourceMapSourcePaths,
     sourceMaps: resolvedOptions.sourceMaps ?? null,
@@ -200,10 +210,11 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
   }
   let resolveArgs: ResolveArgs = {
     concurrency: scriptConcurrency,
+    findNearestPackageJsonPath: findCachedNearestPackageJsonPath,
     isDirectoryResolutionFileIndependent,
     isAllowed: resolvedOptions.isAllowed,
     isWatchIgnored,
-    resolveModulePath,
+    resolveModulePath: resolveCachedModulePath,
     resolverFactory,
     resolveDirectorySpecifierIdentity,
     routes: resolvedOptions.routes,
@@ -212,7 +223,9 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
 
   return {
     async getScript(filePath, getOptions) {
-      let resolvedModule = resolveServedScriptOrThrow(resolveInputFilePath(filePath))
+      let resolvedModule = resolveServedScriptOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+      )
       let record = scriptStore.get(resolvedModule.identityPath)
       let notModified = getNotModifiedScript(record, getOptions)
       if (notModified) return notModified
@@ -224,115 +237,58 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       }
     },
 
+    async getScriptEntry(filePath, entryOptions) {
+      let entryIdentityPath = resolveServedScriptOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+      ).identityPath
+      let importMapRootPaths = [
+        ...new Set([entryIdentityPath, ...(entryOptions?.extraImportMapRoots ?? [])]),
+      ]
+      let resolvedRoots = await getOrCreateResolvedScripts(
+        importMapRootPaths.map((identityPath) => scriptStore.get(identityPath)),
+      )
+      let graph = await resolveServedGraph(resolvedRoots)
+      await emitGraph(graph.keys(), graph)
+
+      let preloads = collectPreloadLayerPaths([entryIdentityPath], graph)
+        .flat()
+        .map((identityPath) => getCurrentServedUrlFromGraph(identityPath, graph))
+      let href = preloads[0] ?? getCurrentServedUrlFromGraph(entryIdentityPath, graph)
+      let importMap = buildImportMapFromGraph(importMapRootPaths, graph)
+
+      return { href, importMap, preloads }
+    },
+
     async getPreloadLayers(filePath) {
+      let entryPaths = resolveInputScriptRoots(filePath)
       let resolvedEntries = await getOrCreateResolvedScripts(
-        resolveInputScriptRoots(filePath).map((identityPath) => scriptStore.get(identityPath)),
+        entryPaths.map((identityPath) => scriptStore.get(identityPath)),
       )
       let graph = await resolveServedGraph(resolvedEntries)
-      let visited = new Set(resolvedEntries.map((entry) => entry.identityPath))
-      let queue = resolvedEntries.map((entry) => entry.identityPath)
-      let layers: string[][] = []
+      let layerPaths = collectPreloadLayerPaths(entryPaths, graph)
+      await emitGraph(layerPaths.flat(), graph)
 
-      while (queue.length > 0) {
-        let frontier = queue
-        queue = []
-        let layer: string[] = []
-
-        for (let identityPath of frontier) {
-          let resolvedModule = graph.get(identityPath)
-          if (!resolvedModule) continue
-          layer.push(await getServedUrl(resolvedModule.identityPath))
-
-          for (let dep of resolvedModule.staticDeps) {
-            if (visited.has(dep)) continue
-            visited.add(dep)
-            queue.push(dep)
-          }
-        }
-
-        layers.push(layer)
-      }
-
-      return layers
+      return layerPaths.map((layer) =>
+        layer.map((identityPath) => getCurrentServedUrlFromGraph(identityPath, graph)),
+      )
     },
 
     async getImportMap(filePath) {
+      let entryPaths = resolveInputScriptRoots(filePath)
       let resolvedEntries = await getOrCreateResolvedScripts(
-        resolveInputScriptRoots(filePath).map((identityPath) => scriptStore.get(identityPath)),
+        entryPaths.map((identityPath) => scriptStore.get(identityPath)),
       )
       let graph = await resolveServedGraph(resolvedEntries)
-      let resolvedEntrySet = new Set(resolvedEntries.map((entry) => entry.identityPath))
-      let visited = new Set<string>()
-      let queue = resolvedEntries.map((entry) => entry.identityPath)
-      let imports: Record<string, string> = {}
-      let scopes: Record<string, Record<string, string>> = {}
+      await emitGraph(graph.keys(), graph)
 
-      while (queue.length > 0) {
-        let frontier = queue
-        queue = []
-        for (let identityPath of frontier) {
-          let resolvedModule = graph.get(identityPath)
-          if (!resolvedModule) continue
-          if (visited.has(resolvedModule.identityPath)) continue
-          visited.add(resolvedModule.identityPath)
-          if (!resolvedEntrySet.has(resolvedModule.identityPath)) {
-            addImportMapEntry(
-              imports,
-              resolvedModule.stableUrlPathname,
-              await getServedUrl(resolvedModule.identityPath),
-            )
-          }
-
-          for (let rewrite of resolvedModule.importRewrites) {
-            for (let imported of rewrite.imports) {
-              addImportMapEntry(
-                imports,
-                getStableUrl(imported.depPath),
-                await getServedUrl(imported.depPath),
-              )
-            }
-          }
-
-          for (let imported of resolvedModule.runtimeImports) {
-            let depUrl = await getServedUrl(imported.depPath)
-            if (isBareImportSpecifier(imported.specifier)) {
-              let scopePathname = imported.scopePathname
-              if (!scopePathname) {
-                throw new Error(
-                  `Expected import map scope for bare import "${imported.specifier}" in ${resolvedModule.identityPath}`,
-                )
-              }
-              let scopeImports = (scopes[scopePathname] ??= {})
-              addImportMapEntry(scopeImports, imported.specifier, depUrl)
-            } else {
-              let browserResolvedSpecifier = resolveImportMapUrlSpecifier(
-                imported.specifier,
-                resolvedModule.stableUrlPathname,
-              )
-              addImportMapEntry(imports, browserResolvedSpecifier, depUrl)
-            }
-          }
-
-          for (let dep of resolvedModule.deps) {
-            if (!visited.has(dep)) {
-              queue.push(dep)
-            }
-          }
-        }
-      }
-
-      for (let [scopePathname, scopeImports] of Object.entries(scopes)) {
-        if (Object.keys(scopeImports).length === 0) {
-          delete scopes[scopePathname]
-        }
-      }
-
-      return Object.keys(scopes).length > 0 ? { imports, scopes } : { imports }
+      return buildImportMapFromGraph(entryPaths, graph)
     },
 
     async getHref(filePath) {
-      let resolvedModule = resolveServedScriptOrThrow(resolveInputFilePath(filePath))
-      return getServedUrl(resolvedModule.identityPath)
+      let resolvedModule = resolveServedScriptOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+      )
+      return getCurrentServedUrl(resolvedModule.identityPath)
     },
 
     async resolveSpecifierFromRoot(specifier) {
@@ -347,7 +303,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
 
       let resolvedModule = resolveServedScriptOrThrow(resolutionResult.path)
       return {
-        href: await getServedUrl(resolvedModule.identityPath),
+        href: await getCurrentServedUrl(resolvedModule.identityPath),
         identityPath: resolvedModule.identityPath,
       }
     },
@@ -365,7 +321,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       invalidateScriptFileEvent(normalizedFilePath, event)
 
       if (resolutionMetadataChanged && hasResolvedScripts) {
-        let hmrUpdate: ScriptHmrUpdate[] = [
+        return [
           {
             accepted: false,
             filePath: normalizedFilePath,
@@ -373,64 +329,33 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
             timestamp,
           },
         ]
-        resolvedOptions.hmr?.send(hmrUpdate)
-        return hmrUpdate
       }
 
       let resolvedModule =
         event === 'change' && updatePathname
           ? await tryGetOrCreateResolvedScript(scriptStore.get(normalizedFilePath))
           : undefined
-      let hmrUpdate =
-        event === 'change' && updatePathname
-          ? getHmrUpdatesForChange(
-              resolvedModule ?? previousResolvedModule,
-              previousResolvedModule,
-              updatePathname,
-              timestamp,
-            )
-          : []
-
-      if (hmrUpdate.length > 0) {
-        resolvedOptions.hmr?.send(hmrUpdate)
-      }
-      return hmrUpdate
+      return event === 'change' && updatePathname
+        ? getHmrUpdatesForChange(
+            resolvedModule ?? previousResolvedModule,
+            previousResolvedModule,
+            updatePathname,
+            timestamp,
+          )
+        : []
     },
 
     invalidateFileEvent(filePath, event) {
       invalidateScriptFileEvent(normalizeFilePath(filePath), event)
     },
-
-    parseRequestPathname(pathname) {
-      let parsedPathname = parseServedPathname(pathname)
-      let filePath = resolvedOptions.routes.resolveUrlPathname(parsedPathname.stablePathname)
-      if (!filePath) return null
-      if (resolvedOptions.fingerprintAssets && parsedPathname.requestedFingerprint === null)
-        return null
-
-      return {
-        cacheControl: getFingerprintRequestCacheControl(parsedPathname.requestedFingerprint),
-        filePath,
-        isSourceMapRequest: parsedPathname.isSourceMapRequest,
-        requestedFingerprint: parsedPathname.requestedFingerprint,
-      }
-    },
-  }
-
-  function resolveInputFilePath(filePath: string): string {
-    if (filePath.startsWith('file://')) {
-      return normalizeFilePath(fileURLToPath(new URL(filePath)))
-    }
-
-    if (filePath.includes('://')) {
-      throw new TypeError(`Expected a file path or file:// URL, received "${filePath}"`)
-    }
-
-    return resolveFilePath(resolvedOptions.rootDir, filePath)
   }
 
   function invalidateScriptFileEvent(normalizedFilePath: string, event: ModuleWatchEvent): void {
     if (isWatchIgnored(normalizedFilePath)) return
+
+    if (event !== 'change') {
+      realPathCache.clear()
+    }
 
     if (shouldClearResolverCacheForFileEvent(normalizedFilePath, event)) {
       resolverFactory.clearCache()
@@ -439,20 +364,58 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       }
       tsconfigByDirectory.clear()
       directoryResolutionIdentityByCacheKey.clear()
+      nearestPackageJsonByDir.clear()
+      barrelFileImportOptimizer.clearSideEffects()
     }
 
     if (isTsconfigPath(normalizedFilePath)) {
       tsconfigTransformOptionsResolver.clear()
+      barrelFileImportOptimizer.clear()
       scriptStore.invalidateAll()
       return
     }
 
     if (isPackageJsonPath(normalizedFilePath)) {
+      barrelFileImportOptimizer.clear()
       scriptStore.invalidateAll()
       return
     }
 
+    barrelFileImportOptimizer.invalidate(normalizedFilePath)
     scriptStore.invalidateForFileEvent(normalizedFilePath, event)
+  }
+
+  function resolveCachedModulePath(absolutePath: string): ResolveModuleResult | null {
+    let resolvedPath = realPathCache.resolve(normalizeFilePath(absolutePath))
+    if (resolvedPath === null) return null
+
+    if (!supportedScriptExtensionSet.has(path.extname(resolvedPath).toLowerCase())) {
+      return null
+    }
+
+    return {
+      identityPath: resolvedPath,
+      resolvedPath,
+    }
+  }
+
+  function findCachedNearestPackageJsonPath(filePath: string): string | null {
+    return findNearestPackageJsonInDir(path.dirname(filePath))
+  }
+
+  function findNearestPackageJsonInDir(directory: string): string | null {
+    let cached = nearestPackageJsonByDir.get(directory)
+    if (cached !== undefined) return cached
+
+    let packageJsonPath = path.join(directory, 'package.json')
+    let parentDirectory = path.dirname(directory)
+    let found = fs.existsSync(packageJsonPath)
+      ? normalizeFilePath(packageJsonPath)
+      : parentDirectory === directory
+        ? null
+        : findNearestPackageJsonInDir(parentDirectory)
+    nearestPackageJsonByDir.set(directory, found)
+    return found
   }
 
   function isDirectoryResolutionFileIndependent(directory: string): boolean {
@@ -493,14 +456,14 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
 
       let result = await directoryResolver.async(directory, specifier)
       if (!result.path || !path.isAbsolute(result.path)) return null
-      return resolveModulePath(normalizeFilePath(result.path))?.identityPath ?? null
+      return resolveCachedModulePath(normalizeFilePath(result.path))?.identityPath ?? null
     })()
     directoryResolutionIdentityByCacheKey.set(cacheKey, promise)
     return promise
   }
 
   function resolveServedScriptOrThrow(absolutePath: string): ResolveModuleResult {
-    let resolvedModule = resolveModulePath(absolutePath)
+    let resolvedModule = resolveCachedModulePath(absolutePath)
     if (!resolvedModule) {
       throw createAssetServerCompilationError(`File not found: ${absolutePath}`, {
         code: 'FILE_NOT_FOUND',
@@ -525,7 +488,9 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     let seen = new Set<string>()
 
     for (let nextPath of Array.isArray(filePath) ? filePath : [filePath]) {
-      let resolvedModule = resolveServedScriptOrThrow(resolveInputFilePath(nextPath))
+      let resolvedModule = resolveServedScriptOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, nextPath),
+      )
       if (seen.has(resolvedModule.identityPath)) continue
       seen.add(resolvedModule.identityPath)
       resolvedEntries.push(resolvedModule.identityPath)
@@ -542,8 +507,12 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       return null
     }
 
-    if (scriptStore.isEmittedFresh(record)) {
-      let current = getNotModifiedResult(record.emitted, options)
+    let fresh = getFreshEmittedScript(record)
+    if (fresh) {
+      let current = getNotModifiedResult(
+        getEmittedAssetForRequest(fresh, options.isSourceMapRequest),
+        options,
+      )
       if (current) return current
     }
 
@@ -551,33 +520,50 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       return null
     }
 
-    return getNotModifiedResult(record.staleEmitted, options)
+    return record.staleEmitted
+      ? getNotModifiedResult(
+          getEmittedAssetForRequest(record.staleEmitted, options.isSourceMapRequest),
+          options,
+        )
+      : null
   }
 
   async function getOrCreateResolvedScripts(records: ScriptRecord[]): Promise<ResolvedModule[]> {
-    return mapWithConcurrency(records, scriptConcurrency, (record) =>
-      getOrCreateResolvedScript(record),
-    )
+    if (records.length === 0) return []
+
+    let results = new Array<ResolvedModule>(records.length)
+    let pendingIndices: number[] = []
+    for (let index = 0; index < records.length; index++) {
+      let record = records[index]
+      if (record.resolved && scriptStore.isResolvedFresh(record)) {
+        results[index] = record.resolved
+      } else {
+        pendingIndices.push(index)
+      }
+    }
+
+    if (pendingIndices.length > 0) {
+      let resolvedPending = await mapWithConcurrency(pendingIndices, scriptConcurrency, (index) =>
+        getOrCreateResolvedScript(records[index]),
+      )
+      for (let index = 0; index < pendingIndices.length; index++) {
+        results[pendingIndices[index]] = resolvedPending[index]
+      }
+    }
+
+    return results
   }
 
   async function getOrCreateResolvedScript(record: ScriptRecord): Promise<ResolvedModule> {
     if (record.resolved && scriptStore.isResolvedFresh(record)) return record.resolved
 
-    let cacheKey = getRecordCacheKey(record)
+    let cacheKey = getCacheKey(record.identityPath, record.invalidationVersion)
     let existing = resolveInFlightByCacheKey.get(cacheKey)
     if (existing) return existing
 
     let promise = (async () => {
       let startedVersion = record.invalidationVersion
       let transformedModule = await getOrCreateTransformedScript(record)
-      if (
-        resolvedOptions.watchMode &&
-        transformedModule.unresolvedImports.some((unresolved) =>
-          isBareImportSpecifier(unresolved.specifier),
-        )
-      ) {
-        resolverFactory.clearCache()
-      }
       let resolveModuleResult = await resolveModule(record, transformedModule, resolveArgs)
 
       if (!resolveModuleResult.ok) {
@@ -621,17 +607,17 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
   async function getOrCreateTransformedScript(record: ScriptRecord): Promise<TransformedModule> {
     if (record.transformed && scriptStore.isTransformedFresh(record)) return record.transformed
 
-    let startedVersion = record.invalidationVersion
+    let startedVersion = record.contentVersion
     let transformModuleResult = await transformModule(record, transformArgs)
 
     if (!transformModuleResult.ok) {
-      if (isFresh(record, startedVersion)) {
+      if (record.contentVersion === startedVersion) {
         scriptStore.clearTransformed(record.identityPath, [transformModuleResult.tracking])
       }
       throw transformModuleResult.error
     }
 
-    if (isFresh(record, startedVersion)) {
+    if (record.contentVersion === startedVersion) {
       scriptStore.setTransformed(record.identityPath, transformModuleResult.value, [
         transformModuleResult.tracking,
       ])
@@ -640,29 +626,45 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     return transformModuleResult.value
   }
 
-  async function getOrCreateEmittedScript(record: ScriptRecord): Promise<EmittedModule> {
+  function getFreshEmittedScript(record: ScriptRecord): EmittedModule | null {
     if (
-      record.emitted &&
-      scriptStore.isEmittedFresh(record) &&
-      !hasHmrTimestampedDependency(record.resolved)
+      !record.emitted ||
+      !scriptStore.isEmittedFresh(record) ||
+      hasHmrTimestampedDependency(record.resolved)
     ) {
-      return record.emitted
+      return null
     }
 
-    let cacheKey = getRecordCacheKey(record)
+    scriptStore.touchEmitted(record.identityPath)
+    return record.emitted
+  }
+
+  async function getOrCreateEmittedScript(
+    record: ScriptRecord,
+    precomputedGraph?: ReadonlyMap<string, ResolvedModule>,
+  ): Promise<EmittedModule> {
+    let fresh = getFreshEmittedScript(record)
+    if (fresh) return fresh
+
+    let cacheKey = getCacheKey(record.identityPath, record.invalidationVersion)
     let existing = emitInFlightByCacheKey.get(cacheKey)
     if (existing) return existing
 
     let promise = (async () => {
       let startedVersion = record.invalidationVersion
-      let sourceRoot = await getOrCreateResolvedScript(record)
-      let graph = await resolveServedGraph([sourceRoot])
-      let root = graph.get(sourceRoot.identityPath)
-      if (!root) throw new Error(`Failed to resolve script graph for ${record.identityPath}`)
+      let root = precomputedGraph?.get(record.identityPath)
+      let sourceRoot: ResolvedModule
+      if (root) {
+        sourceRoot = record.resolved ?? root
+      } else {
+        sourceRoot = await getOrCreateResolvedScript(record)
+        let graph = await resolveServedGraph([sourceRoot])
+        root = graph.get(sourceRoot.identityPath)
+        if (!root) throw new Error(`Failed to resolve script graph for ${record.identityPath}`)
+      }
       let emitResolvedModuleResult = await emitResolvedModule(root, {
         fingerprintAssets: resolvedOptions.fingerprintAssets,
-        getHmrImportTimestamp,
-        getServedUrl,
+        getImportSpecifier,
         getStableUrl,
         hmrClientPathname: resolvedOptions.hmr?.clientPathname,
         sourceMaps: resolvedOptions.sourceMaps,
@@ -676,8 +678,11 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
         scriptStore.setEmitted(
           record.identityPath,
           emitResolvedModuleResult.value,
-          createModuleSnapshot(sourceRoot.trackedFiles),
+          resolvedOptions.watchMode ? createModuleSnapshot(sourceRoot.trackedFiles) : null,
         )
+        if (!resolvedOptions.watchMode && record.resolved) {
+          record.resolved.sourceMap = null
+        }
       }
 
       return emitResolvedModuleResult.value
@@ -730,7 +735,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     let sourceGraph = await resolveScriptGraph(roots)
     return getReachableGraph(
       roots.map((root) => root.identityPath),
-      barrelFileImportOptimizer(sourceGraph),
+      barrelFileImportOptimizer.optimize(sourceGraph),
     )
   }
 
@@ -751,14 +756,146 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     return reachable
   }
 
-  async function getServedUrl(identityPath: string): Promise<string> {
-    let resolvedModule = await getOrCreateResolvedScript(scriptStore.get(identityPath))
+  async function getServedUrl(
+    identityPath: string,
+    precomputedGraph?: ReadonlyMap<string, ResolvedModule>,
+  ): Promise<string> {
+    let resolvedModule =
+      precomputedGraph?.get(identityPath) ??
+      (await getOrCreateResolvedScript(scriptStore.get(identityPath)))
     if (!resolvedOptions.fingerprintAssets) {
       return resolvedModule.stableUrlPathname
     }
 
-    let emittedModule = await getOrCreateEmittedScript(scriptStore.get(identityPath))
+    let emittedModule = await getOrCreateEmittedScript(
+      scriptStore.get(identityPath),
+      precomputedGraph,
+    )
     return formatFingerprintedPathname(resolvedModule.stableUrlPathname, emittedModule.fingerprint)
+  }
+
+  function emitGraph(
+    identityPaths: Iterable<string>,
+    graph: ReadonlyMap<string, ResolvedModule>,
+  ): Promise<void> | undefined {
+    if (!resolvedOptions.fingerprintAssets) return undefined
+
+    let pending: ScriptRecord[] = []
+    for (let identityPath of identityPaths) {
+      let record = scriptStore.get(identityPath)
+      if (!getFreshEmittedScript(record)) pending.push(record)
+    }
+
+    if (pending.length === 0) return undefined
+    return mapWithConcurrency(pending, scriptConcurrency, (record) =>
+      getOrCreateEmittedScript(record, graph),
+    ).then(() => undefined)
+  }
+
+  function getServedUrlFromGraph(
+    identityPath: string,
+    graph: ReadonlyMap<string, ResolvedModule>,
+  ): string {
+    let stableUrl = graph.get(identityPath)?.stableUrlPathname ?? getStableUrl(identityPath)
+    if (!resolvedOptions.fingerprintAssets) return stableUrl
+
+    let emitted = scriptStore.get(identityPath).emitted
+    return formatFingerprintedPathname(stableUrl, emitted?.fingerprint ?? null)
+  }
+
+  function getCurrentServedUrlFromGraph(
+    identityPath: string,
+    graph: ReadonlyMap<string, ResolvedModule>,
+  ): string {
+    let servedUrl = getServedUrlFromGraph(identityPath, graph)
+    let timestamp = getHmrImportTimestamp(identityPath)
+    return timestamp === null ? servedUrl : appendTimestampQuery(servedUrl, timestamp)
+  }
+
+  async function getCurrentServedUrl(identityPath: string): Promise<string> {
+    let servedUrl = await getServedUrl(identityPath)
+    let timestamp = getHmrImportTimestamp(identityPath)
+    return timestamp === null ? servedUrl : appendTimestampQuery(servedUrl, timestamp)
+  }
+
+  function buildImportMapFromGraph(
+    entryPaths: readonly string[],
+    graph: ReadonlyMap<string, ResolvedModule>,
+  ): ScriptImportMap {
+    let resolvedEntrySet = new Set(entryPaths)
+    let visited = new Set<string>()
+    let queue = [...entryPaths]
+    let imports: Record<string, string> = {}
+    let scopes: Record<string, Record<string, string>> = {}
+
+    while (queue.length > 0) {
+      let frontier = queue
+      queue = []
+      for (let identityPath of frontier) {
+        let resolvedModule = graph.get(identityPath)
+        if (!resolvedModule || visited.has(resolvedModule.identityPath)) continue
+        visited.add(resolvedModule.identityPath)
+
+        if (!resolvedEntrySet.has(resolvedModule.identityPath)) {
+          addImportMapEntry(
+            imports,
+            resolvedModule.stableUrlPathname,
+            getServedUrlFromGraph(resolvedModule.identityPath, graph),
+          )
+        }
+
+        for (let rewrite of resolvedModule.importRewrites) {
+          for (let imported of rewrite.imports) {
+            addImportMapEntry(
+              imports,
+              getStableUrl(imported.depPath),
+              getServedUrlFromGraph(imported.depPath, graph),
+            )
+          }
+        }
+
+        for (let imported of resolvedModule.runtimeImports) {
+          let depUrl = getServedUrlFromGraph(imported.depPath, graph)
+          if (isBareImportSpecifier(imported.specifier)) {
+            let scopePathname = imported.scopePathname
+            if (!scopePathname) {
+              throw new Error(
+                `Expected import map scope for bare import "${imported.specifier}" in ${resolvedModule.identityPath}`,
+              )
+            }
+            let scopeImports = (scopes[scopePathname] ??= {})
+            addImportMapEntry(scopeImports, imported.specifier, depUrl)
+          } else {
+            let browserResolvedSpecifier = resolveImportMapUrlSpecifier(
+              imported.specifier,
+              resolvedModule.stableUrlPathname,
+            )
+            addImportMapEntry(imports, browserResolvedSpecifier, depUrl)
+          }
+        }
+
+        for (let dep of resolvedModule.deps) {
+          if (!visited.has(dep)) queue.push(dep)
+        }
+      }
+    }
+
+    for (let [scopePathname, scopeImports] of Object.entries(scopes)) {
+      if (Object.keys(scopeImports).length === 0) {
+        delete scopes[scopePathname]
+      }
+    }
+
+    return Object.keys(scopes).length > 0 ? { imports, scopes } : { imports }
+  }
+
+  function getImportSpecifier(identityPath: string, originalSpecifier?: string): string {
+    let timestamp = getHmrImportTimestamp(identityPath)
+    if (timestamp !== null) {
+      // HMR and fingerprinting are mutually exclusive, so updated imports use stable paths.
+      return appendTimestampQuery(getStableUrl(identityPath), timestamp)
+    }
+    return originalSpecifier ?? getStableUrl(identityPath)
   }
 
   function getStableUrl(identityPath: string): string {
@@ -775,11 +912,14 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
   }
 
   function getHmrImportTimestamp(identityPath: string): number | null {
-    return scriptStore.getHmrUpdateTimestamp(identityPath) ?? null
+    return resolvedOptions.hmr ? (scriptStore.getHmrUpdateTimestamp(identityPath) ?? null) : null
   }
 
   function hasHmrTimestampedDependency(resolvedModule: ResolvedModule | undefined): boolean {
-    return resolvedModule?.deps.some((depPath) => getHmrImportTimestamp(depPath) !== null) === true
+    return (
+      resolvedOptions.hmr !== undefined &&
+      resolvedModule?.deps.some((depPath) => getHmrImportTimestamp(depPath) !== null) === true
+    )
   }
 
   function getHmrUpdatesForChange(
@@ -809,6 +949,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     let boundaries = findHmrBoundaries(sourceFilePath)
     if (sourceFilePath !== undefined && boundaries) {
       for (let boundary of boundaries) {
+        scriptStore.setHmrUpdateTimestamp(boundary.boundaryModule.identityPath, timestamp)
         for (let identityPath of boundary.propagationPath) {
           scriptStore.setHmrUpdateTimestamp(identityPath, timestamp)
         }
@@ -919,38 +1060,6 @@ function dedupeHmrBoundaries(boundaries: ScriptHmrBoundary[]): ScriptHmrBoundary
   return result
 }
 
-function getRecordCacheKey(record: ScriptRecord): string {
-  return `${record.identityPath}\0${record.invalidationVersion}`
-}
-
-function isFresh(record: ScriptRecord, version: number): boolean {
-  return record.invalidationVersion === version
-}
-
-function getNotModifiedResult(
-  emittedModule: EmittedModule | undefined,
-  options: ScriptGetOptions,
-): ScriptGetResult | null {
-  if (!emittedModule || options.ifNoneMatch === null) return null
-
-  let asset = getEmittedAssetForRequest(emittedModule, options.isSourceMapRequest)
-  if (!asset) return null
-
-  if (options.requestedFingerprint !== null && asset.fingerprint !== options.requestedFingerprint) {
-    return null
-  }
-
-  if (!IfNoneMatch.from(options.ifNoneMatch).matches(asset.etag)) return null
-  return { type: 'not-modified', etag: asset.etag }
-}
-
-function getEmittedAssetForRequest(
-  emittedModule: EmittedModule,
-  isSourceMapRequest: boolean,
-): EmittedAsset | null {
-  return isSourceMapRequest ? emittedModule.sourceMap : emittedModule.code
-}
-
 function createModuleSnapshot(filePaths: readonly string[]): ModuleSnapshot | null {
   let snapshot = new Map<string, FileSnapshot>()
 
@@ -973,57 +1082,6 @@ function isModuleSnapshotFresh(snapshot: ModuleSnapshot): boolean {
   return true
 }
 
-function getFileSnapshot(filePath: string): FileSnapshot | null {
-  try {
-    let stats = fs.statSync(filePath, { bigint: true })
-    if (!stats.isFile()) return null
-    return {
-      mtimeNs: stats.mtimeNs,
-      size: stats.size,
-    }
-  } catch (error) {
-    if (isNoEntityError(error)) return null
-    throw error
-  }
-}
-
-function parseServedPathname(pathname: string): {
-  isSourceMapRequest: boolean
-  requestedFingerprint: string | null
-  stablePathname: string
-} {
-  let isSourceMapRequest = pathname.endsWith('.map')
-  let pathWithoutMap = isSourceMapRequest ? pathname.slice(0, -4) : pathname
-  let fingerprint = parseFingerprintSuffix(pathWithoutMap)
-
-  return {
-    isSourceMapRequest,
-    requestedFingerprint: fingerprint.requestedFingerprint,
-    stablePathname: fingerprint.pathname,
-  }
-}
-
-async function mapWithConcurrency<item, result>(
-  items: item[],
-  concurrency: number,
-  mapper: (item: item, index: number) => Promise<result>,
-): Promise<result[]> {
-  if (items.length === 0) return []
-
-  let results = new Array<result>(items.length)
-  let nextIndex = 0
-
-  async function worker() {
-    while (nextIndex < items.length) {
-      let index = nextIndex++
-      results[index] = await mapper(items[index], index)
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()))
-  return results
-}
-
 function toScriptCompileResult(emittedModule: EmittedModule): ScriptCompileResult {
   return {
     code: emittedModule.code,
@@ -1044,81 +1102,33 @@ function shouldClearResolverCacheForFileEvent(filePath: string, event: ModuleWat
   return event !== 'change' || isPackageJsonPath(filePath) || isTsconfigPath(filePath)
 }
 
-function resolveModulePath(absolutePath: string): ResolveModuleResult | null {
-  let resolvedPath: string
+function collectPreloadLayerPaths(
+  entryPaths: readonly string[],
+  graph: ReadonlyMap<string, ResolvedModule>,
+): string[][] {
+  let visited = new Set(entryPaths)
+  let queue = [...entryPaths]
+  let layers: string[][] = []
 
-  try {
-    resolvedPath = normalizeFilePath(fs.realpathSync(normalizeFilePath(absolutePath)))
-  } catch (error) {
-    if (isNoEntityError(error)) return null
-    throw error
-  }
+  while (queue.length > 0) {
+    let frontier = queue
+    queue = []
+    let layer: string[] = []
 
-  if (!supportedScriptExtensionSet.has(path.extname(resolvedPath).toLowerCase())) {
-    return null
-  }
+    for (let identityPath of frontier) {
+      let resolvedModule = graph.get(identityPath)
+      if (!resolvedModule) continue
+      layer.push(resolvedModule.identityPath)
 
-  return {
-    identityPath: resolvedPath,
-    resolvedPath,
-  }
-}
-
-function resolveActualPath(identityPath: string): string | null {
-  try {
-    return normalizeFilePath(fs.realpathSync(identityPath))
-  } catch (error) {
-    if (isNoEntityError(error)) return null
-    throw error
-  }
-}
-
-function isNoEntityError(
-  error: unknown,
-): error is NodeJS.ErrnoException & { code: 'ENOENT' | 'ENOTDIR' } {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    ((error as NodeJS.ErrnoException).code === 'ENOENT' ||
-      (error as NodeJS.ErrnoException).code === 'ENOTDIR')
-  )
-}
-
-export function createResponseForScript(
-  result: ScriptCompileResult,
-  options: {
-    cacheControl: string
-    ifNoneMatch: string | null
-    isSourceMapRequest: boolean
-    method: string
-  },
-): Response {
-  let body: string | null
-  let etag: string
-  let contentType: string
-
-  if (options.isSourceMapRequest) {
-    if (!result.sourceMap) {
-      return new Response('Not found', { status: 404 })
+      for (let dep of resolvedModule.staticDeps) {
+        if (visited.has(dep)) continue
+        visited.add(dep)
+        queue.push(dep)
+      }
     }
-    body = options.method === 'HEAD' ? null : result.sourceMap.content
-    etag = result.sourceMap.etag
-    contentType = 'application/json; charset=utf-8'
-  } else {
-    body = options.method === 'HEAD' ? null : result.code.content
-    etag = result.code.etag
-    contentType = 'application/javascript; charset=utf-8'
+
+    layers.push(layer)
   }
 
-  if (IfNoneMatch.from(options.ifNoneMatch).matches(etag)) {
-    return new Response(null, { status: 304, headers: { ETag: etag } })
-  }
-
-  return new Response(body, {
-    headers: {
-      'Cache-Control': options.cacheControl,
-      'Content-Type': contentType,
-      ETag: etag,
-    },
-  })
+  return layers
 }

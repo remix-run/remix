@@ -1,21 +1,30 @@
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { IfNoneMatch } from '@remix-run/headers/if-none-match'
 import { createAssetServerCompilationError } from '../compilation-error.ts'
 import { createFileMatcher } from '../file-matcher.ts'
 import { formatFingerprintedPathname } from '../fingerprint.ts'
+import type { EmittedAsset } from '../fingerprint.ts'
 import { createModuleStore } from '../module-store.ts'
 import type { ModuleRecord, ModuleStore } from '../module-store.ts'
-import { normalizeFilePath, resolveFilePath } from '../paths.ts'
+import { normalizeFilePath, resolveInputFilePath } from '../paths.ts'
 import type { CompiledRoutes } from '../routes.ts'
 import type { ResolvedStyleTarget } from '../target.ts'
 import { emitResolvedStyle } from './emit.ts'
-import type { EmittedAsset, EmittedStyle } from './emit.ts'
+import type { EmittedStyle } from './emit.ts'
 import { resolveServedStyleOrThrow, resolveStyle } from './resolve.ts'
 import type { ResolveArgs, ResolvedStyle } from './resolve.ts'
 import { transformStyle } from './transform.ts'
 import type { TransformArgs, TransformedStyle } from './transform.ts'
+import {
+  appendTimestampQuery,
+  createRealFilePathCache,
+  getCacheKey,
+  getCompiledAssetByteSize,
+  getEmittedAssetForRequest,
+  getNotModifiedResult,
+  isFresh,
+  mapWithConcurrency,
+} from '../compiler-utils.ts'
 
 type StyleRecord = ModuleRecord<TransformedStyle, ResolvedStyle, EmittedStyle>
 type StyleStore = ModuleStore<TransformedStyle, ResolvedStyle, EmittedStyle>
@@ -55,9 +64,6 @@ type StyleCompilerOptions = {
       transform: readonly string[] | null
     },
   ): Promise<string>
-  hmr?: {
-    send(pathname: string, timestamp: number): void
-  }
   isAllowed(absolutePath: string): boolean
   isServedFilePath(filePath: string): boolean
   minify: boolean
@@ -69,6 +75,7 @@ type StyleCompilerOptions = {
   sourceMaps?: 'external' | 'inline'
   targets?: ResolvedStyleTarget
   watchIgnore?: readonly string[]
+  watchMode: boolean
 }
 
 type StyleCompiler = {
@@ -90,6 +97,7 @@ export type StyleHmrUpdate = {
 
 const preloadConcurrency = Math.max(1, Math.min(8, os.availableParallelism() - 1))
 const styleExtension = '.css'
+const maxStyleEmittedBytes = 64 * 1024 * 1024
 
 export function createStyleCompiler(options: StyleCompilerOptions): StyleCompiler {
   let resolvedOptions = {
@@ -98,12 +106,16 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
       createFileMatcher(pattern, options.rootDir),
     ),
   }
+  let realPathCache = createRealFilePathCache()
   let styleStore: StyleStore = createModuleStore<TransformedStyle, ResolvedStyle, EmittedStyle>({
     getDependencies(resolvedStyle) {
       return resolvedStyle.deps
     },
+    getEmittedByteSize: getCompiledAssetByteSize,
+    maxEmittedBytes: maxStyleEmittedBytes,
     onWatchDirectoriesChange: options.onWatchDirectoriesChange,
     onWatchFilesChange: options.onWatchFilesChange,
+    retainIntermediate: resolvedOptions.watchMode,
   })
   let resolveInFlightByCacheKey = new Map<string, Promise<ResolvedStyle>>()
   let emitInFlightByCacheKey = new Map<string, Promise<EmittedStyle>>()
@@ -111,6 +123,7 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     isAllowed: resolvedOptions.isAllowed,
     isServedFilePath: resolvedOptions.isServedFilePath,
     isWatchIgnored,
+    resolveActualPath: realPathCache.resolve,
     routes: resolvedOptions.routes,
   }
   let transformArgs: TransformArgs = {
@@ -124,7 +137,10 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
 
   return {
     async getHref(filePath) {
-      let resolvedStyle = resolveServedStyleOrThrow(resolveInputFilePath(filePath), resolveArgs)
+      let resolvedStyle = resolveServedStyleOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+        resolveArgs,
+      )
       let graph = await resolveStyleGraph(resolvedStyle.identityPath)
       return getServedUrlFromGraph(resolvedStyle.identityPath, graph)
     },
@@ -134,7 +150,10 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
       let seen = new Set<string>()
 
       for (let resolvedStyle of (Array.isArray(filePath) ? filePath : [filePath]).map((nextPath) =>
-        resolveServedStyleOrThrow(resolveInputFilePath(nextPath), resolveArgs),
+        resolveServedStyleOrThrow(
+          resolveInputFilePath(resolvedOptions.rootDir, nextPath),
+          resolveArgs,
+        ),
       )) {
         if (seen.has(resolvedStyle.identityPath)) continue
         seen.add(resolvedStyle.identityPath)
@@ -149,21 +168,20 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
       while (queue.length > 0) {
         let frontier = queue
         queue = []
-        let layer: string[] = []
 
         for (let identityPath of frontier) {
           let graphEntry = graph.get(identityPath)
           if (!graphEntry) throw new Error(`Missing resolved style ${identityPath}`)
-          let resolvedStyle = graphEntry.resolvedStyle
-          layer.push(await getServedUrlFromGraph(identityPath, graph))
-
-          for (let dep of resolvedStyle.deps) {
+          for (let dep of graphEntry.resolvedStyle.deps) {
             if (visited.has(dep)) continue
             visited.add(dep)
             queue.push(dep)
           }
         }
 
+        let layer = await mapWithConcurrency(frontier, preloadConcurrency, (identityPath) =>
+          getServedUrlFromGraph(identityPath, graph),
+        )
         layers.push(layer)
       }
 
@@ -171,15 +189,19 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     },
 
     async getStyle(filePath, getOptions) {
-      let resolvedStyle = resolveServedStyleOrThrow(resolveInputFilePath(filePath), resolveArgs)
-      let record = styleStore.get(resolvedStyle.identityPath)
-      let notModified = getNotModifiedStyle(
-        record,
-        styleStore,
-        getOptions,
-        hasHmrTimestampedDependency,
+      let resolvedStyle = resolveServedStyleOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+        resolveArgs,
       )
-      if (notModified) return notModified
+      let record = styleStore.get(resolvedStyle.identityPath)
+      let fresh = getFreshEmittedStyle(record)
+      if (fresh) {
+        let notModified = getNotModifiedResult(
+          getEmittedAssetForRequest(fresh, getOptions.isSourceMapRequest),
+          getOptions,
+        )
+        if (notModified) return notModified
+      }
 
       let emitted = await getOrCreateEmittedStyle(record)
       return {
@@ -195,11 +217,11 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
       let updatePathnames =
         event === 'change' ? getHmrUpdatePathnames(normalizedFilePath, timestamp) : []
 
+      if (event !== 'change') {
+        realPathCache.clear()
+      }
       styleStore.invalidateForFileEvent(normalizedFilePath, event)
 
-      for (let updatePathname of updatePathnames) {
-        resolvedOptions.hmr?.send(updatePathname, timestamp)
-      }
       return updatePathnames.map((path) => ({
         filePath: normalizedFilePath,
         path,
@@ -210,26 +232,17 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     invalidateFileEvent(filePath, event) {
       let normalizedFilePath = normalizeFilePath(filePath)
       if (isWatchIgnored(normalizedFilePath)) return
+      if (event !== 'change') {
+        realPathCache.clear()
+      }
       styleStore.invalidateForFileEvent(normalizedFilePath, event)
     },
-  }
-
-  function resolveInputFilePath(filePath: string): string {
-    if (filePath.startsWith('file://')) {
-      return normalizeFilePath(fileURLToPath(new URL(filePath)))
-    }
-
-    if (filePath.includes('://')) {
-      throw new TypeError(`Expected a file path or file:// URL, received "${filePath}"`)
-    }
-
-    return resolveFilePath(resolvedOptions.rootDir, filePath)
   }
 
   async function getOrCreateResolvedStyle(record: StyleRecord): Promise<ResolvedStyle> {
     if (record.resolved && styleStore.isResolvedFresh(record)) return record.resolved
 
-    let cacheKey = getRecordCacheKey(record)
+    let cacheKey = getCacheKey(record.identityPath, record.invalidationVersion)
     let existing = resolveInFlightByCacheKey.get(cacheKey)
     if (existing) return existing
 
@@ -268,17 +281,17 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
   async function getOrCreateTransformedStyle(record: StyleRecord): Promise<TransformedStyle> {
     if (record.transformed && styleStore.isTransformedFresh(record)) return record.transformed
 
-    let startedVersion = record.invalidationVersion
+    let startedVersion = record.contentVersion
     let transformStyleResult = await transformStyle(record, transformArgs)
 
     if (!transformStyleResult.ok) {
-      if (isFresh(record, startedVersion)) {
+      if (record.contentVersion === startedVersion) {
         styleStore.clearTransformed(record.identityPath, [transformStyleResult.tracking])
       }
       throw transformStyleResult.error
     }
 
-    if (isFresh(record, startedVersion)) {
+    if (record.contentVersion === startedVersion) {
       styleStore.setTransformed(record.identityPath, transformStyleResult.value, [
         transformStyleResult.tracking,
       ])
@@ -287,14 +300,22 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     return transformStyleResult.value
   }
 
-  async function getOrCreateEmittedStyle(record: StyleRecord): Promise<EmittedStyle> {
+  function getFreshEmittedStyle(record: StyleRecord): EmittedStyle | null {
     if (
-      record.emitted &&
-      styleStore.isEmittedFresh(record) &&
-      !hasHmrTimestampedDependency(record.resolved)
+      !record.emitted ||
+      !styleStore.isEmittedFresh(record) ||
+      hasHmrTimestampedDependency(record.resolved)
     ) {
-      return record.emitted
+      return null
     }
+
+    styleStore.touchEmitted(record.identityPath)
+    return record.emitted
+  }
+
+  async function getOrCreateEmittedStyle(record: StyleRecord): Promise<EmittedStyle> {
+    let fresh = getFreshEmittedStyle(record)
+    if (fresh) return fresh
 
     let graph = await resolveStyleGraph(record.identityPath)
     return getOrCreateEmittedStyleFromGraph(record, graph)
@@ -309,13 +330,9 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
       throw new Error(`Missing resolved style ${record.identityPath}`)
     }
 
-    if (
-      record.invalidationVersion === graphEntry.invalidationVersion &&
-      record.emitted &&
-      styleStore.isEmittedFresh(record) &&
-      !hasHmrTimestampedDependency(record.resolved)
-    ) {
-      return record.emitted
+    if (record.invalidationVersion === graphEntry.invalidationVersion) {
+      let fresh = getFreshEmittedStyle(record)
+      if (fresh) return fresh
     }
 
     let cacheKey = getCacheKey(record.identityPath, graphEntry.invalidationVersion)
@@ -338,6 +355,10 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
 
       if (isFresh(record, graphEntry.invalidationVersion)) {
         styleStore.setEmitted(record.identityPath, emitResolvedStyleResult.value, null)
+        if (!resolvedOptions.watchMode) {
+          graphEntry.resolvedStyle.rawCode = ''
+          graphEntry.resolvedStyle.sourceMap = null
+        }
       }
 
       return emitResolvedStyleResult.value
@@ -371,7 +392,7 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     }
 
     let timestamp = styleStore.getHmrUpdateTimestamp(graphEntry.resolvedStyle.identityPath)
-    return timestamp ? appendTimestamp(pathname, timestamp) : pathname
+    return timestamp ? appendTimestampQuery(pathname, timestamp) : pathname
   }
 
   async function resolveStyleGraph(
@@ -475,8 +496,9 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
 
   function hasHmrTimestampedDependency(resolvedStyle: ResolvedStyle | undefined): boolean {
     return (
+      resolvedOptions.watchMode &&
       resolvedStyle?.deps.some((depPath) => styleStore.getHmrUpdateTimestamp(depPath) != null) ===
-      true
+        true
     )
   }
 
@@ -485,74 +507,8 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
   }
 }
 
-function getRecordCacheKey(record: StyleRecord): string {
-  return getCacheKey(record.identityPath, record.invalidationVersion)
-}
-
-function getCacheKey(identityPath: string, version: number): string {
-  return `${identityPath}\0${version}`
-}
-
-function isFresh(record: StyleRecord, version: number): boolean {
-  return record.invalidationVersion === version
-}
-
-function getNotModifiedStyle(
-  record: StyleRecord,
-  styleStore: StyleStore,
-  options: StyleGetOptions,
-  hasHmrTimestampedDependency: (resolvedStyle: ResolvedStyle | undefined) => boolean,
-): StyleGetResult | null {
-  if (hasHmrTimestampedDependency(record.resolved)) return null
-  if (!styleStore.isEmittedFresh(record)) return null
-  let emittedStyle = record.emitted
-  if (!emittedStyle || options.ifNoneMatch === null) return null
-
-  let asset = getEmittedAssetForRequest(emittedStyle, options.isSourceMapRequest)
-  if (!asset) return null
-
-  if (options.requestedFingerprint !== null && asset.fingerprint !== options.requestedFingerprint) {
-    return null
-  }
-
-  if (!IfNoneMatch.from(options.ifNoneMatch).matches(asset.etag)) return null
-  return { etag: asset.etag, type: 'not-modified' }
-}
-
-function appendTimestamp(pathname: string, timestamp: number): string {
-  return `${pathname}${pathname.includes('?') ? '&' : '?'}t=${timestamp}`
-}
-
 function dedupeHmrUpdatePathnames(pathnames: string[]): string[] {
   return [...new Set(pathnames)]
-}
-
-function getEmittedAssetForRequest(
-  emittedStyle: EmittedStyle,
-  isSourceMapRequest: boolean,
-): EmittedAsset | null {
-  return isSourceMapRequest ? emittedStyle.sourceMap : emittedStyle.code
-}
-
-async function mapWithConcurrency<item, result>(
-  items: item[],
-  concurrency: number,
-  mapper: (item: item, index: number) => Promise<result>,
-): Promise<result[]> {
-  if (items.length === 0) return []
-
-  let results = new Array<result>(items.length)
-  let nextIndex = 0
-
-  async function worker() {
-    while (nextIndex < items.length) {
-      let index = nextIndex++
-      results[index] = await mapper(items[index], index)
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()))
-  return results
 }
 
 function toStyleCompileResult(emittedStyle: EmittedStyle): StyleCompileResult {
@@ -565,43 +521,4 @@ function toStyleCompileResult(emittedStyle: EmittedStyle): StyleCompileResult {
 
 export function isStyleFilePath(filePath: string): boolean {
   return path.extname(filePath).toLowerCase() === styleExtension
-}
-
-export function createResponseForStyle(
-  result: StyleCompileResult,
-  options: {
-    cacheControl: string
-    ifNoneMatch: string | null
-    isSourceMapRequest: boolean
-    method: string
-  },
-): Response {
-  let body: string | null
-  let etag: string
-  let contentType: string
-
-  if (options.isSourceMapRequest) {
-    if (!result.sourceMap) {
-      return new Response('Not found', { status: 404 })
-    }
-    body = options.method === 'HEAD' ? null : result.sourceMap.content
-    etag = result.sourceMap.etag
-    contentType = 'application/json; charset=utf-8'
-  } else {
-    body = options.method === 'HEAD' ? null : result.code.content
-    etag = result.code.etag
-    contentType = 'text/css; charset=utf-8'
-  }
-
-  if (IfNoneMatch.from(options.ifNoneMatch).matches(etag)) {
-    return new Response(null, { status: 304, headers: { ETag: etag } })
-  }
-
-  return new Response(body, {
-    headers: {
-      'Cache-Control': options.cacheControl,
-      'Content-Type': contentType,
-      ETag: etag,
-    },
-  })
 }

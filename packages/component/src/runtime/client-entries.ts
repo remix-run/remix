@@ -30,7 +30,9 @@ export type SerializableValue =
 /**
  * Constraint that ensures all properties in an object are serializable.
  */
-type SerializableProperty<value> = value extends SerializablePrimitive | RemixNode
+// Values already assignable to `SerializableValue` stop here. Mapping the
+// recursive `SerializableValue` union through its array branch never ends.
+type SerializableProperty<value> = value extends SerializableValue
   ? value
   : value extends (...args: never[]) => unknown
     ? never
@@ -134,17 +136,4 @@ export function isEntry(component: unknown): component is EntryComponent {
  */
 export function logHydrationMismatch(...msg: any[]) {
   console.error('Hydration mismatch:', ...msg)
-}
-
-/**
- * Advances a DOM cursor past consecutive comment nodes.
- *
- * @param cursor Starting DOM node.
- * @returns The first non-comment node, or `null` when none remains.
- */
-export function skipComments(cursor: Node | null): Node | null {
-  while (cursor && cursor.nodeType === Node.COMMENT_NODE) {
-    cursor = cursor.nextSibling
-  }
-  return cursor
 }

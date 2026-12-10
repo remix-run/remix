@@ -1,29 +1,10 @@
 @layer docs-base {
   * {
     box-sizing: border-box;
-    scrollbar-color: var(--rmx-color-border-default) transparent;
-    scrollbar-width: thin;
-  }
-
-  *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-
-  *::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  *::-webkit-scrollbar-thumb {
-    border-radius: var(--rmx-radius-full);
-    background: var(--rmx-color-border-default);
-  }
-
-  *::-webkit-scrollbar-thumb:hover {
-    background: var(--rmx-color-border-strong);
   }
 
   html {
+    color-scheme: light dark;
     font-size: var(--rmx-font-size-md);
   }
 
@@ -39,21 +20,8 @@
   }
 
   ::selection {
-    background: #ffdf5f;
-    color: #1b1b1f;
-  }
-
-  pagefind-filter-dropdown,
-  pagefind-filter-pane,
-  pagefind-input,
-  pagefind-keyboard-hints,
-  pagefind-modal,
-  pagefind-modal-body,
-  pagefind-modal-header,
-  pagefind-results,
-  pagefind-searchbox,
-  pagefind-summary {
-    color-scheme: light dark;
+    background: var(--docs-selection-background);
+    color: var(--docs-selection-foreground);
   }
 
   a {
@@ -97,13 +65,10 @@
   font-size: var(--rmx-font-size-sm);
 }
 
-.docs-accent {
-  color: var(--rmx-color-eyebrow);
-}
-
 [data-docs-main] h1 {
   font-family: 'Inter', var(--rmx-font-family-sans);
   font-size: 44px;
   font-weight: var(--rmx-font-weight-bold);
   letter-spacing: -0.015em;
+  text-wrap: balance;
 }

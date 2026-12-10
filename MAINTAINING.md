@@ -18,6 +18,14 @@ and the
 3. Merging the Release pull request triggers the publish workflow
    - Since the change files have been deleted, it publishes all unpublished packages to npm
    - It then creates Git tags and GitHub releases for the packages that were published
+   - After publishing a `remix@` tag, it comments on PRs that landed since the previous stable
+     Remix tag and issues closed by those PRs, then archives their `Merged` cards in the
+     [Remix Roadmap](https://github.com/orgs/remix-run/projects/31).
+
+Each change-file entry links to the pull request that introduced the file, using the PR number in
+the introducing commit's subject. If there is no PR number, it links to that commit instead. Later
+edits to the file preserve its original attribution. Release generation requires full Git history;
+uncommitted change files appear without source links in local previews.
 
 ### Manual Versioning
 
@@ -80,23 +88,19 @@ To release the stable version:
 The prerelease suffix is removed, for example from `3.0.0-rc.7` to `3.0.0`. The bump type is used
 only for changelog categorization; by convention, use `major` for a major release announcement.
 
-## Preview Builds
+## Preview Releases
 
-The `preview/main` branch provides installable builds of `main` without publishing releases to npm.
-The
-[`preview` workflow](https://github.com/remix-run/remix/blob/main/.github/workflows/preview.yml)
-runs [`setup-installable-branch.ts`](./scripts/setup-installable-branch.ts) after every commit to
-`main`. The script builds the repository and commits the build output and required `package.json`
-changes to `preview/main`.
+The Preview Build workflow builds public package tarballs for `main` pushes and same-repository PR
+updates, then uploads and verifies them before publishing releases in
+[remix-run/previews](https://github.com/remix-run/previews). Dispatch it with `baseBranch`
+for an experimental preview. Previewed refs must include the preview scripts from
+`main`.
 
-The `preview/main` build can be installed directly with pnpm 9 or newer:
+- Main release tags use `v0.0.YYYYMMDD-main-<8-character-sha>` (retained for 30 days, with the latest successful publication retained indefinitely). The `remix.url` asset contains that build's tarball URL for one-line installation.
+- PRs share a `v0.0.YYYYMMDD-pr-<number>` release, using the PR's UTC creation date so every build uses the same tag, with `<package>-<full-source-sha>.tgz` assets (last 5 SHAs retained)
+- Experimental tags use `v0.0.YYYYMMDD-experimental-<8-character-sha>` (retained for 30 days)
 
-```sh
-pnpm install "remix-run/remix#preview/main&path:packages/remix"
-
-# Or install a single package
-pnpm install "remix-run/remix#preview/main&path:packages/fetch-router"
-```
+Set `REMIX_PREVIEWS_PAT` in this repository's Actions secrets to a fine-grained PAT with Contents read/write access to `remix-run/previews`. The destination must be public, initialized with a commit, and have release immutability disabled.
 
 ## Agentic Workflows
 

@@ -57,16 +57,28 @@ function generateHeader(): string {
   return [
     'This PR is managed by the [`release-pr`](https://github.com/remix-run/remix/blob/main/.github/workflows/release-pr.yaml) workflow. ' +
       'Do not edit it manually. ' +
-      'See [CONTRIBUTING.md](https://github.com/remix-run/remix/blob/main/CONTRIBUTING.md#releases) for more.',
+      'See [MAINTAINING.md](https://github.com/remix-run/remix/blob/main/MAINTAINING.md#releases) for more.',
   ].join('\n')
 }
 
 function generateReleasesTable(releases: PackageRelease[]): string {
-  let lines = ['# Releases', '', '| Package | Version |', '|---------|---------|']
+  let lines = [
+    '# Releases',
+    '',
+    '| Package | Version | Change files |',
+    '|---------|---------|--------------|',
+  ]
 
   for (let release of releases) {
+    let changeFileCounts =
+      ['major', 'minor', 'patch']
+        .flatMap((bump) => {
+          let count = release.changes.filter((change) => change.bump === bump).length
+          return count > 0 ? [`${count} ${bump}`] : []
+        })
+        .join(', ') || 'n/a'
     lines.push(
-      `| ${release.packageName} | \`${release.currentVersion}\` → \`${release.nextVersion}\` |`,
+      `| ${release.packageName} | \`${release.currentVersion}\` → \`${release.nextVersion}\` | ${changeFileCounts} |`,
     )
   }
 

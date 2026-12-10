@@ -6,24 +6,48 @@ import type {
   RemixNode,
   RenderFn,
 } from '../runtime/component.ts'
-import type { ElementType, ElementProps, Props, RemixElement } from '../runtime/jsx.ts'
-import type { ElementFunction } from '../runtime/element-function.ts'
-import { Fragment, createComponent, createFrameHandle, Frame } from '../runtime/component.ts'
+
 import { isEntry, type EntryComponent } from '../runtime/client-entries.ts'
 import {
-  FRAMEWORK_PROPS as RUNTIME_FRAMEWORK_PROPS,
-  SELF_CLOSING_TAGS,
+  createFrameHandle,
+  EXEC_URL_ATTR,
+  getSelectValues,
   isAllowedHostPropName,
   normalizeAttributeName,
   sanitizeUrlAttribute,
   serializeStyleObject,
   shouldStringifyBooleanAttribute,
-} from '../runtime/core/attributes.ts'
-import { appendFlushMarker, type FlushKind, stripFlushMarkers } from '../runtime/stream-protocol.ts'
-import { composeMixedProps, resolveMixDescriptors } from '../runtime/core/mix.ts'
-import { REMIX_UI_STYLE_LAYER } from '../style/layers.ts'
-import { invariant } from '../runtime/invariant.ts'
-import { normalizeUnsafeHTMLProps } from '../runtime/unsafe-html.ts'
+} from '../runtime/vdom.ts'
+import { DOCUMENT_NONCE_META_NAME } from '../runtime/nonce.ts'
+import {
+  appendFlushMarker,
+  createFrameStartMarker,
+  createHydrationStartMarker,
+  ESCAPED_OBJECT,
+  FRAME_END_MARKER,
+  FRAME_TEMPLATE_END_MARKER,
+  HYDRATION_END_MARKER,
+  type FlushKind,
+  stripFlushMarkers,
+} from '../runtime/stream-protocol.ts'
+import { composeMixedProps } from '../runtime/mixins/mixin.ts'
+import { REMIX_UI_STYLE_LAYER } from '../style/stylesheet.ts'
+import { cssMixinType } from '../style/css-mixin.ts'
+import {
+  Fragment,
+  FRAME_NODE,
+  invariant,
+  isMixinDescriptor,
+  isRemixElement,
+  jsx,
+  normalizeUnsafeHTMLProps,
+  Portal,
+  type ElementFunction,
+  type ElementProps,
+  type ElementType,
+  type Props,
+  type RemixElement,
+} from '../runtime/vnode.ts'
 
 interface VNode {
   type: ElementType
@@ -48,6 +72,16 @@ export function createVNode(type: ElementType, props: ElementProps, key?: Key): 
 }
 
 /**
+ * Options for server-side rendering to an HTML string.
+ */
+export interface RenderToStringOptions {
+  /**
+   * Content Security Policy nonce for generated import maps, module preloads, and CSS mixin styles.
+   */
+  nonce?: string
+}
+
+/**
  * Options for server-side rendering to a byte stream.
  */
 export interface RenderToStreamOptions {
@@ -59,6 +93,10 @@ export interface RenderToStreamOptions {
   signal?: AbortSignal
   /** Error hook invoked when rendering work throws. */
   onError?: (error: unknown) => void
+  /**
+   * Content Security Policy nonce for generated import maps, module preloads, and CSS mixin styles.
+   */
+  nonce?: string
   /** Callback used to resolve nested frame content during streaming SSR. */
   resolveFrame?: (
     src: string,
@@ -82,18 +120,23 @@ export interface ResolveFrameContext {
   currentFrameSrc: string
   /** Source URL for the top-level frame in the current render. */
   topFrameSrc: string
+  /**
+   * Nonce from the enclosing render. Pass it to nested `renderToStream()` calls so generated
+   * elements use the document's Content Security Policy nonce.
+   */
+  nonce?: string
 }
 
 interface HydrationData {
   moduleUrl: string
   exportName: string
-  props: Record<string, unknown>
+  propsJson: string
 }
 
 interface UnresolvedHydrationData {
   entryId: string
   component: EntryComponent
-  props: Record<string, unknown>
+  propsJson: string
 }
 
 interface ResolvedClientEntry {
@@ -119,6 +162,18 @@ type ImportMapImports = Record<string, ImportMapAddress>
 type AuthoredImportMapEntries = Map<string, ImportMapAddress>
 type AuthoredImportMapScope = { imports: AuthoredImportMapEntries }
 type StaticSegment = { kind: 'static'; html: string }
+interface DocumentElementSegments {
+  open: StaticSegment
+  close: StaticSegment
+}
+
+interface DocumentSegments {
+  depth?: number
+  html?: DocumentElementSegments
+  head?: DocumentElementSegments
+  body?: DocumentElementSegments
+}
+
 type ManagedImportMap = {
   attrs: string
   segment: StaticSegment
@@ -149,41 +204,56 @@ export function ImportMap(handle: Handle<ImportMapProps>): RenderFn {
 }
 
 interface ClientEntryHeadResources {
+  // Preload tags stay nonce-free until the enclosing render serializes its head.
   modulePreloadTags: Set<string>
   importMap?: ImportMapData
 }
 
 interface FrameData {
-  status: 'pending' | 'resolved'
+  status: 'pending' | 'resolved' | 'lazy'
+  fallback?: boolean
   name?: string
   src: string
 }
 
 interface RenderContext {
+  selectValues?: Set<string>
+  selectScalar?: boolean
+  optionText?: string
   insideSvg: boolean
   insideHead: boolean
+  elementDepth: number
+  documentSegments: DocumentSegments
   onError: (error: unknown) => void
-  parentVNode?: VNode
-  styleCache: Map<string, { selector: string; css: string }>
+  parentHandle?: SsrComponentHandle
+  frameSrc: string
+  topFrameSrc: string
+  frameState?: SsrFrameState
+  styleCache?: Map<string, { selector: string; css: string }>
   resolveFrame: (
     src: string,
     target?: string,
     context?: ResolveFrameContext,
   ) => Promise<string | ReadableStream<Uint8Array>> | string | ReadableStream<Uint8Array>
-  pendingFrames: Array<{ frameId: string; promise: Promise<ResolvedFrameHtml> }>
-  hydrationData: Map<string, HydrationData>
-  unresolvedHydrationData: Map<string, UnresolvedHydrationData>
-  authoredImportMapImports: AuthoredImportMapEntries
-  authoredImportMapScopes: Map<string, AuthoredImportMapScope>
-  authoredImportMapIntegrity: Map<string, string>
-  managedImportMaps: ManagedImportMap[]
-  frameData: Map<string, FrameData>
-  clientEntryHeadResources: ClientEntryHeadResources
-  blockingFrameTails: ReadableStream<Uint8Array>[]
+  pendingFrames?: Array<{ frameId: string; promise: Promise<ResolvedFrameHtml> }>
+  blockingFrames?: Promise<void>[]
+  hydrationData?: Map<string, HydrationData>
+  unresolvedHydrationData?: Map<string, UnresolvedHydrationData>
+  propEntryData?: Map<string, Pick<HydrationData, 'exportName' | 'moduleUrl'>>
+  unresolvedPropEntries?: Map<EntryComponent, string>
+  renderedEntryHandles?: WeakMap<RemixElement, SsrComponentHandle>
+  authoredImportMapImports?: AuthoredImportMapEntries
+  authoredImportMapScopes?: Map<string, AuthoredImportMapScope>
+  authoredImportMapIntegrity?: Map<string, string>
+  managedImportMaps?: ManagedImportMap[]
+  frameData?: Map<string, FrameData>
+  clientEntryHeadResources?: ClientEntryHeadResources
+  blockingFrameTails?: ReadableStream<Uint8Array>[]
   signal: AbortSignal
   flushKind: FlushKind
-  serverIdScope: string
+  serverIdScope?: string
   serverIdCounter: number
+  nonce?: string
 }
 
 interface ResolvedFrameHtml {
@@ -194,20 +264,93 @@ interface ResolvedFrameHtml {
 interface SsrFrameState {
   frame: FrameHandle
   topFrame: FrameHandle
+  frames: Handle['frames']
 }
 
-type Segment =
-  | StaticSegment
-  | { kind: 'composite'; parts: Segment[] }
-  | {
-      kind: 'frame'
-      frameId: string
-      content: Segment | null
-      pending?: Promise<void>
+type FrameSegment = { kind: 'frame'; frameId: string; content: SsrBuffer | string | null }
+type Segment = string | StaticSegment | FrameSegment
+
+interface SsrBuffer {
+  html: string
+  segments: Segment[] | null
+}
+
+const textEncoder = new TextEncoder()
+
+function getFrameState(context: RenderContext): SsrFrameState {
+  return (context.frameState ??= createSsrFrameState(context.frameSrc, context.topFrameSrc))
+}
+
+const MAX_BUFFERED_HTML_LENGTH = 64 * 1024
+// UTF-8 needs at most three bytes per UTF-16 code unit.
+let htmlEncodingBuffer: Uint8Array | undefined
+
+interface HtmlAttrMeta {
+  skip: boolean
+  name: string
+  isUrl: boolean
+  isBoolish: boolean
+}
+
+const htmlAttrMetaCache = new Map<string, HtmlAttrMeta>()
+const MAX_ATTR_META_CACHE = 512
+
+function getHtmlAttrMeta(key: string): HtmlAttrMeta {
+  let cached = htmlAttrMetaCache.get(key)
+  if (cached !== undefined) return cached
+
+  let omitted = SSR_OMITTED_PROPS.has(key)
+  let allowed = !omitted && isAllowedHostPropName(key)
+  let skip = !allowed
+  let name = skip ? '' : normalizeAttributeName(key, false)
+  let meta: HtmlAttrMeta = {
+    skip,
+    name,
+    isUrl: !skip && EXEC_URL_ATTR.has(name),
+    isBoolish: !skip && shouldStringifyBooleanAttribute(name),
+  }
+  // Only cache valid or omitted host prop names so arbitrary invalid keys cannot evict hot entries.
+  if (allowed || omitted) {
+    if (htmlAttrMetaCache.size >= MAX_ATTR_META_CACHE) {
+      let oldest = htmlAttrMetaCache.keys().next()
+      if (!oldest.done) htmlAttrMetaCache.delete(oldest.value)
     }
+    htmlAttrMetaCache.set(key, meta)
+  }
+  return meta
+}
+
+function fastSanitizeUrl(tag: string, attrName: string, isUrl: boolean, value: unknown): unknown {
+  if (
+    !isUrl &&
+    (attrName.length !== 4 || (attrName !== 'data' && attrName.toLowerCase() !== 'data'))
+  ) {
+    return value
+  }
+  let str = String(value)
+  if (str.length === 0) return str
+  let code = str.charCodeAt(0)
+  // Leading non-whitespace ASCII other than 'j'/'J' cannot start with "javascript:".
+  if (code > 32 && code !== 106 && code !== 74) return str
+  return sanitizeUrlAttribute(tag, attrName, str)
+}
+
+function pushSegment(buf: SsrBuffer, seg: StaticSegment | FrameSegment): void {
+  if (!buf.segments) buf.segments = []
+  if (buf.html.length > 0) {
+    buf.segments.push(buf.html)
+    buf.html = ''
+  }
+  buf.segments.push(seg)
+}
+
+function getClientEntryHeadResources(context: RenderContext): ClientEntryHeadResources {
+  return (context.clientEntryHeadResources ??= { modulePreloadTags: new Set() })
+}
 
 const TEXTAREA_VALUE_PROPS = new Set(['value', 'defaultValue'])
 const INPUT_DEFAULT_PROPS = new Set(['defaultValue', 'defaultChecked'])
+const SELECT_VALUE_PROPS = new Set(['value', 'defaultValue'])
 
 const DOCTYPE_PATTERN = /<!doctype(?:\s[^>]*)?>/gi
 function stripDoctypeMarkup(html: string): string {
@@ -226,11 +369,34 @@ function emptyReadableStream(): ReadableStream<Uint8Array> {
   })
 }
 
-function getStyleLayerName(selector: string, layer: string = REMIX_UI_STYLE_LAYER): string {
-  return `${layer}.${selector}`
-}
+const SSR_OMITTED_PROPS = new Set(['children', 'mix', 'key', 'animate', 'innerHTML', 'on'])
 
-const SSR_OMITTED_PROPS = RUNTIME_FRAMEWORK_PROPS
+// true = self-closing (void) tag, false = non-void tag needing special SSR handling.
+const SPECIAL_TAGS: Record<string, boolean> = Object.assign(Object.create(null), {
+  area: true,
+  base: true,
+  br: true,
+  col: true,
+  embed: true,
+  hr: true,
+  img: true,
+  input: true,
+  link: true,
+  meta: true,
+  param: true,
+  source: true,
+  track: true,
+  wbr: true,
+  html: false,
+  head: false,
+  body: false,
+  svg: false,
+  foreignObject: false,
+  textarea: false,
+  option: false,
+  select: false,
+  script: false,
+})
 
 const ssrSignal = Object.freeze({
   get aborted() {
@@ -259,6 +425,30 @@ const ssrSignal = Object.freeze({
   throwIfAborted() {},
 }) as AbortSignal
 
+function createRenderContext(
+  frameSrc: string,
+  topFrameSrc: string,
+  resolveFrame: RenderContext['resolveFrame'],
+  nonce: string | undefined,
+  signal: AbortSignal,
+  onError: (error: unknown) => void,
+): RenderContext {
+  return {
+    insideSvg: false,
+    insideHead: false,
+    elementDepth: 0,
+    documentSegments: {},
+    onError,
+    frameSrc,
+    topFrameSrc,
+    resolveFrame,
+    signal,
+    flushKind: 'fragment',
+    serverIdCounter: 0,
+    nonce,
+  }
+}
+
 /**
  * Renders a node tree to a streaming HTML response body.
  *
@@ -270,79 +460,122 @@ export function renderToStream(
   node: RemixNode,
   options?: RenderToStreamOptions,
 ): ReadableStream<Uint8Array> {
-  let encoder = new TextEncoder()
   let onError = options?.onError ?? ((error) => console.error(error))
-  let currentFrameSrc = normalizeFrameSrc(options?.frameSrc ?? options?.topFrameSrc)
-  let topFrameSrc = normalizeFrameSrc(options?.topFrameSrc ?? currentFrameSrc)
-  let rootFrameState = createSsrFrameState(currentFrameSrc, topFrameSrc)
-  let renderAbortController = new AbortController()
-
-  let context: RenderContext = {
-    insideSvg: false,
-    insideHead: false,
-    onError,
-    resolveFrame: options?.resolveFrame ?? defaultResolveFrame,
-    styleCache: new Map(),
-    pendingFrames: [],
-    hydrationData: new Map(),
-    unresolvedHydrationData: new Map(),
-    authoredImportMapImports: new Map(),
-    authoredImportMapScopes: new Map(),
-    authoredImportMapIntegrity: new Map(),
-    managedImportMaps: [],
-    frameData: new Map(),
-    clientEntryHeadResources: { modulePreloadTags: new Set() },
-    blockingFrameTails: [],
-    signal: renderAbortController.signal,
-    flushKind: 'fragment',
-    serverIdScope: crypto.randomUUID().slice(0, 8),
-    serverIdCounter: 0,
+  let signal = options?.signal
+  if (signal?.aborted) {
+    return emptyReadableStream()
   }
 
+  let currentFrameSrc = normalizeFrameSrc(options?.frameSrc ?? options?.topFrameSrc)
+  let topFrameSrc = normalizeFrameSrc(options?.topFrameSrc ?? currentFrameSrc)
+  let context = createRenderContext(
+    currentFrameSrc,
+    topFrameSrc,
+    options?.resolveFrame ?? defaultResolveFrame,
+    options?.nonce,
+    ssrSignal,
+    onError,
+  )
+
+  let root: SsrBuffer = { html: '', segments: null }
+  let pendingClientEntries: Promise<void> | undefined
+
+  function finalizeShellBytes(): Uint8Array {
+    validateClientEntriesForHydration(context)
+    if (context.managedImportMaps && context.managedImportMaps.length > 0) {
+      finalizeManagedImportMap(context)
+    }
+    let finalHtml = finalizeHtml(root, context)
+    return encodeHtml(appendFlushMarker(finalHtml, context.flushKind))
+  }
+
+  try {
+    buildSegment(node, context, root)
+
+    let hasBlockingFrames =
+      context.blockingFrames !== undefined && context.blockingFrames.length > 0
+    let hasPendingFrames = context.pendingFrames !== undefined && context.pendingFrames.length > 0
+
+    if (!hasBlockingFrames && !hasPendingFrames) {
+      pendingClientEntries = resolveClientEntries(context, options?.resolveClientEntry)
+      if (pendingClientEntries === undefined) {
+        let bytes = finalizeShellBytes()
+        if (signal?.aborted) {
+          return emptyReadableStream()
+        }
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes)
+            controller.close()
+          },
+        })
+      }
+      // Keep the promise observed in case cancellation closes the stream before awaiting it.
+      pendingClientEntries.catch(() => {})
+    }
+  } catch (error) {
+    if (signal?.aborted && error === signal.reason) {
+      return emptyReadableStream()
+    }
+    onError(error)
+    return new ReadableStream({
+      start(controller) {
+        controller.error(error)
+      },
+    })
+  }
+
+  let renderAbortController = new AbortController()
+  context.signal = renderAbortController.signal
+
   function cancel(reason: unknown): void {
+    signal?.removeEventListener('abort', onAbort)
     if (!renderAbortController.signal.aborted) {
       renderAbortController.abort(reason)
     }
   }
 
-  let signal = options?.signal
+  function onAbort(): void {
+    cancel(signal?.reason)
+  }
   if (signal?.aborted) {
     cancel(signal.reason)
-  } else {
-    signal?.addEventListener('abort', () => cancel(signal.reason), { once: true })
+  } else if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true })
   }
 
   return new ReadableStream({
     async start(controller) {
       try {
-        let root = buildSegment(node, context, rootFrameState)
-        await resolveBlocking(root)
         if (closeIfCancelled(controller, context)) return
-        await resolveClientEntries(context, options?.resolveClientEntry)
-        if (closeIfCancelled(controller, context)) return
-        validateClientEntriesForHydration(context)
-        finalizeManagedImportMap(context)
-        let html = serializeSegment(root)
-        let finalHtml = finalizeHtml(html, context)
-        let bytes = encoder.encode(appendFlushMarker(finalHtml, context.flushKind))
+        // Await in document order so the first rejecting frame determines the error.
+        if (context.blockingFrames) {
+          for (let frame of context.blockingFrames) await frame
+          if (closeIfCancelled(controller, context)) return
+        }
+        if (pendingClientEntries !== undefined) {
+          await pendingClientEntries
+          if (closeIfCancelled(controller, context)) return
+        } else if (hasUnresolvedClientEntries(context)) {
+          await resolveClientEntries(context, options?.resolveClientEntry)
+          if (closeIfCancelled(controller, context)) return
+        }
+        let bytes = finalizeShellBytes()
         if (closeIfCancelled(controller, context)) return
         controller.enqueue(bytes)
 
-        // If we have any tails from blocking frame streams, stream them now.
-        // These contain nested non-blocking frame templates (or other follow-up chunks)
-        // that must come after the initial document chunk.
-        let tailPromise =
-          context.blockingFrameTails.length > 0
-            ? streamByteStreams(context.blockingFrameTails, controller, context)
-            : Promise.resolve()
-
-        // If we have pending non-blocking frames, stream them as they resolve
-        let pendingPromise =
-          context.pendingFrames.length > 0
-            ? streamPendingFrames(context, controller, encoder)
-            : Promise.resolve()
-
-        await Promise.all([tailPromise, pendingPromise])
+        let blockingTails = context.blockingFrameTails
+        let hasPending = context.pendingFrames !== undefined && context.pendingFrames.length > 0
+        if (blockingTails !== undefined && blockingTails.length > 0) {
+          let tails = streamByteStreams(blockingTails, controller, context)
+          if (hasPending) {
+            await Promise.all([tails, streamPendingFrames(context, controller)])
+          } else {
+            await tails
+          }
+        } else if (hasPending) {
+          await streamPendingFrames(context, controller)
+        }
 
         if (closeIfCancelled(controller, context)) return
         controller.close()
@@ -353,12 +586,23 @@ export function renderToStream(
         }
         onError(error)
         controller.error(error)
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
       }
     },
     cancel(reason) {
       cancel(reason)
     },
   })
+}
+
+function encodeHtml(html: string): Uint8Array {
+  if (html.length > MAX_BUFFERED_HTML_LENGTH) return textEncoder.encode(html)
+
+  // Encoding is synchronous. Copy the written bytes so streams never share the scratch buffer.
+  let scratch = (htmlEncodingBuffer ??= new Uint8Array(MAX_BUFFERED_HTML_LENGTH * 3))
+  let { written } = textEncoder.encodeInto(html, scratch)
+  return scratch.slice(0, written)
 }
 
 function isSignalAbortError(signal: AbortSignal, error: unknown): boolean {
@@ -393,13 +637,18 @@ function normalizeFrameSrc(value?: string | URL): string {
 function createSsrFrameState(frameSrc: string, topFrameSrc = frameSrc): SsrFrameState {
   let topFrame = createFrameHandle({ src: topFrameSrc })
   let frame = frameSrc === topFrameSrc ? topFrame : createFrameHandle({ src: frameSrc })
-  return { frame, topFrame }
+  let frames: Handle['frames'] = {
+    top: topFrame,
+    get: () => undefined,
+  }
+  return { frame, topFrame, frames }
 }
 
-function getResolveFrameContext(frameState: SsrFrameState): ResolveFrameContext {
+function getResolveFrameContext(frameState: SsrFrameState, nonce?: string): ResolveFrameContext {
   return {
     currentFrameSrc: frameState.frame.src,
     topFrameSrc: frameState.topFrame.src,
+    nonce,
   }
 }
 
@@ -409,27 +658,36 @@ function randomId(prefix: string): string {
 
 function createServerComponentId(context: RenderContext): string {
   context.serverIdCounter++
-  return `s${context.serverIdScope}-${context.serverIdCounter}`
+  let scope = (context.serverIdScope ??= crypto.randomUUID().slice(0, 8))
+  return `s${scope}-${context.serverIdCounter}`
 }
 
 async function splitFirstChunk(stream: ReadableStream<Uint8Array>): Promise<ResolvedFrameHtml> {
   let reader = stream.getReader()
   let decoder = new TextDecoder()
 
-  let first: Uint8Array | undefined
+  // Decode every chunk up to and including the first renderable one exactly once. The bytes of a
+  // character cut off at the end of that chunk belong to the tail, which is forwarded as raw bytes.
+  let html = ''
+  let pendingBytes: Uint8Array = new Uint8Array(0)
+  let found = false
   while (true) {
     let { value, done } = await reader.read()
     if (done || !value) break
 
-    let text = decoder.decode(value, { stream: true })
-    if (hasRenderableHtml(text)) {
-      first = value
+    html += decoder.decode(value, { stream: true })
+    let bytes = new Uint8Array(pendingBytes.length + value.length)
+    bytes.set(pendingBytes)
+    bytes.set(value, pendingBytes.length)
+    pendingBytes = getIncompleteUtf8Suffix(bytes)
+
+    if (hasRenderableHtml(html)) {
+      found = true
       break
     }
   }
 
-  if (!first) {
-    decoder.decode()
+  if (!found) {
     reader.releaseLock()
     return { html: '', tail: emptyReadableStream() }
   }
@@ -446,6 +704,9 @@ async function splitFirstChunk(stream: ReadableStream<Uint8Array>): Promise<Reso
   }
 
   let tail = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (pendingBytes.length > 0) controller.enqueue(pendingBytes)
+    },
     async pull(controller) {
       let next = await reader.read()
       if (next.done) {
@@ -461,7 +722,17 @@ async function splitFirstChunk(stream: ReadableStream<Uint8Array>): Promise<Reso
     },
   })
 
-  return { html: stripFlushMarkers(stripDoctypeMarkup(decoder.decode(first))), tail }
+  return { html: stripFlushMarkers(stripDoctypeMarkup(html)), tail }
+}
+
+function getIncompleteUtf8Suffix(bytes: Uint8Array): Uint8Array {
+  for (let index = bytes.length - 1; index >= Math.max(0, bytes.length - 3); index--) {
+    let byte = bytes[index]
+    if ((byte & 0xc0) === 0x80) continue
+    let length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1
+    return bytes.length - index < length ? bytes.slice(index) : new Uint8Array(0)
+  }
+  return new Uint8Array(0)
 }
 
 async function resolveFrameHtml(
@@ -475,124 +746,119 @@ async function resolveFrameHtml(
   return splitFirstChunk(input)
 }
 
-function isRemixElement(node: unknown): node is RemixElement {
-  return typeof node === 'object' && node !== null && '$rmx' in node
-}
+function buildSegment(node: RemixNode, context: RenderContext, output: SsrBuffer): void {
+  if (typeof node === 'string') {
+    if (context.optionText !== undefined) context.optionText += node
+    output.html += escapeTextContent(node)
+    return
+  }
 
-function staticSeg(html: string): StaticSegment {
-  return { kind: 'static', html }
-}
-
-function compositeSeg(parts: Segment[]): Segment {
-  return { kind: 'composite', parts }
-}
-
-function buildSegment(node: RemixNode, context: RenderContext, frameState: SsrFrameState): Segment {
-  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'bigint') {
-    return staticSeg(escapeTextContent(String(node)))
+  if (typeof node === 'number' || typeof node === 'bigint') {
+    if (context.optionText !== undefined) context.optionText += String(node)
+    output.html += node
+    return
   }
 
   if (node === null || node === undefined || typeof node === 'boolean') {
-    return staticSeg('')
+    return
   }
 
   if (Array.isArray(node)) {
-    return compositeSeg(node.map((child) => buildSegment(child, context, frameState)))
+    for (let i = 0; i < node.length; i++) {
+      buildSegment(node[i], context, output)
+    }
+    return
   }
 
   if (isRemixElement(node)) {
     let type = node.type
     let props = node.props
 
-    if (type === Fragment) {
-      let children = props.children
-      return children != null ? buildSegment(children, context, frameState) : staticSeg('')
+    if (typeof type === 'string') {
+      if (type === 'html') {
+        context.flushKind = 'document'
+      }
+
+      if (type === 'head') {
+        buildHeadElementSegment(type, props, context, output)
+      } else {
+        buildElementSegment(type, props, context, output)
+      }
+      return
     }
 
-    if (typeof type === 'string') {
-      let tag = type
-
-      if (tag === 'html') {
-        context.flushKind = 'document'
-        return buildElementSegment(tag, props, context, frameState)
-      }
-
-      if (tag === 'head') {
-        return buildHeadElementSegment(tag, props, context, frameState)
-      }
-
-      return buildElementSegment(tag, props, context, frameState)
+    if (type === Fragment) {
+      let children = props.children
+      if (children != null) buildSegment(children, context, output)
+      return
     }
 
     if (isElementFunction(type)) {
       if (type === ImportMap) {
-        return buildImportMapSegment(props, context)
+        pushSegment(output, buildImportMapSegment(props, context))
+      } else if (isFrameComponent(type)) {
+        pushSegment(output, buildFrameSegment(node, context))
+      } else if (isEntry(type)) {
+        buildEntrySegment(node, type, props, context, output)
+      } else {
+        buildComponentSegment(type, props, context, undefined, output)
       }
-      if (type === Frame) {
-        return buildFrameSegment(node, context, frameState)
-      }
-      if (isEntry(type)) {
-        return buildEntrySegment(type, props, context, frameState)
-      }
-      return buildComponentSegment(
-        type,
-        props,
-        context,
-        createServerComponentId(context),
-        frameState,
-      )
     }
   }
-
-  return staticSeg('')
 }
 
-function buildFrameSegment(
-  node: RemixElement,
-  context: RenderContext,
-  frameState: SsrFrameState,
-): Segment {
+function buildFrameSegment(node: RemixElement, context: RenderContext): FrameSegment {
   let props = node.props
   let frameId = randomId('f')
 
   // Store frame data in context for aggregation
-  context.frameData.set(frameId, {
-    status: props.fallback ? 'pending' : 'resolved',
+  ;(context.frameData ??= new Map()).set(frameId, {
+    status: props.loading === 'lazy' ? 'lazy' : props.fallback ? 'pending' : 'resolved',
+    fallback: props.loading === 'lazy' ? !!props.fallback : undefined,
     name: props.name,
     src: props.src,
   })
 
-  let seg: Segment = {
+  let seg: FrameSegment = {
     kind: 'frame',
     frameId,
     content: null,
   }
 
-  let resolveFrameContext = getResolveFrameContext(frameState)
+  if (props.loading === 'lazy') {
+    let fallbackBuf: SsrBuffer = { html: '', segments: null }
+    buildSegment(props.fallback, context, fallbackBuf)
+    seg.content = fallbackBuf
+    return seg
+  }
+
+  let resolveFrameContext = getResolveFrameContext(getFrameState(context), context.nonce)
   let nonBlocking = !!props.fallback
   if (nonBlocking) {
-    seg.content = buildSegment(props.fallback, context, frameState)
+    let fallbackBuf: SsrBuffer = { html: '', segments: null }
+    buildSegment(props.fallback, context, fallbackBuf)
+    seg.content = fallbackBuf
     let framePromise = Promise.resolve(
       context.resolveFrame(props.src, props.name, resolveFrameContext),
     ).then(async (resolved) => resolveFrameHtml(resolved))
     // The response stream can be cancelled before pending frames are drained.
     // Keep the promise observed so request aborts don't become unhandled.
     framePromise.catch(() => {})
-    context.pendingFrames.push({ frameId, promise: framePromise })
+    ;(context.pendingFrames ??= []).push({ frameId, promise: framePromise })
   } else {
     let framePromise = Promise.resolve(
       context.resolveFrame(props.src, props.name, resolveFrameContext),
     ).then(async (resolved) => {
       let { html, tail } = await resolveFrameHtml(resolved)
-      html = hoistClientEntryResourcesFromFrameHead(html, context.clientEntryHeadResources)
-      seg.content = staticSeg(html)
+      html = hoistClientEntryResourcesFromFrameHead(html, getClientEntryHeadResources(context))
+      seg.content = html
       if (tail) {
-        context.blockingFrameTails.push(tail)
+        ;(context.blockingFrameTails ??= []).push(tail)
       }
     })
     // An earlier blocking frame may reject before this promise is awaited.
     framePromise.catch(() => {})
-    seg.pending = framePromise
+    ;(context.blockingFrames ??= []).push(framePromise)
   }
 
   return seg
@@ -602,60 +868,165 @@ function buildElementSegment(
   tag: string,
   props: any,
   context: RenderContext,
-  frameState: SsrFrameState,
-): Segment {
+  output: SsrBuffer,
+): void {
   let normalizedProps = normalizeUnsafeHTMLProps(props)
   let innerHTML = normalizedProps.innerHTML
-  let mixedProps = resolveSsrMixedProps(tag, normalizedProps, context, frameState)
-  let processedProps = processStyleProps(mixedProps)
-  // Determine namespace context for the current element and its children
-  let currentIsSvg = context.insideSvg || tag === 'svg'
+  let mixedProps =
+    normalizedProps.mix !== undefined
+      ? resolveSsrMixedProps(tag, normalizedProps, context)
+      : normalizedProps
+  let isVoid = SPECIAL_TAGS[tag]
+  let isSpecial = isVoid !== undefined
+  let currentIsSvg = context.insideSvg || (isSpecial && tag === 'svg')
 
-  if (!currentIsSvg && tag === 'textarea') {
-    return buildTextareaElementSegment(tag, processedProps)
+  if (isSpecial && !currentIsSvg) {
+    if (tag === 'textarea') {
+      output.html += buildTextareaElementSegment(tag, mixedProps)
+      return
+    }
+    if (tag === 'option' && context.selectValues !== undefined) {
+      buildSelectedOptionSegment(mixedProps, context, output)
+      return
+    }
   }
 
   let attrs =
-    !currentIsSvg && tag === 'input'
-      ? renderInputAttributes(processedProps)
-      : renderAttributes(tag, processedProps, currentIsSvg)
+    isSpecial && !currentIsSvg && tag === 'input'
+      ? renderInputAttributes(mixedProps)
+      : renderAttributes(
+          tag,
+          mixedProps,
+          currentIsSvg,
+          isSpecial && !currentIsSvg && tag === 'select' ? SELECT_VALUE_PROPS : undefined,
+        )
 
-  if (SELF_CLOSING_TAGS.has(tag)) {
-    return staticSeg(`<${tag}${attrs} />`)
+  if (isVoid === true) {
+    output.html += `<${tag}${attrs} />`
+    return
   }
+
+  let documentElement =
+    isSpecial && !currentIsSvg && (tag === 'html' || tag === 'body')
+      ? createDocumentElementSegments(tag, attrs, context)
+      : undefined
 
   if (innerHTML !== undefined) {
-    return staticSeg(`<${tag}${attrs}>${innerHTML}</${tag}>`)
+    if (!currentIsSvg && (tag === 'select' || tag === 'optgroup')) {
+      invariant(
+        tag === 'select'
+          ? mixedProps.value == null && mixedProps.defaultValue == null
+          : context.selectValues === undefined,
+        'select value and defaultValue require options rendered as JSX children, not through select or optgroup innerHTML',
+      )
+    }
+    if (documentElement) {
+      pushSegment(output, documentElement.open)
+      output.html += innerHTML
+      pushSegment(output, documentElement.close)
+    } else {
+      output.html += `<${tag}${attrs}>${innerHTML}</${tag}>`
+    }
+    return
   }
 
-  if (tag === 'script') {
+  if (isSpecial && tag === 'script') {
     if (typeof props.children === 'string') {
       if (context.insideHead) {
-        collectAuthoredImportMap(context, tag, processedProps, props.children)
+        collectAuthoredImportMap(context, tag, mixedProps, props.children)
       }
-      return staticSeg(`<${tag}${attrs}>${escapeScriptTextContent(props.children)}</${tag}>`)
+      output.html += `<${tag}${attrs}>${escapeScriptTextContent(props.children)}</${tag}>`
+      return
     }
     if (props.children != null) {
       console.error(new Error('script elements with children must have a single string child'))
     }
-    return staticSeg(`<${tag}${attrs}></${tag}>`)
+    output.html += `<${tag}${attrs}></${tag}>`
+    return
   }
 
-  let open = staticSeg(`<${tag}${attrs}>`)
-  // Adjust svg context for children: foreignObject switches back to HTML
-  let previousInsideSvg = context.insideSvg
-  context.insideSvg = tag === 'foreignObject' ? false : currentIsSvg
-  let children =
-    props.children != null ? buildSegment(props.children, context, frameState) : staticSeg('')
-  context.insideSvg = previousInsideSvg
-  let close = staticSeg(`</${tag}>`)
-  return compositeSeg([open, children, close])
+  if (documentElement) {
+    pushSegment(output, documentElement.open)
+  } else {
+    output.html += `<${tag}${attrs}>`
+  }
+
+  let children = props.children
+  if (children != null) {
+    if (isSpecial || currentIsSvg) {
+      // Adjust svg context for children: foreignObject switches back to HTML
+      let previousInsideSvg = context.insideSvg
+      context.insideSvg = tag === 'foreignObject' ? false : currentIsSvg
+      let previousSelectValues = context.selectValues
+      let previousSelectScalar = context.selectScalar
+      if (!currentIsSvg && tag === 'select') {
+        let value = mixedProps.value ?? mixedProps.defaultValue
+        context.selectValues = getSelectValues(value)
+        context.selectScalar =
+          (mixedProps.multiple !== '' && !mixedProps.multiple) ||
+          (mixedProps.value != null && !Array.isArray(value))
+      }
+      context.elementDepth++
+      buildSegment(children, context, output)
+      context.elementDepth--
+      context.selectValues = previousSelectValues
+      context.selectScalar = previousSelectScalar
+      context.insideSvg = previousInsideSvg
+    } else if (context.documentSegments.depth !== undefined) {
+      context.elementDepth++
+      buildSegment(children, context, output)
+      context.elementDepth--
+    } else {
+      buildSegment(children, context, output)
+    }
+  }
+
+  if (documentElement) {
+    pushSegment(output, documentElement.close)
+  } else {
+    output.html += `</${tag}>`
+  }
 }
 
-function buildTextareaElementSegment(tag: string, props: any): Segment {
+function buildSelectedOptionSegment(
+  props: ElementProps,
+  context: RenderContext,
+  output: SsrBuffer,
+): void {
+  invariant(
+    props.innerHTML === undefined || props.value != null,
+    'option elements with innerHTML must have an explicit value when their select has a value or defaultValue',
+  )
+  let previousOptionText = context.optionText
+  context.optionText = ''
+  context.elementDepth++
+  let childBuf: SsrBuffer = { html: '', segments: null }
+  if (props.innerHTML === undefined) {
+    buildSegment(props.children, context, childBuf)
+  } else {
+    childBuf.html = props.innerHTML
+  }
+  context.elementDepth--
+  // Native options without a value use their text with ASCII whitespace collapsed.
+  let value = props.value ?? context.optionText.replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '')
+  context.optionText = previousOptionText
+  let selected = context.selectValues?.has(String(value))
+  if (selected && context.selectScalar) context.selectValues?.clear()
+  let attrs = renderAttributes('option', { ...props, selected }, false)
+  output.html += `<option${attrs}>`
+  if (childBuf.segments) {
+    for (let seg of childBuf.segments) {
+      if (typeof seg === 'string') output.html += seg
+      else pushSegment(output, seg)
+    }
+  }
+  output.html += `${childBuf.html}</option>`
+}
+
+function buildTextareaElementSegment(tag: string, props: any): string {
   let attrs = renderAttributes(tag, props, false, TEXTAREA_VALUE_PROPS)
   let value = props.value ?? props.defaultValue ?? ''
-  return staticSeg(`<${tag}${attrs}>${escapeTextContent(String(value))}</${tag}>`)
+  return `<${tag}${attrs}>${escapeTextContent(String(value))}</${tag}>`
 }
 
 function collectAuthoredImportMap(
@@ -678,22 +1049,27 @@ function collectAuthoredImportMap(
   if (!importMap) return
 
   if (importMap.imports) {
-    collectAuthoredImportMapEntries(context.authoredImportMapImports, importMap.imports)
+    collectAuthoredImportMapEntries(
+      (context.authoredImportMapImports ??= new Map()),
+      importMap.imports,
+    )
   }
   if (importMap.scopes) {
+    let scopes = (context.authoredImportMapScopes ??= new Map())
     for (let [scope, imports] of Object.entries(importMap.scopes)) {
-      let authoredScope = context.authoredImportMapScopes.get(scope)
+      let authoredScope = scopes.get(scope)
       if (!authoredScope) {
         authoredScope = { imports: new Map() }
-        context.authoredImportMapScopes.set(scope, authoredScope)
+        scopes.set(scope, authoredScope)
       }
       collectAuthoredImportMapEntries(authoredScope.imports, imports)
     }
   }
   if (importMap.integrity) {
-    for (let [url, integrity] of Object.entries(importMap.integrity)) {
-      if (!context.authoredImportMapIntegrity.has(url)) {
-        context.authoredImportMapIntegrity.set(url, integrity)
+    let integrity = (context.authoredImportMapIntegrity ??= new Map())
+    for (let [url, hash] of Object.entries(importMap.integrity)) {
+      if (!integrity.has(url)) {
+        integrity.set(url, hash)
       }
     }
   }
@@ -708,11 +1084,11 @@ function collectAuthoredImportMapEntries(
   }
 }
 
-function buildImportMapSegment(props: ElementProps, context: RenderContext): Segment {
+function buildImportMapSegment(props: ElementProps, context: RenderContext): StaticSegment {
   if (context.flushKind !== 'document' || !context.insideHead) {
     throw new Error('ImportMap must be rendered inside a document head')
   }
-  if (context.managedImportMaps.length > 0) {
+  if (context.managedImportMaps && context.managedImportMaps.length > 0) {
     throw new Error('Only one ImportMap can be rendered per document')
   }
   let value = props.value
@@ -721,9 +1097,12 @@ function buildImportMapSegment(props: ElementProps, context: RenderContext): Seg
   }
 
   let { value: _value, ...scriptProps } = props
+  if (scriptProps.nonce === undefined && context.nonce !== undefined) {
+    scriptProps.nonce = context.nonce
+  }
   let attrs = renderAttributes('script', scriptProps, false)
-  let segment = staticSeg('')
-  context.managedImportMaps.push({ attrs, segment, value })
+  let segment: StaticSegment = { kind: 'static', html: '' }
+  ;(context.managedImportMaps ??= []).push({ attrs, segment, value })
   return segment
 }
 
@@ -734,6 +1113,9 @@ function renderInputAttributes(props: any): string {
     props.checked === undefined && props.defaultChecked !== undefined
       ? props.defaultChecked
       : props.checked
+  if (value === props.value && checked === props.checked) {
+    return renderAttributes('input', props, false, INPUT_DEFAULT_PROPS)
+  }
   let inputProps = {
     ...props,
     ...(value === undefined ? {} : { value }),
@@ -746,20 +1128,56 @@ function buildHeadElementSegment(
   tag: string,
   props: any,
   context: RenderContext,
-  frameState: SsrFrameState,
-): Segment {
-  let processedProps = processStyleProps(props)
-  let attrs = renderAttributes(tag, processedProps, false)
+  output: SsrBuffer,
+): void {
+  let attrs = renderAttributes(tag, props, false)
+  let head = createDocumentElementSegments('head', attrs, context)
 
-  let open = staticSeg(`<${tag}${attrs}>`)
+  pushSegment(output, head.open)
   let previousInsideHead = context.insideHead
   context.insideHead = true
-  let children =
-    props.children != null ? buildSegment(props.children, context, frameState) : staticSeg('')
+  context.elementDepth++
+  if (props.children != null) buildSegment(props.children, context, output)
+  context.elementDepth--
   context.insideHead = previousInsideHead
-  let close = staticSeg(`</${tag}>`)
+  pushSegment(output, head.close)
+}
 
-  return compositeSeg([open, children, close])
+function createDocumentElementSegments(
+  tag: 'html' | 'head' | 'body',
+  attrs: string,
+  context: RenderContext,
+): DocumentElementSegments {
+  let segments: DocumentElementSegments = {
+    open: { kind: 'static', html: `<${tag}${attrs}>` },
+    close: { kind: 'static', html: `</${tag}>` },
+  }
+  let document = context.documentSegments
+  if (tag === 'html') {
+    if (!document.html) {
+      document.html = segments
+      document.depth = context.elementDepth
+    }
+  } else if (document.depth !== undefined && context.elementDepth === document.depth + 1) {
+    document[tag] ??= segments
+  }
+  return segments
+}
+
+function appendClassAttribute(attrs: string, value: unknown): string {
+  if (typeof value === 'string') return `${attrs} class="${escapeHtml(value)}"`
+  if (typeof value === 'boolean') return value ? `${attrs} class` : attrs
+  return value != null ? `${attrs} class="${escapeHtml(String(value))}"` : attrs
+}
+
+function mergeClassValues(classAttr: unknown, className: unknown): unknown {
+  if (classAttr === undefined || classAttr === null) return className
+  if (typeof classAttr === 'string' && typeof className === 'string' && classAttr && className) {
+    return `${classAttr} ${className}`
+  }
+  if (typeof classAttr === 'string' && classAttr) return classAttr
+  if (typeof className === 'string' && className) return className
+  return classAttr ?? className
 }
 
 function renderAttributes(
@@ -768,43 +1186,113 @@ function renderAttributes(
   isSvg: boolean,
   excludedProps?: Set<string>,
 ): string {
+  let deferredClass: unknown
+  let emittedClass = false
   let attrs = ''
 
   for (let key in props) {
-    if (SSR_OMITTED_PROPS.has(key)) continue
-    if (excludedProps?.has(key)) continue
-    if (!isAllowedHostPropName(key)) continue
+    if (!Object.hasOwn(props, key)) continue
+    if (key === 'children' || key === 'mix' || key === 'key') continue
 
     let value = props[key]
-    let attrName = transformAttributeName(key, isSvg)
-    let shouldStringifyBoolean = shouldStringifyBooleanAttribute(attrName)
-    if (value === undefined || value === null || (value === false && !shouldStringifyBoolean)) {
+    if (value === undefined || value === null) continue
+
+    if (key === 'class') {
+      if (!emittedClass) deferredClass = value
       continue
     }
-    value = sanitizeUrlAttribute(tag, attrName, value)
 
-    if (typeof value === 'boolean' && shouldStringifyBoolean) {
-      attrs += ` ${attrName}="${escapeHtml(String(value))}"`
-    } else if (value === true) {
-      attrs += ` ${attrName}`
+    if (key === 'className') {
+      emittedClass = true
+      let ownClass =
+        deferredClass !== undefined
+          ? deferredClass
+          : Object.hasOwn(props, 'class')
+            ? props.class
+            : undefined
+      deferredClass = undefined
+      attrs = appendClassAttribute(attrs, mergeClassValues(ownClass, value))
+      continue
+    }
+
+    if (key === 'style') {
+      if (typeof value === 'object') {
+        attrs += ` style="${escapeHtml(serializeStyleObject(value))}"`
+      } else if (typeof value === 'boolean') {
+        if (value) attrs += ' style'
+      } else {
+        attrs += ` style="${escapeHtml(String(value))}"`
+      }
+      continue
+    }
+
+    if (excludedProps !== undefined && excludedProps.has(key)) continue
+
+    let attrName: string
+    let isUrl: boolean
+    let isBoolish: boolean
+    if (!isSvg) {
+      let meta = getHtmlAttrMeta(key)
+      if (meta.skip) continue
+      attrName = meta.name
+      isUrl = meta.isUrl
+      isBoolish = meta.isBoolish
     } else {
-      attrs += ` ${attrName}="${escapeHtml(String(value))}"`
+      if (SSR_OMITTED_PROPS.has(key) || !isAllowedHostPropName(key)) continue
+      attrName = normalizeAttributeName(key, true)
+      isUrl = EXEC_URL_ATTR.has(attrName.toLowerCase())
+      isBoolish = shouldStringifyBooleanAttribute(attrName)
+    }
+
+    if (typeof value === 'boolean') {
+      if (isBoolish) {
+        attrs += ` ${attrName}="${value}"`
+      } else if (value) {
+        attrs += ` ${attrName}`
+      }
+    } else {
+      let safeValue = fastSanitizeUrl(tag, attrName, isUrl, value)
+      attrs += ` ${attrName}="${escapeHtml(String(safeValue))}"`
     }
   }
 
+  if (deferredClass !== undefined) {
+    attrs = appendClassAttribute(attrs, deferredClass)
+  }
+
   return attrs
+}
+
+function isBrowserOnlyMixinDescriptor(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || !('type' in value)) return false
+  let type = value.type
+  return typeof type === 'function' && '__rmxMixinSsr' in type && type.__rmxMixinSsr === false
 }
 
 function resolveSsrMixedProps(
   hostType: string,
   initialProps: ElementProps,
   context: RenderContext,
-  frameState: SsrFrameState,
 ): ElementProps {
-  if (resolveMixDescriptors(initialProps).length === 0) return initialProps
+  let mix = initialProps.mix
+  if (!mix) return initialProps
+  if (Array.isArray(mix)) {
+    let hasServerMixin = false
+    for (let i = 0; i < mix.length; i++) {
+      let descriptor = mix[i]
+      if (descriptor && !isBrowserOnlyMixinDescriptor(descriptor)) {
+        hasServerMixin = true
+        break
+      }
+    }
+    if (!hasServerMixin) return initialProps
+  } else if (isBrowserOnlyMixinDescriptor(mix)) {
+    return initialProps
+  }
 
   return composeMixedProps(hostType, initialProps, (descriptor, _index, mixinProps) => {
-    let runner = resolveSsrMixinRunner(hostType, descriptor, context, frameState)
+    if (isBrowserOnlyMixinDescriptor(descriptor)) return undefined
+    let runner = resolveSsrMixinRunner(hostType, descriptor, context)
     if (!runner) return undefined
     // Unlike the client runtime, a throwing mixin is isolated here so a
     // single bad mixin cannot take down the whole stream.
@@ -821,11 +1309,10 @@ function resolveSsrMixinRunner(
   hostType: string,
   descriptor: { type?: unknown; args?: readonly unknown[] },
   context: RenderContext,
-  frameState: SsrFrameState,
 ): ((...args: unknown[]) => unknown) | null {
   if (typeof descriptor.type !== 'function') return null
   try {
-    let handle = createSsrMixinHandle(hostType, descriptor, context, frameState)
+    let handle = createSsrMixinHandle(hostType, descriptor, context)
     let runner = descriptor.type(handle, hostType)
     if (typeof runner !== 'function') return null
     return runner
@@ -839,14 +1326,11 @@ function createSsrMixinHandle(
   hostType: string,
   _descriptor: { type?: unknown },
   context: RenderContext,
-  frameState: SsrFrameState,
 ) {
-  let element = ((handle: { props: ElementProps; update(): Promise<AbortSignal> }) => () => ({
-    $rmx: true as const,
-    type: hostType,
-    key: null,
-    props: handle.props,
-  })) as ((handle: {
+  // Context lookups read the shared render context, so capture the parent before it moves on.
+  let parentHandle = context.parentHandle
+  let element = ((handle: { props: ElementProps; update(): Promise<AbortSignal> }) => () =>
+    jsx(hostType, handle.props, null)) as ((handle: {
     props: ElementProps
     update(): Promise<AbortSignal>
   }) => () => RemixElement) & {
@@ -861,25 +1345,13 @@ function createSsrMixinHandle(
         if (typeof providerType !== 'function') {
           return undefined
         }
-
-        let current = context.parentVNode
-        while (current) {
-          if (current.type === providerType) {
-            let providerHandle = current._handle
-            if (providerHandle) {
-              return providerHandle.getContextValue()
-            }
-          }
-          current = current._parent
-        }
-
-        return undefined
+        return parentHandle?.lookupContext(providerType as ElementFunction)
       },
     },
     frame: createFrameHandle({
-      src: frameState.frame.src,
+      src: context.frameState?.frame.src ?? context.frameSrc,
       $runtime: {
-        styleCache: context.styleCache,
+        styleCache: (context.styleCache ??= new Map()),
       },
     }),
     element,
@@ -895,185 +1367,311 @@ function createSsrMixinHandle(
   }
 }
 
+class SsrComponentHandle implements Handle<ElementProps, unknown> {
+  props: ElementProps
+  #type: ElementFunction
+  #parent: SsrComponentHandle | undefined
+  #contextValue: unknown = undefined
+  #renderContext: RenderContext
+  #id: string | undefined
+  #phase: 'setup' | 'render' | 'idle' = 'setup'
+  #context: Handle<ElementProps, unknown>['context'] | undefined
+  #update: (() => Promise<AbortSignal>) | undefined
+
+  constructor(
+    type: ElementFunction,
+    props: ElementProps,
+    renderContext: RenderContext,
+    explicitId: string | undefined,
+  ) {
+    this.#type = type
+    this.props = { ...props }
+    this.#parent = renderContext.parentHandle
+    this.#renderContext = renderContext
+    this.#id = explicitId
+  }
+
+  get id(): string {
+    return (this.#id ??= createServerComponentId(this.#renderContext))
+  }
+
+  get frame(): FrameHandle {
+    return getFrameState(this.#renderContext).frame
+  }
+
+  get frames(): Handle['frames'] {
+    return getFrameState(this.#renderContext).frames
+  }
+
+  get signal(): AbortSignal {
+    return ssrSignal
+  }
+
+  get context(): Handle<ElementProps, unknown>['context'] {
+    return (this.#context ??= {
+      set: (value: unknown) => {
+        this.#contextValue = value
+      },
+      get: ((providerType: ElementType | symbol) =>
+        typeof providerType === 'function'
+          ? this.#parent?.lookupContext(providerType as ElementFunction)
+          : undefined) as Handle<ElementProps, unknown>['context']['get'],
+    })
+  }
+
+  get update(): () => Promise<AbortSignal> {
+    return (this.#update ??= () => {
+      let name = this.#type.name || 'Anonymous'
+      // Keep error/warning messages in sync with createComponent() in runtime/vdom.ts.
+      if (this.#phase === 'setup') {
+        console.warn(
+          `Ignored handle.update() while ${name} is running its setup function. The initial render includes setup changes.`,
+        )
+        // Never resolves on the server so post-commit `.then()` callbacks do not run during SSR.
+        return new Promise<AbortSignal>(() => {})
+      }
+      let when =
+        this.#phase !== 'idle'
+          ? `while ${name} is running its ${this.#phase} function`
+          : `before ${name}'s initial render commits`
+      throw new Error(
+        `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
+      )
+    })
+  }
+
+  lookupContext(providerType: ElementFunction): unknown {
+    let current: SsrComponentHandle | undefined = this
+    while (current !== undefined) {
+      if (current.#type === providerType) {
+        return current.#contextValue
+      }
+      current = current.#parent
+    }
+    return undefined
+  }
+
+  renderOnce(): RemixNode {
+    let result = (this.#type as unknown as (h: SsrComponentHandle) => unknown)(this)
+    if (typeof result !== 'function') {
+      throw new Error(
+        `${this.#type.name || 'Anonymous'} must return a render function, received ${typeof result}`,
+      )
+    }
+    this.#phase = 'render'
+    try {
+      return (result as RenderFn)()
+    } finally {
+      this.#phase = 'idle'
+    }
+  }
+
+  queueTask(): void {}
+}
+
 function isElementFunction(value: unknown): value is ElementFunction {
   return typeof value === 'function'
+}
+
+function isFrameComponent(type: unknown): boolean {
+  return typeof type === 'function' && Object.hasOwn(type, FRAME_NODE)
 }
 
 function buildComponentSegment(
   type: ElementFunction,
   props: any,
   context: RenderContext,
-  componentId: string,
-  frameState: SsrFrameState,
-): Segment {
-  let vnode = createVNode(type, props)
-  if (context.parentVNode) {
-    vnode._parent = context.parentVNode
-  }
-
-  let handle = createComponent({
-    id: componentId,
-    type: type,
-    frame: frameState.frame,
-    signal: ssrSignal,
-    getContext(providerType) {
-      let current = vnode._parent
-      while (current) {
-        if (current.type === providerType) {
-          let providerHandle = current._handle
-          // TODO: need better vnode types to avoid defensive checks
-          if (providerHandle) {
-            return providerHandle.getContextValue()
-          }
-        }
-        current = current._parent
-      }
-      return undefined
-    },
-    getFrameByName() {
-      return undefined
-    },
-    getTopFrame() {
-      return frameState.topFrame
-    },
-  })
-
-  vnode._handle = handle
-  let [renderedNode] = handle.render(props)
-  let childContext = { ...context, parentVNode: vnode }
-
-  let rendered = buildSegment(renderedNode, childContext, frameState)
-  if (childContext.flushKind === 'document') {
-    context.flushKind = 'document'
-  }
-  return rendered
+  componentId: string | undefined,
+  output: SsrBuffer,
+): SsrComponentHandle {
+  let handle = new SsrComponentHandle(type, props, context, componentId)
+  let renderedNode = handle.renderOnce()
+  let previousParent = context.parentHandle
+  context.parentHandle = handle
+  buildSegment(renderedNode, context, output)
+  context.parentHandle = previousParent
+  return handle
 }
 
-function createHydrationPropsReplacer(context: RenderContext, frameState: SsrFrameState) {
-  function unwrapNode(node: RemixNode): unknown {
-    if (node === null || node === undefined || typeof node === 'boolean') return node
-    if (typeof node === 'string' || typeof node === 'number' || typeof node === 'bigint') {
-      return node
+const SERIALIZATION_TAGS = [
+  '$rmx',
+  '$rmxFrame',
+  '$rmxFragment',
+  '$rmxPortal',
+  '$rmxEntry',
+  '$rmxMixin',
+  ESCAPED_OBJECT,
+]
+
+function createHydrationPropsReplacer(
+  context: RenderContext,
+  initialParentHandle: SsrComponentHandle,
+) {
+  let escapedObjects = new WeakMap<object, { [ESCAPED_OBJECT]: Record<string, unknown> }>()
+  let escapedContents = new WeakSet<object>()
+  // Track the enclosing component handle for each container JSON.stringify visits,
+  // since JSON traverses descriptor props after unwrapElement returns.
+  let parentHandles: WeakMap<object, SsrComponentHandle> | undefined
+
+  function recordParentHandle(target: object, parentHandle: SsrComponentHandle): void {
+    if (parentHandle !== initialParentHandle) {
+      ;(parentHandles ??= new WeakMap()).set(target, parentHandle)
+    } else if (parentHandles?.has(target)) {
+      parentHandles.delete(target)
     }
-    if (Array.isArray(node)) {
-      return node.map((child) => unwrapNode(child))
-    }
-    if (isRemixElement(node)) {
-      return unwrapElement(node)
-    }
-    return node
   }
 
-  function unwrapElement(element: RemixElement): unknown {
+  function unwrapElement(element: RemixElement, parentHandle: SsrComponentHandle): unknown {
     let type = element.type
     let props = element.props
+    let descriptor: object
 
-    // Preserve Frame semantics through serialized props by emitting
-    // a dedicated descriptor that can be revived on the client.
-    if (type === Frame) {
-      return {
+    if (type === Portal) {
+      // Preserve placement when a portal is passed as JSX in client-entry props.
+      invariant(
+        props.container === undefined,
+        'Portals with custom containers cannot be serialized.',
+      )
+      descriptor = { $rmxPortal: true, props, key: serializeKey(element.key) }
+    } else if (isFrameComponent(type)) {
+      // Preserve Frame semantics through serialized props by emitting
+      // a dedicated descriptor that can be revived on the client.
+      descriptor = {
         $rmxFrame: true,
-        props: transformProps(props),
+        props,
         key: element.key,
       }
-    }
-
-    // If it's a DOM tag, return a serializable shape with transformed props
-    if (typeof type === 'string') {
-      return { $rmx: true, type, props: transformProps(props) }
-    }
-
-    // Component function: render synchronously, then unwrap its result
-    if (isElementFunction(type)) {
-      let vnode = createVNode(type, props)
-      if (context.parentVNode) {
-        vnode._parent = context.parentVNode
+    } else if (type === Fragment) {
+      // Fragment renders null and relies on the reconciler to render its
+      // children, so it can't go through the component branch below.
+      descriptor = {
+        $rmxFragment: true,
+        props,
+        key: serializeKey(element.key),
       }
-
-      let handle = createComponent({
-        id: 'SERIALIZED',
-        type: type,
-        frame: frameState.frame,
-        signal: ssrSignal,
-        getContext(providerType) {
-          let current = vnode._parent
-          while (current) {
-            if (current.type === providerType) {
-              let providerHandle = current._handle
-              if (providerHandle) {
-                return providerHandle.getContextValue()
-              }
-            }
-            current = current._parent
-          }
-          return undefined
-        },
-        getFrameByName() {
-          return undefined
-        },
-        getTopFrame() {
-          return frameState.topFrame
-        },
-      })
-
-      vnode._handle = handle
-      let [renderedNode] = handle.render(props)
-      return unwrapNode(renderedNode)
+    } else if (isEntry(type)) {
+      // Preserve nested client entries as descriptors so they hydrate as client
+      // entry boundaries instead of flattening into static host markup.
+      let unresolvedPropEntries = (context.unresolvedPropEntries ??= new Map())
+      let refId = unresolvedPropEntries.get(type)
+      if (!refId) {
+        refId = randomId('e')
+        unresolvedPropEntries.set(type, refId)
+      }
+      descriptor = {
+        $rmxEntry: refId,
+        props,
+        key: serializeKey(element.key),
+      }
+      // If this entry already rendered during SSR HTML generation, preserve its handle so
+      // server components in its props see context set via handle.context.set() on the entry.
+      recordParentHandle(descriptor, context.renderedEntryHandles?.get(element) ?? parentHandle)
+      return descriptor
+    } else if (typeof type === 'string') {
+      // JSON visits the descriptor's props next, transforming each nested value once.
+      descriptor = { $rmx: true, type, props, key: serializeKey(element.key) }
+    } else if (isElementFunction(type)) {
+      // Component function: render synchronously, then unwrap its result under its own handle.
+      // Return directly so descriptor recording below does not overwrite the inner handle.
+      let previousParent = context.parentHandle
+      context.parentHandle = parentHandle
+      let handle: SsrComponentHandle
+      let renderedNode: RemixNode
+      try {
+        handle = new SsrComponentHandle(type, props, context, 'SERIALIZED')
+        renderedNode = handle.renderOnce()
+      } finally {
+        context.parentHandle = previousParent
+      }
+      return replaceValue(renderedNode, handle)
+    } else {
+      return null
     }
 
-    return null
+    recordParentHandle(descriptor, parentHandle)
+    return descriptor
   }
 
-  function transformProps(input: ElementProps): Record<string, unknown> {
-    let out: Record<string, unknown> = {}
-    for (let key in input) {
-      let value = input[key]
-      if (key === 'children') {
-        out[key] = unwrapNode(value)
-      } else {
-        if (isRemixElement(value)) {
-          out[key] = unwrapNode(value)
-        } else if (Array.isArray(value)) {
-          out[key] = value.map((v) => unwrapNode(v))
-        } else {
-          out[key] = value
-        }
-      }
+  function replaceValue(value: unknown, parentHandle: SsrComponentHandle): unknown {
+    if (typeof value !== 'object' || value === null) return value
+    if (escapedContents.has(value)) {
+      recordParentHandle(value, parentHandle)
+      return value
     }
-    return out
-  }
-
-  return function replacer(_key: string, value: unknown) {
+    // Mixin descriptors hold their setup function, which JSON drops. `css()`
+    // only holds style data, so it's revived in the browser by name.
+    if (isMixinDescriptor(value)) {
+      return value.type === cssMixinType
+        ? { $rmxMixin: 'css', args: value.args }
+        : { $rmxMixin: null }
+    }
     if (isRemixElement(value)) {
-      return unwrapElement(value)
+      return unwrapElement(value, parentHandle)
     }
-    if (Array.isArray(value)) {
-      return value.map((v) => unwrapNode(v))
+    if (!Array.isArray(value) && SERIALIZATION_TAGS.some((tag) => Object.hasOwn(value, tag))) {
+      // Keep values in object properties so JSON still omits undefined, functions,
+      // symbols, and values whose toJSON returns them. JSON already called toJSON
+      // on this object, so don't copy that method into the wrapper's contents.
+      let contents = Object.fromEntries(
+        Object.entries(value).filter(
+          ([key, item]) => key !== 'toJSON' || typeof item !== 'function',
+        ),
+      )
+      let escaped = escapedObjects.get(value) ?? { [ESCAPED_OBJECT]: contents }
+      escaped[ESCAPED_OBJECT] = contents
+      // Reuse wrappers so circular input still triggers JSON's circular-reference error.
+      escapedObjects.set(value, escaped)
+      escapedContents.add(contents)
+      recordParentHandle(escaped, parentHandle)
+      return escaped
     }
+    recordParentHandle(value, parentHandle)
     return value
   }
+
+  function replacer(this: unknown, _key: string, value: unknown): unknown {
+    if (typeof value !== 'object' || value === null) return value
+    let parentHandle =
+      (parentHandles && typeof this === 'object' && this !== null
+        ? parentHandles.get(this)
+        : undefined) ?? initialParentHandle
+    return replaceValue(value, parentHandle)
+  }
+
+  return replacer
+}
+
+// Other key types don't survive JSON: bigints throw, and objects are revived
+// with a new identity on every render, so keyed diffs would remount them.
+function serializeKey(key: unknown): string | number | undefined {
+  if (typeof key === 'string') return key
+  if (typeof key === 'number' && Number.isFinite(key)) return key
+  return undefined
 }
 
 function buildEntrySegment(
+  element: RemixElement,
   type: EntryComponent,
   props: any,
   context: RenderContext,
-  frameState: SsrFrameState,
-): Segment {
+  output: SsrBuffer,
+): void {
   let instanceId = randomId('h')
-  let rendered = buildComponentSegment(type, props, context, instanceId, frameState)
+  output.html += `<!--${createHydrationStartMarker(instanceId)}-->`
+  let entryHandle = buildComponentSegment(type, props, context, instanceId, output)
+  ;(context.renderedEntryHandles ??= new WeakMap()).set(element, entryHandle)
 
   // Store hydration data in context for aggregation
-  let replacer = createHydrationPropsReplacer(context, frameState)
-  context.unresolvedHydrationData.set(instanceId, {
+  let replacer = createHydrationPropsReplacer(context, entryHandle)
+  let propsJson = JSON.stringify(props, replacer)
+  if (propsJson === undefined) throw new TypeError('Client entry props must serialize to JSON')
+  ;(context.unresolvedHydrationData ??= new Map()).set(instanceId, {
     entryId: type.$entryId,
     component: type,
-    props: JSON.parse(JSON.stringify(props, replacer)),
+    propsJson,
   })
 
-  let start = staticSeg(`<!-- rmx:h:${instanceId} -->`)
-  let end = staticSeg('<!-- /rmx:h -->')
-  return compositeSeg([start, rendered, end])
+  output.html += `<!--${HYDRATION_END_MARKER}-->`
 }
 
 function resolveDefaultClientEntry(
@@ -1104,37 +1702,126 @@ function resolveDefaultClientEntry(
   )
 }
 
-async function resolveClientEntries(
+function isPromiseLike<value>(value: unknown): value is PromiseLike<value> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
+function hasUnresolvedClientEntries(context: RenderContext): boolean {
+  return (
+    (context.unresolvedHydrationData !== undefined && context.unresolvedHydrationData.size > 0) ||
+    (context.unresolvedPropEntries !== undefined && context.unresolvedPropEntries.size > 0)
+  )
+}
+
+function resolveClientEntries(
   context: RenderContext,
   resolveClientEntry?: (
     entryId: string,
     component: EntryComponent,
   ) => Promise<ResolvedClientEntry> | ResolvedClientEntry,
-): Promise<void> {
-  if (context.unresolvedHydrationData.size === 0) return
+): Promise<void> | undefined {
+  if (!hasUnresolvedClientEntries(context)) return undefined
 
+  let unresolved = context.unresolvedHydrationData
+  let unresolvedPropEntries = context.unresolvedPropEntries
   let resolvedEntries = new Map<EntryComponent, ResolvedClientEntry>()
+  let hydrationData =
+    unresolved && unresolved.size > 0 ? (context.hydrationData ??= new Map()) : undefined
+  let propEntryData =
+    unresolvedPropEntries && unresolvedPropEntries.size > 0
+      ? (context.propEntryData ??= new Map())
+      : undefined
 
-  for (let [hydrationId, unresolvedHydrationData] of context.unresolvedHydrationData) {
-    let { entryId, component, props } = unresolvedHydrationData
-    let resolvedEntry = resolvedEntries.get(component)
-    if (!resolvedEntry) {
-      resolvedEntry = resolveClientEntry
-        ? await Promise.resolve(resolveClientEntry(entryId, component))
-        : resolveDefaultClientEntry(entryId, component)
-      validateResolvedClientEntry(entryId, resolvedEntry)
-      resolvedEntries.set(component, resolvedEntry)
-      collectResolvedClientEntryResources(context.clientEntryHeadResources, resolvedEntry)
+  type PendingResolution =
+    | {
+        kind: 'hydration'
+        hydrationId: string
+        entryId: string
+        component: EntryComponent
+        propsJson: string
+      }
+    | {
+        kind: 'prop'
+        refId: string
+        entryId: string
+        component: EntryComponent
+      }
+
+  let items: PendingResolution[] = []
+  if (unresolved) {
+    for (let [hydrationId, { entryId, component, propsJson }] of unresolved) {
+      items.push({ kind: 'hydration', hydrationId, entryId, component, propsJson })
     }
-
-    context.hydrationData.set(hydrationId, {
-      exportName: resolvedEntry.exportName,
-      moduleUrl: resolvedEntry.href,
-      props,
-    })
+  }
+  if (unresolvedPropEntries) {
+    for (let [component, refId] of unresolvedPropEntries) {
+      items.push({ kind: 'prop', refId, entryId: component.$entryId, component })
+    }
   }
 
-  context.unresolvedHydrationData.clear()
+  function record(item: PendingResolution, resolvedEntry: ResolvedClientEntry): void {
+    if (!resolvedEntries.has(item.component)) {
+      validateResolvedClientEntry(item.entryId, resolvedEntry)
+      resolvedEntries.set(item.component, resolvedEntry)
+      collectResolvedClientEntryResources(getClientEntryHeadResources(context), resolvedEntry)
+    }
+    if (item.kind === 'hydration') {
+      hydrationData!.set(item.hydrationId, {
+        exportName: resolvedEntry.exportName,
+        moduleUrl: resolvedEntry.href,
+        propsJson: item.propsJson,
+      })
+    } else {
+      propEntryData!.set(item.refId, {
+        exportName: resolvedEntry.exportName,
+        moduleUrl: resolvedEntry.href,
+      })
+    }
+  }
+
+  async function finishAsync(
+    startIndex: number,
+    firstPending: PromiseLike<ResolvedClientEntry>,
+  ): Promise<void> {
+    for (let i = startIndex; i < items.length; i++) {
+      let item = items[i]!
+      let resolvedEntry = resolvedEntries.get(item.component)
+      if (!resolvedEntry) {
+        resolvedEntry =
+          i === startIndex
+            ? await firstPending
+            : resolveClientEntry
+              ? await Promise.resolve(resolveClientEntry(item.entryId, item.component))
+              : resolveDefaultClientEntry(item.entryId, item.component)
+      }
+      record(item, resolvedEntry)
+    }
+    unresolved?.clear()
+    unresolvedPropEntries?.clear()
+  }
+
+  for (let i = 0; i < items.length; i++) {
+    let item = items[i]!
+    let resolvedEntry = resolvedEntries.get(item.component)
+    if (!resolvedEntry) {
+      let result = resolveClientEntry
+        ? resolveClientEntry(item.entryId, item.component)
+        : resolveDefaultClientEntry(item.entryId, item.component)
+      if (isPromiseLike(result)) {
+        return finishAsync(i, result)
+      }
+      resolvedEntry = result
+    }
+    record(item, resolvedEntry)
+  }
+
+  unresolved?.clear()
+  unresolvedPropEntries?.clear()
+  return undefined
 }
 
 function collectResolvedClientEntryResources(
@@ -1188,54 +1875,70 @@ function validateResolvedClientEntry(
 }
 
 function validateClientEntriesForHydration(context: RenderContext): void {
-  if (context.unresolvedHydrationData.size > 0) {
+  if (context.unresolvedHydrationData && context.unresolvedHydrationData.size > 0) {
     let [hydrationId, unresolvedHydrationData] = context.unresolvedHydrationData.entries().next()
       .value as [string, UnresolvedHydrationData]
     throw new Error(
       `Client entry was not resolved for hydration. Received "${unresolvedHydrationData.entryId}" (${hydrationId}).`,
     )
   }
-}
-
-// Resolve all blocking frame content once
-async function resolveBlocking(segment: Segment): Promise<void> {
-  if (segment.kind === 'frame') {
-    if (segment.pending) {
-      await segment.pending
-      segment.pending = undefined
-    }
-    if (segment.content) await resolveBlocking(segment.content)
-    return
-  }
-  if (segment.kind === 'composite') {
-    for (let part of segment.parts) {
-      await resolveBlocking(part)
-    }
+  if (context.unresolvedPropEntries && context.unresolvedPropEntries.size > 0) {
+    let [component, refId] = context.unresolvedPropEntries.entries().next().value as [
+      EntryComponent,
+      string,
+    ]
+    throw new Error(
+      `Client entry was not resolved for hydration. Received "${component.$entryId}" (${refId}).`,
+    )
   }
 }
 
-// Serialize the segment tree to HTML
-function serializeSegment(seg: Segment): string {
-  if (seg.kind === 'static') return seg.html
-  if (seg.kind === 'composite') return seg.parts.map(serializeSegment).join('')
-  // frame
-  let inner = seg.content ? serializeSegment(seg.content) : ''
-  let start = `<!-- rmx:f:${seg.frameId} -->`
-  let end = `<!-- /rmx:f -->`
-  return start + inner + end
+function serializeBuffer(buf: SsrBuffer): string {
+  if (!buf.segments) return buf.html
+  let parts: string[] = []
+  for (let seg of buf.segments) {
+    if (typeof seg === 'string') {
+      parts.push(seg)
+    } else if (seg.kind === 'static') {
+      parts.push(seg.html)
+    } else {
+      parts.push(`<!--${createFrameStartMarker(seg.frameId)}-->`)
+      if (typeof seg.content === 'string') parts.push(seg.content)
+      else if (seg.content) parts.push(serializeBuffer(seg.content))
+      parts.push(`<!--${FRAME_END_MARKER}-->`)
+    }
+  }
+  if (buf.html.length > 0) parts.push(buf.html)
+  return parts.join('')
+}
+
+function escapeMarkup(str: string, escapeQuotes: boolean): string {
+  let len = str.length
+  let lastIndex = 0
+  let out = ''
+  for (let i = 0; i < len; i++) {
+    let c = str.charCodeAt(i)
+    if (c > 62) continue
+    let esc: string
+    if (c === 38) esc = '&amp;'
+    else if (c === 60) esc = '&lt;'
+    else if (c === 62) esc = '&gt;'
+    else if (escapeQuotes && c === 34) esc = '&quot;'
+    else if (escapeQuotes && c === 39) esc = '&#39;'
+    else continue
+    if (lastIndex !== i) out += str.slice(lastIndex, i)
+    out += esc
+    lastIndex = i + 1
+  }
+  return lastIndex < len ? out + str.slice(lastIndex) : out
 }
 
 function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  return /[&<>"']/.test(str) ? escapeMarkup(str, true) : str
 }
 
 function escapeTextContent(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return /[&<>]/.test(str) ? escapeMarkup(str, false) : str
 }
 
 function escapeTemplateContent(html: string): string {
@@ -1252,73 +1955,53 @@ function escapeScriptTextContent(value: string): string {
   )
 }
 
-function transformAttributeName(name: string, isSvg: boolean): string {
-  return normalizeAttributeName(name, isSvg).attr
-}
-
-function finalizeHtml(html: string, context: RenderContext): string {
-  let hasHtmlRoot = context.flushKind === 'document'
-
-  let preloads = collectModulePreloadTags(context.clientEntryHeadResources)
+function finalizeHtml(root: SsrBuffer, context: RenderContext): string {
+  let resources = context.clientEntryHeadResources
+  let preloads = resources ? collectModulePreloadTags(resources, context.nonce) : ''
   let styles = collectStyleTags(context)
-  let importMapScript = collectImportMapScript(context, context.clientEntryHeadResources)
-  let headContent = importMapScript + preloads + styles
-  if (hasHtmlRoot && headContent) {
-    let headCloseIndex = html.indexOf('</head>')
-    if (headCloseIndex !== -1) {
-      html = html.slice(0, headCloseIndex) + headContent + html.slice(headCloseIndex)
-    } else {
-      let htmlOpenMatch = html.match(/<html[^>]*>/)
-      if (htmlOpenMatch) {
-        let insertIndex = htmlOpenMatch.index! + htmlOpenMatch[0].length
-        html = html.slice(0, insertIndex) + `<head>${headContent}</head>` + html.slice(insertIndex)
-      } else {
-        html = headContent + html
-      }
-    }
-  }
-
-  if (!hasHtmlRoot && headContent) {
-    html = `<head>${headContent}</head>${html}`
-  }
-
-  // Append aggregated hydration/frame data script at the end
+  let importMapScript = resources ? collectImportMapScript(context, resources) : ''
+  let nonceMeta =
+    context.flushKind === 'document' && context.nonce !== undefined
+      ? `<meta name="${DOCUMENT_NONCE_META_NAME}" content=""${renderNonceAttribute(context.nonce)}>`
+      : ''
+  let headContent = nonceMeta + importMapScript + preloads + styles
   let rmxData = buildRmxDataScript(context)
-  if (rmxData) {
-    if (hasHtmlRoot) {
-      // Insert before </body> if present, otherwise before </html>
-      let bodyCloseIndex = html.indexOf('</body>')
-      if (bodyCloseIndex !== -1) {
-        html = html.slice(0, bodyCloseIndex) + rmxData + html.slice(bodyCloseIndex)
-      } else {
-        let htmlCloseIndex = html.indexOf('</html>')
-        if (htmlCloseIndex !== -1) {
-          html = html.slice(0, htmlCloseIndex) + rmxData + html.slice(htmlCloseIndex)
-        } else {
-          html += rmxData
-        }
-      }
-    } else {
-      html += rmxData
-    }
+  if (context.flushKind !== 'document') {
+    return (headContent ? `<head>${headContent}</head>` : '') + serializeBuffer(root) + rmxData
   }
+  if (!headContent && !rmxData) return serializeBuffer(root)
 
-  return html
+  // Use the rendered element boundaries so raw script and frame contents cannot
+  // be mistaken for document tags.
+  let { html, head, body } = context.documentSegments
+  invariant(html, 'Missing document element segments')
+  if (headContent) {
+    if (head) head.close.html = headContent + head.close.html
+    else html.open.html += `<head>${headContent}</head>`
+  }
+  if (rmxData) {
+    let close = (body ?? html).close
+    close.html = rmxData + close.html
+  }
+  return serializeBuffer(root)
 }
 
 const FRAME_HEAD_OPEN_TAG = '<head>'
 const FRAME_HEAD_CLOSE_TAG = '</head>'
 const MARKED_MODULE_PRELOAD_START = '<link data-rmx-module-preload rel="modulepreload" href="'
 const MODULE_PRELOAD_END = '" />'
-const MANAGED_IMPORT_MAP_START = '<script data-rmx-import-map type="importmap">'
+const MANAGED_IMPORT_MAP_OPEN_TAG =
+  /^<script data-rmx-import-map type="importmap"(?: nonce="[^"]*")?>/
 const IMPORT_MAP_SCRIPT_END = '</script>'
 
 function createModulePreloadTag(href: string): string {
   return `${MARKED_MODULE_PRELOAD_START}${escapeHtml(href)}${MODULE_PRELOAD_END}`
 }
 
-function collectModulePreloadTags(resources: ClientEntryHeadResources): string {
-  return Array.from(resources.modulePreloadTags).join('')
+function collectModulePreloadTags(resources: ClientEntryHeadResources, nonce?: string): string {
+  return Array.from(resources.modulePreloadTags, (tag) =>
+    tag.replace(' />', () => `${renderNonceAttribute(nonce)} />`),
+  ).join('')
 }
 
 function hoistClientEntryResourcesFromFrameHead(
@@ -1333,8 +2016,9 @@ function hoistClientEntryResourcesFromFrameHead(
   let preloadTags: string[] = []
   let importMaps: ImportMapData[] = []
   let cursor = FRAME_HEAD_OPEN_TAG.length
-  if (html.startsWith(MANAGED_IMPORT_MAP_START, cursor)) {
-    let contentStart = cursor + MANAGED_IMPORT_MAP_START.length
+  let importMapOpenTag = html.slice(cursor).match(MANAGED_IMPORT_MAP_OPEN_TAG)
+  if (importMapOpenTag) {
+    let contentStart = cursor + importMapOpenTag[0].length
     let scriptEnd = html.indexOf(IMPORT_MAP_SCRIPT_END, contentStart)
     if (scriptEnd === -1 || scriptEnd >= headClose) return html
     importMaps.push(parseFrameworkImportMap(html.slice(contentStart, scriptEnd)))
@@ -1342,10 +2026,18 @@ function hoistClientEntryResourcesFromFrameHead(
   }
 
   while (html.startsWith(MARKED_MODULE_PRELOAD_START, cursor)) {
-    let tagEnd = html.indexOf(MODULE_PRELOAD_END, cursor + MARKED_MODULE_PRELOAD_START.length)
-    if (tagEnd === -1 || tagEnd >= headClose) return html
+    let hrefStart = cursor + MARKED_MODULE_PRELOAD_START.length
+    let hrefEnd = html.indexOf('"', hrefStart)
+    if (hrefEnd === -1 || hrefEnd >= headClose) return html
+
+    let tagEnd = html.indexOf(MODULE_PRELOAD_END, hrefEnd)
+    if (tagEnd === -1) return html
     tagEnd += MODULE_PRELOAD_END.length
-    preloadTags.push(html.slice(cursor, tagEnd))
+    if (tagEnd > headClose) return html
+
+    // Preserve the escaped href and discard the child response's nonce.
+    // The enclosing render applies its nonce when serializing the head.
+    preloadTags.push(html.slice(cursor, hrefEnd) + MODULE_PRELOAD_END)
     cursor = tagEnd
   }
 
@@ -1365,53 +2057,39 @@ function hoistClientEntryResourcesFromFrameHead(
   return `${FRAME_HEAD_OPEN_TAG}${remainingHeadHtml}${FRAME_HEAD_CLOSE_TAG}${contentAfterHead}`
 }
 
-function processStyleProps(props: any): any {
-  let processedProps = { ...props }
-  let classAttr = typeof props.class === 'string' ? props.class : ''
-  let className = typeof props.className === 'string' ? props.className : ''
-  let mergedClassName = [classAttr, className].filter(Boolean).join(' ')
-
-  if (mergedClassName) {
-    processedProps.className = mergedClassName
-    delete processedProps.class
-  }
-
-  if (typeof props.style === 'object') {
-    processedProps.style = serializeStyleObject(props.style)
-  }
-
-  return processedProps
-}
-
 function collectStyleTags(context: RenderContext): string {
-  if (context.styleCache.size === 0) return ''
+  let styleCache = context.styleCache
+  if (!styleCache || styleCache.size === 0) return ''
 
   let tags: string[] = []
-  for (let { selector, css } of context.styleCache.values()) {
-    let tag = renderStyleTag(selector, css)
+  for (let { selector, css } of styleCache.values()) {
+    let tag = renderStyleTag(selector, css, context.nonce)
     if (tag) tags.push(tag)
   }
   return tags.join('')
 }
 
-function wrapStyleForLayer(
-  selector: string,
-  css: string,
-  layer: string = REMIX_UI_STYLE_LAYER,
-): string {
+function wrapStyleForLayer(css: string, layer: string = REMIX_UI_STYLE_LAYER): string {
   let trimmed = css.trim()
   if (!trimmed) return ''
-  return `@layer ${getStyleLayerName(selector, layer)} { ${trimmed} }`
+  return `@layer ${layer} { ${trimmed} }`
 }
 
 function renderStyleTag(
   selector: string,
   css: string,
+  nonce?: string,
   layer: string = REMIX_UI_STYLE_LAYER,
 ): string {
-  let wrappedCss = wrapStyleForLayer(selector, css, layer)
+  let wrappedCss = wrapStyleForLayer(css, layer)
   if (!wrappedCss) return ''
-  return `<style data-rmx-style="${escapeHtml(selector)}">${escapeStyleText(wrappedCss)}</style>`
+  return `<style data-rmx-style="${escapeHtml(selector)}"${renderNonceAttribute(nonce)}>${escapeStyleText(
+    wrappedCss,
+  )}</style>`
+}
+
+function renderNonceAttribute(nonce: string | undefined): string {
+  return nonce === undefined ? '' : ` nonce="${escapeHtml(nonce)}"`
 }
 
 function escapeStyleText(css: string): string {
@@ -1420,24 +2098,37 @@ function escapeStyleText(css: string): string {
 }
 
 function buildRmxDataScript(context: RenderContext): string {
-  if (context.hydrationData.size === 0 && context.frameData.size === 0) {
+  let hydrationData = context.hydrationData
+  let frameData = context.frameData
+  let propEntryData = context.propEntryData
+  if (
+    (!hydrationData || hydrationData.size === 0) &&
+    (!frameData || frameData.size === 0) &&
+    (!propEntryData || propEntryData.size === 0)
+  ) {
     return ''
   }
 
-  let data: {
-    h?: Record<string, HydrationData>
-    f?: Record<string, FrameData>
-  } = {}
-
-  if (context.hydrationData.size > 0) {
-    data.h = Object.fromEntries(context.hydrationData)
+  let fields: string[] = []
+  if (hydrationData && hydrationData.size > 0) {
+    let entries: string[] = []
+    for (let [id, { exportName, moduleUrl, propsJson }] of hydrationData) {
+      entries.push(
+        `${JSON.stringify(id)}:{"exportName":${JSON.stringify(exportName)},"moduleUrl":${JSON.stringify(moduleUrl)},"props":${propsJson}}`,
+      )
+    }
+    fields.push(`"h":{${entries.join(',')}}`)
   }
 
-  if (context.frameData.size > 0) {
-    data.f = Object.fromEntries(context.frameData)
+  if (frameData && frameData.size > 0) {
+    fields.push(`"f":${JSON.stringify(Object.fromEntries(frameData))}`)
   }
 
-  let serializedData = escapeScriptJson(JSON.stringify(data))
+  if (propEntryData && propEntryData.size > 0) {
+    fields.push(`"e":${JSON.stringify(Object.fromEntries(propEntryData))}`)
+  }
+
+  let serializedData = escapeScriptJson(`{${fields.join(',')}}`)
   return `<script type="application/json" id="rmx-data">${serializedData}</script>`
 }
 
@@ -1451,21 +2142,26 @@ function collectImportMapScript(
   resources: ClientEntryHeadResources,
 ): string {
   let importMap = getImportMapDelta(context, resources.importMap)
-  return importMap ? buildImportMapScript(importMap) : ''
+  return importMap ? buildImportMapScript(importMap, renderNonceAttribute(context.nonce)) : ''
 }
 
 function finalizeManagedImportMap(context: RenderContext): void {
-  let managed = context.managedImportMaps[0]
+  let managed = context.managedImportMaps?.[0]
   if (!managed) return
 
   let resources: ClientEntryHeadResources = { modulePreloadTags: new Set() }
   mergeImportMap(resources, managed.value)
-  if (context.clientEntryHeadResources.importMap) {
+  if (context.clientEntryHeadResources?.importMap) {
     mergeImportMap(resources, context.clientEntryHeadResources.importMap)
   }
   managed.segment.html = buildImportMapScript(resources.importMap ?? {}, managed.attrs)
-  context.clientEntryHeadResources.importMap = undefined
+  if (context.clientEntryHeadResources) {
+    context.clientEntryHeadResources.importMap = undefined
+  }
 }
+
+const EMPTY_AUTHORED_IMPORTS: AuthoredImportMapEntries = new Map()
+const EMPTY_AUTHORED_INTEGRITY = new Map<string, string>()
 
 function getImportMapDelta(
   context: RenderContext,
@@ -1474,17 +2170,23 @@ function getImportMapDelta(
   if (!importMap) return null
 
   let imports = importMap.imports
-    ? getImportMapImportsDelta(context.authoredImportMapImports, importMap.imports)
+    ? getImportMapImportsDelta(
+        context.authoredImportMapImports ?? EMPTY_AUTHORED_IMPORTS,
+        importMap.imports,
+      )
     : undefined
   let scopes: Record<string, ImportMapImports> = {}
   for (let [scope, scopedImports] of Object.entries(importMap.scopes ?? {})) {
     let authoredImports =
-      context.authoredImportMapScopes.get(scope)?.imports ?? new Map<string, ImportMapAddress>()
+      context.authoredImportMapScopes?.get(scope)?.imports ?? EMPTY_AUTHORED_IMPORTS
     let importsDelta = getImportMapImportsDelta(authoredImports, scopedImports, scope)
     if (importsDelta) scopes[scope] = importsDelta
   }
   let integrity = importMap.integrity
-    ? getImportMapIntegrityDelta(context.authoredImportMapIntegrity, importMap.integrity)
+    ? getImportMapIntegrityDelta(
+        context.authoredImportMapIntegrity ?? EMPTY_AUTHORED_INTEGRITY,
+        importMap.integrity,
+      )
     : undefined
 
   if (!imports && Object.keys(scopes).length === 0 && !integrity) return null
@@ -1701,14 +2403,15 @@ function formatImportMapAddress(address: ImportMapAddress | undefined): string {
 async function streamPendingFrames(
   context: RenderContext,
   controller: ReadableStreamDefaultController,
-  encoder: TextEncoder,
 ): Promise<void> {
+  let pendingFrames = context.pendingFrames
+  if (!pendingFrames || pendingFrames.length === 0) return
   let processedFrames = new Set<string>()
 
   while (true) {
     if (context.signal.aborted) break
 
-    let batch = context.pendingFrames.filter(({ frameId }) => !processedFrames.has(frameId))
+    let batch = pendingFrames.filter(({ frameId }) => !processedFrames.has(frameId))
     if (batch.length === 0) break
 
     await Promise.all(
@@ -1720,9 +2423,9 @@ async function streamPendingFrames(
           if (context.signal.aborted) return
 
           // Stream as a template element (first chunk only)
-          let templateHtml = `<template id="${frameId}">${escapeTemplateContent(html)}</template>`
+          let templateHtml = `<template id="${frameId}">${escapeTemplateContent(html)}<!--${FRAME_TEMPLATE_END_MARKER}--></template>`
           if (context.signal.aborted) return
-          controller.enqueue(encoder.encode(templateHtml))
+          controller.enqueue(encodeHtml(templateHtml))
 
           // Forward any additional chunks from a stream-valued resolveFrame result.
           if (tail) {
@@ -1765,34 +2468,36 @@ async function streamByteStreams(
   )
 }
 
-async function drain(stream: ReadableStream<Uint8Array>): Promise<string> {
-  let reader = stream.getReader()
-  let decoder = new TextDecoder()
-  let html = ''
-
-  while (true) {
-    let { done, value } = await reader.read()
-    if (done) break
-    html += decoder.decode(value)
-  }
-
-  return html
-}
-
 /**
  * Renders a node tree to a complete HTML string.
+ * Render errors reject the returned promise.
  *
  * @param node Node tree to render.
+ * @param options Rendering options.
  * @returns Rendered HTML.
  */
-export async function renderToString(node: RemixNode): Promise<string> {
-  return stripFlushMarkers(
-    await drain(
-      renderToStream(node, {
-        onError(error) {
-          throw error
-        },
-      }),
-    ),
+export async function renderToString(
+  node: RemixNode,
+  options?: RenderToStringOptions,
+): Promise<string> {
+  let context = createRenderContext(
+    '',
+    '',
+    defaultResolveFrame,
+    options?.nonce,
+    ssrSignal,
+    (error) => {
+      throw error
+    },
   )
+  let root: SsrBuffer = { html: '', segments: null }
+  buildSegment(node, context, root)
+  if (hasUnresolvedClientEntries(context)) {
+    await resolveClientEntries(context)
+    validateClientEntriesForHydration(context)
+  }
+  if (context.managedImportMaps && context.managedImportMaps.length > 0) {
+    finalizeManagedImportMap(context)
+  }
+  return finalizeHtml(root, context)
 }

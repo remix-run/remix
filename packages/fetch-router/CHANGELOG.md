@@ -2,6 +2,56 @@
 
 This is the changelog for [`fetch-router`](https://github.com/remix-run/remix/tree/main/packages/fetch-router). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.0
+
+### Minor Changes
+
+- The router no longer races middleware and handlers against `request.signal`. It still stops running middleware and handlers once the request aborts, and `router.fetch()` still rejects with the abort reason, even if the work in progress fails with its own error, but only after that work settles. Previously `router.fetch()` and each middleware's `await next()` rejected the moment the request aborted, while the handler kept running in the background. Middleware cleanup that runs when `next()` rejects, such as rolling back a transaction, now runs after the handler finishes. Responses that arrive after the request aborted still have their bodies cancelled. Requests through async handlers and middleware are about a third faster because the router no longer adds an abort listener to async requests or wraps each async layer in another promise. ([#12446](https://github.com/remix-run/remix/pull/12446))
+
+  Work that should stop when the client disconnects needs the signal passed to it:
+
+  ```diff
+    router.get(routes.search, async ({ request, url }) => {
+  -   let results = await fetch(searchApi(url))
+  +   let results = await fetch(searchApi(url), { signal: request.signal })
+      return Response.json(await results.json())
+    })
+  ```
+
+  See the [decision doc](https://github.com/remix-run/remix/blob/main/decisions/011-cooperative-request-aborts.md) for the reasoning.
+
+### Patch Changes
+
+- `createRouter()` dispatches requests significantly faster in our benchmarks, especially for static routes and middleware chains. Routes are indexed by request method with a direct lookup for plain static pathnames, `RequestContext` lazily creates `url`, context storage, and bound `get`/`has`/`set` helpers on first use, and synchronous handlers and middleware skip per-layer promise overhead. Routing behavior is unchanged, and routers configured with a custom `matcher` continue to use it for every request. ([#12434](https://github.com/remix-run/remix/pull/12434))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`route-pattern@1.1.0`](https://github.com/remix-run/remix/releases/tag/route-pattern@1.1.0)
+
+## v1.0.1
+
+### Patch Changes
+
+- Fix response bodies leaking when a request is aborted before its handler or middleware returns. `router.fetch()` already rejects with the abort reason, but a `Response` that resolved afterward was discarded without cancelling its body, so streaming work behind it, such as rendering a frame, kept running. The router now cancels the body of any response that arrives after the request was aborted. ([#12190](https://github.com/remix-run/remix/pull/12190))
+
+- Inline `{ middleware, handler }` actions in `createController()` and `router.map()` controllers now type their handler with their own action middleware, the same as actions passed to `router.get()` or created with `createAction()`. Previously only controller middleware reached the handler's context type, even though the action's middleware ran. ([#12149](https://github.com/remix-run/remix/pull/12149))
+
+- Fix router middleware receiving an empty response body when a `GET` route serves a `HEAD` request. The router now strips the body after router middleware runs, so middleware sees the same response it would for `GET`. Middleware that derives the status or headers from the body, such as `render()` rejecting when the page shell fails to render, now gives `HEAD` requests the same result as `GET` requests. ([#12190](https://github.com/remix-run/remix/pull/12190))
+
+- `RouterContext` and `MiddlewareContext` no longer drop every middleware value when the middleware array contains a conditional entry like `...(isDev ? [logger()] : [])`. Middleware before and after the conditional entry now types the context; the conditional middleware's own values are left out because it may not run. ([#12000](https://github.com/remix-run/remix/pull/12000))
+
+  ```ts
+  let router = createRouter({
+    middleware: [
+      ...(process.env.NODE_ENV === 'development' ? [logger()] : []),
+      formData(),
+      render({ assets }),
+    ],
+  })
+
+  // Now includes `formData` and `render`
+  type AppContext = RouterContext<typeof router>
+  ```
+
 ## v1.0.0
 
 ### Major Changes

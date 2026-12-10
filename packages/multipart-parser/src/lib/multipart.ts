@@ -5,6 +5,7 @@ import {
   encodeAsciiPattern,
   createSearch,
   createPartialTailSearch,
+  findPartialTail,
   type SearchFunction,
   type PartialTailSearchFunction,
 } from './buffer-search.ts'
@@ -108,7 +109,8 @@ export interface ParseMultipartOptions {
   maxParts?: number
   /**
    * The maximum allowed aggregate size of all part content in bytes. If this
-   * limit is exceeded, a `MaxTotalSizeExceededError` will be thrown.
+   * limit is exceeded, a `MaxTotalSizeExceededError` will be thrown. Headers,
+   * delimiters, preambles, and epilogues do not count toward this limit.
    *
    * @default `maxFileSize * 20 + 1048576` (1 MiB)
    */
@@ -202,8 +204,6 @@ const MultipartParserStateClosingBoundary = 5
 const MultipartParserStateEpilogue = 6
 const MultipartParserStateDone = 7
 
-const findDoubleNewline = createSearch('\r\n\r\n')
-
 const oneKb = 1024
 const oneMb = 1024 * oneKb
 // RFC 2046 limits boundary values to 70 characters:
@@ -211,6 +211,101 @@ const oneMb = 1024 * oneKb
 const maxBoundaryLength = 70
 const defaultMaxParts = 1000
 const defaultMaxTotalSizePartAllowance = 20
+
+const headerDelimiter = '\r\n\r\n'
+const headerDelimiterBytes = encodeAsciiPattern(headerDelimiter)
+
+function findHeaderDelimiter(chunk: Uint8Array, start: number, end: number): number {
+  // Match the final LF first. A byte other than CR or LF rules out four possible starts.
+  for (let i = start + 3; i < end; ) {
+    let byte = chunk[i]
+    if (byte === 10) {
+      if (chunk[i - 1] === 13 && chunk[i - 2] === 10 && chunk[i - 3] === 13) return i - 3
+      i += 2
+    } else {
+      i += byte === 13 ? 1 : 4
+    }
+  }
+  return -1
+}
+
+export class MultipartHeaderReader {
+  // Position in the input chunk immediately after the last completed header.
+  nextIndex = 0
+
+  #maxHeaderSize: number
+  #maxLength: number
+  #buffer: Uint8Array | null = null
+  #length = 0
+
+  constructor(maxHeaderSize: number) {
+    this.#maxHeaderSize = maxHeaderSize
+    this.#maxLength = Number.isNaN(maxHeaderSize)
+      ? Infinity
+      : Math.max(0, Math.floor(maxHeaderSize) + headerDelimiter.length)
+  }
+
+  read(chunk: Uint8Array, start: number): Uint8Array | undefined {
+    if (start === chunk.length) return
+
+    let end = Math.min(chunk.length, start + this.#maxLength - this.#length)
+    if (this.#buffer !== null) {
+      let previous = this.#buffer.subarray(0, this.#length)
+      let partialStart = findPartialTail(previous, headerDelimiterBytes)
+      if (partialStart !== -1) {
+        let remaining = headerDelimiterBytes.subarray(previous.length - partialStart)
+        if (remaining.every((byte, i) => byte === chunk[start + i])) {
+          return this.#finish(previous.subarray(0, partialStart), start + remaining.length)
+        }
+      }
+    }
+
+    let headerEnd = findHeaderDelimiter(chunk, start, end)
+    if (headerEnd !== -1) {
+      let header = chunk.subarray(start, headerEnd)
+      let nextIndex = headerEnd + headerDelimiter.length
+      if (this.#buffer === null) {
+        this.nextIndex = nextIndex
+        return header
+      }
+      return this.#finish(this.#append(header), nextIndex)
+    }
+
+    // Once the search window is full, even a partial delimiter starts beyond the limit.
+    if (this.#length + (end - start) === this.#maxLength) {
+      throw new MaxHeaderSizeExceededError(this.#maxHeaderSize)
+    }
+
+    let header = this.#append(chunk.subarray(start, end))
+    if (header.length > this.#maxHeaderSize) {
+      // The delimiter does not count toward the header size, even when split across reads.
+      let partialStart = findPartialTail(header, headerDelimiterBytes)
+      if (partialStart === -1 || partialStart > this.#maxHeaderSize) {
+        throw new MaxHeaderSizeExceededError(this.#maxHeaderSize)
+      }
+    }
+  }
+
+  #append(bytes: Uint8Array): Uint8Array {
+    let length = this.#length + bytes.length
+    if (this.#buffer === null || length > this.#buffer.length) {
+      let capacity = Math.max(length, (this.#buffer?.length ?? 0) * 2)
+      let grown = new Uint8Array(Math.min(this.#maxLength, capacity))
+      if (this.#buffer !== null) grown.set(this.#buffer.subarray(0, this.#length))
+      this.#buffer = grown
+    }
+    this.#buffer.set(bytes, this.#length)
+    this.#length = length
+    return this.#buffer.subarray(0, length)
+  }
+
+  #finish(header: Uint8Array, nextIndex: number): Uint8Array {
+    this.#buffer = null
+    this.#length = 0
+    this.nextIndex = nextIndex
+    return header
+  }
+}
 
 /**
  * A streaming parser for `multipart/*` HTTP messages.
@@ -247,6 +342,7 @@ export class MultipartParser {
   #findPartialTailBoundary: PartialTailSearchFunction
   #boundaryLength: number
   #boundaryBytes: Uint8Array
+  #headerReader: MultipartHeaderReader
 
   #state = MultipartParserStateStart
   #atStartOfStream = true
@@ -275,13 +371,14 @@ export class MultipartParser {
     this.maxTotalSize =
       options?.maxTotalSize ?? this.maxFileSize * defaultMaxTotalSizePartAllowance + oneMb
 
-    this.#findOpeningBoundary = createSearch(`--${boundary}`)
-    this.#openingBoundaryLength = 2 + boundary.length // length of '--' + boundary
-    let boundaryPattern = `\r\n--${boundary}`
-    this.#findBoundary = createSearch(boundaryPattern)
-    this.#findPartialTailBoundary = createPartialTailSearch(boundaryPattern)
-    this.#boundaryLength = 4 + boundary.length // length of '\r\n--' + boundary
-    this.#boundaryBytes = encodeAsciiPattern(boundaryPattern)
+    this.#headerReader = new MultipartHeaderReader(this.maxHeaderSize)
+    this.#boundaryBytes = encodeAsciiPattern(`\r\n--${boundary}`)
+    this.#boundaryLength = this.#boundaryBytes.length
+    let openingBoundary = this.#boundaryBytes.subarray(2) // Skip the leading CRLF
+    this.#openingBoundaryLength = openingBoundary.length
+    this.#findOpeningBoundary = createSearch(openingBoundary)
+    this.#findBoundary = createSearch(this.#boundaryBytes)
+    this.#findPartialTailBoundary = createPartialTailSearch(this.#boundaryBytes)
   }
 
   /**
@@ -422,31 +519,14 @@ export class MultipartParser {
       }
 
       if (this.#state === MultipartParserStateHeader) {
-        if (chunkLength - index < 4) {
-          this.#buffer = chunk.subarray(index)
-          break
-        }
+        let header = this.#headerReader.read(chunk, index)
+        if (header === undefined) break
 
-        let headerEndIndex = findDoubleNewline(chunk, index)
-
-        if (headerEndIndex === -1) {
-          if (chunkLength - index > this.maxHeaderSize) {
-            throw new MaxHeaderSizeExceededError(this.maxHeaderSize)
-          }
-
-          this.#buffer = chunk.subarray(index)
-          break
-        }
-
-        if (headerEndIndex - index > this.maxHeaderSize) {
-          throw new MaxHeaderSizeExceededError(this.maxHeaderSize)
-        }
-
-        this.#currentHeader = chunk.subarray(index, headerEndIndex)
+        this.#currentHeader = header
         this.#currentContent = []
         this.#contentLength = 0
 
-        index = headerEndIndex + 4 // Skip header + \r\n\r\n
+        index = this.#headerReader.nextIndex
 
         this.#state = MultipartParserStateBody
 
@@ -572,7 +652,7 @@ export class MultipartParser {
 
 let decoder: TextDecoder | undefined
 
-function decodeUtf8(input: Uint8Array): string {
+export function decodeUtf8(input: Uint8Array): string {
   decoder ??= new TextDecoder('utf-8', { fatal: true })
   return decoder.decode(input as BufferSource)
 }
@@ -584,7 +664,7 @@ export interface MultipartHeaders {
   readonly [name: string]: string | undefined
 }
 
-function parseMultipartHeaders(raw: string): MultipartHeaders {
+export function parseMultipartHeaders(raw: string): MultipartHeaders {
   let headers: Record<string, string> = Object.create(null)
 
   for (let line of raw.split('\r\n')) {

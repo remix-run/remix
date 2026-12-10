@@ -3,52 +3,127 @@ import type * as http2 from 'node:http2'
 
 const requestAbortReasons = new WeakSet<object>()
 
-export interface RequestLifecycle {
-  readonly signal: AbortSignal
-  abort(reason?: unknown): void
-  finish(): void
-}
+export type NodeServerResponse = http.ServerResponse | http2.Http2ServerResponse
+export type NodeServerRequest = http.IncomingMessage | http2.Http2ServerRequest
 
-export function createRequestLifecycle(): RequestLifecycle {
-  let controller = new AbortController()
-  let finished = false
+export class RequestLifecycle {
+  #controller: AbortController | undefined
+  #aborted = false
+  #abortReason: unknown
+  #hasAbortReason = false
+  #finished = false
+  #closed = false
+  #observing = false
+  #onEnd: ((res: NodeServerResponse, closed: boolean) => void) | undefined
+  #res: NodeServerResponse | undefined
+  responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
-  return {
-    get signal() {
-      return controller.signal
-    },
-    abort(reason?: unknown) {
-      if (!finished) controller.abort(reason)
-    },
-    finish() {
-      finished = true
-    },
+  constructor()
+  constructor(onEnd: (res: NodeServerResponse, closed: boolean) => void, res: NodeServerResponse)
+  constructor(
+    onEnd?: (res: NodeServerResponse, closed: boolean) => void,
+    res?: NodeServerResponse,
+  ) {
+    this.#onEnd = onEnd
+    this.#res = res
+  }
+
+  get aborted(): boolean {
+    return this.#aborted
+  }
+
+  get signal(): AbortSignal {
+    if (this.#controller === undefined) {
+      this.#controller = new AbortController()
+      if (this.#aborted) {
+        if (this.#hasAbortReason) {
+          this.#controller.abort(this.#abortReason)
+        } else {
+          this.#controller.abort()
+        }
+      }
+    }
+    return this.#controller.signal
+  }
+
+  get closed(): boolean {
+    return this.#closed
+  }
+
+  observeResponse(res: NodeServerResponse): void {
+    if (this.#observing) return
+    this.#observing = true
+
+    // Abort once we can no longer write a response if we have not yet sent a response
+    // (`close` without `finish`).
+    res.once('finish', () => {
+      this.#finished = true
+    })
+    res.once('close', () => this.close())
+    if (isNodeResponseClosed(res)) {
+      this.close()
+    }
+  }
+
+  abort(reason?: unknown): void {
+    if (this.#finished || this.#aborted) return
+    this.#aborted = true
+    if (reason !== undefined) {
+      this.#abortReason = reason
+      this.#hasAbortReason = true
+    }
+    if (this.#controller !== undefined) {
+      if (this.#hasAbortReason) {
+        this.#controller.abort(this.#abortReason)
+      } else {
+        this.#controller.abort()
+      }
+    }
+  }
+
+  isAbortError(error: unknown): boolean {
+    if (!this.#aborted) return false
+    if (isRequestAbortReason(error)) return true
+    if (this.#controller !== undefined) return error === this.#controller.signal.reason
+    return this.#hasAbortReason && error === this.#abortReason
+  }
+
+  close(): void {
+    if (this.#closed) return
+    this.#closed = true
+    if (!this.#finished) this.abort()
+    if (this.responseReader !== undefined) {
+      void this.responseReader.cancel().catch(() => undefined)
+    }
+    this.#notifyEnd()
+  }
+
+  complete(): void {
+    this.#finished = true
+    this.#notifyEnd()
+  }
+
+  #notifyEnd(): void {
+    if (this.#onEnd !== undefined && this.#res !== undefined) {
+      let onEnd = this.#onEnd
+      let res = this.#res
+      this.#onEnd = undefined
+      this.#res = undefined
+      onEnd(res, this.#closed)
+    }
   }
 }
 
-export function observeResponseForRequestLifecycle(
-  res: http.ServerResponse | http2.Http2ServerResponse,
-  lifecycle: RequestLifecycle,
-): void {
-  // Abort once we can no longer write a response if we have
-  // not yet sent a response (i.e., `close` without `finish`)
-  // `finish` -> done rendering the response
-  // `close` -> response can no longer be written to
-  res.once('close', () => lifecycle.abort())
-  res.once('finish', () => lifecycle.finish())
+export function isNodeResponseClosed(res: NodeServerResponse): boolean {
+  if (res.destroyed || res.closed) return true
+  let h2Stream = (res as http2.Http2ServerResponse).stream
+  return h2Stream !== undefined && (h2Stream.destroyed || h2Stream.closed)
 }
 
-export function isRequestAlreadyAborted(
-  req: http.IncomingMessage | http2.Http2ServerRequest,
-): boolean {
-  if ('aborted' in req && req.aborted === true) return true
-  if ('readableAborted' in req && req.readableAborted === true) return true
-  return req.destroyed && !isRequestComplete(req)
-}
-
-function isRequestComplete(req: http.IncomingMessage | http2.Http2ServerRequest): boolean {
-  if ('complete' in req && req.complete === true) return true
-  return req.readableEnded
+export function isRequestAlreadyAborted(req: NodeServerRequest): boolean {
+  if ((req as http.IncomingMessage).aborted === true) return true
+  if (req.readableAborted === true) return true
+  return req.destroyed && !((req as http.IncomingMessage).complete === true || req.readableEnded)
 }
 
 export function createRequestAbortError(): DOMException {

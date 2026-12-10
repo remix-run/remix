@@ -12,6 +12,13 @@ function OverlapExample(handle: Handle<{ state: boolean }>) {
   return () => {
     let { state } = handle.props
     let animationMix = [
+      shouldAnimate &&
+        animateEntrance({
+          opacity: 0,
+          transform: 'scale(0.6)',
+          duration: 300,
+          easing: ease,
+        }),
       animateExit({
         opacity: 0,
         transform: 'scale(0.8)',
@@ -19,16 +26,6 @@ function OverlapExample(handle: Handle<{ state: boolean }>) {
         easing: ease,
       }),
     ]
-    if (shouldAnimate) {
-      animationMix.unshift(
-        animateEntrance({
-          opacity: 0,
-          transform: 'scale(0.6)',
-          duration: 300,
-          easing: ease,
-        }),
-      )
-    }
 
     return (
       <div
@@ -62,15 +59,7 @@ function WaitExample(handle: Handle<{ state: boolean }>) {
   return () => {
     let { state } = handle.props
     let animationMix = [
-      animateExit({
-        opacity: 0,
-        transform: 'scale(0.8)',
-        duration: 300,
-        easing: ease,
-      }),
-    ]
-    if (shouldAnimate) {
-      animationMix.unshift(
+      shouldAnimate &&
         animateEntrance({
           opacity: 0,
           transform: 'scale(0.6)',
@@ -78,8 +67,13 @@ function WaitExample(handle: Handle<{ state: boolean }>) {
           easing: ease,
           delay: 300,
         }),
-      )
-    }
+      animateExit({
+        opacity: 0,
+        transform: 'scale(0.8)',
+        duration: 300,
+        easing: ease,
+      }),
+    ]
 
     return (
       <div
@@ -124,6 +118,10 @@ export function SharedLayout(handle: Handle) {
       </div>
       <button
         mix={[
+          on('click', () => {
+            state = !state
+            handle.update()
+          }),
           css({
             backgroundColor: '#0f1115',
             color: '#f5f5f5',
@@ -137,10 +135,6 @@ export function SharedLayout(handle: Handle) {
             '&:active': {
               transform: 'scale(0.95)',
             },
-          }),
-          on('click', () => {
-            state = !state
-            handle.update()
           }),
         ]}
       >

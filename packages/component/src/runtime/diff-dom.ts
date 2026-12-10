@@ -1,21 +1,26 @@
-import { invariant } from './invariant.ts'
+import { invariant } from './vnode.ts'
+import { excludePortalRanges, getStableIndexes, placeNodeBefore } from './vdom.ts'
+import {
+  getFrameId,
+  getHydrationId,
+  isCommentNode,
+  isFrameEnd,
+  isFrameStart,
+  isHydrationEnd,
+  isHydrationStart,
+} from './stream-protocol.ts'
 import type { FrameContext } from './frame.ts'
-import { disposeClientEntryBoundary, getClientEntryBoundaryOwner } from './client-entry-boundary.ts'
-
-type MarkerKind = 'frame-start' | 'frame-end' | 'virtual-root-start' | 'virtual-root-end'
-
-type CommentMarkerRangeReplacement = {
-  currentStart: Comment
-  nextStart: Comment
-  currentEndIndex: number
-  nextEndIndex: number
-}
+import {
+  disposeClientEntryBoundary,
+  getClientEntryBoundaryOwner,
+  getClientEntryKey,
+  type ClientEntryIdentity,
+} from './frame-runtime.ts'
 
 type NodeSiblingUnit = {
-  kind: 'node'
-  node: Node
-  startIndex: number
-  endIndex: number
+  kind?: never
+  start: Node
+  end?: never
 }
 
 type BoundarySiblingUnit = {
@@ -26,119 +31,37 @@ type BoundarySiblingUnit = {
   endIndex: number
 }
 
-type SiblingUnit = NodeSiblingUnit | BoundarySiblingUnit
+type SiblingUnit = (NodeSiblingUnit | BoundarySiblingUnit) & {
+  key?: string
+  identity?: string
+  currentIndex?: number
+  match?: SiblingUnit
+}
 
 const REMIX_PRESERVE_DOM_ATTRIBUTE = 'data-rmx-preserve-dom'
 
-export function diffNodes(curr: Node[], next: Node[], context: FrameContext) {
-  let parent = curr[0]?.parentNode ?? context.regionParent ?? null
-  invariant(parent, 'Parent node not found')
-
-  // When diffing a bounded region (e.g. between frame comments), we should insert new
-  // nodes before the region tail ref rather than appending to the parent.
-  let regionTailRef: ChildNode | null =
-    context.regionTailRef ??
-    (curr.length > 0 ? (curr[curr.length - 1].nextSibling as ChildNode | null) : null)
-
-  diffSiblingUnits(curr, next, parent, regionTailRef, context)
-}
-
-function diffNode(current: Node, next: Node, context: FrameContext): ChildNode | undefined {
-  // Text -> Text
-  if (isTextNode(current) && isTextNode(next)) {
-    let newText = next.textContent || ''
-    if (current.textContent !== newText) current.textContent = newText
-    return
-  }
-
-  // Hydration marker range -> Hydration marker range
-  if (isVirtualRootStartMarker(current) && isVirtualRootStartMarker(next)) {
-    let nextData = next.data
-    if (current.data !== nextData) {
-      current.data = nextData
-    }
-
-    let end = findHydrationEndMarker(next)
-    // Fast-forward across this hydrated region.
-    return end
-  }
-
-  // Comment -> Comment
-  if (isCommentNode(current) && isCommentNode(next) && markerKindsMatch(current, next)) {
-    let newData = next.data
-    let updated = false
-    if (isFrameStartMarker(current)) {
-      if (shouldPreserveFrameStartMarker(current, next, context)) {
-        if (current.data !== newData) {
-          current.data = newData
-        }
-        updated = true
-
-        let frame = context.frameInstances.get(current)
-        let nextMarkerData = getFrameMarkerData(next, context)
-        if (frame && nextMarkerData) {
-          if (nextMarkerData.status === 'resolved') {
-            let nextEnd = findFrameEndMarker(next)
-            let nextContent = collectFrameContentFragment(current.ownerDocument, next, nextEnd)
-            let render = frame.renderMarkerContent(
-              { ...nextMarkerData, id: getFrameId(next) },
-              nextContent,
-              {
-                data: context.data,
-                signal: context.signal,
-                reconciliationTracker: context.reconciliationTracker,
-              },
-            )
-            if (context.reconciliationTracker) context.reconciliationTracker.waitFor(render)
-            else void render
-            return nextEnd
-          }
-
-          if (frame.isDisplayingResolvedContent()) {
-            return findFrameEndMarker(next)
-          }
-        }
-      } else if (current.data !== newData) {
-        disposeFrameStartMarker(current, context)
-        current.data = newData
-        updated = true
-      }
-    }
-    if (!updated && current.data !== newData) {
-      current.data = newData
-    }
-    return
-  }
-
-  // Element -> Element
+// Sibling matching has already paired the elements by tag and split marker ranges into units.
+function diffMatchedNode(current: Node, next: Node, context: FrameContext): void {
   if (isElement(current) && isElement(next)) {
-    // Different tags: replace
-    if (current.tagName !== next.tagName) {
-      let parent = current.parentNode
-      if (parent) {
-        parent.insertBefore(next, current)
-        removeNode(current, parent, context)
-      }
+    if (next.hasAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE)) {
+      current.toggleAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE, true)
       return
     }
-
-    // Same tag: update attributes then children
-    if (shouldPreserveDomElement(current, next)) return
     diffElementAttributes(current, next)
-    if (shouldPreserveElementChildren(current, next)) return
-    diffElementChildren(current, next, context)
-    return
-  }
-
-  // Type mismatch: replace
-  let parent = current.parentNode
-  if (parent) {
-    parent.insertBefore(next, current)
-    removeNode(current, parent, context)
+    if (
+      current instanceof HTMLTextAreaElement &&
+      next instanceof HTMLTextAreaElement &&
+      current.value !== next.value
+    )
+      return
+    if (current.firstChild || next.firstChild) diffElementChildren(current, next, context)
+  } else if (current.nodeValue !== next.nodeValue) {
+    current.nodeValue = next.nodeValue
   }
 }
 
 export function diffElementAttributes(current: Element, next: Element): void {
+  if (!current.hasAttributes() && !next.hasAttributes()) return
   let prevAttrNames = current.getAttributeNames()
   let nextAttrNames = next.getAttributeNames()
   let preservedNames = next.getAttribute('data-rmx-preserve-attrs')?.split(/[\t\n\f\r ]+/)
@@ -157,8 +80,9 @@ export function diffElementAttributes(current: Element, next: Element): void {
   // Additions/updates
   for (let name of nextAttrNames) {
     if (preservedNames?.includes(name)) continue
-    let prevVal = current.getAttribute(name)
-    let nextVal = next.getAttribute(name)
+    // Header CSP hides nonce attributes, but their IDL properties retain the value.
+    let prevVal = readAttribute(current, name)
+    let nextVal = readAttribute(next, name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
       current.setAttribute(name, nextVal == null ? '' : String(nextVal))
@@ -166,72 +90,32 @@ export function diffElementAttributes(current: Element, next: Element): void {
   }
 }
 
-function shouldPreserveDomElement(current: Element, next: Element): boolean {
-  if (!next.hasAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE)) return false
-  if (!current.hasAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE)) {
-    current.setAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE, '')
-  }
-  return true
+function readAttribute(node: Element, name: string) {
+  return name === 'nonce' && 'nonce' in node ? node.nonce : node.getAttribute(name)
 }
 
 function shouldPreserveLiveAttribute(current: Element, next: Element, name: string): boolean {
   if (name === 'open') {
-    if (current instanceof HTMLDetailsElement && next instanceof HTMLDetailsElement) {
+    if (current instanceof HTMLDetailsElement && next instanceof HTMLDetailsElement)
       return current.open !== next.open
-    }
-
-    if (current instanceof HTMLDialogElement && next instanceof HTMLDialogElement) {
+    if (current instanceof HTMLDialogElement && next instanceof HTMLDialogElement)
       return current.open !== next.open
-    }
   }
-
-  if (name === 'checked') {
-    if (current instanceof HTMLInputElement && next instanceof HTMLInputElement) {
-      return current.checked !== next.checked
-    }
+  if (current instanceof HTMLInputElement && next instanceof HTMLInputElement) {
+    if (name === 'checked') return current.checked !== next.checked
+    if (name === 'value' && shouldPreserveInputValue(current)) return current.value !== next.value
   }
-
-  if (name === 'value') {
-    if (
-      current instanceof HTMLInputElement &&
-      next instanceof HTMLInputElement &&
-      shouldPreserveInputValue(current)
-    ) {
-      return current.value !== next.value
-    }
-  }
-
-  if (name === 'selected') {
-    if (current instanceof HTMLOptionElement && next instanceof HTMLOptionElement) {
-      return current.selected !== next.selected
-    }
-  }
-
-  if (name === 'popover') {
-    return isPopoverOpen(current) !== isPopoverOpen(next)
-  }
-
-  return false
-}
-
-function shouldPreserveElementChildren(current: Element, next: Element): boolean {
-  if (current instanceof HTMLTextAreaElement && next instanceof HTMLTextAreaElement) {
-    return current.value !== next.value
-  }
-
-  return false
+  if (
+    name === 'selected' &&
+    current instanceof HTMLOptionElement &&
+    next instanceof HTMLOptionElement
+  )
+    return current.selected !== next.selected
+  return name === 'popover' && isPopoverOpen(current) !== isPopoverOpen(next)
 }
 
 function shouldPreserveInputValue(input: HTMLInputElement): boolean {
-  return (
-    input.type !== 'button' &&
-    input.type !== 'checkbox' &&
-    input.type !== 'hidden' &&
-    input.type !== 'image' &&
-    input.type !== 'radio' &&
-    input.type !== 'reset' &&
-    input.type !== 'submit'
-  )
+  return !['button', 'checkbox', 'hidden', 'image', 'radio', 'reset', 'submit'].includes(input.type)
 }
 
 function isPopoverOpen(element: Element): boolean {
@@ -244,464 +128,327 @@ function isPopoverOpen(element: Element): boolean {
 
 function diffElementChildren(current: Element, next: Element, context: FrameContext): void {
   let shouldPreserveHeadNode = context.shouldPreserveHeadNode
-  let preservedHeadNodes: ChildNode[] = []
+  let regionTailRef: ChildNode | null = null
   let currentChildren = Array.from(current.childNodes)
-  if (current === current.ownerDocument.head && shouldPreserveHeadNode) {
-    preservedHeadNodes = currentChildren.filter(shouldPreserveHeadNode)
-    currentChildren = currentChildren.filter((node) => !shouldPreserveHeadNode(node))
+  if (shouldPreserveHeadNode && isDocumentHead(current)) {
+    // Only preserved nodes after every diffed child can anchor the diff. Using a
+    // leading one would move every diffed node in front of it.
+    regionTailRef = current.firstChild
+    currentChildren = currentChildren.filter((node) => {
+      if (shouldPreserveHeadNode(node)) return false
+      regionTailRef = node.nextSibling
+      return true
+    })
   }
-  let nextChildren = Array.from(next.childNodes)
-  diffSiblingUnits(currentChildren, nextChildren, current, preservedHeadNodes[0] ?? null, context)
+  diffNodes(currentChildren, Array.from(next.childNodes), context, current, regionTailRef)
 }
 
-function diffSiblingUnits(
+export function diffNodes(
   currentNodes: Node[],
   nextNodes: Node[],
-  parent: ParentNode,
-  regionTailRef: ChildNode | null,
   context: FrameContext,
+  parent = currentNodes[0]?.parentNode ?? context.regionParent,
+  regionTailRef = context.regionTailRef ?? currentNodes.at(-1)?.nextSibling ?? null,
 ): void {
-  let currentUnits = parseSiblingUnits(currentNodes)
-  let nextUnits = parseSiblingUnits(nextNodes)
-  let keyToIndex = new Map<string, number>()
-
-  for (let i = 0; i < currentUnits.length; i++) {
-    let key = getSiblingUnitKey(currentUnits[i])
-    if (key !== undefined) keyToIndex.set(key, i)
-  }
-
-  let used = new Array<boolean>(currentUnits.length).fill(false)
-  let matchIndexForNext = new Array<number>(nextUnits.length).fill(-1)
-
-  // Reserve globally matched keyed elements and semantic boundaries before
-  // positionally pairing the remaining ordinary siblings.
+  invariant(parent, 'Parent node not found')
+  let currentUnits = parseSiblingUnits(excludePortalRanges(currentNodes, parent), context, false)
+  let nextUnits = parseSiblingUnits(nextNodes, context, true)
+  matchSiblingUnits(currentUnits, nextUnits, isDocumentHead(parent))
+  // Patch each matched unit and reuse its slot to record what will occupy this position.
   for (let i = 0; i < nextUnits.length; i++) {
     let nextUnit = nextUnits[i]
-    let matchIndex = -1
-    let key = getSiblingUnitKey(nextUnit)
+    let currentUnit = nextUnit.match
+    if (!currentUnit) continue
+    if (!currentUnit.kind) {
+      diffMatchedNode(currentUnit.start, nextUnit.start, context)
+      nextUnits[i] = currentUnit
+      continue
+    }
 
-    if (key !== undefined) {
-      let keyedIndex = keyToIndex.get(key)
-      if (
-        keyedIndex !== undefined &&
-        !used[keyedIndex] &&
-        siblingUnitsComparable(currentUnits[keyedIndex], nextUnit)
-      ) {
-        matchIndex = keyedIndex
+    invariant(nextUnit.kind, 'Expected boundary')
+
+    // Updating an earlier sibling can synchronously change this boundary's owner.
+    let activeKey = getBoundaryKey(currentUnit, context, false)
+    if (activeKey === undefined || activeKey !== getBoundaryKey(nextUnit, context, true)) {
+      let oldNodes = collectNodeRange(currentUnit.start, currentUnit.end, true)
+      for (let node of collectNodeRange(nextUnit.start, nextUnit.end, true)) {
+        parent.insertBefore(node, currentUnit.start)
+      }
+      for (let node of oldNodes) removeNode(node, parent, context)
+      continue
+    }
+
+    if (currentUnit.start.data !== nextUnit.start.data) currentUnit.start.data = nextUnit.start.data
+    if (currentUnit.kind === 'frame') {
+      let frame = context.registry.instances.get(currentUnit.start)
+      let marker = getFrameMarkerData(nextUnit.start, context)
+      if (frame && marker?.status === 'resolved') {
+        // Move the original response nodes so runtime metadata remains associated with them.
+        let fragment = createFragment(
+          currentUnit.start.ownerDocument,
+          collectNodeRange(nextUnit.start.nextSibling, nextUnit.end),
+        )
+        let render = frame.renderMarkerContent(
+          { ...marker, id: getFrameId(nextUnit.start) },
+          fragment,
+          {
+            reloadOrigin: context.reloadOrigin,
+            nonce: context.nonce,
+            navigationType: context.navigationType,
+            from: context.from,
+            data: context.data,
+            signal: context.signal,
+            reconciliationTracker: context.reconciliationTracker,
+          },
+        )
+        context.reconciliationTracker?.waitFor(render)
+      } else if (!frame?.isDisplayingResolvedContent()) {
+        diffNodes(
+          collectNodeRange(currentUnit.start.nextSibling, currentUnit.end),
+          nextNodes.slice(nextUnit.startIndex + 1, nextUnit.endIndex),
+          { ...context, regionParent: parent, regionTailRef: currentUnit.end },
+        )
       }
     }
-
-    // Boundary identities behave like implicit keys. Repeated boundaries with
-    // the same identity are paired in source order because server markers do
-    // not carry a separate application key.
-    if (matchIndex === -1 && nextUnit.kind !== 'node') {
-      for (let j = 0; j < currentUnits.length; j++) {
-        let currentUnit = currentUnits[j]
-        if (used[j] || currentUnit.kind !== nextUnit.kind) continue
-        if (shouldPreserveBoundaryUnit(currentUnit, nextUnit, context)) {
-          matchIndex = j
-          break
-        }
-      }
-    }
-
-    if (matchIndex !== -1) used[matchIndex] = true
-    matchIndexForNext[i] = matchIndex
+    nextUnits[i] = currentUnit
   }
 
-  let remainingCurrentIndexes: number[] = []
-  for (let i = 0; i < currentUnits.length; i++) {
-    if (!used[i]) remainingCurrentIndexes.push(i)
+  // Obsolete siblings must go before placement so surviving nodes keep focus.
+  for (let current of currentUnits) {
+    if (!current.match) removeSiblingUnit(current, parent, context)
   }
 
-  let remainingNextIndexes: number[] = []
-  for (let i = 0; i < nextUnits.length; i++) {
-    if (matchIndexForNext[i] === -1) remainingNextIndexes.push(i)
-  }
-
-  let remainingLength = Math.min(remainingCurrentIndexes.length, remainingNextIndexes.length)
-  for (let i = 0; i < remainingLength; i++) {
-    let currentIndex = remainingCurrentIndexes[i]
-    let nextIndex = remainingNextIndexes[i]
-    let currentUnit = currentUnits[currentIndex]
-    let nextUnit = nextUnits[nextIndex]
-
-    if (
-      currentUnit.kind !== 'node' ||
-      nextUnit.kind !== 'node' ||
-      getSiblingUnitKey(currentUnit) !== undefined ||
-      getSiblingUnitKey(nextUnit) !== undefined ||
-      !siblingUnitsComparable(currentUnit, nextUnit)
-    ) {
-      continue
-    }
-
-    used[currentIndex] = true
-    matchIndexForNext[nextIndex] = currentIndex
-  }
-
-  let committed = new Array<SiblingUnit>(nextUnits.length)
-  for (let i = 0; i < nextUnits.length; i++) {
-    let matchIndex = matchIndexForNext[i]
-    let nextUnit = nextUnits[i]
-    if (matchIndex === -1) {
-      committed[i] = nextUnit
-      continue
-    }
-
-    let currentUnit = currentUnits[matchIndex]
-    if (currentUnit.kind === 'node' && nextUnit.kind === 'node') {
-      diffNode(currentUnit.node, nextUnit.node, context)
-      committed[i] = currentUnit
-      continue
-    }
-
-    invariant(currentUnit.kind !== 'node' && nextUnit.kind !== 'node', 'Expected boundaries')
-
-    let replacement = getCommentMarkerRangeReplacement(
-      currentUnit.start,
-      nextUnit.start,
-      currentNodes,
-      nextNodes,
-      currentUnit.startIndex,
-      nextUnit.startIndex,
-      context,
-    )
-    if (replacement) {
-      replaceCommentMarkerRange(replacement, parent, context)
-      committed[i] = nextUnit
-      continue
-    }
-
-    let cursor = diffNode(currentUnit.start, nextUnit.start, context)
-    if (!cursor && currentUnit.kind === 'frame' && nextUnit.kind === 'frame') {
-      diffNodes(
-        collectNodesBetween(currentUnit.start, currentUnit.end),
-        nextNodes.slice(nextUnit.startIndex + 1, nextUnit.endIndex),
-        {
-          ...context,
-          regionParent: parent,
-          regionTailRef: currentUnit.end,
-        },
-      )
-    }
-    committed[i] = currentUnit
-  }
-
+  let stable = getStableCommittedIndexes(nextUnits, parent)
   let anchor: Node | null = regionTailRef
-  for (let i = committed.length - 1; i >= 0; i--) {
-    let unit = committed[i]
-    let first = getSiblingUnitFirstNode(unit)
-    let ref = anchor?.parentNode === parent ? anchor : null
-
-    if (
-      unit.kind === 'node' &&
-      isPreservedDomElement(unit.node) &&
-      unit.node.parentNode === parent
-    ) {
-      anchor = unit.node
-      continue
-    }
-
-    placeSiblingUnitBefore(unit, parent, ref)
-    if (first.parentNode === parent) anchor = first
-  }
-
-  for (let i = 0; i < currentUnits.length; i++) {
-    if (!used[i]) removeSiblingUnit(currentUnits[i], parent, context)
+  for (let i = nextUnits.length - 1; i >= 0; i--) {
+    let unit = nextUnits[i]
+    if (!stable.has(i))
+      placeSiblingUnitBefore(unit, parent, anchor?.parentNode === parent ? anchor : null)
+    if (unit.start.parentNode === parent) anchor = unit.start
   }
 }
 
-function parseSiblingUnits(nodes: Node[]): SiblingUnit[] {
+function matchSiblingUnits(
+  currentUnits: SiblingUnit[],
+  nextUnits: SiblingUnit[],
+  inHead: boolean,
+): void {
+  function match(next: SiblingUnit, current: SiblingUnit) {
+    next.match = current
+    current.match = next
+  }
+
+  // Explicit keys keep the last old element. Repeated boundaries pair in source order.
+  let keyed = new Map<string, SiblingUnit[]>()
+  for (let i = currentUnits.length - 1; i >= 0; i--) {
+    let unit = currentUnits[i]
+    unit.currentIndex = i
+    if (unit.key === undefined) continue
+    let units = keyed.get(unit.key)
+    if (!units) keyed.set(unit.key, [unit])
+    else if (unit.kind) units.push(unit)
+  }
+  for (let next of nextUnits) {
+    if (next.key === undefined) continue
+    let units = keyed.get(next.key)
+    if (units?.at(-1)?.start.nodeName === next.start.nodeName) {
+      match(next, units.pop()!)
+    }
+  }
+
+  let cursor = 0
+  for (let next of nextUnits) {
+    if (next.match) continue
+    while (currentUnits[cursor]?.match) cursor++
+    let current = currentUnits[cursor++]
+    if (!current) break
+    if (next.identity !== undefined && next.identity === current.identity) match(next, current)
+  }
+
+  // Head resources are routinely added or removed ahead of shared ones, which
+  // shifts the shared ones out of positional pairing. Pair what is left in order
+  // within each identity so they are reused instead of recreated. Outside the
+  // head this could hand one element's live state, like typed input, to another.
+  if (inHead) {
+    let remaining = Map.groupBy(currentUnits.toReversed(), (unit) =>
+      unit.match ? undefined : unit.identity,
+    )
+    for (let next of nextUnits) {
+      if (next.match || next.identity === undefined) continue
+      let current = remaining.get(next.identity)?.pop()
+      if (current) match(next, current)
+    }
+  }
+}
+
+function isDocumentHead(node: ParentNode): boolean {
+  return node === node.ownerDocument?.head
+}
+
+// Preserved elements never move, so any other unit can only stay in place if it
+// already sits between the same preserved neighbors it needs to end up between.
+function getStableCommittedIndexes(committed: SiblingUnit[], parent: ParentNode): Set<number> {
+  let stable = new Set<number>()
+  let matches: number[] = []
+  let lower = -1
+  let first = 0
+  for (let end = 0; end <= committed.length; end++) {
+    let unit = committed[end]
+    if (unit && !(isPreservedDomElement(unit.start) && unit.start.parentNode === parent)) continue
+
+    let upper = unit ? (unit.currentIndex ?? -1) : Infinity
+    for (let i = first; i < end; i++) {
+      let candidate = committed[i]
+      let index = candidate.currentIndex ?? -1
+      matches[i] =
+        index > lower && index < upper && candidate.start.parentNode === parent ? index : -1
+    }
+    if (unit) {
+      stable.add(end)
+      matches[end] = -1
+      lower = upper
+      first = end + 1
+    }
+  }
+  for (let index of getStableIndexes(matches)) stable.add(index)
+  return stable
+}
+
+function getUnkeyedNodeIdentity(node: Node): string | undefined {
+  if (node.nodeType === Node.TEXT_NODE || isCommentNode(node)) return node.nodeName
+  if (!isElement(node)) return undefined
+
+  // A link's rel and href identify the resource it loads, and a meta tag's name
+  // identifies what it describes. Morphing one into another would swap
+  // stylesheets or start unrelated requests, so they are never paired.
+  switch (node.tagName) {
+    case 'LINK': {
+      let rel = node.getAttribute('rel')?.trim().toLowerCase() ?? ''
+      return `LINK:${rel}:${node.getAttribute('href') ?? ''}`
+    }
+    case 'META': {
+      let name =
+        node.getAttribute('name') ??
+        node.getAttribute('property') ??
+        node.getAttribute('http-equiv') ??
+        (node.hasAttribute('charset') ? 'charset' : '')
+      return `META:${name.toLowerCase()}`
+    }
+    default:
+      return node.tagName
+  }
+}
+
+function parseSiblingUnits(nodes: Node[], context: FrameContext, incoming: boolean): SiblingUnit[] {
   let units: SiblingUnit[] = []
 
   for (let i = 0; i < nodes.length; i++) {
     let node = nodes[i]
-    if (isVirtualRootStartMarker(node)) {
-      let endIndex = findHydrationEndIndex(nodes, i)
-      invariant(endIndex > i, 'Hydration end marker not found')
-      let end = nodes[endIndex]
-      invariant(isVirtualRootEndMarker(end), 'Expected hydration end marker')
-      units.push({ kind: 'hydration', start: node, end, startIndex: i, endIndex })
-      i = endIndex
+    if (isHydrationStart(node)) {
+      i = addBoundary(node, i, 'hydration', isHydrationStart, isHydrationEnd)
       continue
     }
-
-    if (isFrameStartMarker(node)) {
-      let endIndex = findFrameEndIndex(nodes, i)
-      invariant(endIndex > i, 'Frame end marker not found')
-      let end = nodes[endIndex]
-      invariant(isFrameEndMarker(end), 'Expected frame end marker')
-      units.push({ kind: 'frame', start: node, end, startIndex: i, endIndex })
-      i = endIndex
+    if (isFrameStart(node)) {
+      i = addBoundary(node, i, 'frame', isFrameStart, isFrameEnd)
       continue
     }
+    invariant(!isHydrationEnd(node), 'Unexpected hydration end marker')
+    invariant(!isFrameEnd(node), 'Unexpected frame end marker')
+    let key = isElement(node) ? (node.getAttribute('data-rmx-key') ?? undefined) : undefined
+    units.push({
+      start: node,
+      key: key === undefined ? undefined : 'node:' + key,
+      identity: key === undefined ? getUnkeyedNodeIdentity(node) : undefined,
+    })
+  }
 
-    invariant(!isVirtualRootEndMarker(node), 'Unexpected hydration end marker')
-    invariant(!isFrameEndMarker(node), 'Unexpected frame end marker')
-    units.push({ kind: 'node', node, startIndex: i, endIndex: i })
+  function addBoundary(
+    start: Comment,
+    startIndex: number,
+    kind: BoundarySiblingUnit['kind'],
+    isStart: (node: Node) => boolean,
+    isEnd: (node: Node) => node is Comment,
+  ): number {
+    let depth = 1
+    let endIndex = startIndex
+    while (++endIndex < nodes.length) {
+      let end = nodes[endIndex]
+      if (isStart(end)) depth++
+      else if (isEnd(end) && --depth === 0) {
+        let unit: SiblingUnit = { kind, start, end, startIndex, endIndex }
+        unit.key = getBoundaryKey(unit, context, incoming)
+        units.push(unit)
+        return endIndex
+      }
+    }
+    invariant(
+      false,
+      kind === 'frame' ? 'Frame end marker not found' : 'Hydration end marker not found',
+    )
   }
 
   return units
 }
 
-function getSiblingUnitKey(unit: SiblingUnit): string | undefined {
-  if (unit.kind !== 'node' || !isElement(unit.node)) return
-  return unit.node.getAttribute('data-rmx-key') ?? undefined
-}
-
-function siblingUnitsComparable(current: SiblingUnit, next: SiblingUnit): boolean {
-  if (current.kind !== next.kind) return false
-  if (current.kind !== 'node' || next.kind !== 'node') return true
-  return nodeTypesComparable(current.node, next.node)
-}
-
-function shouldPreserveBoundaryUnit(
-  current: BoundarySiblingUnit,
-  next: BoundarySiblingUnit,
+function getBoundaryKey(
+  unit: BoundarySiblingUnit,
   context: FrameContext,
-): boolean {
-  if (current.kind !== next.kind) return false
-  return current.kind === 'frame'
-    ? shouldPreserveFrameStartMarker(current.start, next.start, context)
-    : shouldPreserveHydrationStartMarker(current.start, next.start, context)
-}
-
-function getSiblingUnitFirstNode(unit: SiblingUnit): Node {
-  return unit.kind === 'node' ? unit.node : unit.start
+  incoming: boolean,
+): string | undefined {
+  let start = unit.start
+  if (unit.kind === 'frame') {
+    let frame = incoming
+      ? getFrameMarkerData(start, context)
+      : context.registry.instances.get(start)?.identity
+    // Object keys keep frames separate from client-entry tuple keys and prefixed element keys.
+    if (frame) return JSON.stringify({ src: frame.src, name: frame.name })
+  } else {
+    let entry = incoming
+      ? context.data.h?.[getHydrationId(start)]
+      : getClientEntryBoundaryOwner(start)?.identity
+    if (entry) return getClientEntryKey(entry)
+  }
 }
 
 function placeSiblingUnitBefore(unit: SiblingUnit, parent: ParentNode, ref: Node | null): void {
-  if (unit.kind === 'node') {
-    if (unit.node.parentNode !== parent || unit.node.nextSibling !== ref) {
-      parent.insertBefore(unit.node, ref)
-    }
+  if (unit.start.parentNode === parent && (unit.end ?? unit.start).nextSibling === ref) return
+  if (!unit.kind) {
+    placeNodeBefore(parent, unit.start, ref)
     return
   }
 
-  let nodes = collectNodeRange(unit.start, unit.end)
-  if (unit.start.parentNode === parent && unit.end.nextSibling === ref) return
+  // Keep live nodes out of a fragment so placement can preserve browser state.
+  let nodes = excludePortalRanges(collectNodeRange(unit.start, unit.end, true), parent)
+  let sourceParent = unit.start.parentNode
+  for (let node of nodes) {
+    // Don't reinsert nodes removed by a focus handler during an earlier move.
+    if (node.parentNode === sourceParent) placeNodeBefore(parent, node, ref)
+  }
+}
 
-  let fragment = unit.start.ownerDocument.createDocumentFragment()
+function createFragment(doc: Document, nodes: Node[]): DocumentFragment {
+  let fragment = doc.createDocumentFragment()
   for (let node of nodes) fragment.appendChild(node)
-  parent.insertBefore(fragment, ref)
+  return fragment
 }
 
 function removeSiblingUnit(unit: SiblingUnit, parent: ParentNode, context: FrameContext): void {
-  if (unit.kind === 'node') {
-    removeNode(unit.node, parent, context)
+  if (!unit.kind) {
+    removeNode(unit.start, parent, context)
     return
   }
 
-  for (let node of collectNodeRange(unit.start, unit.end)) {
+  for (let node of collectNodeRange(unit.start, unit.end, true)) {
     removeNode(node, parent, context)
   }
-}
-
-function collectNodesBetween(start: Comment, end: Comment): Node[] {
-  let nodes: Node[] = []
-  let node = start.nextSibling
-  while (node && node !== end) {
-    nodes.push(node)
-    node = node.nextSibling
-  }
-  return nodes
 }
 
 function isPreservedDomElement(node: Node): node is Element {
   return isElement(node) && node.hasAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE)
 }
 
-function nodeTypesComparable(a: Node, b: Node): boolean {
-  if (isTextNode(a) && isTextNode(b)) return true
-  if (isElement(a) && isElement(b)) return a.tagName === b.tagName
-  if (isCommentNode(a) && isCommentNode(b)) return markerKindsMatch(a, b)
-  return false
-}
-
-function getMarkerKind(node: Node): MarkerKind | undefined {
-  if (!isCommentNode(node)) return undefined
-  if (isFrameStartMarker(node)) return 'frame-start'
-  if (isFrameEndMarker(node)) return 'frame-end'
-  if (isVirtualRootStartMarker(node)) return 'virtual-root-start'
-  if (isVirtualRootEndMarker(node)) return 'virtual-root-end'
-  return undefined
-}
-
-function markerKindsMatch(a: Node, b: Node): boolean {
-  return getMarkerKind(a) === getMarkerKind(b)
-}
-
-function isHydrationEndComment(node: Node): node is Comment {
-  return isCommentNode(node) && node.data.trim() === '/rmx:h'
-}
-
-function findHydrationEndMarker(start: Comment): Comment {
-  let node: Node | null = start.nextSibling
-  let depth = 1
-
-  while (node) {
-    if (isCommentNode(node)) {
-      if (isVirtualRootStartMarker(node)) depth++
-      if (isVirtualRootEndMarker(node)) {
-        depth--
-        if (depth === 0) return node
-      }
-    }
-    node = node.nextSibling
-  }
-
-  throw new Error('Hydration end marker not found')
-}
-
-function findHydrationEndIndex(nodes: Node[], startIdx: number): number {
-  let depth = 1
-
-  for (let j = startIdx + 1; j < nodes.length; j++) {
-    let node = nodes[j]
-    if (isVirtualRootStartMarker(node)) depth++
-    if (isHydrationEndComment(node)) {
-      depth--
-      if (depth === 0) return j
-    }
-  }
-  return startIdx
-}
-
-function findFrameEndMarker(start: Comment): Comment {
-  let node: Node | null = start.nextSibling
-  let depth = 1
-
-  while (node) {
-    if (isFrameStartMarker(node)) depth++
-    if (isFrameEndMarker(node)) {
-      depth--
-      if (depth === 0) return node
-    }
-    node = node.nextSibling
-  }
-
-  throw new Error('Frame end marker not found')
-}
-
-function findFrameEndIndex(nodes: Node[], startIdx: number): number {
-  let depth = 1
-
-  for (let j = startIdx + 1; j < nodes.length; j++) {
-    let node = nodes[j]
-    if (isFrameStartMarker(node)) depth++
-    if (isFrameEndMarker(node)) {
-      depth--
-      if (depth === 0) return j
-    }
-  }
-
-  return startIdx
-}
-
-function isTextNode(node: Node): node is Text {
-  return node.nodeType === Node.TEXT_NODE
-}
-
 function isElement(node: Node): node is Element {
   return node.nodeType === Node.ELEMENT_NODE
-}
-
-function isCommentNode(node: Node): node is Comment {
-  return node.nodeType === Node.COMMENT_NODE
-}
-
-function isFrameStartMarker(node: Node): node is Comment {
-  return node instanceof Comment && node.data.trim().startsWith('rmx:f:')
-}
-
-function isFrameEndMarker(node: Node): node is Comment {
-  return node instanceof Comment && node.data.trim() === '/rmx:f'
-}
-
-function shouldPreserveFrameStartMarker(
-  current: Comment,
-  next: Comment,
-  context: FrameContext,
-): boolean {
-  if (!isFrameStartMarker(next)) return false
-
-  let nextData = getFrameMarkerData(next, context)
-  let currentFrame = context.frameInstances.get(current)
-
-  return (
-    currentFrame !== undefined &&
-    nextData !== undefined &&
-    currentFrame.matchesIdentity(nextData.src, nextData.name)
-  )
-}
-
-function shouldPreserveHydrationStartMarker(
-  current: Comment,
-  next: Comment,
-  context: FrameContext,
-): boolean {
-  if (!isVirtualRootStartMarker(next)) return false
-
-  let currentOwner = getClientEntryBoundaryOwner(current)
-  let nextData = getHydrationMarkerData(next, context)
-
-  return (
-    currentOwner !== undefined &&
-    nextData !== undefined &&
-    currentOwner.identity.moduleUrl === nextData.moduleUrl &&
-    currentOwner.identity.exportName === nextData.exportName
-  )
-}
-
-function getCommentMarkerRangeReplacement(
-  current: Node,
-  next: Node,
-  currentNodes: Node[],
-  nextNodes: Node[],
-  currentIndex: number,
-  nextIndex: number,
-  context: FrameContext,
-): CommentMarkerRangeReplacement | undefined {
-  // Comment markers can represent owned DOM ranges, not standalone comments. If
-  // the incoming range no longer has the same identity, replace the whole range
-  // before regular node diffing mutates either marker.
-  if (
-    isFrameStartMarker(current) &&
-    isFrameStartMarker(next) &&
-    !shouldPreserveFrameStartMarker(current, next, context)
-  ) {
-    return {
-      currentStart: current,
-      nextStart: next,
-      currentEndIndex: findFrameEndIndex(currentNodes, currentIndex),
-      nextEndIndex: findFrameEndIndex(nextNodes, nextIndex),
-    }
-  }
-
-  if (
-    isVirtualRootStartMarker(current) &&
-    isVirtualRootStartMarker(next) &&
-    !shouldPreserveHydrationStartMarker(current, next, context)
-  ) {
-    return {
-      currentStart: current,
-      nextStart: next,
-      currentEndIndex: findHydrationEndIndex(currentNodes, currentIndex),
-      nextEndIndex: findHydrationEndIndex(nextNodes, nextIndex),
-    }
-  }
-}
-
-function getHydrationMarkerData(marker: Comment, context: FrameContext) {
-  let id = getHydrationId(marker)
-  return context.data.h?.[id]
-}
-
-function getHydrationId(marker: Comment): string {
-  let trimmed = marker.data.trim()
-  invariant(trimmed.startsWith('rmx:h:'), 'Invalid hydration start marker')
-  return trimmed.slice('rmx:h:'.length)
 }
 
 function getFrameMarkerData(marker: Comment, context: FrameContext) {
@@ -709,120 +456,69 @@ function getFrameMarkerData(marker: Comment, context: FrameContext) {
   return context.data.f?.[id]
 }
 
-function getFrameId(marker: Comment): string {
-  let trimmed = marker.data.trim()
-  invariant(trimmed.startsWith('rmx:f:'), 'Invalid frame start marker')
-  return trimmed.slice('rmx:f:'.length)
-}
-
-function replaceCommentMarkerRange(
-  replacement: CommentMarkerRangeReplacement,
-  parent: ParentNode,
-  context: FrameContext,
-): void {
-  let currentEnd = findCommentMarkerRangeEnd(replacement.currentStart)
-  let nextEnd = findCommentMarkerRangeEnd(replacement.nextStart)
-  let nextNodes = collectNodeRange(replacement.nextStart, nextEnd)
-  let currentNodes = collectNodeRange(replacement.currentStart, currentEnd)
-
-  for (let node of nextNodes) {
-    parent.insertBefore(node, replacement.currentStart)
-  }
-
-  for (let node of currentNodes) {
-    removeNode(node, parent, context)
-  }
-}
-
-function findCommentMarkerRangeEnd(start: Comment): Comment {
-  if (isFrameStartMarker(start)) return findFrameEndMarker(start)
-  if (isVirtualRootStartMarker(start)) return findHydrationEndMarker(start)
-  throw new Error('Comment marker range start not found')
-}
-
-function collectNodeRange(start: Node, end: Node): Node[] {
+export function collectNodeRange(start: Node | null, end: Node, includeEnd = false): Node[] {
   let nodes: Node[] = []
-  let node: Node | null = start
-
-  while (node) {
+  let node = start
+  while (node && node !== end) {
     nodes.push(node)
-    if (node === end) break
     node = node.nextSibling
   }
-
+  if (includeEnd && node) nodes.push(node)
   return nodes
 }
 
-function collectFrameContentFragment(
-  doc: Document,
-  start: Comment,
-  end: Comment,
-): DocumentFragment {
-  let fragment = doc.createDocumentFragment()
-  let node = start.nextSibling
-
-  while (node && node !== end) {
-    let next = node.nextSibling
-    fragment.appendChild(node)
-    node = next
-  }
-
-  return fragment
-}
-
 function removeNode(node: Node, parent: ParentNode, context: FrameContext): void {
-  disposeRemovedVirtualRoots(node)
-  disposeRemovedSubFrames(node, context)
+  visitSubtree(node, (next) => isHydrationStart(next) && disposeClientEntryBoundary(next))
+  visitSubtree(node, (next) => {
+    if (isFrameStart(next)) disposeFrameStartMarker(next, context)
+  })
 
   if (node.parentNode === parent) {
     parent.removeChild(node)
   }
 }
 
-function disposeRemovedVirtualRoots(node: Node): void {
+// A visitor returns true to skip the node's children.
+function visitSubtree(node: Node, visit: (node: Node) => boolean | void): void {
   let stack: Node[] = [node]
   while (stack.length > 0) {
-    let next = stack.pop()
-    if (!next) continue
+    let next = stack.pop()!
+    if (visit(next)) continue
 
-    if (isVirtualRootStartMarker(next) && disposeClientEntryBoundary(next)) {
-      continue
-    }
-
-    for (let child of Array.from(next.childNodes)) {
-      stack.push(child)
-    }
-  }
-}
-
-function disposeRemovedSubFrames(node: Node, context: FrameContext): void {
-  let stack: Node[] = [node]
-  while (stack.length > 0) {
-    let next = stack.pop()
-    if (!next) continue
-
-    if (isFrameStartMarker(next)) {
-      disposeFrameStartMarker(next, context)
-    }
-
-    for (let child of Array.from(next.childNodes)) {
+    for (let child of excludePortalRanges(Array.from(next.childNodes), next)) {
       stack.push(child)
     }
   }
 }
 
 function disposeFrameStartMarker(marker: Comment, context: FrameContext): void {
-  let subFrame = context.frameInstances.get(marker)
+  let subFrame = context.registry.instances.get(marker)
   if (subFrame) {
     subFrame.dispose()
-    context.frameInstances.delete(marker)
+    context.registry.instances.delete(marker)
   }
 }
 
-function isVirtualRootStartMarker(node: Node): node is Comment {
-  return isCommentNode(node) && node.data.trim().startsWith('rmx:h:')
+export function findEndMarker(
+  start: Comment,
+  isStart: (node: Node) => boolean,
+  isEnd: (node: Node) => node is Comment,
+  message = 'End marker not found',
+): Comment {
+  let end = findOptionalEndMarker(start, isStart, isEnd)
+  if (!end) throw new Error(message)
+  return end
 }
 
-function isVirtualRootEndMarker(node: Node): node is Comment {
-  return isCommentNode(node) && node.data.trim() === '/rmx:h'
+export function findOptionalEndMarker(
+  start: Comment,
+  isStart: (node: Node) => boolean,
+  isEnd: (node: Node) => node is Comment,
+): Comment | null {
+  let depth = 1
+  for (let node = start.nextSibling; node; node = node.nextSibling) {
+    if (isStart(node)) depth++
+    else if (isEnd(node) && --depth === 0) return node
+  }
+  return null
 }
