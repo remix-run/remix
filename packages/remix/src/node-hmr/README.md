@@ -155,7 +155,7 @@ server.listen(port, () => {
 
 By default, `node-hmr` hosts the browser HMR event stream on a separate `http://127.0.0.1:<port>/hmr` server. Keeping the stream on a separate origin avoids sharing the browser's per-origin HTTP/1.1 connection limit with your app's own requests during local development.
 
-When your app runs behind an HTTPS/HTTP/2 proxy or enforces a strict Content Security Policy (`connect-src 'self'`, `upgrade-insecure-requests`), set `browserHmrChannel: { mode: 'fetch' }` to handle the browser HMR event stream through `runner.fetch(request)` instead of starting a separate HTTP server. `createHmrReadyFetch()` delegates to `runner.fetch(request)` automatically without waiting for child restarts, serving the stream on the same origin as your app:
+When your app runs behind an HTTPS/HTTP/2 proxy or enforces a strict Content Security Policy (`connect-src 'self'`, `upgrade-insecure-requests`), set `browserHmrChannel: 'fetch'` to handle the browser HMR event stream through `runner.fetch(request)` instead of starting a separate HTTP server. `createHmrReadyFetch()` delegates to `runner.fetch(request)` automatically without waiting for child restarts, serving the stream on the same origin as your app:
 
 ```ts
 const hmrRunner = run('./server.ts', {
@@ -164,7 +164,7 @@ const hmrRunner = run('./server.ts', {
     PORT: String(appPort),
   },
   nodeArgs: ['--import', 'remix/node-tsx'],
-  browserHmrChannel: { mode: 'fetch' },
+  browserHmrChannel: 'fetch',
 })
 
 const handler = createHmrReadyFetch(hmrRunner, proxyFetch)
@@ -176,7 +176,7 @@ If you build a custom parent server without `createHmrReadyFetch()`, call `hmrRu
 const handler = (request: Request) => hmrRunner.fetch(request) ?? appFetch(request)
 ```
 
-In `mode: 'fetch'`, the stream is served at `'/__remix_hmr'` by default and can be changed with `pathname`. If an external reverse proxy routes a same-origin path to the standalone event server (or strips a path prefix in front of `runner.fetch()`), pass `publicUrl` to control the URL advertised to browser clients:
+In fetch mode, the stream is served at `'/__remix_hmr'` by default and can be customized with `browserHmrChannel: { mode: 'fetch', pathname: '/custom-hmr' }`. If an external reverse proxy routes a same-origin path to the standalone event server (or strips a path prefix in front of `runner.fetch()`), pass `publicUrl` to control the URL advertised to browser clients:
 
 ```ts
 const hmrRunner = run('./server.ts', {
