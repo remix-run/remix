@@ -1,6 +1,7 @@
 import { expect, ok } from '@remix-run/assert'
 import { afterEach, describe, it, mock } from '@remix-run/test'
 import { createRoot, on, type Handle, type RemixNode } from '@remix-run/component'
+import { renderToString } from '@remix-run/component/server'
 
 import {
   onAutocompleteChange,
@@ -355,12 +356,12 @@ describe('autocomplete', () => {
     expect(valueChanges).toEqual([['Re', 'input']])
     expect(container.querySelectorAll('[role="option"]').length).toBe(3)
 
-    // Pointer hover highlights without overwriting input preview
+    // Pointer hover clears keyboard inline preview so input matches what Enter commits
     let react = getOptionByText(container, 'React')
     ok(react)
     react.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
     await settle(root)
-    expect(input.value).toBe('Remix')
+    expect(input.value).toBe('Re')
 
     // Escape restores original typed text ("Re")
     input.dispatchEvent(
@@ -433,7 +434,7 @@ describe('autocomplete', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('closes automatically when filtering leaves no options and no empty() or status() is mounted', async () => {
+  it('closes automatically when filtering leaves no options and no fallback content is rendered', async () => {
     let { container, root } = renderApp(<FilterableAutocomplete />)
     let input = getInput(container)
 
@@ -624,7 +625,7 @@ describe('autocomplete', () => {
     expect(list.hasAttribute('data-empty')).toBe(false)
   })
 
-  it('keeps popup open during async loading via status() and auto-highlights when results arrive', async () => {
+  it('keeps popup open during async loading with fallback content and auto-highlights when results arrive', async () => {
     let resolveFetch: ((items: string[]) => void) | undefined
     let fetchCalls: string[] = []
 
@@ -721,7 +722,7 @@ describe('autocomplete', () => {
     expect(fetchCalls).toEqual(['Pulp'])
   })
 
-  it('stays closed while status() is empty and opens automatically when async results arrive', async () => {
+  it('stays closed while empty and opens automatically when async results arrive', async () => {
     let resolveFetch: ((items: string[]) => void) | undefined
 
     function SilentAsyncAutocomplete(handle: Handle) {
@@ -943,6 +944,281 @@ describe('autocomplete', () => {
 
     expect(input.getAttribute('aria-expanded')).toBe('true')
     expect(popover.getAttribute('data-anchor-placement')).toMatch(/^(top|bottom)-start$/)
+  })
+
+  it('does not loop when controlled open={true} becomes disabled or readOnly', async () => {
+    let openChanges: Array<[boolean, AutocompleteOpenChangeReason]> = []
+    let readOnly = false
+    let updateParent: (() => void) | undefined
+
+    function Controlled(handle: Handle) {
+      updateParent = () => {
+        void handle.update()
+      }
+      return () => (
+        <FilterableAutocomplete
+          open
+          readOnly={readOnly}
+          onOpenChange={(nextOpen, reason) => {
+            openChanges.push([nextOpen, reason])
+          }}
+        />
+      )
+    }
+
+    let { container, root } = renderApp(<Controlled />)
+    let input = getInput(container)
+    await settle(root)
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+
+    readOnly = true
+    updateParent?.()
+    await settle(root)
+    await settle(root)
+
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(openChanges).toEqual([[false, 'programmatic']])
+  })
+
+  it('does not mutate highlight, inline preview, or surface visibility when a controlled open is declined', async () => {
+    let openRequests: Array<[boolean, AutocompleteOpenChangeReason]> = []
+    let { container, root } = renderApp(
+      <FilterableAutocomplete
+        inlineCompletion
+        open={false}
+        onOpenChange={(nextOpen, reason) => {
+          openRequests.push([nextOpen, reason])
+        }}
+      />,
+    )
+    let input = getInput(container)
+    input.focus()
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+
+    expect(openRequests).toEqual([[true, 'arrow-key']])
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    expect(input.hasAttribute('data-surface-visible')).toBe(false)
+    expect(input.value).toBe('')
+  })
+
+  it('cancels a pending async open when Escape or ref.close() is called while closed', async () => {
+    let resolveFetch: ((items: string[]) => void) | undefined
+    let api: AutocompleteHandle | undefined
+
+    function PendingAsync(handle: Handle) {
+      let results: string[] = []
+      return () => (
+        <div
+          mix={onAutocompleteChange((event) => {
+            if (event.reason !== 'input') return
+            void new Promise<string[]>((resolve) => {
+              resolveFetch = resolve
+            }).then((next) => {
+              results = next
+              void handle.update()
+            })
+          })}
+        >
+          <autocomplete.Context
+            ref={(h) => {
+              api = h
+            }}
+          >
+            <input mix={autocomplete.input()} />
+            <autocomplete.PopoverContext>
+              <div mix={autocomplete.popover()}>
+                <div mix={autocomplete.list()}>
+                  {results.map((item) => (
+                    <div key={item} mix={autocomplete.option({ value: item })}>
+                      {item}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </autocomplete.PopoverContext>
+          </autocomplete.Context>
+        </div>
+      )
+    }
+
+    let { container, root } = renderApp(<PendingAsync />)
+    let input = getInput(container)
+
+    input.focus()
+    typeIntoInput(input, 'Re')
+    await settle(root)
+
+    // Escape while closed does not preventDefault, but cancels pendingOpen
+    let esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    input.dispatchEvent(esc)
+    expect(esc.defaultPrevented).toBe(false)
+
+    resolveFetch?.(['Remix'])
+    await Promise.resolve()
+    await settle(root)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+
+    // ref.close() while closed also cancels pendingOpen
+    typeIntoInput(input, 'Rea')
+    await settle(root)
+    api?.close()
+
+    resolveFetch?.(['React'])
+    await Promise.resolve()
+    await settle(root)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('allows keyboard wrap back to the input even when autoHighlight="always"', async () => {
+    let { container, root } = renderApp(
+      <FilterableAutocomplete
+        autoHighlight="always"
+        items={[{ value: 'Remix' }, { value: 'React' }]}
+        showTrigger
+      />,
+    )
+    let input = getInput(container)
+    let triggerButton = container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')
+    ok(triggerButton)
+
+    triggerButton.click()
+    await settle(root)
+    let remix = getOptionByText(container, 'Remix')
+    let react = getOptionByText(container, 'React')
+    ok(remix && react)
+    expect(input.getAttribute('aria-activedescendant')).toBe(remix.id)
+
+    // ArrowDown to "React"
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
+
+    // ArrowDown past last option wraps back to the input (stays null across render)
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+  })
+
+  it('updates aria-activedescendant if the active option remounts with a new id', async () => {
+    let prefix = 'v1'
+    let updateParent: (() => void) | undefined
+
+    function RemountingOptions(handle: Handle) {
+      updateParent = () => {
+        void handle.update()
+      }
+      return () => (
+        <autocomplete.Context openOnInputClick>
+          <input mix={autocomplete.input()} />
+          <autocomplete.PopoverContext>
+            <div mix={autocomplete.popover()}>
+              <div mix={autocomplete.list()}>
+                <div key={`${prefix}-remix`} mix={autocomplete.option({ value: 'Remix' })}>
+                  Remix
+                </div>
+              </div>
+            </div>
+          </autocomplete.PopoverContext>
+        </autocomplete.Context>
+      )
+    }
+
+    let { container, root } = renderApp(<RemountingOptions />)
+    let input = getInput(container)
+    input.focus()
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+
+    let firstOption = getOptionByText(container, 'Remix')
+    ok(firstOption)
+    let firstId = firstOption.id
+    expect(input.getAttribute('aria-activedescendant')).toBe(firstId)
+
+    prefix = 'v2'
+    updateParent?.()
+    await settle(root)
+
+    let remountedOption = getOptionByText(container, 'Remix')
+    ok(remountedOption)
+    expect(remountedOption.id).not.toBe(firstId)
+    expect(input.getAttribute('aria-activedescendant')).toBe(remountedOption.id)
+  })
+
+  it('emits initial defaultValue in SSR and restores it on native form reset', async () => {
+    let html = await renderToString(
+      <autocomplete.Context defaultValue="Cache-Control" name="header" readOnly>
+        <input mix={autocomplete.input()} />
+      </autocomplete.Context>,
+    )
+    expect(html).toContain('value="Cache-Control"')
+    expect(html).toContain('readonly')
+
+    let { container, root } = renderApp(
+      <form>
+        <FilterableAutocomplete defaultValue="Remix" name="framework" />
+      </form>,
+    )
+    let form = container.querySelector('form')
+    let input = getInput(container)
+    ok(form)
+
+    typeIntoInput(input, 'Custom')
+    await settle(root)
+    expect(input.value).toBe('Custom')
+
+    form.reset()
+    await Promise.resolve()
+    await settle(root)
+    expect(input.value).toBe('Remix')
+  })
+
+  it('ignores modifier-assisted arrow keys and respects host input readOnly', async () => {
+    let { container, root } = renderApp(
+      <autocomplete.Context openOnInputClick>
+        <input mix={autocomplete.input()} readOnly />
+        <autocomplete.PopoverContext>
+          <div mix={autocomplete.popover()}>
+            <div mix={autocomplete.list()}>
+              <div mix={autocomplete.option({ value: 'Remix' })}>Remix</div>
+            </div>
+          </div>
+        </autocomplete.PopoverContext>
+      </autocomplete.Context>,
+    )
+    let input = getInput(container)
+    input.focus()
+
+    let arrow = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    input.dispatchEvent(arrow)
+    await settle(root)
+    expect(arrow.defaultPrevented).toBe(false)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+
+    // Modifier-assisted ArrowDown on an editable input is not prevented
+    let editable = renderApp(<FilterableAutocomplete />)
+    let editableInput = getInput(editable.container)
+    editableInput.focus()
+    let shiftArrow = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    editableInput.dispatchEvent(shiftArrow)
+    await settle(editable.root)
+    expect(shiftArrow.defaultPrevented).toBe(false)
+    expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('throws when autocomplete.PopoverContext or autocomplete.popover() is used without its required ancestor', () => {

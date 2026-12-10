@@ -52,7 +52,7 @@ export default function Example(handle: Handle) {
             <autocomplete.PopoverContext>
               <div mix={[autocomplete.popover(), styles.popover]}>
                 {matches.length === 0 && <div mix={styles.empty}>No tags found.</div>}
-                <div mix={[autocomplete.list(), styles.list]}>
+                <div aria-label="Tags" mix={[autocomplete.list(), styles.list]}>
                   {matches.map((tag) => (
                     <div key={tag} mix={[autocomplete.option({ value: tag }), styles.option]}>
                       {tag}

@@ -26,7 +26,8 @@ export function TagAutocomplete(handle: Handle) {
           void handle.update()
         }}
       >
-        <input mix={autocomplete.input()} placeholder="Search tags" />
+        <label for="tag-input">Tag</label>
+        <input id="tag-input" mix={autocomplete.input()} placeholder="Search tags" />
         <button aria-label="Clear" mix={autocomplete.clear()}>
           ×
         </button>
@@ -38,7 +39,7 @@ export function TagAutocomplete(handle: Handle) {
           <autocomplete.PopoverContext>
             <div mix={autocomplete.popover()}>
               {matches.length === 0 && <div>No tags found.</div>}
-              <div mix={autocomplete.list()}>
+              <div aria-label="Tags" mix={autocomplete.list()}>
                 {matches.map((tag) => (
                   <div key={tag} mix={autocomplete.option({ value: tag })}>
                     {tag}
@@ -74,11 +75,12 @@ Filtering is consumer-owned, so async server-side search can use `onAutocomplete
   })}
 >
   <autocomplete.Context announcement={state.status === 'loading' ? 'Searching…' : ''}>
-    <input mix={autocomplete.input()} placeholder="Search cities" />
+    <label for="city-input">City</label>
+    <input id="city-input" mix={autocomplete.input()} placeholder="Search cities" />
     <autocomplete.Portal>
       <autocomplete.PopoverContext>
         <div mix={autocomplete.popover()}>
-          <div mix={autocomplete.list()}>
+          <div aria-label="Cities" mix={autocomplete.list()}>
             {(state.status === 'ready' ? state.results : []).map((city) => (
               <div key={city.id} mix={autocomplete.option({ value: city.name })}>
                 {city.name}

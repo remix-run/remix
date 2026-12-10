@@ -34,7 +34,13 @@ export default function AsyncAutocomplete(handle: Handle) {
           styles.theme,
           styles.root,
           autocomplete.onAutocompleteChange(async (event, signal) => {
-            if (event.reason === 'option-select') return
+            if (event.reason === 'option-select') {
+              if (state.status === 'loading') {
+                state = { status: 'idle' }
+                void handle.update()
+              }
+              return
+            }
 
             let query = event.value.trim()
             if (event.reason === 'clear' || query === '') {
@@ -98,7 +104,10 @@ export default function AsyncAutocomplete(handle: Handle) {
                     <div
                       key={city.id}
                       mix={[
-                        autocomplete.option({ value: `${city.name}, ${city.country}` }),
+                        autocomplete.option({
+                          disabled: isLoading,
+                          value: `${city.name}, ${city.country}`,
+                        }),
                         styles.option,
                       ]}
                     >

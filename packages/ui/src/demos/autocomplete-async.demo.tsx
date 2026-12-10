@@ -88,7 +88,7 @@ export default function Example(handle: Handle) {
                 mix={[autocomplete.popover(), styles.popover]}
               >
                 {statusText && <div mix={styles.status}>{statusText}</div>}
-                <div mix={[autocomplete.list(), styles.list]}>
+                <div aria-label="Cities" mix={[autocomplete.list(), styles.list]}>
                   {results.map((city) => (
                     <div
                       key={city.id}
