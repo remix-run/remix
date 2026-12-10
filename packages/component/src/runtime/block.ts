@@ -5,8 +5,11 @@ import {
   COMPILED_RENDER,
   componentStalenessCheck,
   defaultBlockDriver,
+  defaultMixinDriver,
   defaultVdomBridge,
+  DIRECT_EVENT,
   Fragment,
+  FRAME_NODE,
   getAbortError,
   invariant,
   isBlockThunk,
@@ -14,6 +17,9 @@ import {
   isPrimitiveChild,
   isRemixElement,
   jsx,
+  MIXIN_RUNTIME,
+  normalizeChildren,
+  PORTAL_NODE,
   roots,
   setDefaultBlockDriver,
   TypedEventTarget,
@@ -61,7 +67,13 @@ import type {
   VirtualRootOptions,
   VNodeParent,
 } from './vdom.ts'
-import { OnBinding } from './mixins/on-mixin.ts'
+import type { BlockMixState, MixinDriver } from './mixins/mixin.ts'
+import {
+  OnBinding,
+  type DirectEventState,
+  type DirectEventSync,
+  type OnMixinDescriptor,
+} from './mixins/on-mixin.ts'
 import type { RefCallback } from './mixins/ref-mixin.ts'
 import { DirectCssState, getFrameStyleRuntime, type CSSProps } from '../style/stylesheet.ts'
 
@@ -142,7 +154,7 @@ export const _svg = (env: BlockEnv, svg: boolean): BlockEnv =>
 
 // -- Slot & Component Block Slot --
 
-// Slot kinds: 0 = empty, 1 = block, 2 = component, 3 = text, 4 = vdom fallback
+// Slot kinds: 0 = empty, 1 = block, 2 = component, 3 = text, 4 = vdom fallback, 5 = slot array
 export class Slot {
   k = 0
   d: unknown = null
@@ -171,6 +183,9 @@ export class Slot {
     else if (k === 2) disposeComp(this.s as CompSlot, detach)
     else if (k === 3) {
       if (detach) (this.s as Text).remove()
+    } else if (k === 5) {
+      let list = this.s as Slot[]
+      for (let i = 0; i < list.length; i++) list[i].dispose(detach)
     } else getVdom().remove(this.s as CommittedVNode, detach ? this.p : null, this.e.r)
     this.k = 0
     this.d = this.s = null
@@ -183,6 +198,18 @@ export class Slot {
     if (k === 1) return (this.d as BlockDef).f(this.s)
     if (k === 2) return (this.s as CompSlot).s.edge(last)
     if (k === 3) return this.s as Text
+    if (k === 5) {
+      let list = this.s as Slot[]
+      for (
+        let i = last ? list.length - 1 : 0;
+        last ? i >= 0 : i < list.length;
+        i += last ? -1 : 1
+      ) {
+        let dom = list[i].edge(last)
+        if (dom) return dom
+      }
+      return null
+    }
     return k === 4 ? getVdom().findEdgeDomNode(this.s as CommittedVNode, last) : null
   }
 }
@@ -208,7 +235,10 @@ function moveSlot(slot: Slot, p: ParentNode, anc: Node | null, checkFocus: boole
     if (dom) placeNodeBefore(p, dom, anc, checkFocus)
   } else if (k === 2) moveComp(slot.s as CompSlot, p, anc, checkFocus)
   else if (k === 3) placeNodeBefore(p, slot.s as Text, anc, checkFocus)
-  else if (k === 4) getVdom().placeVNode(slot.s as CommittedVNode, p, anc, checkFocus)
+  else if (k === 5) {
+    let list = slot.s as Slot[]
+    for (let i = 0; i < list.length; i++) moveSlot(list[i], p, anc, checkFocus)
+  } else if (k === 4) getVdom().placeVNode(slot.s as CommittedVNode, p, anc, checkFocus)
 }
 
 function createComp(
@@ -281,7 +311,7 @@ function renderComp(c: CompSlot): void {
   } else {
     let raw = inst.renderValue()
     syncCompCtx(c)
-    diffSlotVdom(c.s, raw, false)
+    _dyn(c.s, raw)
   }
   inst.setScheduleUpdate(scheduler, c, c.s.p)
   let tasks = inst.flushTasks()
@@ -553,6 +583,25 @@ export function _empty(slot: Slot): void {
   slot.u = undefined
 }
 
+export const _el = jsx
+
+function findSlotArrayAnchor(slots: readonly Slot[], from: number, parent: Slot): Node | null {
+  for (let i = from; i < slots.length; i++) {
+    let dom = slots[i].edge(false)
+    if (dom) return dom
+  }
+  return getAnchor(parent)
+}
+
+function hasKeyedChild(items: readonly RemixNode[]): boolean {
+  for (let i = 0; i < items.length; i++) {
+    let item = items[i]
+    if (isRemixElement(item) && item.key != null) return true
+    if (isBlockThunk(item) && (item as unknown as BlockThunk).key != null) return true
+  }
+  return false
+}
+
 export function _dyn(slot: Slot, value: unknown): void {
   syncSlotCtx(slot)
   if (isEmptyChild(value)) return _empty(slot)
@@ -580,6 +629,48 @@ export function _dyn(slot: Slot, value: unknown): void {
   if (isBlockThunk(value)) {
     let thunk = value as BlockThunk
     return _block(slot, thunk.def, thunk.patch, thunk.key)
+  }
+  if (isRemixElement(value) && typeof value.type === 'function') {
+    let fn = value.type as ElementFunction
+    if (fn === Fragment) {
+      value = value.props.children
+      if (!Array.isArray(value)) return _dyn(slot, value)
+    } else if (!Object.hasOwn(fn, PORTAL_NODE) && !Object.hasOwn(fn, FRAME_NODE) && !isEntry(fn)) {
+      return _comp(slot, fn, value.props, value.key, true)
+    }
+  }
+  if (Array.isArray(value)) {
+    let flat = normalizeChildren(value as RemixNode[])
+    if (flat.length === 0) return _empty(slot)
+    if (!hasKeyedChild(flat)) {
+      let slots: Slot[]
+      let cur = slot.u
+      slot.u = undefined
+      if (slot.k === 5) {
+        slots = slot.s as Slot[]
+      } else {
+        if (slot.k !== 0) slot.dispose(true)
+        slots = []
+        slot.k = 5
+        slot.d = null
+        slot.s = slots
+      }
+      for (let i = flat.length; i < slots.length; i++) slots[i].dispose(true)
+      slots.length = flat.length
+      for (let i = 0; i < flat.length; i++) {
+        let child = slots[i]
+        if (!child) {
+          child = slots[i] = new Slot(slot.p, null, slot.e, cur)
+          let idx = i
+          child.anchorFn = () => findSlotArrayAnchor(slots, idx + 1, slot)
+        } else {
+          child.e = slot.e
+          child.p = slot.p
+        }
+      }
+      for (let i = 0; i < flat.length; i++) _dyn(slots[i], flat[i])
+      return
+    }
   }
   diffSlotVdom(slot, value as RemixNode, true)
 }
@@ -663,8 +754,27 @@ export function _def<state extends Record<string, any>>(
         if (st._cp) for (let i = 0; i < st._cp.length; i++) if (st._cp[i]) sm.remove(st._cp[i])
       }
       if (st._cd) for (let i = 0; i < st._cd.length; i++) st._cd[i]?.teardown()
+      if (st._me) {
+        let mes = st._me as Array<
+          [Element, DirectEventSync, DirectEventState | undefined] | undefined
+        >
+        for (let i = 0; i < mes.length; i++) {
+          let me = mes[i]
+          if (me?.[2]) me[1](me[0], me[2], undefined, false)
+        }
+      }
+      let deferred = false
+      if (st._mx) {
+        let mxs = st._mx as Array<BlockMixState | undefined>
+        for (let i = 0; i < mxs.length; i++) {
+          let mx = mxs[i]
+          if (mx && mx.dispose(det && mx.node._dom === st.n0, () => (st.n0 as Element).remove())) {
+            deferred = true
+          }
+        }
+      }
       if (dispose) dispose(st)
-      if (det) (st.n0 as Element).remove()
+      if (det && !deferred) (st.n0 as Element).remove()
     },
     f: (st) => st.n0,
   }
@@ -1077,6 +1187,102 @@ export function _cssDyn(st: Record<string, any>, styles: CSSProps, idx: number):
   let cssState = (states[idx] ??= new DirectCssState())
   cssState.sync((st._env as BlockEnv).r.frame, { type: null, args: [styles] })
   return cssState.className
+}
+
+function findMixinDriver(mix: unknown): MixinDriver | undefined {
+  if (defaultMixinDriver) return defaultMixinDriver
+  if (Array.isArray(mix)) {
+    for (let i = 0; i < mix.length; i++) {
+      let d = findMixinDriver(mix[i])
+      if (d) return d
+    }
+  } else if (mix && typeof mix === 'object' && 'type' in mix) {
+    let type = (mix as { type?: Record<PropertyKey, unknown> }).type
+    if (type && MIXIN_RUNTIME in type) return type[MIXIN_RUNTIME] as MixinDriver
+  }
+  return undefined
+}
+
+function collectDirectEvents(mix: unknown, out: OnMixinDescriptor[]): DirectEventSync | undefined {
+  let sync: DirectEventSync | undefined
+  if (Array.isArray(mix)) {
+    for (let i = 0; i < mix.length; i++) {
+      let s = collectDirectEvents(mix[i], out)
+      if (s) sync = s
+    }
+  } else if (mix && typeof mix === 'object' && 'type' in mix) {
+    let type = (mix as { type?: Record<PropertyKey, unknown> }).type
+    if (type && DIRECT_EVENT in type) {
+      out.push(mix as OnMixinDescriptor)
+      sync = type[DIRECT_EVENT] as DirectEventSync
+    }
+  }
+  return sync
+}
+
+export function _mix(
+  st: Record<string, any>,
+  el: Element,
+  tag: string,
+  rawProps: ElementProps,
+  h: boolean,
+  idx: number,
+  isSvg = false,
+): void {
+  let env = st._env as BlockEnv
+  let driver = findMixinDriver(rawProps.mix)
+  if (driver) {
+    let me = st._me?.[idx] as [Element, DirectEventSync, DirectEventState | undefined] | undefined
+    if (me?.[2]) {
+      me[1](me[0], me[2], undefined, true)
+      st._me[idx] = undefined
+    }
+    let list: Array<BlockMixState | undefined> = (st._mx ??= [])
+    list[idx] = driver.syncBlockHost(
+      list[idx],
+      el,
+      tag,
+      rawProps,
+      env.r,
+      env.c,
+      env.g,
+      env.p,
+      isSvg,
+      h,
+    )
+    return
+  }
+  // No custom mixin driver loaded (e.g. `mix={undefined}` or variable `on(...)`):
+  // apply plain host props and any direct event descriptors without importing MixinRuntime.
+  let evs: OnMixinDescriptor[] = []
+  let evSync = collectDirectEvents(rawProps.mix, evs)
+  let prevEv = st._me?.[idx] as [Element, DirectEventSync, DirectEventState | undefined] | undefined
+  if (evSync || prevEv?.[2]) {
+    let sync = evSync ?? prevEv![1]
+    let nextState = sync(
+      el,
+      prevEv?.[2],
+      evs.length === 0 ? undefined : evs.length === 1 ? evs[0] : evs,
+      true,
+    )
+    ;(st._me ??= [])[idx] = nextState ? [el, sync, nextState] : undefined
+  }
+  let prev: ElementProps = ((st._mp ??= [])[idx] ??= {})
+  let select = !isSvg && tag === 'select' ? (el as HTMLSelectElement) : null
+  for (let name in prev) {
+    if (name === 'mix' || name === 'children' || rawProps[name] != null) continue
+    let attr = resolveHostAttr(name, isSvg)
+    if (attr !== null)
+      patchHostProp(el, name, attr, undefined, prev[name], isSvg, select, false, tag)
+  }
+  for (let name in rawProps) {
+    if (name === 'mix' || name === 'children') continue
+    let next = rawProps[name]
+    if (next == null || (next === prev[name] && !h)) continue
+    let attr = resolveHostAttr(name, isSvg)
+    if (attr !== null) patchHostProp(el, name, attr, next, prev[name], isSvg, select, h, tag)
+  }
+  st._mp[idx] = rawProps
 }
 
 // -- Compiled Lists (_each / _eachComp) --

@@ -1,7 +1,14 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { createRangeRoot, createRoot, on, type Handle, type RemixNode } from '../index.ts'
+import {
+  createMixin,
+  createRangeRoot,
+  createRoot,
+  on,
+  type Handle,
+  type RemixNode,
+} from '../index.ts'
 import {
   _ap,
   _block,
@@ -10,6 +17,7 @@ import {
   _cls,
   _comp,
   _compiled,
+  _createRoot,
   _css,
   _cssDyn,
   _cssPick,
@@ -18,10 +26,12 @@ import {
   _dyn,
   _each,
   _eachComp,
+  _el,
   _empty,
   _initSelect,
   _kc,
   _kl,
+  _mix,
   _n,
   _on,
   _refBind,
@@ -30,6 +40,7 @@ import {
   _sp,
   _thunk,
 } from '../block-runtime.ts'
+import { defaultVdomBridge, setDefaultVdomBridge } from '../runtime/vnode.ts'
 import { processStyleClass } from '../style/stylesheet.ts'
 
 function mount(element: RemixNode, initialHtml?: string) {
@@ -663,6 +674,219 @@ describe('zero-VDOM compiled block runtime', () => {
     render(<Toggle mode="none" bg="rgb(40, 50, 60)" extra="" />)
     assert.ok(!div.className.includes('card'))
     assert.ok(!div.className.includes(b.selector))
+    cleanup()
+  })
+
+  it('runs custom createMixin(), member-expression components, and multi-child children arrays on standalone _createRoot without VDOM bridge', () => {
+    interface TabsCtx {
+      value: string
+      select(next: string): void
+      subscribe(fn: () => void): () => void
+    }
+    let inserted: string[] = []
+    let removed: string[] = []
+
+    let tabs = {
+      Context(handle: Handle<{ defaultValue: string; children?: RemixNode }, TabsCtx>) {
+        let value = handle.props.defaultValue
+        let listeners = new Set<() => void>()
+        handle.context.set({
+          get value() {
+            return value
+          },
+          select(next: string) {
+            if (next === value) return
+            value = next
+            for (let fn of listeners) fn()
+            handle.update()
+          },
+          subscribe(fn: () => void) {
+            listeners.add(fn)
+            return () => listeners.delete(fn)
+          },
+        })
+        // Deliberately uncompiled context provider returning handle.props.children directly
+        return () => handle.props.children
+      },
+      Panel(handle: Handle<{ value: string; children?: RemixNode }>) {
+        let ctx = handle.context.get(tabs.Context)
+        return _compiled((slot) => {
+          if (ctx?.value === handle.props.value) _dyn(slot, handle.props.children)
+          else _empty(slot)
+        })
+      },
+      tab: createMixin<HTMLButtonElement, [value: string]>((handle) => {
+        let ctx = handle.context.get(tabs.Context)
+        let currentValue = ''
+        let unsub: (() => void) | undefined
+        handle.addEventListener('insert', () => {
+          inserted.push(currentValue)
+          unsub = ctx?.subscribe(() => handle.update())
+        })
+        handle.addEventListener('remove', () => {
+          removed.push(currentValue)
+          unsub?.()
+        })
+        return (value, props) => {
+          currentValue = value
+          let active = ctx?.value === value
+          return (
+            <handle.element
+              {...props}
+              role="tab"
+              aria-selected={active ? 'true' : 'false'}
+              data-state={active ? 'active' : 'inactive'}
+              mix={[props.mix, on('click', () => ctx?.select(value))]}
+            />
+          )
+        }
+      }),
+    }
+
+    let listDef = _def(
+      '<div><button><span> </span></button><button><span> </span></button></div>',
+      (n0, _env) => {
+        let n1 = _c(n0) as HTMLButtonElement
+        let n2 = _c(n1) as HTMLSpanElement
+        let n3 = _n(n1) as HTMLButtonElement
+        let n4 = _c(n3) as HTMLSpanElement
+        return { n0, n1, n2, n3, n4, _env }
+      },
+    )
+    let panelADef = _def('<p>Panel A</p>', undefined, undefined, 1)
+    let panelBDef = _def('<p>Panel B</p>', undefined, undefined, 1)
+
+    function App(handle: Handle<{ labelA: string }>) {
+      return _compiled((slot) => {
+        _comp(slot, tabs.Context, (p) => {
+          p.defaultValue = 'a'
+          p.children = [
+            _thunk(listDef, (st, h) => {
+              _mix(st, st.n1, 'button', { type: 'button', mix: tabs.tab('a') }, h, 0)
+              _sole(st, st.n2, handle.props.labelA, h, 0)
+              _mix(st, st.n3, 'button', { type: 'button', mix: tabs.tab('b') }, h, 1)
+              _sole(st, st.n4, 'Tab B', h, 1)
+            }),
+            _el(tabs.Panel, { value: 'a', children: _thunk(panelADef) }),
+            _el(tabs.Panel, { value: 'b', children: _thunk(panelBDef) }),
+          ]
+        })
+      })
+    }
+
+    // Temporarily detach the VDOM bridge to prove standalone _createRoot never touches getVdom()
+    let savedBridge = defaultVdomBridge
+    setDefaultVdomBridge(undefined as never)
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = _createRoot(container)
+    try {
+      root.render(_el(App, { labelA: 'Tab A' }))
+      root.flush()
+
+      let buttons = container.querySelectorAll('button')
+      assert.equal(buttons.length, 2)
+      assert.equal(buttons[0].getAttribute('role'), 'tab')
+      assert.equal(buttons[0].getAttribute('aria-selected'), 'true')
+      assert.equal(buttons[0].textContent, 'Tab A')
+      assert.equal(buttons[1].getAttribute('aria-selected'), 'false')
+      assert.equal(container.querySelector('p')?.textContent, 'Panel A')
+      assert.deepEqual(inserted, ['a', 'b'])
+
+      // Click second tab -> custom mixin updates via context + handle.update()
+      buttons[1].click()
+      root.flush()
+      assert.equal(buttons[0].getAttribute('aria-selected'), 'false')
+      assert.equal(buttons[1].getAttribute('aria-selected'), 'true')
+      assert.equal(buttons[1].getAttribute('data-state'), 'active')
+      assert.equal(container.querySelector('p')?.textContent, 'Panel B')
+
+      // Update compiled child text inside custom-mixin host element
+      root.render(_el(App, { labelA: 'First Tab' }))
+      root.flush()
+      assert.equal(buttons[0].textContent, 'First Tab')
+      assert.equal(container.querySelector('p')?.textContent, 'Panel B')
+
+      root.dispose()
+      assert.deepEqual(removed, ['a', 'b'])
+      assert.equal(container.innerHTML, '')
+
+      // Hydrate SSR HTML cleanly reusing existing DOM nodes
+      inserted.length = 0
+      removed.length = 0
+      container.innerHTML =
+        '<div><button type="button" role="tab" aria-selected="true" data-state="active"><span>Tab A</span></button><button type="button" role="tab" aria-selected="false" data-state="inactive"><span>Tab B</span></button></div><p>Panel A</p>'
+      let ssrBtn0 = container.querySelectorAll('button')[0]
+      let ssrPanel = container.querySelector('p')!
+      let hydrateRoot = _createRoot(container)
+      hydrateRoot.render(_el(App, { labelA: 'Tab A' }))
+      hydrateRoot.flush()
+      assert.equal(container.querySelectorAll('button')[0], ssrBtn0)
+      assert.equal(container.querySelector('p'), ssrPanel)
+      assert.deepEqual(inserted, ['a', 'b'])
+      hydrateRoot.dispose()
+      assert.deepEqual(removed, ['a', 'b'])
+    } finally {
+      setDefaultVdomBridge(savedBridge!)
+      container.remove()
+    }
+  })
+
+  it('defers DOM removal for compiled block root elements with custom beforeRemove mixins', async () => {
+    let exitStarted!: () => void
+    let startedPromise = new Promise<void>((resolve) => {
+      exitStarted = resolve
+    })
+    let resolveExit!: () => void
+    let markRemoved!: () => void
+    let removedPromise = new Promise<void>((resolve) => {
+      markRemoved = resolve
+    })
+    let removed = false
+    let exitMixin = createMixin<HTMLDivElement>((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        event.persistNode(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveExit = resolve
+              exitStarted()
+            }),
+        )
+      })
+      handle.addEventListener('remove', () => {
+        removed = true
+        markRemoved()
+      })
+      return (props) => <handle.element {...props} />
+    })
+
+    let boxDef = _def('<div>Leaving</div>', (n0, _env) => ({ n0, _env }))
+    function ToggleBox(handle: Handle<{ show: boolean }>) {
+      return _compiled((slot) => {
+        if (handle.props.show) {
+          _block(slot, boxDef, (st, h) => {
+            _mix(st, st.n0, 'div', { mix: exitMixin() }, h, 0)
+          })
+        } else {
+          _empty(slot)
+        }
+      })
+    }
+
+    let { container, render, cleanup } = mount(<ToggleBox show={true} />)
+    let box = container.querySelector('div')!
+    assert.equal(box.textContent, 'Leaving')
+
+    render(<ToggleBox show={false} />)
+    await startedPromise
+    // Still attached while persistNode promise is pending
+    assert.equal(box.parentNode, container)
+    assert.equal(removed, false)
+
+    resolveExit()
+    await removedPromise
+    assert.equal(box.parentNode, null)
+    assert.equal(removed, true)
     cleanup()
   })
 })

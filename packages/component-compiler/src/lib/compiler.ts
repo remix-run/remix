@@ -84,7 +84,7 @@ const VDOM_ONLY_IMPORTS = wordSet(
 )
 const JSX_RUNTIME_FNS = wordSet('jsx jsxs jsxDEV')
 const RESERVED_IDENT_RE =
-  /\b_(?:s|st|h|p|c|o|n|ap|block|checkHydrateEdit|claimChildCursor|claimTail|cls|comp|compiled|createRoot|css|cssDyn|cssPick|ctrl|def|dyn|each|eachComp|empty|initOption|initSelect|kc|kl|on|onBind|refBind|sl|sole|soleMix|sp|styleObj|svg|thunk|ssr[A-Z]\w*|(?:[abcli]|cm|ps)\d+)\b/
+  /\b_(?:s|st|h|p|c|o|n|ap|block|checkHydrateEdit|claimChildCursor|claimTail|cls|comp|compiled|createRoot|css|cssDyn|cssPick|ctrl|def|dyn|each|eachComp|el|empty|initOption|initSelect|kc|kl|mix|on|onBind|refBind|sl|sole|soleMix|sp|styleObj|svg|thunk|ssr[A-Z]\w*|(?:[abcli]|cm|ps)\d+)\b/
 const REMIX_COMPONENT_SPECIFIERS = new Set(['@remix-run/component', 'remix/component'])
 const REMIX_JSX_RUNTIME_SPECIFIERS = new Set([
   '@remix-run/component/jsx-runtime',
@@ -147,12 +147,15 @@ class ParsedHostAttrs {
   hasStyleObject = false
   dynamicAttrs: Array<[string, string]> = []
   mixins: CompiledMixin[] = []
+  hasCustomMix = false
+  customMixProps: Array<[string, string]> = []
   valueExpr: string | null = null
   checkedExpr: string | null = null
   defaultValueExpr: string | null = null
 
   needsRef(): boolean {
     return (
+      this.hasCustomMix ||
       this.dynamicClassExprs.length > 0 ||
       this.dynamicStyleProps.length > 0 ||
       this.dynamicStyleObjExpr !== null ||
@@ -177,6 +180,7 @@ class BlockBuildContext {
   nextCacheIdx = 0
   nextCssPickIdx = 0
   nextCssDynIdx = 0
+  nextMixIdx = 0
   nextUid = 0
   staticCss: string[] = []
   initLines: string[] = []
@@ -200,6 +204,7 @@ interface MapCallInfo {
   itemParam: string
   indexParam: string | null
   preambleSource: string
+  hasHeaderJsx: boolean
   returnEl: JSXElement
 }
 
@@ -380,9 +385,11 @@ class FileCompiler {
       return `${this.use('_empty')}(${slotVar})`
     }
     if (u.type === 'ConditionalExpression') {
+      if (containsJsx(u.test)) this.usesVdomFallback = true
       return `if (${this.slice(u.test)}) { ${this.compileRenderExpression(u.consequent, slotVar)} } else { ${this.compileRenderExpression(u.alternate, slotVar)} }`
     }
     if (u.type === 'LogicalExpression' && u.operator === '&&') {
+      if (containsJsx(u.left)) this.usesVdomFallback = true
       return `if (${this.slice(u.left)}) { ${this.compileRenderExpression(u.right, slotVar)} } else { ${this.use('_empty')}(${slotVar}) }`
     }
     if (u.type === 'JSXElement') return this.compileJsxElementIntoSlot(u, slotVar, false)
@@ -401,6 +408,7 @@ class FileCompiler {
       }
       this.usesVdomFallback = true
     }
+    if (containsJsx(expr)) this.usesVdomFallback = true
     return `${this.use('_dyn')}(${slotVar}, ${this.slice(expr)})`
   }
 
@@ -504,6 +512,11 @@ class FileCompiler {
               `${this.use('_thunk')}(${compiled.defName}, ${patchParams} => {\n${compiled.patchBody}\n}${keyExpr ? `, ${keyExpr}` : ''})`,
             )
           }
+        } else if (tagInfo && tagInfo.isComponent && !this.isSpecialComponent(tagInfo.name)) {
+          let { spreadParts, keyExpr } = this.extractComponentProps(child, true)
+          parts.push(
+            `${this.use('_el')}(${tagInfo.name}, { ${spreadParts.join(', ')} }${keyExpr ? `, ${keyExpr}` : ''})`,
+          )
         } else {
           this.usesVdomFallback = true
           parts.push(this.slice(child))
@@ -547,7 +560,7 @@ class FileCompiler {
       if (attr.type === 'JSXSpreadAttribute') return false
       let name = getJsxAttrName(attr)
       if (!name || RAW_HTML_PROPS.has(name.toLowerCase())) return false
-      if (name === 'mix' && !this.parseStaticMixAttr(attr, false)) return false
+      if (isSsr && name === 'mix' && !this.parseStaticMixAttr(attr, false)) return false
       if (
         isSsr &&
         tagInfo.name === 'input' &&
@@ -642,10 +655,32 @@ class FileCompiler {
   ): ParsedHostAttrs {
     let out = new ParsedHostAttrs()
 
+    if (!isSsr) {
+      let hasCustomMix = el.openingElement.attributes.some(
+        (attr) =>
+          attr.type === 'JSXAttribute' &&
+          getJsxAttrName(attr) === 'mix' &&
+          !this.parseStaticMixAttr(attr, false),
+      )
+      if (hasCustomMix) {
+        out.hasCustomMix = true
+        for (let attr of el.openingElement.attributes) {
+          if (attr.type !== 'JSXAttribute') continue
+          let name = getJsxAttrName(attr)
+          if (!name || name === 'key') continue
+          if (name !== 'mix' && !isAllowedHostPropName(name)) continue
+          if (record && attr.value && containsJsx(attr.value)) this.usesVdomFallback = true
+          out.customMixProps.push([name, this.getJsxAttrValueExpr(attr)])
+        }
+        return out
+      }
+    }
+
     for (let attr of el.openingElement.attributes) {
       if (attr.type !== 'JSXAttribute') continue
       let name = getJsxAttrName(attr)
       if (!name || name === 'key') continue
+      if (record && !isSsr && attr.value && containsJsx(attr.value)) this.usesVdomFallback = true
 
       if (name === 'mix') {
         let parsed = this.parseStaticMixAttr(attr, record)
@@ -918,7 +953,14 @@ class FileCompiler {
 
     ctx.htmlParts.push(`<${tag}${attrs.staticAttrs.join('')}>`)
 
-    if (nodeVar) {
+    if (nodeVar && attrs.hasCustomMix) {
+      ctx.hasCleanup = ctx.needsEnv = true
+      let propsLit = `{ ${attrs.customMixProps.map(([k, v]) => `${formatPropKey(k)}: ${v}`).join(', ')} }`
+      let svgTail = isSvg || dynamicSvg ? `, ${isSvgExpr}` : ''
+      ctx.patchLines.push(
+        `${this.use('_mix')}(${st}, ${st}.${nodeVar}, ${JSON.stringify(tag)}, ${propsLit}, ${h}, ${ctx.nextMixIdx++}${svgTail})`,
+      )
+    } else if (nodeVar) {
       let hydrateEditVar: string | null = null
       if (isControlledForm && tag !== 'select') {
         hydrateEditVar = `he${ctx.nextUid++}`
@@ -1349,13 +1391,19 @@ class FileCompiler {
     let curArg = soleChild ? ', _h' : childCursorVar ? `, ${childCursorVar}` : ''
     ctx.initLines.push(`let ${slotVar} = ${this.use('_sl')}(${parentVar}, ${envExpr}${curArg})`)
     ctx.disposableVars.push(slotVar)
-    ctx.patchLines.push(
-      child.type === 'JSXElement'
-        ? this.compileJsxElementIntoSlot(child, `${this.st}.${slotVar}`, isSvg)
-        : child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression'
-          ? this.compileRenderExpression(child.expression, `${this.st}.${slotVar}`)
-          : `${this.use('_dyn')}(${this.st}.${slotVar}, ${this.slice(child)})`,
-    )
+    let patchCode: string
+    if (child.type === 'JSXElement') {
+      patchCode = this.compileJsxElementIntoSlot(child, `${this.st}.${slotVar}`, isSvg)
+    } else if (
+      child.type === 'JSXExpressionContainer' &&
+      child.expression.type !== 'JSXEmptyExpression'
+    ) {
+      patchCode = this.compileRenderExpression(child.expression, `${this.st}.${slotVar}`)
+    } else {
+      if (containsJsx(child)) this.usesVdomFallback = true
+      patchCode = `${this.use('_dyn')}(${this.st}.${slotVar}, ${this.slice(child)})`
+    }
+    ctx.patchLines.push(patchCode)
     return slotVar
   }
 
@@ -1387,6 +1435,7 @@ class FileCompiler {
 
     let returnEl: JSXElement | null = null
     let preambleSource = ''
+    let hasPreambleJsx = false
     if (cb.body.type === 'BlockStatement' && cb.body.body.length > 0) {
       let last = cb.body.body[cb.body.body.length - 1]
       let preambleStmts = cb.body.body.slice(0, -1)
@@ -1399,6 +1448,7 @@ class FileCompiler {
         if (ret.type === 'JSXElement') {
           returnEl = ret
           preambleSource = preambleStmts.map((s) => this.slice(s)).join('; ')
+          hasPreambleJsx = preambleStmts.some(containsJsx)
         }
       }
     } else if (cb.body.type !== 'BlockStatement') {
@@ -1412,6 +1462,7 @@ class FileCompiler {
           itemParam: cb.params[0].name,
           indexParam: cb.params[1]?.type === 'Identifier' ? cb.params[1].name : null,
           preambleSource,
+          hasHeaderJsx: hasPreambleJsx || containsJsx(u.callee.object),
           returnEl,
         }
       : null
@@ -1452,6 +1503,7 @@ class FileCompiler {
 
     if (tagInfo.isComponent) {
       if (keyFnExpr === null || this.isSpecialComponent(tagInfo.name)) return null
+      if (mapInfo.hasHeaderJsx) this.usesVdomFallback = true
       let { hasSpread, propsEntries, spreadParts } = this.extractComponentProps(
         mapInfo.returnEl,
         true,
@@ -1473,6 +1525,7 @@ class FileCompiler {
     }
 
     if (!this.canCompileHostElement(mapInfo.returnEl)) return null
+    if (mapInfo.hasHeaderJsx) this.usesVdomFallback = true
     let itemBlock = this.compileHostBlock(mapInfo.returnEl, isSvg, true)
     let listVar = `l${ctx.nextSlotId++}`
     ctx.initFields.push(listVar)
@@ -2641,8 +2694,21 @@ function unwrapParens(expr: Expression): Expression {
   return cur
 }
 
+function getJsxMemberName(node: Node): string | null {
+  if (node.type === 'JSXIdentifier') return node.name
+  if (node.type === 'JSXMemberExpression') {
+    let obj = getJsxMemberName(node.object)
+    return obj ? `${obj}.${node.property.name}` : null
+  }
+  return null
+}
+
 function getJsxTagInfo(el: JSXElement): { name: string; isComponent: boolean } | null {
   let nameNode = el.openingElement.name
+  if (nameNode.type === 'JSXMemberExpression') {
+    let name = getJsxMemberName(nameNode)
+    return name ? { name, isComponent: true } : null
+  }
   if (nameNode.type !== 'JSXIdentifier') return null
   let name = nameNode.name
   if (syntheticComponentTags.has(nameNode)) return { name, isComponent: true }

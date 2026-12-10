@@ -1,4 +1,4 @@
-import type { Component, Context, FrameHandle } from '../component.ts'
+import type { Component, ComponentHandle, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
   getAbortError,
@@ -7,12 +7,15 @@ import {
   isRemixElement,
   jsx,
   MIXIN_RUNTIME,
+  normalizeElementProps,
   setDefaultMixinDriver,
+  type ElementFunction,
   type ElementProps,
   type Key,
   type RemixElement,
   type TypedEventTarget,
 } from '../vnode.ts'
+import { EMPTY_PROPS, ROOT_VNODE } from '../core.ts'
 import {
   findContextFromAncestry,
   HostAux,
@@ -24,6 +27,7 @@ import {
   type CommittedHostNode,
   type HostNode,
   type ReconcileContext,
+  type RootVNode,
   type RuntimeHostProps,
   type Scheduler,
   type SchedulerPhaseEvent,
@@ -377,6 +381,14 @@ export interface MixinRuntime {
   dispatchUpdate(type: SchedulerPhaseType): void
 }
 
+export interface BlockMixState {
+  node: CommittedHostNode
+  parent: RootVNode
+  bound: boolean
+  disposed: boolean
+  dispose(detach: boolean, removeDom?: () => void): boolean
+}
+
 export interface MixinDriver {
   persistedNodes: Set<CommittedHostNode>
   reclaim(
@@ -393,6 +405,18 @@ export interface MixinDriver {
     prevState?: MixinRuntime,
   ): RuntimeHostProps
   shouldDispatchInline(node: Node): boolean
+  syncBlockHost(
+    prev: BlockMixState | undefined,
+    el: Element,
+    tag: string,
+    rawProps: ElementProps,
+    context: ReconcileContext,
+    ctxMap: Map<ElementFunction, ComponentHandle> | undefined,
+    getContext: ((type: ElementFunction) => unknown) | undefined,
+    blockParent: { kind: string; _parent?: any } | null,
+    isSvg: boolean,
+    hydrating: boolean,
+  ): BlockMixState
 }
 
 let persistedRemovalToken = 0
@@ -429,6 +453,112 @@ const mixinDriver: MixinDriver = {
       !activeSchedulerUpdateParents?.length ||
       !activeSchedulerUpdateParents.some((p) => p instanceof Node && p.contains(node))
     )
+  },
+  syncBlockHost(
+    prev,
+    el,
+    tag,
+    rawProps,
+    context,
+    ctxMap,
+    getContext,
+    blockParent,
+    isSvg,
+    hydrating,
+  ) {
+    let props = normalizeElementProps(rawProps)
+    let state = prev
+    if (!state) {
+      let parent: RootVNode = {
+        kind: 'root',
+        type: ROOT_VNODE,
+        _children: [],
+        _svg: isSvg,
+        _ctx: ctxMap,
+        _getContext: getContext,
+        _blockParent: blockParent,
+      }
+      let node: CommittedHostNode = {
+        kind: 'host',
+        type: tag,
+        key: undefined,
+        props,
+        _mp: EMPTY_PROPS,
+        _children: [],
+        _dom: el,
+        _parent: parent,
+        _svg: isSvg,
+        _ctx: ctxMap,
+        _cleanup: 0,
+      }
+      state = {
+        node,
+        parent,
+        bound: false,
+        disposed: false,
+        dispose(detach, removeDom) {
+          if (state!.disposed) return false
+          state!.disposed = true
+          let mix = node._aux?.mix
+          if (detach && removeDom && mix?.hasBeforeRemove && el.parentNode) {
+            let deferred = mix.deferRemoval(node, el.parentNode, context, () => {
+              node._aux?.ctrl?.dispose(false)
+              mix.teardown()
+              removeDom()
+            })
+            if (deferred) return true
+          }
+          node._aux?.ctrl?.dispose(false)
+          mix?.teardown()
+          return false
+        },
+      }
+    } else {
+      state.parent._ctx = ctxMap
+      state.parent._getContext = getContext
+      state.parent._blockParent = blockParent
+      state.node._ctx = ctxMap
+      state.node.props = props
+    }
+
+    let node = state.node
+    let prevMp = node._mp
+    let next = mixinDriver.resolve(
+      node,
+      state.parent,
+      context.frame,
+      context.scheduler,
+      node._aux?.mix,
+    )
+    let nm = (
+      context.frame.$runtime as
+        | {
+            nonceManager?: {
+              resolveResourceNonce(
+                type: string,
+                props: RuntimeHostProps,
+                parent: VNodeParent,
+              ): RuntimeHostProps
+            }
+          }
+        | undefined
+    )?.nonceManager
+    if (nm) next = nm.resolveResourceNonce(tag, next, state.parent)
+    patchHostProps(prevMp, next, el, isSvg, hydrating, tag)
+    node._mp = next
+    syncHostControls(node, context.scheduler)
+    if (!state.bound && node._aux?.mix) {
+      state.bound = true
+      let st = state
+      context.scheduler.enqueueCommitPhase([
+        () => {
+          if (!st.disposed && el.parentNode) {
+            node._aux?.mix?.bind(node, context, false, el.parentNode)
+          }
+        },
+      ])
+    }
+    return state
   },
 }
 

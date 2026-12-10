@@ -113,7 +113,7 @@ describe('compileRemixBlocks', () => {
     assert.ok(code.includes('_eachComp('))
   })
 
-  it('falls back cleanly to _dyn for unsupported host patterns like spreads and custom mixins', () => {
+  it('falls back cleanly to _dyn for unsupported host patterns like spreads while compiling custom mixins with _mix', () => {
     let code = compileValid(
       `
       import { createMixin } from '@remix-run/component'
@@ -132,7 +132,8 @@ describe('compileRemixBlocks', () => {
     )
     assert.ok(code.includes('_dyn('))
     assert.ok(code.includes('<span {...handle.props.attrs}>spread</span>'))
-    assert.ok(code.includes('<p mix={custom()}>custom</p>'))
+    assert.ok(code.includes('_mix('))
+    assert.ok(!code.includes('<p mix={custom()}>custom</p>'))
   })
 
   it('does not transform createMixin setup functions (zero-param or parameterized)', () => {
@@ -704,7 +705,7 @@ describe('compileRemixBlocks', () => {
     // createMixin call via namespace is not compiled as a component
     assert.ok(nsCode.includes('<h.element title="x" />'))
 
-    // Local variable shadowing `css` falls back to _dyn instead of pre-hashing as Remix css()
+    // Local variable shadowing `css` compiles via runtime _mix instead of pre-hashing as Remix css()
     let shadowedCode = compileValid(
       `
       import { css } from 'remix/component'
@@ -719,8 +720,9 @@ describe('compileRemixBlocks', () => {
       `,
       { filename: 'shadowed.tsx' },
     )
-    assert.ok(shadowedCode.includes('_dyn('))
+    assert.ok(shadowedCode.includes('_mix('))
     assert.ok(!shadowedCode.includes('_css('))
+    assert.ok(!shadowedCode.includes('_cssDyn('))
   })
 
   it('avoids identifier collisions when user code uses reserved _ names on client and SSR', async () => {
@@ -776,5 +778,88 @@ describe('compileRemixBlocks', () => {
 
     let html = await renderToString(createElement(SsrCollide, { c: 'ctx-val', o: 'out-val' }))
     assert.equal(html, '<p title="ctx-val">out-val</p>')
+  })
+
+  it('keeps createRoot (does not rewrite to _createRoot) when _dyn falls back to raw JSX', () => {
+    let code = compileValid(
+      `
+      import { createRoot } from '@remix-run/component'
+      import type { Handle } from '@remix-run/component'
+      function App(handle: Handle<{ items: Array<Record<string, string>> }>) {
+        return () => (
+          <div>
+            {handle.props.items.map((item) => <span {...item} />)}
+          </div>
+        )
+      }
+      createRoot(document.body).render(<App items={[]} />)
+      `,
+      { filename: 'dyn-fallback-root.tsx' },
+    )
+    assert.ok(code.includes('_dyn('))
+    assert.ok(code.includes('<span {...item} />'))
+    assert.ok(code.includes("import { createRoot } from '@remix-run/component'"))
+    assert.ok(!code.includes('_createRoot'))
+  })
+
+  it('compiles member-expression JSX components, nested component children, and custom mixins without VDOM fallback', () => {
+    let source = `
+      import { createRoot, on } from '@remix-run/component'
+      import type { Handle } from '@remix-run/component'
+      declare const tabs: any
+      declare const dialog: any
+
+      export function App(handle: Handle<{ label: string; items: Array<{ id: string; title: string }> }>) {
+        return () => (
+          <tabs.Context defaultValue="a">
+            <div mix={tabs.list()}>
+              <button type="button" mix={[tabs.tab('a'), on('click', () => {})]}>
+                <span>{handle.props.label}</span>
+              </button>
+            </div>
+            <tabs.Panel value="a">
+              <section>
+                {handle.props.items.map((item) => (
+                  <dialog.Context key={item.id}>
+                    <button mix={dialog.trigger()}>{item.title}</button>
+                  </dialog.Context>
+                ))}
+              </section>
+            </tabs.Panel>
+          </tabs.Context>
+        )
+      }
+      createRoot(document.body).render(<App label="Tab A" items={[]} />)
+    `
+    let clientCode = compileValid(source, { filename: 'ui-app.tsx', target: 'client' })
+    assert.ok(clientCode.includes('_comp(_s, tabs.Context,'))
+    assert.ok(clientCode.includes('_el(tabs.Panel,'))
+    assert.ok(clientCode.includes('_eachComp('))
+    assert.ok(clientCode.includes('dialog.Context'))
+    assert.ok(clientCode.includes('_mix('))
+    assert.ok(clientCode.includes('_sole('))
+    assert.ok(!clientCode.includes('_dyn('))
+    // No uncompiled JSX remains, so createRoot rewrites cleanly to standalone _createRoot
+    assert.ok(clientCode.includes('_createRoot as createRoot'))
+
+    let ssrCode = compileValid(source, { filename: 'ui-app.tsx', target: 'server' })
+    assert.ok(ssrCode.includes('_ssrComp(_c, _o, tabs.Context,'))
+
+    // Custom mixins on host elements in a compiled SSR tree fall back to _ssrNode so composeServerMixins runs
+    let ssrMixCode = compileValid(
+      `
+      declare const tabs: any
+      export function Panel() {
+        return () => (
+          <section>
+            <div mix={tabs.list()}>hi</div>
+          </section>
+        )
+      }
+      `,
+      { filename: 'ssr-mix.tsx', target: 'server' },
+    )
+    assert.ok(ssrMixCode.includes('_o.html += "<section>"'))
+    assert.ok(ssrMixCode.includes('_ssrNode(_c, _o, <div mix={tabs.list()}>hi</div>)'))
   })
 })
