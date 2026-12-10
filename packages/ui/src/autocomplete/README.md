@@ -173,6 +173,7 @@ Listens for bubbling `AutocompleteChangeEvent` (`rmx:autocomplete-change`) event
 - `ArrowDown` and `ArrowUp` loop through the input (`aria-activedescendant` cleared) so keyboard users can return to their typed text without closing the popup.
 - `Enter` selects the highlighted option and prevents form submission. When no option is highlighted, `Enter` closes the popup without preventing default so forms submit normally.
 - Keyboard navigation and dismissal are ignored during IME composition.
+- If your suggestion list is static and does not filter as the user types, set `aria-autocomplete="none"` (or `"inline"` with `inlinePreview`) on the `<input>`.
 - Selecting an option reports `reason: 'option-select'` so async search handlers can avoid firing redundant requests.
 
 ## When To Use Something Else

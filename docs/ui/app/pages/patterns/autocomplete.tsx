@@ -322,6 +322,11 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             clearing typed text. When closed, <code>Escape</code> is left alone.
           </li>
           <li>Keyboard navigation and dismissal are ignored during IME composition.</li>
+          <li>
+            If your suggestion list is static and does not filter as the user types, set{' '}
+            <code>aria-autocomplete="none"</code> (or <code>"inline"</code> with{' '}
+            <code>inlinePreview</code>) on the <code>&lt;input&gt;</code>.
+          </li>
         </ul>
       </Section>
       <Section id="api-reference" title="API reference">
