@@ -1,116 +1,123 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 
-import { createNowPlayingStore, type PlayerAlbum, type PlayerTrack } from './now-playing-store.ts'
-import {
-  composeTrack,
-  hashTrackSeed,
-  type PlaybackHandle,
-  type TrackComposition,
-} from './record-synth.ts'
+import { createNowPlayingStore, type PlayerAlbum } from './now-playing-store.ts'
 
-const SAMPLE_ALBUM: PlayerAlbum = {
+const FIRST_ALBUM: PlayerAlbum = {
   slug: 'overpass-stereo',
   title: 'Overpass Stereo',
   artist: 'Signal Nine',
-  genre: 'rock',
-  href: '/albums/overpass-stereo',
-  coverThumbnailUrl: '/assets/cover.webp',
+  coverThumbnailUrl: '/assets/overpass-stereo.webp',
+  previewTitle: 'Opening Static',
+  previewUrl: '/audio/opening-static.mp3',
 }
 
-const SAMPLE_TRACKS: PlayerTrack[] = [
-  { side: 'A', position: 1, title: 'Opening Static' },
-  { side: 'A', position: 2, title: 'Concrete Echo' },
-  { side: 'B', position: 1, title: 'Night Bus' },
-]
+const SECOND_ALBUM: PlayerAlbum = {
+  slug: 'night-bus',
+  title: 'Night Bus',
+  artist: 'Concrete Echo',
+  coverThumbnailUrl: '/assets/night-bus.webp',
+  previewTitle: 'Last Stop',
+  previewUrl: '/audio/last-stop.mp3',
+}
 
-interface FakeTrackRun {
-  context: BaseAudioContext
-  composition: TrackComposition
+const CLIP_DURATION = 12.5
+
+interface FakeClipSource {
+  context: AudioContext
+  buffer: AudioBuffer | null
+  onended: (() => void) | null
+  started: boolean
   stopped: boolean
-  currentTime: number
-  finish(): void
 }
 
 function createHarness(options: { deferLoad?: boolean; failFirstLoad?: boolean } = {}) {
   let contextCreations = 0
   let suspendCalls = 0
   let resumeCalls = 0
-  let loadCalls = 0
   let state: AudioContextState = 'running'
-  let runs: FakeTrackRun[] = []
+  let currentTime = 0
+  let clipUrls: string[] = []
+  let sources: FakeClipSource[] = []
+  let closed: string[] = []
   let loadDeferred = Promise.withResolvers<void>()
 
-  let synthModule = {
-    hashTrackSeed,
-    composeTrack,
-    playTrack(context: BaseAudioContext, composition: TrackComposition): PlaybackHandle {
-      let ended = Promise.withResolvers<void>()
-      let run: FakeTrackRun = {
-        context,
-        composition,
-        stopped: false,
-        currentTime: 0,
-        finish() {
-          ended.resolve()
-        },
-      }
-      runs.push(run)
-      return {
-        ended: ended.promise,
-        getCurrentTime() {
-          return run.currentTime
-        },
-        stop() {
-          run.stopped = true
-          ended.resolve()
-        },
-      }
-    },
+  function createFakeContext(name: string) {
+    let context = {
+      get state() {
+        return state
+      },
+      get currentTime() {
+        return currentTime
+      },
+      destination: {} as AudioDestinationNode,
+      async suspend() {
+        suspendCalls++
+        state = 'suspended'
+      },
+      async resume() {
+        resumeCalls++
+        state = 'running'
+      },
+      async close() {
+        closed.push(name)
+      },
+      createBufferSource() {
+        let source: FakeClipSource = {
+          context,
+          buffer: null,
+          onended: null,
+          started: false,
+          stopped: false,
+        }
+        sources.push(source)
+        return Object.assign(source, {
+          connect() {},
+          disconnect() {},
+          start() {
+            source.started = true
+          },
+          stop() {
+            source.stopped = true
+          },
+        })
+      },
+    } as unknown as AudioContext
+    return context
   }
 
   let store = createNowPlayingStore({
     createContext() {
       contextCreations++
       state = 'running'
-      return {
-        get state() {
-          return state
-        },
-        destination: {} as AudioDestinationNode,
-        async suspend() {
-          suspendCalls++
-          state = 'suspended'
-        },
-        async resume() {
-          resumeCalls++
-          state = 'running'
-        },
-      } as unknown as AudioContext
+      return createFakeContext('store')
     },
-    async loadSynth() {
-      loadCalls++
-      if (options.failFirstLoad && loadCalls === 1) {
-        throw new Error('Network error loading synth')
+    async loadClip(_context, url) {
+      clipUrls.push(url)
+      if (options.failFirstLoad && clipUrls.length === 1) {
+        throw new Error('Network error loading clip')
       }
       if (options.deferLoad) {
         await loadDeferred.promise
       }
-      return synthModule
+      return { duration: CLIP_DURATION } as AudioBuffer
     },
   })
 
   return {
     store,
-    runs,
+    clipUrls,
+    sources,
+    closed,
+    createFakeContext,
+    advanceTime(seconds: number) {
+      currentTime += seconds
+    },
     resolveLoad() {
       loadDeferred.resolve()
     },
     get contextCreations() {
       return contextCreations
-    },
-    get loadCalls() {
-      return loadCalls
     },
     get suspendCalls() {
       return suspendCalls
@@ -137,155 +144,119 @@ describe('now playing store', () => {
   it('adopts an AudioContext created during the click and closes extra ones', async () => {
     let harness = createHarness()
     let { store } = harness
-    let closed: string[] = []
-    function createGestureContext(name: string) {
-      return {
-        state: 'running',
-        destination: {},
-        async close() {
-          closed.push(name)
-        },
-        async resume() {},
-        async suspend() {},
-      } as unknown as AudioContext
-    }
 
-    let first = createGestureContext('first')
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0, first)
+    let first = harness.createFakeContext('first')
+    store.playAlbum(FIRST_ALBUM, first)
     assert.equal(harness.contextCreations, 0)
-    await waitFor(store, () => harness.runs.length === 1)
-    assert.equal(harness.runs[0]!.context, first)
+    await waitFor(store, () => harness.sources.length === 1)
+    assert.equal(harness.sources[0]!.context, first)
 
     // The open context is kept, so a later gesture context is closed instead of replacing it.
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 1, createGestureContext('second'))
-    await waitFor(store, () => harness.runs.length === 2)
-    assert.equal(harness.runs[1]!.context, first)
-    assert.deepEqual(closed, ['second'])
+    store.playAlbum(SECOND_ALBUM, harness.createFakeContext('second'))
+    await waitFor(store, () => harness.sources.length === 2)
+    assert.equal(harness.sources[1]!.context, first)
+    assert.deepEqual(harness.closed, ['second'])
   })
 
-  it('lazily creates one AudioContext synchronously, loads synth once, and toggles on the current track', async () => {
+  it('lazily creates one AudioContext synchronously, loads the preview, and toggles on the same album', async () => {
     let harness = createHarness()
     let { store } = harness
 
     assert.equal(harness.contextCreations, 0)
-    assert.equal(harness.loadCalls, 0)
+    assert.deepEqual(harness.clipUrls, [])
     assert.equal(store.status, 'idle')
-    let initialTrack = store.currentTrack
-    assert.equal(initialTrack, null)
+    let initialAlbum = store.album
+    assert.equal(initialAlbum, null)
 
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
+    store.playAlbum(FIRST_ALBUM)
     assert.equal(harness.contextCreations, 1)
     assert.equal(store.status, 'playing')
-    assert.equal(store.currentIndex, 0)
-    assert.equal(store.currentTrack?.title, 'Opening Static')
+    assert.equal(store.album?.previewTitle, 'Opening Static')
 
-    await waitFor(store, () => harness.runs.length === 1)
-    assert.equal(harness.loadCalls, 1)
-    assert.equal(store.duration, 30)
-    assert.equal(store.hasPrev, true)
-    assert.equal(store.hasNext, true)
+    await waitFor(store, () => harness.sources.length === 1)
+    let source = harness.sources[0]!
+    assert.deepEqual(harness.clipUrls, ['/audio/opening-static.mp3'])
+    assert.equal(source.started, true)
+    assert.equal(source.buffer?.duration, CLIP_DURATION)
+    assert.equal(store.duration, CLIP_DURATION)
 
-    harness.runs[0]!.currentTime = 4.25
+    harness.advanceTime(4.25)
     assert.equal(store.elapsed, 4.25)
 
-    // Calling playAlbum for the active track toggles pause/resume instead of restarting.
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
+    // Calling playAlbum for the active album toggles pause/resume instead of restarting.
+    store.playAlbum(FIRST_ALBUM)
     assert.equal(store.status, 'paused')
     assert.equal(harness.suspendCalls, 1)
-    assert.equal(harness.runs.length, 1)
+    assert.equal(harness.sources.length, 1)
 
     store.toggle()
     assert.equal(store.status, 'playing')
     assert.equal(harness.resumeCalls, 1)
-    assert.equal(harness.runs.length, 1)
+    assert.equal(harness.sources.length, 1)
   })
 
-  it('restarts on prev() past 3s or on track 1, goes back within 3s, and respects next() bounds', async () => {
+  it('switches albums while paused, stopping the old clip and ignoring its late ended event', async () => {
     let harness = createHarness()
     let { store } = harness
 
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
-    await waitFor(store, () => harness.runs.length === 1)
+    store.playAlbum(FIRST_ALBUM)
+    await waitFor(store, () => harness.sources.length === 1)
 
-    // On track 1 with elapsed <= 3s, prev() restarts track 1.
-    harness.runs[0]!.currentTime = 1.2
-    store.prev()
-    await waitFor(store, () => harness.runs.length === 2)
-    assert.equal(store.currentIndex, 0)
-    assert.equal(harness.runs[0]!.stopped, true)
-
-    // Skip while paused resumes playback.
+    // A paused source never fires `ended` on its own, so switching has to stop it.
     store.toggle()
     assert.equal(store.status, 'paused')
-    store.next()
-    await waitFor(store, () => harness.runs.length === 3)
+    store.playAlbum(SECOND_ALBUM)
+    assert.equal(harness.sources[0]!.stopped, true)
     assert.equal(store.status, 'playing')
-    assert.equal(store.currentIndex, 1)
     assert.equal(harness.resumeCalls, 1)
+    await waitFor(store, () => harness.sources.length === 2)
+    assert.equal(store.album?.slug, SECOND_ALBUM.slug)
+    assert.deepEqual(harness.clipUrls, ['/audio/opening-static.mp3', '/audio/last-stop.mp3'])
 
-    // On track 2 with elapsed > 3s, prev() restarts track 2 instead of going to track 1.
-    harness.runs[2]!.currentTime = 4.5
-    store.prev()
-    await waitFor(store, () => harness.runs.length === 4)
-    assert.equal(store.currentIndex, 1)
-    assert.equal(harness.runs[2]!.stopped, true)
-
-    // On track 2 with elapsed <= 3s, prev() goes back to track 1.
-    harness.runs[3]!.currentTime = 2.0
-    store.prev()
-    await waitFor(store, () => harness.runs.length === 5)
-    assert.equal(store.currentIndex, 0)
-
-    // next() stops at the last track.
-    store.next()
-    await waitFor(store, () => harness.runs.length === 6)
-    store.next()
-    await waitFor(store, () => harness.runs.length === 7)
-    assert.equal(store.currentIndex, 2)
-    assert.equal(store.hasNext, false)
-    store.next()
-    assert.equal(store.currentIndex, 2)
-    assert.equal(harness.runs.length, 7)
+    // The first album's source reporting `ended` late must not pause the second album.
+    harness.sources[0]!.onended?.()
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(store.status, 'playing')
+    assert.equal(store.album?.slug, SECOND_ALBUM.slug)
   })
 
-  it('auto-advances on natural end, pauses at track 1 after the last track, and replays on toggle()', async () => {
+  it('pauses at the start when the preview ends, replays on toggle(), and stops cleanly', async () => {
     let harness = createHarness()
     let { store } = harness
 
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 1)
-    await waitFor(store, () => harness.runs.length === 1)
-    assert.equal(store.currentIndex, 1)
+    let changes = 0
+    let controller = new AbortController()
+    store.subscribe(() => {
+      changes++
+    }, controller.signal)
 
-    harness.runs[0]!.finish()
-    await waitFor(store, () => harness.runs.length === 2)
-    assert.equal(store.status, 'playing')
-    assert.equal(store.currentIndex, 2)
-    assert.equal(store.currentTrack?.title, 'Night Bus')
+    store.playAlbum(FIRST_ALBUM)
+    await waitFor(store, () => harness.sources.length === 1)
 
-    // Last track ends naturally: stay on the album, paused at track 1, ready to replay.
-    harness.runs[1]!.finish()
+    // The preview ends naturally: stay on the album, paused, ready to replay.
+    harness.sources[0]!.onended?.()
     await waitFor(store, () => store.status === 'paused')
-    assert.equal(store.album?.slug, SAMPLE_ALBUM.slug)
-    assert.equal(store.currentIndex, 0)
-    assert.equal(store.currentTrack?.title, 'Opening Static')
+    assert.equal(store.album?.slug, FIRST_ALBUM.slug)
     assert.equal(store.elapsed, 0)
     assert.equal(store.duration, 30)
 
-    // toggle() from end-of-record paused state starts track 1 fresh.
     store.toggle()
-    await waitFor(store, () => harness.runs.length === 3)
+    await waitFor(store, () => harness.sources.length === 2)
     assert.equal(store.status, 'playing')
-    assert.equal(store.currentIndex, 0)
 
-    // Only stop() returns to idle and clears the queue.
+    // Only stop() returns to idle, and an aborted subscriber hears nothing more.
+    let changesBeforeAbort = changes
+    controller.abort()
     store.stop()
     assert.equal(store.status, 'idle')
     assert.equal(store.album, null)
-    assert.equal(store.currentTrack, null)
     assert.equal(store.duration, 0)
+    assert.equal(harness.sources[1]!.stopped, true)
+    assert.equal(changes, changesBeforeAbort)
   })
 
-  it('recovers to idle on synth load failure and retries on the next play', async (t) => {
+  it('recovers to idle on clip load failure and retries on the next play', async (t) => {
     let errors: unknown[][] = []
     t.mock.method(console, 'error', (...args: unknown[]) => {
       errors.push(args)
@@ -294,29 +265,29 @@ describe('now playing store', () => {
     let harness = createHarness({ failFirstLoad: true })
     let { store } = harness
 
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
+    store.playAlbum(FIRST_ALBUM)
     await waitFor(store, () => store.status === 'idle')
 
-    assert.equal(harness.loadCalls, 1)
-    assert.equal(harness.runs.length, 0)
+    assert.equal(harness.clipUrls.length, 1)
+    assert.equal(harness.sources.length, 0)
     assert.equal(store.album, null)
     assert.equal(errors.length, 1)
 
-    // Next play retries the cleared synth import and succeeds.
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
-    await waitFor(store, () => harness.runs.length === 1)
-    assert.equal(harness.loadCalls, 2)
+    // Next play fetches the clip again and succeeds.
+    store.playAlbum(FIRST_ALBUM)
+    await waitFor(store, () => harness.sources.length === 1)
+    assert.equal(harness.clipUrls.length, 2)
     assert.equal(store.status, 'playing')
   })
 
-  it('plays nothing when stopped while the synth is still loading', async () => {
+  it('plays nothing when stopped while the clip is still loading', async () => {
     let harness = createHarness({ deferLoad: true })
     let { store } = harness
 
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
+    store.playAlbum(FIRST_ALBUM)
     assert.equal(harness.contextCreations, 1)
     assert.equal(store.status, 'playing')
-    assert.equal(harness.runs.length, 0)
+    assert.equal(harness.sources.length, 0)
 
     store.stop()
     assert.equal(store.status, 'idle')
@@ -325,70 +296,7 @@ describe('now playing store', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    assert.equal(harness.runs.length, 0)
+    assert.equal(harness.sources.length, 0)
     assert.equal(store.status, 'idle')
-  })
-
-  it('ignores stale ended promises after rapid skips and stops cleanly', async () => {
-    let staleEnded = Promise.withResolvers<void>()
-    let runIndex = 0
-    let stoppedCount = 0
-
-    let store = createNowPlayingStore({
-      createContext() {
-        return {
-          state: 'running',
-          destination: {} as AudioDestinationNode,
-          async suspend() {},
-          async resume() {},
-        } as unknown as AudioContext
-      },
-      async loadSynth() {
-        return {
-          hashTrackSeed,
-          composeTrack,
-          playTrack() {
-            let index = runIndex++
-            let deferred = index === 0 ? staleEnded : Promise.withResolvers<void>()
-            return {
-              ended: deferred.promise,
-              getCurrentTime: () => 0,
-              stop() {
-                stoppedCount++
-                // Simulate a slow teardown where track 0's ended resolves after track 1 starts.
-                if (index > 0) deferred.resolve()
-              },
-            }
-          },
-        }
-      },
-    })
-
-    let changes = 0
-    let controller = new AbortController()
-    store.subscribe(() => {
-      changes++
-    }, controller.signal)
-
-    store.playAlbum(SAMPLE_ALBUM, SAMPLE_TRACKS, 0)
-    await waitFor(store, () => runIndex === 1)
-
-    store.next()
-    await waitFor(store, () => runIndex === 2)
-    assert.equal(store.currentIndex, 1)
-    assert.equal(stoppedCount, 1)
-
-    // Resolving track 0's stale ended must not advance past track 1.
-    staleEnded.resolve()
-    await staleEnded.promise
-    await Promise.resolve()
-    assert.equal(store.currentIndex, 1)
-    assert.equal(store.status, 'playing')
-
-    let changesBeforeAbort = changes
-    controller.abort()
-    store.stop()
-    assert.equal(store.status, 'idle')
-    assert.equal(changes, changesBeforeAbort)
   })
 })

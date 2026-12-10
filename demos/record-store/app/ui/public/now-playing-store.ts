@@ -1,69 +1,68 @@
-import type * as RecordSynth from './record-synth.ts'
-import type { PlaybackHandle } from './record-synth.ts'
-
 export type PlayerStatus = 'idle' | 'playing' | 'paused'
 
 export interface PlayerAlbum {
   slug: string
   title: string
   artist: string
-  genre: string
-  href: string
   coverThumbnailUrl: string
-}
-
-export interface PlayerTrack {
-  side: string
-  position: number
-  title: string
+  // The album's preview is a recorded clip of one of its tracks.
+  previewTitle: string
+  previewUrl: string
 }
 
 export interface NowPlayingStore {
   readonly album: PlayerAlbum | null
-  readonly tracks: readonly PlayerTrack[]
-  readonly currentIndex: number
-  readonly currentTrack: PlayerTrack | null
   readonly status: PlayerStatus
   readonly elapsed: number
   readonly duration: number
-  readonly hasPrev: boolean
-  readonly hasNext: boolean
   getLevels(barCount: number): number[]
-  playAlbum(
-    album: PlayerAlbum,
-    tracks: readonly PlayerTrack[],
-    startIndex?: number,
-    context?: AudioContext,
-  ): void
+  playAlbum(album: PlayerAlbum, context?: AudioContext): void
   toggle(): void
-  next(): void
-  prev(): void
   stop(): void
   subscribe(listener: () => void, signal: AbortSignal): void
 }
 
-type SynthModule = Pick<typeof RecordSynth, 'composeTrack' | 'hashTrackSeed' | 'playTrack'>
-
 export interface CreateNowPlayingStoreOptions {
   createContext?: () => AudioContext
-  loadSynth?: () => Promise<SynthModule>
+  loadClip?: (context: AudioContext, url: string) => Promise<AudioBuffer>
 }
 
-const PREV_RESTART_THRESHOLD_SECONDS = 3
+function playClip(context: AudioContext, buffer: AudioBuffer, destination: AudioNode) {
+  let source = context.createBufferSource()
+  let ended = Promise.withResolvers<void>()
+  let startTime = context.currentTime
+  source.buffer = buffer
+  source.connect(destination)
+  source.onended = () => ended.resolve()
+  source.start()
+  return {
+    ended: ended.promise,
+    getCurrentTime: () => Math.min(buffer.duration, context.currentTime - startTime),
+    stop() {
+      // A source stopped while the context is suspended never fires `ended`.
+      ended.resolve()
+      source.stop()
+      source.disconnect()
+    },
+  }
+}
 
 export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}): NowPlayingStore {
   let createContext = options.createContext ?? (() => new AudioContext())
-  let loadSynthModule = options.loadSynth ?? (() => import('./record-synth.ts'))
-  let synthPromise: Promise<SynthModule> | null = null
+  let loadClip =
+    options.loadClip ??
+    (async (context, url) => {
+      let response = await fetch(url)
+      if (!response.ok) throw new Error(`${response.status} fetching ${url}`)
+      return context.decodeAudioData(await response.arrayBuffer())
+    })
   let target = new EventTarget()
 
   let audioContext: AudioContext | null = null
   let analyser: AnalyserNode | null = null
   let analyserBins: Uint8Array<ArrayBuffer> | null = null
-  let activeHandle: PlaybackHandle | null = null
+  let activeHandle: ReturnType<typeof playClip> | null = null
   let album: PlayerAlbum | null = null
-  let tracks: readonly PlayerTrack[] = []
-  let currentIndex = -1
   let status: PlayerStatus = 'idle'
   let duration = 0
   let generation = 0
@@ -71,11 +70,10 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
   function syncMediaSession() {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
     let session = navigator.mediaSession
-    let track = currentIndex >= 0 ? (tracks[currentIndex] ?? null) : null
-    if (status === 'idle' || !album || !track) {
+    if (status === 'idle' || !album) {
       session.metadata = null
       session.playbackState = 'none'
-      for (let action of ['play', 'pause', 'previoustrack', 'nexttrack', 'stop'] as const) {
+      for (let action of ['play', 'pause', 'stop'] as const) {
         try {
           session.setActionHandler(action, null)
         } catch {
@@ -86,7 +84,7 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     }
     if (typeof MediaMetadata !== 'undefined') {
       session.metadata = new MediaMetadata({
-        title: track.title,
+        title: album.previewTitle,
         artist: album.artist,
         album: album.title,
         artwork: [{ src: album.coverThumbnailUrl, sizes: '96x96', type: 'image/webp' }],
@@ -96,8 +94,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     let handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
       ['play', () => status === 'paused' && toggle()],
       ['pause', () => status === 'playing' && toggle()],
-      ['previoustrack', prev],
-      ['nexttrack', next],
       ['stop', stop],
     ]
     for (let [action, handler] of handlers) {
@@ -134,21 +130,10 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     return audioContext
   }
 
-  function loadSynth() {
-    if (!synthPromise) {
-      synthPromise = loadSynthModule().catch((error) => {
-        synthPromise = null
-        throw error
-      })
-    }
-    return synthPromise
-  }
-
-  function startTrackAt(index: number, gestureContext?: AudioContext) {
-    if (!album || index < 0 || index >= tracks.length) return
+  function startPreview(gestureContext?: AudioContext) {
+    if (!album) return
     let targetAlbum = album
-    let track = tracks[index]!
-    // Create or resume AudioContext synchronously inside the user gesture before awaiting the synth.
+    // Create or resume AudioContext synchronously inside the user gesture before awaiting the clip.
     let ctx = ensureContext(gestureContext)
 
     generation++
@@ -157,7 +142,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     activeHandle = null
     previous?.stop()
 
-    currentIndex = index
     status = 'playing'
     duration = 0
     if (ctx.state === 'suspended') {
@@ -165,35 +149,28 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     }
     notify()
 
-    void loadSynth().then(
-      (synth) => {
-        if (gen !== generation || status === 'idle' || album !== targetAlbum) return
+    void loadClip(ctx, targetAlbum.previewUrl).then(
+      (buffer) => {
+        if (gen !== generation || status === 'idle') return
 
-        let seed = synth.hashTrackSeed(targetAlbum.slug, track.side, track.position)
-        let composition = synth.composeTrack(seed, targetAlbum.genre)
-        duration = composition.duration
-        let handle = synth.playTrack(ctx, composition, analyser ?? ctx.destination)
+        duration = buffer.duration
+        let handle = playClip(ctx, buffer, analyser ?? ctx.destination)
         activeHandle = handle
         notify()
 
         void handle.ended.then(() => {
           if (gen !== generation || activeHandle !== handle || status === 'idle') return
-          if (currentIndex + 1 < tracks.length) {
-            startTrackAt(currentIndex + 1)
-          } else {
-            // Stay paused on track 1 so the listener can replay without reopening the album.
-            generation++
-            activeHandle = null
-            currentIndex = 0
-            status = 'paused'
-            duration = 0
-            notify()
-          }
+          // Stay paused at the start so the listener can replay without finding the album again.
+          generation++
+          activeHandle = null
+          status = 'paused'
+          duration = 0
+          notify()
         })
       },
       (error) => {
-        if (gen !== generation || status === 'idle' || album !== targetAlbum) return
-        console.error('Failed to load record synth:', error)
+        if (gen !== generation || status === 'idle') return
+        console.error('Failed to load preview audio:', error)
         stop()
       },
     )
@@ -205,8 +182,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     let previous = activeHandle
     activeHandle = null
     album = null
-    tracks = []
-    currentIndex = -1
     status = 'idle'
     duration = 0
     previous?.stop()
@@ -222,7 +197,7 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
       return
     }
     if (!activeHandle) {
-      startTrackAt(currentIndex >= 0 ? currentIndex : 0)
+      startPreview()
       return
     }
     status = 'playing'
@@ -230,33 +205,9 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     notify()
   }
 
-  function next() {
-    if (status === 'idle' || currentIndex + 1 >= tracks.length) return
-    startTrackAt(currentIndex + 1)
-  }
-
-  function prev() {
-    if (status === 'idle' || tracks.length === 0) return
-    let currentElapsed = activeHandle ? activeHandle.getCurrentTime() : 0
-    if (currentElapsed > PREV_RESTART_THRESHOLD_SECONDS || currentIndex <= 0) {
-      startTrackAt(Math.max(0, currentIndex))
-    } else {
-      startTrackAt(currentIndex - 1)
-    }
-  }
-
   return {
     get album() {
       return album
-    },
-    get tracks() {
-      return tracks
-    },
-    get currentIndex() {
-      return currentIndex
-    },
-    get currentTrack() {
-      return currentIndex >= 0 ? (tracks[currentIndex] ?? null) : null
     },
     get status() {
       return status
@@ -266,12 +217,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     },
     get duration() {
       return status === 'idle' ? 0 : duration || 30
-    },
-    get hasPrev() {
-      return status !== 'idle' && tracks.length > 0
-    },
-    get hasNext() {
-      return status !== 'idle' && currentIndex >= 0 && currentIndex + 1 < tracks.length
     },
     getLevels(barCount) {
       let levels = Array.from<number>({ length: barCount }).fill(0)
@@ -292,24 +237,16 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
       }
       return levels
     },
-    playAlbum(nextAlbum, nextTracks, startIndex = 0, context) {
-      if (nextTracks.length === 0) {
-        void context?.close().catch(() => {})
-        return
-      }
-      let clampedIndex = Math.max(0, Math.min(nextTracks.length - 1, startIndex))
-      if (status !== 'idle' && album?.slug === nextAlbum.slug && currentIndex === clampedIndex) {
+    playAlbum(nextAlbum, context) {
+      if (status !== 'idle' && album?.slug === nextAlbum.slug) {
         void context?.close().catch(() => {})
         toggle()
         return
       }
       album = nextAlbum
-      tracks = [...nextTracks]
-      startTrackAt(clampedIndex, context)
+      startPreview(context)
     },
     toggle,
-    next,
-    prev,
     stop,
     subscribe(listener, signal) {
       target.addEventListener('change', listener, { signal })

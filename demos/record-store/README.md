@@ -93,9 +93,10 @@ Navigation and prefetching use frames too:
 
 ## Listening
 
-- Each track plays a short clip synthesized in the browser with Web Audio, seeded by the album and track so it always sounds the same. No audio files ship with the demo.
+- An album can have a preview: a recorded clip of one of its tracks, stored in `public/audio` and linked by that track's `audio_url`. Albums with a preview get a play icon on their cover wherever record cards appear and the same icon beside the title on their page, where the previewed track is highlighted in the tracklist while it plays. Albums without one have no play button.
+- Seventeen seeded albums have a preview, such as "Call Me Again" on _Last Bell, First Kiss_. Each is a 30-second excerpt of a song generated with Suno from a text prompt on a paid plan.
 - The layout renders a small [`NowPlaying` client entry](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing.tsx) on every page. It renders the player inside a client-only `Portal`, which the server never renders and navigation diffing skips, so playback and the player itself survive navigations, Back/Forward, and frame reloads.
-- Everything else loads on demand: hovering or focusing a track's play button imports the player store and dock, and the first play imports the synth. Album pages hydrate only those per-track buttons; the tracklist itself is server-rendered.
+- Everything else loads on demand: hovering or focusing a play button imports the player store and dock, and playing fetches the clip. Only the play buttons hydrate; the record cards and the tracklist are server-rendered.
 
 ## Development
 
@@ -125,4 +126,4 @@ pnpm db:reset
 - [Records](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/albums), [cart](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/cart), and [checkout](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/checkout): storefront flows.
 - [Auth](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/auth), [account](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/account), and [admin](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/admin): customer and store management.
 - [Shared UI](https://github.com/remix-run/remix/tree/main/demos/record-store/app/ui) and [data schema](https://github.com/remix-run/remix/blob/main/demos/record-store/app/data/schema.ts): reusable components and database tables.
-- Listening player: [record synth](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/record-synth.ts), [player store](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-store.ts), [docked player](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-dock.tsx), [play controls](https://github.com/remix-run/remix/blob/main/demos/record-store/app/actions/albums/public/play-controls.tsx), and the [draggable mixin](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/draggable.ts).
+- Listening player: [player store](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-store.ts), [docked player](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-dock.tsx), [play controls](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/play-controls.tsx), and the [draggable mixin](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/draggable.ts).

@@ -185,13 +185,11 @@ export function NowPlayingDock(handle: Handle) {
   })
 
   function closePlayer() {
-    let track = nowPlayingStore.currentTrack
+    let album = nowPlayingStore.album
     nowPlayingStore.stop()
-    // The closed track's button exists only while its album page is showing.
-    let playButton = track
-      ? document.querySelector<HTMLButtonElement>(
-          `[data-play-track="${track.side}-${track.position}"]`,
-        )
+    // The closed album's play button exists only on pages that show the album.
+    let playButton = album
+      ? document.querySelector<HTMLButtonElement>(`[data-play-album="${album.slug}"]`)
       : null
     if (playButton && !playButton.hidden) {
       playButton.focus()
@@ -202,8 +200,8 @@ export function NowPlayingDock(handle: Handle) {
   }
 
   return () => {
-    let { album, currentTrack, status, hasPrev, hasNext, duration } = nowPlayingStore
-    if (status === 'idle' || !album || !currentTrack) {
+    let { album, status, duration } = nowPlayingStore
+    if (status === 'idle' || !album) {
       progressEl = null
       timeEl = null
       meterEl = null
@@ -211,7 +209,7 @@ export function NowPlayingDock(handle: Handle) {
     }
 
     let isPlaying = status === 'playing'
-    let marqueeText = `${album.artist} – ${currentTrack.title}`
+    let marqueeText = `${album.artist} – ${album.previewTitle}`
 
     return (
       <Portal>
@@ -429,39 +427,25 @@ export function NowPlayingDock(handle: Handle) {
                   gap: '0.5rem',
                 })}
               >
-                <div mix={css({ display: 'flex', alignItems: 'baseline', gap: '0.35rem' })}>
-                  <span
-                    aria-hidden="true"
-                    mix={css({
-                      fontSize: '0.75rem',
-                      color: isPlaying ? '#67ff9a' : '#facc15',
-                      textShadow: isPlaying
-                        ? '0 0 6px rgba(103, 255, 154, 0.65)'
-                        : '0 0 6px rgba(250, 204, 21, 0.5)',
-                    })}
-                  >
-                    {isPlaying ? '▶' : '❚❚'}
-                  </span>
-                  <span
-                    data-now-playing-time
-                    mix={[
-                      ref((node) => {
-                        timeEl = node
-                        syncReadouts()
-                      }),
-                      css({
-                        fontSize: '1.125rem',
-                        fontWeight: 700,
-                        lineHeight: 1,
-                        letterSpacing: '0.06em',
-                        fontVariantNumeric: 'tabular-nums',
-                        textShadow: '0 0 8px rgba(103, 255, 154, 0.55)',
-                      }),
-                    ]}
-                  >
-                    0:00
-                  </span>
-                </div>
+                <span
+                  data-now-playing-time
+                  mix={[
+                    ref((node) => {
+                      timeEl = node
+                      syncReadouts()
+                    }),
+                    css({
+                      fontSize: '1.125rem',
+                      fontWeight: 700,
+                      lineHeight: 1,
+                      letterSpacing: '0.06em',
+                      fontVariantNumeric: 'tabular-nums',
+                      textShadow: '0 0 8px rgba(103, 255, 154, 0.55)',
+                    }),
+                  ]}
+                >
+                  0:00
+                </span>
 
                 <div
                   data-now-playing-meter
@@ -486,7 +470,7 @@ export function NowPlayingDock(handle: Handle) {
               </div>
 
               <span aria-live="polite" aria-atomic="true" data-now-playing-track mix={srOnlyStyle}>
-                {currentTrack.title}
+                {album.previewTitle}
               </span>
 
               <div
@@ -530,99 +514,51 @@ export function NowPlayingDock(handle: Handle) {
             </div>
           </div>
 
-          <a
-            href={album.href}
-            data-rmx-prefetch="intent"
-            data-now-playing-album
-            mix={css({
-              display: 'block',
-              marginTop: '0.45rem',
-              fontSize: '0.75rem',
-              lineHeight: 1.3,
-              color: '#cbd5e1',
-              textDecoration: 'none',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              '&:hover': { color: '#67ff9a', textDecoration: 'underline' },
-            })}
-          >
-            {album.title} · {album.artist}
-          </a>
-
-          <progress
-            data-now-playing-progress
-            aria-label="Track progress"
-            value={0}
-            max={duration}
-            mix={[
-              ref((node) => {
-                progressEl = node
-                syncLoopState()
-              }),
-              css({
-                appearance: 'none',
-                display: 'block',
-                width: '100%',
-                height: '8px',
-                marginTop: '0.4rem',
-                borderTop: '1px solid #0e1319',
-                borderLeft: '1px solid #0e1319',
-                borderRight: '1px solid #596577',
-                borderBottom: '1px solid #637085',
-                borderRadius: '2px',
-                overflow: 'hidden',
-                background: '#0a1210',
-                accentColor: '#4ade80',
-                '&::-webkit-progress-bar': { background: '#0a1210' },
-                '&::-webkit-progress-value': {
-                  background: 'linear-gradient(90deg, #22c55e 0%, #67ff9a 100%)',
-                },
-                '&::-moz-progress-bar': {
-                  background: 'linear-gradient(90deg, #22c55e 0%, #67ff9a 100%)',
-                },
-              }),
-            ]}
-          />
-
           <div
-            mix={css({
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
-              gap: '0.35rem',
-              marginTop: '0.5rem',
-            })}
+            mix={css({ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.4rem' })}
           >
-            <button
-              type="button"
-              aria-label="Previous track"
-              data-now-playing-prev
-              disabled={!hasPrev}
+            <progress
+              data-now-playing-progress
+              aria-label="Track progress"
+              value={0}
+              max={duration}
               mix={[
-                bevelButtonStyle,
-                css({ height: '28px' }),
-                on('click', () => {
-                  nowPlayingStore.prev()
+                ref((node) => {
+                  progressEl = node
+                  syncLoopState()
+                }),
+                css({
+                  appearance: 'none',
+                  display: 'block',
+                  flex: 1,
+                  minWidth: 0,
+                  height: '8px',
+                  borderTop: '1px solid #0e1319',
+                  borderLeft: '1px solid #0e1319',
+                  borderRight: '1px solid #596577',
+                  borderBottom: '1px solid #637085',
+                  borderRadius: '2px',
+                  overflow: 'hidden',
+                  background: '#0a1210',
+                  accentColor: '#4ade80',
+                  '&::-webkit-progress-bar': { background: '#0a1210' },
+                  '&::-webkit-progress-value': {
+                    background: 'linear-gradient(90deg, #22c55e 0%, #67ff9a 100%)',
+                  },
+                  '&::-moz-progress-bar': {
+                    background: 'linear-gradient(90deg, #22c55e 0%, #67ff9a 100%)',
+                  },
                 }),
               ]}
-            >
-              <svg
-                aria-hidden="true"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="currentColor"
-              >
-                <path d="M3 3h2v10H3V3zm3.5 5L14 3v10L6.5 8z" />
-              </svg>
-            </button>
+            />
+
             <button
               type="button"
               aria-label={isPlaying ? 'Pause' : 'Play'}
               data-now-playing-toggle
               mix={[
                 bevelButtonStyle,
-                css({ height: '28px' }),
+                css({ flex: '0 0 20%', height: '28px' }),
                 on('click', () => {
                   nowPlayingStore.toggle()
                 }),
@@ -650,29 +586,6 @@ export function NowPlayingDock(handle: Handle) {
                 </svg>
               )}
             </button>
-            <button
-              type="button"
-              aria-label="Next track"
-              data-now-playing-next
-              disabled={!hasNext}
-              mix={[
-                bevelButtonStyle,
-                css({ height: '28px' }),
-                on('click', () => {
-                  nowPlayingStore.next()
-                }),
-              ]}
-            >
-              <svg
-                aria-hidden="true"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="currentColor"
-              >
-                <path d="M11 3h2v10h-2V3zM2 3l7.5 5L2 13V3z" />
-              </svg>
-            </button>
           </div>
         </aside>
         <div
@@ -685,7 +598,7 @@ export function NowPlayingDock(handle: Handle) {
             '@media (max-width: 768px)': {
               display: 'block',
               background: '#34495e',
-              height: 'calc(216px + env(safe-area-inset-bottom, 0px))',
+              height: 'calc(174px + env(safe-area-inset-bottom, 0px))',
             },
           })}
         />

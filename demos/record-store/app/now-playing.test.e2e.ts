@@ -25,7 +25,7 @@ async function waitForAppReady(page: Page) {
 
 async function assertDockState(
   page: Page,
-  expected: { track: string; albumText: string; state: 'playing' | 'paused' },
+  expected: { track: string; state: 'playing' | 'paused' },
 ) {
   let info = await page.evaluate(() => {
     let dock = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
@@ -39,7 +39,6 @@ async function assertDockState(
       nodeId: dock?.__nowPlayingNodeId,
       state: dock?.getAttribute('data-state'),
       track: document.querySelector('[data-now-playing-track]')?.textContent?.trim(),
-      albumText: document.querySelector('[data-now-playing-album]')?.textContent?.trim(),
       discPlayState: disc ? getComputedStyle(disc).animationPlayState : null,
       spacerAfterFooter:
         footer != null &&
@@ -54,7 +53,6 @@ async function assertDockState(
   assert.equal(info.nodeId, 'original-dock')
   assert.equal(info.state, expected.state)
   assert.equal(info.track, expected.track)
-  assert.equal(info.albumText, expected.albumText)
   assert.equal(info.discPlayState, expected.state === 'playing' ? 'running' : 'paused')
   assert.equal(info.spacerAfterFooter, true)
   assert.equal(info.spacerParentTag, 'BODY')
@@ -62,14 +60,16 @@ async function assertDockState(
 }
 
 describe('now playing', () => {
-  it('lazy-loads synth, plays with live progress, survives navigation, and manages controls and focus', async (t) => {
+  it('lazy-loads the player, plays with live progress, survives navigation, and manages controls and focus', async (t) => {
     let page = await t.serve(
       await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
     )
 
     let lazyRequests: string[] = []
     page.on('request', (request) => {
-      let match = /(record-synth|now-playing-store|now-playing-dock)\b/.exec(request.url())
+      let match = /(now-playing-store|now-playing-dock|last-bell-first-kiss-a-1\.mp3)/.exec(
+        request.url(),
+      )
       if (match) lazyRequests.push(match[1]!)
     })
 
@@ -86,24 +86,33 @@ describe('now playing', () => {
       })
     })
 
-    await page.goto('/albums/overpass-stereo')
+    await page.goto('/albums/last-bell-first-kiss')
     await waitForAppReady(page)
 
-    // Dock is hidden when idle, and the store, dock, and synth are not downloaded on initial load.
+    // Dock is hidden when idle, and the store, dock, and clip are not downloaded on initial load.
     assert.equal(await page.locator('[data-now-playing-dock]').count(), 0)
     assert.deepEqual(lazyRequests, [])
 
-    let tracks = await page
-      .locator('section[aria-labelledby="tracks-heading"] li')
-      .allTextContents()
-    let track1Title = tracks[0]!.trim()
-    let track2Title = tracks[1]!.trim()
-    let track3Title = tracks[2]!.trim()
-    let expectedAlbumText = 'Overpass Stereo · Mile Marker Club'
+    let previewTitle = 'Call Me Again'
+    let playLabel = `Play preview: ${previewTitle} from Last Bell, First Kiss`
+    let pauseLabel = `Pause preview: ${previewTitle} from Last Bell, First Kiss`
 
-    let track1Button = page.locator('[data-play-track="A-1"]')
-    await track1Button.waitFor({ state: 'visible' })
-    await track1Button.click()
+    // The tracklist has no per-track buttons, and the preview track is not highlighted until it plays.
+    let previewRow = page.locator(
+      'section[aria-labelledby="tracks-heading"] li[data-preview-track]',
+    )
+    assert.deepEqual(
+      (await previewRow.allTextContents()).map((text) => text.trim()),
+      [previewTitle],
+    )
+    assert.equal(await previewRow.evaluate((row) => getComputedStyle(row).fontWeight), '400')
+    assert.equal(await page.locator('section[aria-labelledby="tracks-heading"] button').count(), 0)
+
+    let previewButton = page.locator('main [data-play-album="last-bell-first-kiss"]')
+    await previewButton.waitFor({ state: 'visible' })
+    assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
+    assert.equal(await previewButton.getAttribute('title'), `Play preview: ${previewTitle}`)
+    await previewButton.click()
 
     let dock = page.locator('[data-now-playing-dock]')
     await dock.waitFor()
@@ -117,9 +126,9 @@ describe('now playing', () => {
       )
     })
     assert.deepEqual([...new Set(lazyRequests)].sort(), [
+      'last-bell-first-kiss-a-1.mp3',
       'now-playing-dock',
       'now-playing-store',
-      'record-synth',
     ])
 
     await page.evaluate(() => {
@@ -131,79 +140,38 @@ describe('now playing', () => {
     })
 
     await assertDockState(page, {
-      track: track1Title,
-      albumText: expectedAlbumText,
+      track: previewTitle,
       state: 'playing',
     })
-    // Only the playing track's row is highlighted, via `li:has([data-playing])`.
+    assert.equal(await previewButton.getAttribute('aria-label'), pauseLabel)
+    assert.equal(await previewButton.getAttribute('title'), `Pause preview: ${previewTitle}`)
+    // The preview track's row is highlighted while it plays.
+    assert.equal(await previewRow.evaluate((row) => getComputedStyle(row).fontWeight), '600')
+
+    // The dock only has play/pause and close controls.
     assert.deepEqual(
-      await page.evaluate(() =>
-        [...document.querySelectorAll('li:has([data-playing])')].map((li) =>
-          li.querySelector('[data-play-track]')?.getAttribute('data-play-track'),
-        ),
-      ),
-      ['A-1'],
-    )
-    assert.equal(await track1Button.getAttribute('aria-pressed'), null)
-    assert.equal(
-      await track1Button.getAttribute('aria-label'),
-      `Pause Side A, track 1: ${track1Title}`,
+      await dock
+        .getByRole('button')
+        .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label'))),
+      ['Move player', 'Close player', 'Pause'],
     )
 
-    // Dock Next and Prev buttons advance and rewind tracks.
-    await dock.getByRole('button', { name: 'Next track', exact: true }).click()
-    await assertDockState(page, {
-      track: track2Title,
-      albumText: expectedAlbumText,
-      state: 'playing',
-    })
-
-    await dock.getByRole('button', { name: 'Previous track', exact: true }).click()
-    await assertDockState(page, {
-      track: track1Title,
-      albumText: expectedAlbumText,
-      state: 'playing',
-    })
-
-    // Click track 3's play button.
-    let track3Button = page.locator('[data-play-track="A-3"]')
-    assert.equal(
-      await track3Button.getAttribute('aria-label'),
-      `Play Side A, track 3: ${track3Title}`,
-    )
-    await track3Button.click()
-
-    await assertDockState(page, {
-      track: track3Title,
-      albumText: expectedAlbumText,
-      state: 'playing',
-    })
-    assert.equal(await track3Button.getAttribute('aria-pressed'), null)
-    assert.equal(
-      await track3Button.getAttribute('aria-label'),
-      `Pause Side A, track 3: ${track3Title}`,
-    )
-    assert.equal(
-      await track1Button.getAttribute('aria-label'),
-      `Play Side A, track 1: ${track1Title}`,
-    )
-
-    // Navigate to /albums, Back, Forward, Back — dock stays the same DOM node and keeps playing.
+    // Navigate to /albums, Back, Forward — dock stays the same DOM node and keeps playing.
     await page.getByRole('banner').getByRole('link', { name: 'Records', exact: true }).click()
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
     await assertDockState(page, {
-      track: track3Title,
-      albumText: expectedAlbumText,
+      track: previewTitle,
       state: 'playing',
     })
 
     await page.goBack()
-    await page.getByRole('heading', { level: 1, name: 'Overpass Stereo', exact: true }).waitFor()
+    await page
+      .getByRole('heading', { level: 1, name: 'Last Bell, First Kiss', exact: true })
+      .waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
     await assertDockState(page, {
-      track: track3Title,
-      albumText: expectedAlbumText,
+      track: previewTitle,
       state: 'playing',
     })
 
@@ -211,22 +179,28 @@ describe('now playing', () => {
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
     await assertDockState(page, {
-      track: track3Title,
-      albumText: expectedAlbumText,
+      track: previewTitle,
       state: 'playing',
     })
 
-    // Close from /albums (no track buttons on page) moves focus to <main>.
+    // Close from a page that doesn't show the album moves focus to <main>.
+    await page.getByRole('banner').getByRole('link', { name: 'About', exact: true }).click()
+    await page.getByRole('heading', { name: 'About Our Record Store', exact: true }).waitFor()
+    await page.evaluate(async () => window.navigation?.transition?.finished)
     await dock.getByRole('button', { name: 'Close player', exact: true }).click()
     await dock.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'MAIN')
 
-    // Return to the record page, play again, pause from dock, then close and check focus returns to the track's button.
+    // Return to the record page, play again, pause from dock, then close and check focus returns to the album's button.
     await page.goBack()
-    await page.getByRole('heading', { level: 1, name: 'Overpass Stereo', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
+    await page.goBack()
+    await page
+      .getByRole('heading', { level: 1, name: 'Last Bell, First Kiss', exact: true })
+      .waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
 
-    await track1Button.click()
+    await previewButton.click()
     await dock.waitFor()
     await page.evaluate(() => {
       let node = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
@@ -238,35 +212,108 @@ describe('now playing', () => {
 
     await dock.getByRole('button', { name: 'Pause', exact: true }).click()
     await assertDockState(page, {
-      track: track1Title,
-      albumText: expectedAlbumText,
+      track: previewTitle,
       state: 'paused',
     })
-    assert.equal(
-      await track1Button.getAttribute('aria-label'),
-      `Play Side A, track 1: ${track1Title}`,
-    )
+    assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
 
     await dock.getByRole('button', { name: 'Close player', exact: true }).click()
     await dock.waitFor({ state: 'detached' })
     assert.equal(
-      await page.evaluate(() => document.activeElement?.getAttribute('data-play-track')),
-      'A-1',
+      await page.evaluate(() => document.activeElement?.getAttribute('data-play-album')),
+      'last-bell-first-kiss',
     )
 
     let vtCalls = await page.evaluate(() => window.__vtCalls ?? 0)
     assert.ok(vtCalls >= 4, `Expected at least 4 view transitions, got ${vtCalls}`)
   })
 
-  it('hides play buttons for albums with no tracks', async (t) => {
+  it('plays a preview from the play icon on a record card', async (t) => {
     let router = await createTestRouter({ albumIds: [1, 2, 3] })
-    await db.deleteMany(albumTracks, { where: eq('album_id', 1) })
+    await db.updateMany(albumTracks, { audio_url: null }, { where: eq('album_id', 1) })
+    let page = await t.serve(await createTestServer(router.fetch))
+
+    await page.goto('/albums')
+    await waitForAppReady(page)
+
+    // Only records with a preview get an icon; Overpass Stereo has none here.
+    let cardButton = page.locator(
+      '[data-test-slug="last-bell-first-kiss"] [data-play-album="last-bell-first-kiss"]',
+    )
+    await cardButton.waitFor({ state: 'visible' })
+    assert.deepEqual(
+      await page
+        .locator('[data-play-album]')
+        .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('data-play-album'))),
+      ['shred-till-dawn', 'last-bell-first-kiss'],
+    )
+
+    // The icon overlays the cover's bottom-right corner without sitting inside the cover link.
+    let geometry = await cardButton.evaluate((button) => {
+      let cover = button.closest('[data-test-slug]')!.querySelector('img')!.getBoundingClientRect()
+      let rect = button.getBoundingClientRect()
+      return {
+        insideCover:
+          rect.left >= cover.left &&
+          rect.right <= cover.right &&
+          rect.top >= cover.top &&
+          rect.bottom <= cover.bottom,
+        nearCorner: cover.right - rect.right < 16 && cover.bottom - rect.bottom < 16,
+        insideLink: button.closest('a') != null,
+      }
+    })
+    assert.deepEqual(geometry, { insideCover: true, nearCorner: true, insideLink: false })
+
+    assert.equal(
+      await cardButton.getAttribute('aria-label'),
+      'Play preview: Call Me Again from Last Bell, First Kiss',
+    )
+    await cardButton.click()
+
+    let dock = page.locator('[data-now-playing-dock]')
+    await dock.waitFor()
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-now-playing-dock]')?.getAttribute('data-state') ===
+          'playing' &&
+        document.querySelector('[data-now-playing-track]')?.textContent?.trim() === 'Call Me Again',
+    )
+    assert.equal(await page.url().endsWith('/albums'), true)
+    assert.equal(
+      await cardButton.getAttribute('aria-label'),
+      'Pause preview: Call Me Again from Last Bell, First Kiss',
+    )
+
+    // Another record's icon switches the preview.
+    await page.locator('[data-play-album="shred-till-dawn"]').click()
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-now-playing-track]')?.textContent?.trim() === 'Blown Fuse',
+    )
+    assert.equal(
+      await cardButton.getAttribute('aria-label'),
+      'Play preview: Call Me Again from Last Bell, First Kiss',
+    )
+
+    // Closing returns focus to the playing record's icon.
+    await dock.getByRole('button', { name: 'Close player', exact: true }).click()
+    await dock.waitFor({ state: 'detached' })
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('data-play-album')),
+      'shred-till-dawn',
+    )
+  })
+
+  it('shows no play button for an album without a preview', async (t) => {
+    let router = await createTestRouter({ albumIds: [1, 2, 3] })
+    await db.updateMany(albumTracks, { audio_url: null }, { where: eq('album_id', 1) })
     let page = await t.serve(await createTestServer(router.fetch))
 
     await page.goto('/albums/overpass-stereo')
     await waitForAppReady(page)
-
-    assert.equal(await page.locator('[data-play-track]').count(), 0)
+    assert.equal(await page.locator('section[aria-labelledby="tracks-heading"] li').count(), 6)
+    assert.equal(await page.locator('main [data-play-album]').count(), 0)
+    assert.equal(await page.locator('[data-preview-track]').count(), 0)
   })
 
   it('drags with mouse and keyboard, clamps to viewport, persists in localStorage, and ignores offset on narrow screens', async (t) => {
@@ -283,12 +330,12 @@ describe('now playing', () => {
       })
     })
 
-    await page.goto('/albums/overpass-stereo')
+    await page.goto('/albums/last-bell-first-kiss')
     await waitForAppReady(page)
 
-    let track1Button = page.locator('[data-play-track="A-1"]')
-    await track1Button.waitFor({ state: 'visible' })
-    await track1Button.click()
+    let previewButton = page.locator('main [data-play-album="last-bell-first-kiss"]')
+    await previewButton.waitFor({ state: 'visible' })
+    await previewButton.click()
 
     let dock = page.locator('[data-now-playing-dock]')
     await dock.waitFor()
@@ -339,10 +386,10 @@ describe('now playing', () => {
     assert.ok(Math.abs(afterNavBox.y - clampedBox.y) <= 2)
 
     // Position persists across a full page reload via localStorage.
-    await page.goto('/albums/overpass-stereo')
+    await page.goto('/albums/last-bell-first-kiss')
     await waitForAppReady(page)
-    await track1Button.waitFor({ state: 'visible' })
-    await track1Button.click()
+    await previewButton.waitFor({ state: 'visible' })
+    await previewButton.click()
     await dock.waitFor()
     await dock.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
     let afterReloadBox = (await dock.boundingBox())!

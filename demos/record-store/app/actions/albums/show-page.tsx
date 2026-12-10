@@ -6,30 +6,22 @@ import type { AlbumImage } from '../../utils/album-images.ts'
 import { getAlbumGenreLabel } from '../../data/album-genres.ts'
 import { routes } from '../../routes.ts'
 import { ImageCarousel, faceoutImageSizes } from './public/image-carousel.tsx'
-import { PlayTrackButton } from './public/play-controls.tsx'
 import { Layout } from '../../ui/layout.tsx'
+import type { PlayerAlbum } from '../../ui/public/now-playing-store.ts'
+import { PlayPreviewButton } from '../../ui/public/play-controls.tsx'
 
 export interface ShowPageProps {
   album: Album
   tracks: AlbumTrack[]
   imageUrls: AlbumImage[]
-  coverThumbnailUrl: string
+  preview: PlayerAlbum | undefined
   startIndex: number
 }
 
 export function ShowPage(handle: Handle<ShowPageProps>) {
   return () => {
-    let { album, tracks, imageUrls, coverThumbnailUrl, startIndex } = handle.props
+    let { album, tracks, imageUrls, preview, startIndex } = handle.props
     let mainImage = imageUrls[startIndex]
-    let playerAlbum = {
-      slug: album.slug,
-      title: album.title,
-      artist: album.artist,
-      genre: album.genre,
-      href: routes.albums.show.href({ slug: album.slug }),
-      coverThumbnailUrl,
-    }
-    let playerTracks = tracks.map(({ side, position, title }) => ({ side, position, title }))
 
     return (
       <Layout
@@ -60,8 +52,20 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               position: 'relative',
               minHeight: '300px',
               '@media (max-width: 768px)': { gridColumn: 1 },
+              // The preview button sits outside the tracklist, so highlight its track from here.
+              '&:has([data-play-album][data-playing]) [data-preview-track]': {
+                background: '#dcfce7',
+                color: '#14532d',
+                fontWeight: 600,
+              },
             })}
           >
+            {preview ? (
+              // Floated so it shares the title's row while the title stays a child of the card.
+              <div mix={css({ float: 'right', marginLeft: '1rem' })}>
+                <PlayPreviewButton album={preview} />
+              </div>
+            ) : null}
             <h1>{album.title}</h1>
             <p class="artist" mix={css({ fontSize: '1.2rem', margin: '0.5rem 0' })}>
               by {album.artist}
@@ -133,23 +137,16 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
                             <li
                               key={track.position}
                               value={track.position}
+                              data-preview-track={
+                                preview && track.audio_url === preview.previewUrl ? '' : undefined
+                              }
                               mix={css({
                                 margin: '0.25rem 0',
                                 padding: '0.15rem 0.35rem',
                                 borderRadius: '3px',
-                                '&:has([data-playing])': {
-                                  background: '#dcfce7',
-                                  color: '#14532d',
-                                  fontWeight: 600,
-                                },
                               })}
                             >
                               {track.title}
-                              <PlayTrackButton
-                                album={playerAlbum}
-                                tracks={playerTracks}
-                                index={tracks.indexOf(track)}
-                              />
                             </li>
                           ))}
                         </ol>

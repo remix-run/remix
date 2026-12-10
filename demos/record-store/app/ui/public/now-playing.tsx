@@ -2,26 +2,20 @@ import type { Handle } from 'remix/component'
 import { clientEntry } from 'remix/component'
 
 import type { NowPlayingDock } from './now-playing-dock.tsx'
-import type { NowPlayingStore, PlayerAlbum, PlayerTrack } from './now-playing-store.ts'
+import type { NowPlayingStore, PlayerAlbum } from './now-playing-store.ts'
 
-// This module loads on every page, so it only owns the lazy-loading boundary. The store, dock, and
-// synth download on the first play intent.
+// This module loads on every page, so it only owns the lazy-loading boundary. The store and dock
+// download on the first play intent.
 
 interface Player {
   NowPlayingDock: typeof NowPlayingDock
   nowPlayingStore: NowPlayingStore
 }
 
-interface PlayRequest {
-  album: PlayerAlbum
-  tracks: readonly PlayerTrack[]
-  index: number
-}
-
 let player: Player | null = null
 let playerPromise: Promise<Player> | null = null
 const playerEvents = new EventTarget()
-let pendingRequest: PlayRequest | null = null
+let pendingAlbum: PlayerAlbum | null = null
 let pendingContext: AudioContext | null = null
 
 /** Starts downloading the player, e.g. on hover or focus of a play button. */
@@ -54,30 +48,30 @@ export function onPlayerLoad(listener: () => void, signal: AbortSignal) {
   playerEvents.addEventListener('load', listener, { once: true, signal })
 }
 
-/** Plays a track from a click handler, loading the player first if needed. */
-export function playTrack(album: PlayerAlbum, tracks: readonly PlayerTrack[], index: number) {
+/** Plays an album's preview from a click handler, loading the player first if needed. */
+export function playAlbum(album: PlayerAlbum) {
   if (player) {
-    player.nowPlayingStore.playAlbum(album, tracks, index)
+    player.nowPlayingStore.playAlbum(album)
     return
   }
   // Autoplay policies only allow audio from a context created during the click, so create it now
   // rather than after the player module loads. Clicks during the download update the request.
   pendingContext ??= new AudioContext()
-  pendingRequest = { album, tracks, index }
+  pendingAlbum = album
   loadPlayer().then(
     ({ nowPlayingStore }) => {
-      let request = pendingRequest
+      let requested = pendingAlbum
       let context = pendingContext
-      pendingRequest = null
+      pendingAlbum = null
       pendingContext = null
-      if (request && context) {
-        nowPlayingStore.playAlbum(request.album, request.tracks, request.index, context)
+      if (requested && context) {
+        nowPlayingStore.playAlbum(requested, context)
       }
     },
     (error) => {
       console.error('Failed to load the player:', error)
       void pendingContext?.close().catch(() => {})
-      pendingRequest = null
+      pendingAlbum = null
       pendingContext = null
     },
   )

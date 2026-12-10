@@ -25,6 +25,49 @@ describe('albums handlers', () => {
     )
   })
 
+  it('offers a preview only for albums with a recorded clip', async () => {
+    let listing = await (await router.fetch('https://remix.run/albums')).text()
+    assert.deepEqual(
+      [...listing.matchAll(/data-play-album="([^"]+)"/g)].map((match) => match[1]),
+      [
+        'overpass-stereo',
+        'shred-till-dawn',
+        'last-bell-first-kiss',
+        'flannel-overdrive',
+        'boom-bap-boulevard',
+        'mall-hair-forever',
+        'midnight-fax',
+        'pick-it-up-again',
+        'porchlight-mile',
+        'dial-up-heartbreak',
+        'half-a-basement',
+        'brass-at-the-laundromat',
+        'the-bodega-ledger',
+        'county-line-receiver',
+        'saturn-at-the-food-court',
+        'meet-me-after-nine',
+        'soft-hours',
+      ],
+    )
+
+    let withPreview = await (
+      await router.fetch('https://remix.run/albums/flannel-overdrive')
+    ).text()
+    assert.deepEqual(
+      [...withPreview.matchAll(/<li\b[^>]*data-preview-track[^>]*>([^<]+)</g)].map(
+        (match) => match[1],
+      ),
+      ['Water Damage'],
+    )
+    assert.equal(withPreview.match(/data-play-album="flannel-overdrive"/g)?.length, 1)
+
+    let withoutPreview = await (
+      await router.fetch('https://remix.run/albums/static-in-the-floorboards')
+    ).text()
+    assert.ok(!/<li\b[^>]*data-preview-track/.test(withoutPreview))
+    assert.ok(!withoutPreview.includes('data-play-album="static-in-the-floorboards"'))
+  })
+
   it('GET /albums/:slug returns album details', async () => {
     let response = await router.fetch('https://remix.run/albums/overpass-stereo')
 
