@@ -4,7 +4,7 @@ import { createRoot } from '../runtime/vdom.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { createMixin } from '../runtime/mixins/mixin.ts'
 import type { MixinBeforeRemoveEvent } from '../runtime/mixins/mixin.ts'
-import { css } from './css-mixin.ts'
+import { clientStyleCache, css } from './css-mixin.ts'
 import type { CSSMixinDescriptor } from './css-mixin.ts'
 
 describe('css mixin', () => {
@@ -206,6 +206,73 @@ describe('css mixin', () => {
     container.remove()
   })
 
+  it('drops cached rule text when the last element releases a client-only rule', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    root.render(
+      <section>
+        <div mix={css({ width: '31px' })} />
+        <div mix={css({ width: '31px' })} />
+      </section>,
+    )
+    root.flush()
+    expect(hasCachedRule({ width: '31px' })).toBe(true)
+
+    // The second element still holds the first rule.
+    root.render(
+      <section>
+        <div mix={css({ width: '32px' })} />
+        <div mix={css({ width: '31px' })} />
+      </section>,
+    )
+    root.flush()
+    expect(hasCachedRule({ width: '31px' })).toBe(true)
+    expect(hasCachedRule({ width: '32px' })).toBe(true)
+
+    root.render(
+      <section>
+        <div mix={css({ width: '32px' })} />
+        <div mix={css({ width: '32px' })} />
+      </section>,
+    )
+    root.flush()
+    expect(hasCachedRule({ width: '31px' })).toBe(false)
+    expect(hasCachedRule({ width: '32px' })).toBe(true)
+
+    root.render(null)
+    root.flush()
+    expect(hasCachedRule({ width: '32px' })).toBe(false)
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('drops cached rule text for css applied alongside another mixin', () => {
+    // A mixin without a direct path sends css through the mixin runtime instead.
+    let other = createMixin<Element>(() => {})
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    root.render(<div mix={[css({ width: '41px' }), other()]} />)
+    root.flush()
+    expect(hasCachedRule({ width: '41px' })).toBe(true)
+
+    root.render(<div mix={[css({ width: '42px' }), other()]} />)
+    root.flush()
+    expect(hasCachedRule({ width: '41px' })).toBe(false)
+    expect(hasCachedRule({ width: '42px' })).toBe(true)
+
+    root.render(null)
+    root.flush()
+    expect(hasCachedRule({ width: '42px' })).toBe(false)
+
+    root.dispose()
+    container.remove()
+  })
+
   it('keeps a dynamic rule alive while a mixin persists the node for an exit transition', async () => {
     // A sibling mixin can persist the host node past unmount (e.g. exit
     // transitions). The css rule must keep styling the node until the
@@ -343,6 +410,10 @@ describe('css mixin', () => {
     container.remove()
   })
 })
+
+function hasCachedRule(styles: object): boolean {
+  return clientStyleCache.has(JSON.stringify(styles))
+}
 
 function countAdoptedRules(): number {
   let count = 0

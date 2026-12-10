@@ -5,6 +5,7 @@ import { getDefaultStyleManager } from '../style/stylesheet.ts'
 import { renderToString } from '../server/stream.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { css } from '../index.ts'
+import { clientStyleCache } from '../style/css-mixin.ts'
 
 describe('hydration', () => {
   let container: HTMLDivElement
@@ -44,6 +45,24 @@ describe('hydration', () => {
       expect(existingDiv.className).toBe(originalClass)
       // Style should apply
       expect(getComputedStyle(existingDiv).color).toBe('rgb(255, 0, 0)')
+    })
+
+    it('keeps cached rule text for a server-rendered rule after unmount', async () => {
+      let styles = { color: 'rgb(12, 34, 56)' }
+      let html = await renderToString(<div mix={[css(styles)]}>Hello</div>)
+      container.innerHTML = html
+
+      let root = createRoot(container)
+      root.render(<div mix={[css(styles)]}>Hello</div>)
+      root.flush()
+      expect(clientStyleCache.has(JSON.stringify(styles))).toBe(true)
+
+      // The server's rule stays in the stylesheet after unmount, so its text stays cached.
+      root.render(null)
+      root.flush()
+      expect(clientStyleCache.has(JSON.stringify(styles))).toBe(true)
+
+      root.dispose()
     })
 
     it('updates css mixin after hydration', async () => {

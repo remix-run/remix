@@ -1,0 +1,1 @@
+`css()` now releases the cached text of a client-only rule when the last element using it is removed or changes style. Previously each distinct style object stayed cached for the life of the page, so a style that took many values, such as an interpolated width, kept every one of them in memory.

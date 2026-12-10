@@ -20,6 +20,7 @@ type StyleCache = Map<string, StyleEntry>
 type StyleManagerLike = {
   insert(className: string, rule: string): void
   remove(className: string): void
+  has?(className: string): boolean
   getGeneration?(): number
   adoptServerStyles?(source: ServerStyleSource): Set<string>
 }
@@ -29,7 +30,10 @@ type StyleManagerLike = {
  */
 export type CSSMixinDescriptor = MixinDescriptor<Element, [styles: CSSProps], ElementProps>
 
-const clientStyleCache: StyleCache = new Map()
+export const clientStyleCache: StyleCache = new Map()
+// Maps a generated class to its key in the client style cache, so the cached rule text can go
+// when the rule does.
+const clientStyleKeys = new Map<string, string>()
 const styleObjectCache = new WeakMap<object, StyleEntry>()
 const EMPTY_STYLE_ENTRY: StyleEntry = { selector: '', css: '' }
 
@@ -96,6 +100,18 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
   return m === n
 }
 
+function releaseStyle(styleManager: StyleManagerLike, selector: string): void {
+  styleManager.remove(selector)
+  // The client cache memoizes a rule's text, so drop it once the last mixin has released the
+  // rule. Otherwise every value a dynamic style takes stays cached for the life of the page.
+  // Server-rendered rules are never removed, and stay cached.
+  if (styleManager.has?.(selector) !== false) return
+  let key = clientStyleKeys.get(selector)
+  if (key === undefined) return
+  clientStyleKeys.delete(selector)
+  clientStyleCache.delete(key)
+}
+
 function applyStyleSlot(
   styles: CSSProps,
   prevSelector: string,
@@ -107,7 +123,7 @@ function applyStyleSlot(
   let entry = processStyleClass(styles, styleCache)
   let selector = entry.selector
   if (styleManager) {
-    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
+    if (prevSelector && prevSelector !== selector) releaseStyle(styleManager, prevSelector)
     if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
       styleManager.insert(selector, entry.css)
     }
@@ -190,7 +206,7 @@ export class DirectCssState {
 
   teardown(): void {
     if (this.#selector) {
-      this.styleManager?.remove(this.#selector)
+      if (this.styleManager) releaseStyle(this.styleManager, this.#selector)
       this.#selector = ''
       this.#generation = -1
       this.#style = undefined
@@ -222,7 +238,8 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    getFrameStyleRuntime(handle.frame).styleManager?.remove(activeSelector)
+    let { styleManager } = getFrameStyleRuntime(handle.frame)
+    if (styleManager) releaseStyle(styleManager, activeSelector)
     activeSelector = ''
     activeGeneration = -1
   })
@@ -393,6 +410,7 @@ export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEnt
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = { selector, css: styleToCss(styles, `.${selector}`) }
     cache.set(serialized, entry)
+    if (cache === clientStyleCache) clientStyleKeys.set(selector, serialized)
   }
   if (isFrozenClient) styleObjectCache.set(styles, entry)
   return entry
