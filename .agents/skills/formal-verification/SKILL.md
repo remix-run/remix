@@ -12,8 +12,8 @@ Remix uses a small, zero-dependency explicit-state model checker in `scripts/uti
 The checker provides three primitives:
 
 - **`checkModel(model)`**: Exhaustive breadth-first state-space search for safety invariants (guaranteed shortest counterexample trace) plus iterative Tarjan strongly-connected-component (SCC) liveness checking under weak fairness (`WF_vars(Next)`).
-- **`extractTransitionCoveringTraces(graph)`**: Multi-source reverse-BFS extractor that produces complete traces covering **100% of reachable non-stuttering transitions** for Model-Based Testing (MBT) against real code.
-- **`canonicalFingerprint(value)`**: Deterministic canonical serialization for plain objects, arrays, `Map`, and `Set`.
+- **`extractTransitionCoveringTraces(graph, isTerminal?)`**: Multi-source reverse-BFS extractor that covers **100% of reachable non-stuttering transitions** (extending each trace to a terminal state whenever one is reachable, or ending at the target edge otherwise; returns `[]` when a graph has no non-stuttering edges).
+- **`canonicalFingerprint(value)`**: Deterministic canonical serialization for plain objects, arrays, `Date`, `RegExp`, `Map`, and `Set` (rejecting unsupported class instances and symbol-keyed objects).
 
 Reference implementations:
 
@@ -32,7 +32,7 @@ Good candidates are stateful protocols with overlapping async work, cancellation
 - Nested overlays, focus scopes, timers, and interruptible animations (`packages/ui`)
 - Stream backpressure, abort propagation, and chunk-boundary scanners (`packages/node-fetch-server`, `packages/multipart-parser`)
 
-Skip formal model checking for stateless helpers, straightforward CRUD/happy-path tests, or protocols that require strong per-action fairness, SMT/unbounded proofs, or millions of states. Keep `scripts/utils/model-checker.ts` intentionally small (~400 lines)—do not expand it into a custom DSL or general LTL engine. If an RFC genuinely outgrows in-memory explicit-state BFS (~200k states), use an external model checker (such as TLC) ad-hoc for design exploration without adding a JVM dependency to the repo.
+Skip formal model checking for stateless helpers, straightforward CRUD/happy-path tests, or protocols that require strong per-action fairness, SMT/unbounded proofs, or millions of states. Keep `scripts/utils/model-checker.ts` intentionally compact and self-contained—do not expand it into a custom DSL or general LTL engine. If an RFC genuinely outgrows in-memory explicit-state BFS (~200k states), use an external model checker (such as TLC) ad-hoc for design exploration without adding a JVM dependency to the repo.
 
 ## File Placement
 
@@ -64,6 +64,7 @@ import type { Model, Transition } from '../../../../scripts/utils/model-checker.
 
 const model: Model<MyState, MyAction> = {
   init() {
+    // Or use `initStates()` when a model starts from multiple initial states
     return {
       /* plain immutable state */
     }

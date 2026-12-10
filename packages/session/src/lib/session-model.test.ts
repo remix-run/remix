@@ -32,6 +32,7 @@ interface RequestState {
   nextFlash: Flash
   dirty: boolean
   destroyed: boolean
+  mutated: boolean
   opsLeft: number
   savedCookie: string | null | undefined
 }
@@ -68,6 +69,7 @@ function makeIdleRequest(opsLeft: number): RequestState {
     nextFlash: null,
     dirty: false,
     destroyed: false,
+    mutated: false,
     opsLeft,
     savedCookie: undefined,
   }
@@ -128,7 +130,7 @@ function applySave(
     // Detect a read-only request (made dirty solely by flash auto-dirty) clobbering
     // a concurrent writer's value change on the same session ID
     let existing = storage[req.currentId]
-    if (req.opsLeft === 2 && existing !== undefined && existing.value !== req.value) {
+    if (!req.mutated && existing !== undefined && existing.value !== req.value) {
       readOnlyClobberedWrite = true
     }
     storage = {
@@ -202,6 +204,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
         // Session constructor marks dirty whenever flash data exists so it clears on save
         dirty: flash !== null,
         destroyed: false,
+        mutated: false,
       }
       transitions.push({
         action: { type: 'read', req: activeIdx },
@@ -225,6 +228,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
                 ...req,
                 value,
                 dirty: true,
+                mutated: true,
                 opsLeft: req.opsLeft - 1,
               }),
             },
@@ -239,6 +243,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
               ...req,
               value: null,
               dirty: true,
+              mutated: true,
               opsLeft: req.opsLeft - 1,
             }),
           },
@@ -253,6 +258,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
                 ...req,
                 nextFlash: flash,
                 dirty: true,
+                mutated: true,
                 opsLeft: req.opsLeft - 1,
               }),
             },
@@ -271,6 +277,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
                 currentId: newId,
                 deleteId: deleteOld ? req.originalId : req.deleteId,
                 dirty: true,
+                mutated: true,
                 opsLeft: req.opsLeft - 1,
               }),
             },
@@ -284,6 +291,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
             requests: setReq(state.requests, activeIdx, {
               ...req,
               destroyed: true,
+              mutated: true,
               opsLeft: req.opsLeft - 1,
             }),
           },
@@ -334,7 +342,11 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
       let [r0, r1] = state.requests
       if (r0.phase === 'saved' && r1.phase === 'idle' && !r0.destroyed && r0.nextFlash === null) {
         let entry = state.storage[r0.currentId]
-        return entry === undefined || entry.flash === null
+        if (entry !== undefined && entry.flash !== null) return false
+      }
+      if (r1.phase === 'saved' && !r1.destroyed && r1.nextFlash === null) {
+        let entry = state.storage[r1.currentId]
+        if (entry !== undefined && entry.flash !== null) return false
       }
       return true
     },
@@ -401,6 +413,7 @@ const concurrentSessionModel: Model<SessionSystemState, SessionAction> = {
               nextFlash: null,
               dirty: flash !== null,
               destroyed: false,
+              mutated: false,
             }),
           },
         })
@@ -418,6 +431,7 @@ const concurrentSessionModel: Model<SessionSystemState, SessionAction> = {
                 ...req,
                 value: 'b',
                 dirty: true,
+                mutated: true,
                 opsLeft: 1,
               }),
             },
@@ -434,6 +448,7 @@ const concurrentSessionModel: Model<SessionSystemState, SessionAction> = {
                 currentId: newId,
                 deleteId: req.originalId,
                 dirty: true,
+                mutated: true,
                 opsLeft: 1,
               }),
             },
@@ -446,6 +461,7 @@ const concurrentSessionModel: Model<SessionSystemState, SessionAction> = {
               requests: setReq(state.requests, idx, {
                 ...req,
                 destroyed: true,
+                mutated: true,
                 opsLeft: 1,
               }),
             },
@@ -658,6 +674,9 @@ describe('session formal model', () => {
   })
 
   it('finds and reproduces concurrent flash auto-dirty clobber and session resurrection counterexamples', async () => {
+    let livenessCheck = checkModel(concurrentSessionModel)
+    assert.equal(livenessCheck.ok, true)
+
     let resurrectionCheck = checkModel({
       ...concurrentSessionModel,
       invariants: {

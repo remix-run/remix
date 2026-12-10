@@ -40,7 +40,6 @@ interface CooperativeAbortState {
   layerState: readonly [LayerState, LayerState, LayerState]
   layerOutcome: readonly [Outcome, Outcome, Outcome]
   enterCount: readonly [number, number, number]
-  enteredWhileAborted: readonly [boolean, boolean, boolean]
   nextCalled: readonly [boolean, boolean]
   nextOutcome: readonly [Outcome, Outcome]
   duplicateNextTested: ReadonlyArray<MiddlewareIndex>
@@ -122,7 +121,6 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
       layerState: ['not_entered', 'not_entered', 'not_entered'],
       layerOutcome: [PENDING, PENDING, PENDING],
       enterCount: [0, 0, 0],
-      enteredWhileAborted: [false, false, false],
       nextCalled: [false, false],
       nextOutcome: [PENDING, PENDING],
       duplicateNextTested: [],
@@ -170,7 +168,6 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
               headFallbackActive: false,
               layerState: setTuple3(state.layerState, 0, 'running_pre'),
               enterCount: setTuple3(state.enterCount, 0, state.enterCount[0] + 1),
-              enteredWhileAborted: setTuple3(state.enteredWhileAborted, 0, state.aborted),
             },
           })
         }
@@ -207,7 +204,6 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
                 nextCalled,
                 layerState,
                 enterCount: setTuple3(state.enterCount, nextLayer, state.enterCount[nextLayer] + 1),
-                enteredWhileAborted: setTuple3(state.enteredWhileAborted, nextLayer, state.aborted),
                 headFallbackActive:
                   nextLayer === 2 && state.isHeadRequest ? true : state.headFallbackActive,
               },
@@ -448,8 +444,6 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
   },
 
   invariants: {
-    noNewWorkAfterAbort: (state) => ALL_LAYERS.every((i) => !state.enteredWhileAborted[i]),
-
     enterAtMostOnce: (state) => ALL_LAYERS.every((i) => state.enterCount[i] <= 1),
 
     abortReasonDominates: (state) =>
@@ -684,6 +678,9 @@ async function replayModelTrace(
     switch (action.type) {
       case 'abortRequest': {
         controller.abort(ABORT_REASON)
+        // Flush microtasks to verify router.fetch() does not eagerly reject before active work finishes.
+        await Promise.resolve()
+        await Promise.resolve()
         assert.equal(isRouterSettled, false, `${ctx}: router settled before active work completed`)
         break
       }
@@ -857,11 +854,11 @@ describe('cooperative request abort formal model', () => {
 
     assert.equal(result.ok, true, `Unexpected violation: ${JSON.stringify(result.violation)}`)
     assert.equal(result.stats.distinctStates, 1388)
-    assert.equal(1 + result.stats.totalTransitions, 2686)
-    assert.equal(result.stats.maxDepth + 1, 13)
+    assert.equal(result.stats.totalTransitions, 2685)
+    assert.equal(result.stats.maxDepth, 12)
   })
 
-  it('finds the shortest counterexample for noAbandonedResponseOnAbort', () => {
+  it('finds and replays the shortest counterexample for noAbandonedResponseOnAbort', async () => {
     let result = checkModel({
       ...cooperativeAbortModel,
       invariants: {
@@ -881,6 +878,9 @@ describe('cooperative request abort formal model', () => {
     assert.equal(actions.length, 7)
     assert.equal(actions[actions.length - 2], 'middlewareThrowPost(0)')
     assert.equal(actions[actions.length - 1], 'routerFinalize')
+
+    // Replay the counterexample against real createRouter() to confirm the abandoned response is not cancelled.
+    await replayModelTrace(result.violation.trace, -1)
   })
 
   it('replays 100% of reachable transitions against real createRouter()', async () => {

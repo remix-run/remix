@@ -23,9 +23,7 @@ export type LivenessProperty<state> =
       eventually: (state: Readonly<state>) => boolean
     }
 
-export interface Model<state, action> {
-  /** Returns one or more initial states. */
-  init: () => state | Iterable<state>
+export type Model<state, action> = {
   /** Returns all enabled transitions from `state`. */
   next: (state: Readonly<state>) => Iterable<Transition<state, action>>
   /** Canonical state key for deduplication. Defaults to deterministic serialization. */
@@ -36,7 +34,18 @@ export interface Model<state, action> {
   liveness?: Record<string, LivenessProperty<state>>
   /** Upper bound on distinct states before aborting search (default: 200_000). */
   maxStates?: number
-}
+} & (
+  | {
+      /** Returns the single initial state. */
+      init: () => state
+      initStates?: never
+    }
+  | {
+      init?: never
+      /** Returns one or more initial states. */
+      initStates: () => Iterable<state>
+    }
+)
 
 export interface TraceStep<state, action> {
   action?: action
@@ -79,21 +88,30 @@ export interface StateGraph<state, action> {
   states: state[]
   initialIds: number[]
   depths: number[]
-  parents: Array<{ from: number; action: action } | undefined>
+  parents: Array<{ from: number; action: action; edgeIdx: number } | undefined>
   edges: Array<Array<{ action: action; to: number }>>
 }
 
-export interface CheckResult<state, action> {
-  ok: boolean
-  violation?: Violation<state, action>
-  stats: CheckStats
-  graph: StateGraph<state, action>
-}
+export type CheckResult<state, action> =
+  | {
+      ok: true
+      violation?: undefined
+      stats: CheckStats
+      graph: StateGraph<state, action>
+    }
+  | {
+      ok: false
+      violation: Violation<state, action>
+      stats: CheckStats
+      graph: StateGraph<state, action>
+    }
 
 const DEFAULT_MAX_STATES = 200_000
 
 /**
- * Produces a deterministic canonical string for plain JSON-like values, Maps, and Sets.
+ * Produces a deterministic canonical string for plain JSON-like values, Dates, RegExps, Maps, and Sets.
+ * Rejects unsupported class instances and symbol-keyed objects instead of silently collapsing them.
+ * Note: `-0` and `+0` share the same canonical string `'0'`; supply a custom `fingerprint` if needed.
  *
  * @param value Value to serialize deterministically.
  * @returns Canonical string representation suitable for state fingerprinting.
@@ -107,7 +125,11 @@ export function canonicalFingerprint(value: unknown): string {
   if (type === 'undefined') return 'undefined'
 
   if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalFingerprint(item)).join(',')}]`
+    let items: string[] = []
+    for (let i = 0; i < value.length; i++) {
+      items.push(i in value ? canonicalFingerprint(value[i]) : '<hole>')
+    }
+    return `[${items.join(',')}]`
   }
 
   if (value instanceof Set) {
@@ -123,7 +145,27 @@ export function canonicalFingerprint(value: unknown): string {
     return `Map(${entries.join(',')})`
   }
 
+  if (value instanceof Date) {
+    return `Date(${value.getTime()})`
+  }
+
+  if (value instanceof RegExp) {
+    return `RegExp(${JSON.stringify(value.source)},${JSON.stringify(value.flags)})`
+  }
+
   if (type === 'object') {
+    let proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) {
+      let name = (value as { constructor?: { name?: string } }).constructor?.name ?? 'Object'
+      throw new TypeError(
+        `Unsupported non-plain object (${name}) in model state; provide a custom fingerprint`,
+      )
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw new TypeError(
+        'Unsupported symbol-keyed object in model state; provide a custom fingerprint',
+      )
+    }
     let record = value as Record<string, unknown>
     let keys = Object.keys(record).sort()
     let parts = keys.map((key) => `${JSON.stringify(key)}:${canonicalFingerprint(record[key])}`)
@@ -133,14 +175,6 @@ export function canonicalFingerprint(value: unknown): string {
   throw new TypeError(`Unsupported value type in model state: ${type}`)
 }
 
-function isIterable<item>(value: unknown): value is Iterable<item> {
-  return (
-    value != null &&
-    typeof value === 'object' &&
-    typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function'
-  )
-}
-
 function reconstructPath<state, action>(
   graph: StateGraph<state, action>,
   targetId: number,
@@ -148,7 +182,8 @@ function reconstructPath<state, action>(
   let steps: Array<TraceStep<state, action>> = []
   let current: number | undefined = targetId
   while (current !== undefined) {
-    let parent: { from: number; action: action } | undefined = graph.parents[current]
+    let parent: { from: number; action: action; edgeIdx: number } | undefined =
+      graph.parents[current]
     steps.push({
       action: parent?.action,
       state: graph.states[current],
@@ -164,9 +199,9 @@ function findShortestPathInSet<state, action>(
   startId: number,
   targetIds: Set<number>,
   allowedIds: Set<number>,
-): Array<TraceStep<state, action>> | undefined {
+): { steps: Array<TraceStep<state, action>>; targetId: number } | undefined {
   if (targetIds.has(startId)) {
-    return [{ state: graph.states[startId] }]
+    return { steps: [{ state: graph.states[startId] }], targetId: startId }
   }
 
   let visited = new Set<number>([startId])
@@ -190,7 +225,7 @@ function findShortestPathInSet<state, action>(
         }
         steps.push({ state: graph.states[startId] })
         steps.reverse()
-        return steps
+        return { steps, targetId: edge.to }
       }
       queue.push(edge.to)
     }
@@ -386,18 +421,18 @@ function checkLivenessProperty<state, action>(
     if (!toTrap) continue
 
     let prefix = reconstructPath(graph, triggerId)
-    let stem = [...prefix, ...toTrap.slice(1)]
-    let trapState = toTrap[toTrap.length - 1].state
-    let trapId = -1
-    for (let candidate of badTrapNodes) {
-      if (graph.states[candidate] === trapState) {
-        trapId = candidate
-        break
-      }
-    }
+    let stem = [...prefix, ...toTrap.steps.slice(1)]
+    let trapId = toTrap.targetId
 
     let scc = nodeToBadScc.get(trapId)
-    let cycle = scc ? findShortestCycleInScc(graph, scc, trapId) : [{ state: graph.states[trapId] }]
+    let selfLoop = !scc ? graph.edges[trapId].find((edge) => edge.to === trapId) : undefined
+    let cycle = scc
+      ? findShortestCycleInScc(graph, scc, trapId)
+      : [
+          selfLoop
+            ? { action: selfLoop.action, state: graph.states[trapId] }
+            : { state: graph.states[trapId] },
+        ]
 
     return {
       kind: 'liveness',
@@ -421,6 +456,9 @@ export function checkModel<state, action>(model: Model<state, action>): CheckRes
   let startTime = performance.now()
   let fingerprint = model.fingerprint ?? canonicalFingerprint
   let maxStates = model.maxStates ?? DEFAULT_MAX_STATES
+  if (!Number.isInteger(maxStates) || maxStates < 1) {
+    throw new RangeError(`maxStates must be a positive integer, received ${maxStates}`)
+  }
   let invariantEntries = Object.entries(model.invariants ?? {})
   let livenessEntries = Object.entries(model.liveness ?? {})
 
@@ -436,18 +474,21 @@ export function checkModel<state, action>(model: Model<state, action>): CheckRes
   let totalTransitions = 0
   let maxDepth = 0
 
-  function finish(violation?: Violation<state, action>): CheckResult<state, action> {
+  function makeStats(): CheckStats {
     return {
-      ok: violation === undefined,
-      violation,
-      stats: {
-        distinctStates: graph.states.length,
-        totalTransitions,
-        maxDepth,
-        durationMs: performance.now() - startTime,
-      },
-      graph,
+      distinctStates: graph.states.length,
+      totalTransitions,
+      maxDepth,
+      durationMs: performance.now() - startTime,
     }
+  }
+
+  function finishOk(): CheckResult<state, action> {
+    return { ok: true, stats: makeStats(), graph }
+  }
+
+  function finishViolation(violation: Violation<state, action>): CheckResult<state, action> {
+    return { ok: false, violation, stats: makeStats(), graph }
   }
 
   function checkInvariants(stateId: number): SafetyViolation<state, action> | undefined {
@@ -464,14 +505,19 @@ export function checkModel<state, action>(model: Model<state, action>): CheckRes
     return undefined
   }
 
-  let rawInit = model.init()
   let initialStates: state[] =
-    isIterable<state>(rawInit) && typeof rawInit !== 'string' ? Array.from(rawInit) : [rawInit]
+    model.initStates !== undefined ? Array.from(model.initStates()) : [model.init()]
+  if (initialStates.length === 0) {
+    throw new Error('Model must produce at least one initial state')
+  }
 
   let queue: number[] = []
   for (let initState of initialStates) {
     let fp = fingerprint(initState)
     if (stateToId.has(fp)) continue
+    if (graph.states.length >= maxStates) {
+      return finishViolation({ kind: 'state_limit_exceeded', maxStates })
+    }
     let id = graph.states.length
     stateToId.set(fp, id)
     graph.states.push(initState)
@@ -482,7 +528,7 @@ export function checkModel<state, action>(model: Model<state, action>): CheckRes
     queue.push(id)
 
     let violation = checkInvariants(id)
-    if (violation) return finish(violation)
+    if (violation) return finishViolation(violation)
   }
 
   let head = 0
@@ -492,37 +538,41 @@ export function checkModel<state, action>(model: Model<state, action>): CheckRes
     let nextDepth = graph.depths[u] + 1
 
     for (let { action, next } of model.next(state)) {
-      totalTransitions++
       let fp = fingerprint(next)
       let v = stateToId.get(fp)
+      let isNewState = v === undefined
 
-      if (v === undefined) {
+      if (isNewState) {
         if (graph.states.length >= maxStates) {
-          return finish({ kind: 'state_limit_exceeded', maxStates })
+          return finishViolation({ kind: 'state_limit_exceeded', maxStates })
         }
         v = graph.states.length
+        let edgeIdx = graph.edges[u].length
         stateToId.set(fp, v)
         graph.states.push(next)
         graph.depths.push(nextDepth)
-        graph.parents.push({ from: u, action })
+        graph.parents.push({ from: u, action, edgeIdx })
         graph.edges.push([])
         if (nextDepth > maxDepth) maxDepth = nextDepth
         queue.push(v)
-
-        let violation = checkInvariants(v)
-        if (violation) return finish(violation)
       }
 
-      graph.edges[u].push({ action, to: v })
+      totalTransitions++
+      graph.edges[u].push({ action, to: v! })
+
+      if (isNewState) {
+        let violation = checkInvariants(v!)
+        if (violation) return finishViolation(violation)
+      }
     }
   }
 
   for (let [name, livenessProp] of livenessEntries) {
     let violation = checkLivenessProperty(graph, name, livenessProp)
-    if (violation) return finish(violation)
+    if (violation) return finishViolation(violation)
   }
 
-  return finish()
+  return finishOk()
 }
 
 /**
@@ -542,20 +592,22 @@ export function extractTransitionCoveringTraces<state, action>(
     !hasNonStutteringEdge(graph, nodeId),
 ): Array<Array<TraceStep<state, action>>> {
   let nodeCount = graph.states.length
-  let reverseEdges: Array<Array<{ from: number; action: action }>> = Array.from(
+  let reverseEdges: Array<Array<{ from: number; action: action; edgeIdx: number }>> = Array.from(
     { length: nodeCount },
     () => [],
   )
   for (let u = 0; u < nodeCount; u++) {
-    for (let edge of graph.edges[u]) {
+    for (let edgeIdx = 0; edgeIdx < graph.edges[u].length; edgeIdx++) {
+      let edge = graph.edges[u][edgeIdx]
       if (edge.to !== u) {
-        reverseEdges[edge.to].push({ from: u, action: edge.action })
+        reverseEdges[edge.to].push({ from: u, action: edge.action, edgeIdx })
       }
     }
   }
 
   // Multi-source reverse BFS from all terminal states so any node has a shortest suffix to completion.
-  let nextToTerminal: Array<{ action: action; to: number } | undefined> = new Array(nodeCount)
+  let nextToTerminal: Array<{ action: action; to: number; edgeIdx: number } | undefined> =
+    new Array(nodeCount)
   let canReachTerminal = new Set<number>()
   let revQueue: number[] = []
   for (let id = 0; id < nodeCount; id++) {
@@ -567,10 +619,10 @@ export function extractTransitionCoveringTraces<state, action>(
   let revHead = 0
   while (revHead < revQueue.length) {
     let v = revQueue[revHead++]
-    for (let { from, action } of reverseEdges[v]) {
+    for (let { from, action, edgeIdx } of reverseEdges[v]) {
       if (canReachTerminal.has(from)) continue
       canReachTerminal.add(from)
-      nextToTerminal[from] = { action, to: v }
+      nextToTerminal[from] = { action, to: v, edgeIdx }
       revQueue.push(from)
     }
   }
@@ -602,30 +654,26 @@ export function extractTransitionCoveringTraces<state, action>(
     // 1. Prefix from init to u
     let prefixIds: number[] = []
     let prefixSteps: Array<TraceStep<state, action>> = []
+    let prefixEdgeIndices: number[] = []
     let cur: number | undefined = u
     while (cur !== undefined) {
-      let parent: { from: number; action: action } | undefined = graph.parents[cur]
+      let parent: { from: number; action: action; edgeIdx: number } | undefined = graph.parents[cur]
       prefixIds.push(cur)
       prefixSteps.push({ action: parent?.action, state: graph.states[cur] })
+      if (parent !== undefined) {
+        prefixEdgeIndices.push(parent.edgeIdx)
+      }
       cur = parent?.from
     }
     prefixIds.reverse()
     prefixSteps.reverse()
-
-    let edgeIndices: number[] = []
-    for (let i = 0; i < prefixIds.length - 1; i++) {
-      let fromId = prefixIds[i]
-      let toId = prefixIds[i + 1]
-      let act = prefixSteps[i + 1].action
-      let idx = graph.edges[fromId].findIndex((e) => e.to === toId && e.action === act)
-      edgeIndices.push(idx)
-    }
+    prefixEdgeIndices.reverse()
 
     // 2. Target edge (u -> v)
     let targetEdge = graph.edges[u][edgeIdx]
     prefixIds.push(targetEdge.to)
     prefixSteps.push({ action: targetEdge.action, state: graph.states[targetEdge.to] })
-    edgeIndices.push(edgeIdx)
+    prefixEdgeIndices.push(edgeIdx)
 
     // 3. Shortest suffix from v to a terminal state
     let tail = targetEdge.to
@@ -634,14 +682,13 @@ export function extractTransitionCoveringTraces<state, action>(
       let step = nextToTerminal[tail]
       if (!step || seenInSuffix.has(step.to)) break
       seenInSuffix.add(step.to)
-      let idx = graph.edges[tail].findIndex((e) => e.to === step.to && e.action === step.action)
       prefixIds.push(step.to)
       prefixSteps.push({ action: step.action, state: graph.states[step.to] })
-      edgeIndices.push(idx)
+      prefixEdgeIndices.push(step.edgeIdx)
       tail = step.to
     }
 
-    markPathCovered(prefixIds, edgeIndices)
+    markPathCovered(prefixIds, prefixEdgeIndices)
     traces.push(prefixSteps)
   }
 

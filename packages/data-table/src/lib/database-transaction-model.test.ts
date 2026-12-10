@@ -39,10 +39,6 @@ interface NestedTxState {
   wroteAtDepth: readonly [boolean, boolean, boolean]
   /** Outcome of the outer `db.transaction()` call. */
   outerOutcome: TxOutcome
-  /** Ghost invariant flag: true if any savepoint op targeted a non-top or missing savepoint. */
-  lifoViolation: boolean
-  /** Ghost invariant flag: true if a cleanup failure after a callback error did not yield AggregateError. */
-  missingAggregateError: boolean
 }
 
 type NestedTxAction =
@@ -78,8 +74,6 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
       entersLeft: 3,
       wroteAtDepth: [false, false, false],
       outerOutcome: 'pending',
-      lifoViolation: false,
-      missingAggregateError: false,
     }
   },
 
@@ -130,7 +124,6 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
 
     if (state.depth > 0) {
       let top = state.savepointStack[state.savepointStack.length - 1]
-      let expectedName = top?.name
       let nextStack = state.savepointStack.slice(0, -1)
 
       // Nested callback resolves -> releaseSavepoint(top)
@@ -140,15 +133,13 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
           ...state,
           depth: state.depth - 1,
           savepointStack: nextStack,
-          lifoViolation: state.lifoViolation || expectedName === undefined,
         },
       })
 
       // Nested callback throws -> rollbackToSavepoint + releaseSavepoint, optionally caught by parent
       for (let rollbackFails of [false, true]) {
         for (let releaseFails of [false, true]) {
-          // Only test uncaught propagation when rollback/release succeeds or on depth 1 to keep model crisp
-          let catchOptions = rollbackFails || releaseFails ? [true] : [true, false]
+          let catchOptions = state.depth === 1 ? [true, false] : [true]
           for (let caughtByParent of catchOptions) {
             let nextWorking = rollbackFails
               ? state.workingWrites
@@ -171,7 +162,7 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
                   workingWrites: nextWorking,
                 },
               })
-            } else if (state.depth === 1) {
+            } else {
               // Inner error propagates out of outer callback -> outer rolls back cleanly
               transitions.push({
                 action: {
@@ -216,8 +207,6 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
             phase: 'finished',
             workingWrites: [],
             outerOutcome: outcome,
-            missingAggregateError:
-              state.missingAggregateError || (rollbackFails && outcome !== 'aggregate_error'),
           },
         })
       }
@@ -227,8 +216,6 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
   },
 
   invariants: {
-    lifoSavepointDiscipline: (state) => !state.lifoViolation,
-
     savepointDepthMatchesNesting: (state) =>
       state.phase !== 'active' || state.savepointStack.length === state.depth,
 
@@ -238,7 +225,8 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
     rolledBackLeavesDbUnchanged: (state) =>
       state.outerOutcome === 'committed' || state.committedWrites.length === 0,
 
-    aggregateErrorPreservesCleanupFailures: (state) => !state.missingAggregateError,
+    activeSnapshotBoundsWorkingWrites: (state) =>
+      state.savepointStack.every((entry) => entry.snapshotLen <= state.workingWrites.length),
   },
 
   liveness: {
@@ -538,7 +526,7 @@ function createSqlLifoDriver(): SqlLifoDriverHarness {
   }
 }
 
-// --- Deterministic replay driver against real createDatabase(driver) ---
+// --- Deterministic replay driver against real Database(driver) ---
 
 async function replayNestedTxTrace(
   trace: Array<TraceStep<NestedTxState, NestedTxAction>>,
@@ -563,7 +551,7 @@ async function replayNestedTxTrace(
       if (action.type === 'enterNested') {
         let caught: unknown = undefined
         let expectCaughtByParent = false
-        let expectCleanupFailure = false
+        let expectedErrors: unknown[] = [CALLBACK_ERROR]
         try {
           await tx.transaction(async (inner) => {
             while (cursor < actions.length) {
@@ -575,9 +563,15 @@ async function replayNestedTxTrace(
               if (innerAction.type === 'failNested') {
                 cursor++
                 expectCaughtByParent = innerAction.caughtByParent
-                expectCleanupFailure = innerAction.rollbackFails || innerAction.releaseFails
-                if (innerAction.rollbackFails) harness.failNextSavepointRollback()
-                if (innerAction.releaseFails) harness.failNextSavepointRelease()
+                expectedErrors = [CALLBACK_ERROR]
+                if (innerAction.rollbackFails) {
+                  harness.failNextSavepointRollback()
+                  expectedErrors.push(ROLLBACK_ERROR)
+                }
+                if (innerAction.releaseFails) {
+                  harness.failNextSavepointRelease()
+                  expectedErrors.push(RELEASE_ERROR)
+                }
                 throw CALLBACK_ERROR
               }
               await runScope(inner)
@@ -585,10 +579,15 @@ async function replayNestedTxTrace(
           })
         } catch (error) {
           caught = error
-          if (expectCleanupFailure) {
+          if (expectedErrors.length > 1) {
             assert.ok(
               error instanceof AggregateError,
               `trace #${traceIndex}: expected AggregateError on nested cleanup failure`,
+            )
+            assert.deepEqual(
+              error.errors,
+              expectedErrors,
+              `trace #${traceIndex}: nested AggregateError.errors mismatch`,
             )
           } else {
             assert.equal(error, CALLBACK_ERROR, `trace #${traceIndex}: expected CALLBACK_ERROR`)
@@ -627,7 +626,6 @@ async function replayNestedTxTrace(
     if (error instanceof AggregateError) {
       actualOutcome = 'aggregate_error'
       assert.equal(error.errors[0], CALLBACK_ERROR)
-      assert.equal(error.errors[1], ROLLBACK_ERROR)
     } else {
       actualOutcome = 'error'
       assert.equal(error, CALLBACK_ERROR)
@@ -693,7 +691,7 @@ describe('data-table transaction & savepoint formal model', () => {
     assert.equal(lostWriteCheck.ok, false)
     assert.equal(lostWriteCheck.violation?.kind, 'safety')
 
-    // Reproduce Counterexample 1 on real createDatabase(driver)
+    // Reproduce Counterexample 1 on real Database(driver)
     let harness1 = createSqlLifoDriver()
     let db1 = new Database(harness1.driver)
     let child0Entered = Promise.withResolvers<void>()
@@ -722,7 +720,7 @@ describe('data-table transaction & savepoint formal model', () => {
       await assert.rejects(p1, /Savepoint sp_1 does not exist/)
     })
 
-    // Reproduce Counterexample 2 on real createDatabase(driver)
+    // Reproduce Counterexample 2 on real Database(driver)
     let harness2 = createSqlLifoDriver()
     let db2 = new Database(harness2.driver)
     let c0Started = Promise.withResolvers<void>()
