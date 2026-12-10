@@ -113,15 +113,20 @@ describe('now playing', () => {
 
     let dock = page.locator('[data-now-playing-dock]')
     await dock.waitFor()
+    // A preview that fails to load closes the player, so tell that apart from one that never starts.
     await page.waitForFunction(() => {
       let progress = document.querySelector<HTMLProgressElement>('[data-now-playing-progress]')
-      let time = document.querySelector('[data-now-playing-time]')?.textContent?.trim()
-      let bars = [...document.querySelectorAll('[data-meter-bar]')]
-      let hasActiveBar = bars.some((bar) => Number(bar.getAttribute('data-level')) > 0)
-      return (
-        progress != null && progress.value > 0 && time != null && time !== '0:00' && hasActiveBar
-      )
+      return progress == null || progress.value > 0
     })
+    assert.equal(await dock.count(), 1, 'The player closed before the preview started playing')
+    await page.waitForFunction(
+      () => document.querySelector('[data-now-playing-time]')?.textContent?.trim() !== '0:00',
+    )
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('[data-meter-bar]')].some(
+        (bar) => Number(bar.getAttribute('data-level')) > 0,
+      ),
+    )
     assert.deepEqual([...new Set(lazyRequests)].sort(), [
       'last-bell-first-kiss-a-1.mp3',
       'now-playing-dock',
@@ -333,8 +338,14 @@ describe('now playing', () => {
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
     let afterNavBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(afterNavBox.x - clampedBox.x) <= 2)
-    assert.ok(Math.abs(afterNavBox.y - clampedBox.y) <= 2)
+    assert.ok(
+      Math.abs(afterNavBox.x - clampedBox.x) <= 2,
+      `Expected x near ${clampedBox.x} after navigation, got ${afterNavBox.x}`,
+    )
+    assert.ok(
+      Math.abs(afterNavBox.y - clampedBox.y) <= 2,
+      `Expected y near ${clampedBox.y} after navigation, got ${afterNavBox.y}`,
+    )
 
     // Position persists across a full page reload via localStorage.
     await page.goto('/albums/last-bell-first-kiss')
