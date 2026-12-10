@@ -1,0 +1,1 @@
+Frame navigations display and submit the destination’s values for untouched form fields. Edits survive a rerender of the same form, and resetting the form restores the defaults from the latest response.

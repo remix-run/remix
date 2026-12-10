@@ -1004,7 +1004,7 @@ describe('diffNodes', () => {
       expect(dialog.hasAttribute('open')).toBe(true)
     })
 
-    it('preserves current input checked state when incoming html removes checked', () => {
+    it('updates an untouched checkbox when incoming html removes checked', () => {
       let container = document.createElement('div')
       container.innerHTML = '<input type="checkbox" checked>'
       let input = container.querySelector('input')
@@ -1012,8 +1012,48 @@ describe('diffNodes', () => {
 
       diffDom(container, '<input type="checkbox">')
 
-      expect(input.checked).toBe(true)
-      expect(input.hasAttribute('checked')).toBe(true)
+      expect(input.checked).toBe(false)
+      expect(input.defaultChecked).toBe(false)
+    })
+
+    it('keeps a checkbox edit even when the user toggles it back to its original state', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="checkbox">'
+      let input = container.querySelector('input')
+      invariant(input)
+      input.click()
+      input.click()
+
+      diffDom(container, '<input type="checkbox" checked>')
+
+      expect(input.checked).toBe(false)
+      expect(input.defaultChecked).toBe(true)
+    })
+
+    it('updates radio defaults without displacing a user choice in the group', () => {
+      let container = document.createElement('div')
+      function radios(checked: string) {
+        return ['A', 'B', 'C']
+          .map(
+            (value) =>
+              `<input type="radio" name="side" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      container.innerHTML = `<form>${radios('A')}</form>`
+      let form = container.querySelector('form')
+      invariant(form)
+      let [a, b, c] = form.querySelectorAll('input')
+      diffDom(container, `<form>${radios('B')}</form>`)
+      expect(b.checked).toBe(true)
+
+      c.click()
+      diffDom(container, `<form>${radios('A')}</form>`)
+
+      expect(c.checked).toBe(true)
+      expect(a.defaultChecked).toBe(true)
+      form.reset()
+      expect(a.checked).toBe(true)
     })
 
     it('preserves current input value when incoming html changes value', () => {
@@ -1026,7 +1066,7 @@ describe('diffNodes', () => {
       diffDom(container, '<input value="server-next">')
 
       expect(input.value).toBe('user')
-      expect(input.getAttribute('value')).toBe('server')
+      expect(input.defaultValue).toBe('server-next')
     })
 
     it('does not carry typed input into a different field when siblings reorder', () => {
@@ -1055,7 +1095,7 @@ describe('diffNodes', () => {
       diffDom(container, '<textarea>server-next</textarea>')
 
       expect(textarea.value).toBe('user')
-      expect(textarea.textContent).toBe('server')
+      expect(textarea.defaultValue).toBe('server-next')
     })
 
     it('removes client-added element children when incoming html has none', () => {
@@ -1447,7 +1487,70 @@ describe('diffNodes', () => {
       expect(select.value).toBe('b')
       expect(first.selected).toBe(false)
       expect(second.selected).toBe(true)
-      expect(first.hasAttribute('selected')).toBe(false)
+      expect(first.defaultSelected).toBe(true)
+    })
+
+    it('updates the implicit selection after a disabled optgroup', () => {
+      let container = document.createElement('div')
+      let group = '<optgroup disabled><option>A</option></optgroup>'
+      container.innerHTML = `<select>${group}<option>B</option><option>C</option></select>`
+      let select = container.querySelector('select')
+      invariant(select)
+      expect(select.value).toBe('B')
+
+      diffDom(container, `<select>${group}<option>B</option><option selected>C</option></select>`)
+
+      expect(select.value).toBe('C')
+    })
+
+    it('keeps an edited selection by value when the options reorder', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option>A</option><option>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+
+      diffDom(
+        container,
+        '<select><option>B</option><option>C</option><option selected>A</option></select>',
+      )
+      expect(select.value).toBe('B')
+
+      diffDom(container, '<select><option>C</option><option selected>A</option></select>')
+      expect(select.value).toBe('A')
+    })
+
+    it('keeps a cleared selection when incoming html selects an option', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<select><option>A</option><option>B</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.selectedIndex = -1
+
+      diffDom(container, '<select><option>A</option><option selected>B</option></select>')
+
+      expect(select.selectedIndex).toBe(-1)
+      expect(select.options[1].defaultSelected).toBe(true)
+    })
+
+    it('updates multiple select defaults while preserving edits to individual options', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<form><select multiple><option>A</option><option selected>B</option></select></form>'
+      let form = container.querySelector('form')
+      let select = container.querySelector('select')
+      invariant(form && select)
+      select.options[0].selected = true
+
+      diffDom(
+        container,
+        '<form><select multiple><option>A</option><option>B</option></select></form>',
+      )
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['A'])
+      form.reset()
+      expect(select.selectedOptions.length).toBe(0)
     })
 
     it('preserves current popover visibility when incoming html removes popover', () => {

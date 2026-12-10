@@ -47,16 +47,45 @@ function diffMatchedNode(current: Node, next: Node, context: FrameContext): void
       current.toggleAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE, true)
       return
     }
-    diffElementAttributes(current, next)
     if (
-      current instanceof HTMLTextAreaElement &&
-      next instanceof HTMLTextAreaElement &&
-      current.value !== next.value
-    )
+      current instanceof HTMLSelectElement &&
+      !current.multiple &&
+      !next.hasAttribute('multiple')
+    ) {
+      diffSingleSelect(current, next, context)
       return
+    }
+    diffElementAttributes(current, next)
     if (current.firstChild || next.firstChild) diffElementChildren(current, next, context)
   } else if (current.nodeValue !== next.nodeValue) {
     current.nodeValue = next.nodeValue
+  }
+}
+
+function defaultOption(select: HTMLSelectElement): HTMLOptionElement | undefined {
+  let options = Array.from(select.options)
+  return (
+    options.findLast((option) => option.defaultSelected) ??
+    (select.size <= 1 ? options.find((option) => !option.matches(':disabled')) : undefined)
+  )
+}
+
+function diffSingleSelect(current: HTMLSelectElement, next: Element, context: FrameContext) {
+  // A new selected attribute can deselect a sibling even when the user picked it.
+  let selected = current.options.item(current.selectedIndex) ?? undefined
+  let value = selected?.value
+  let edited = selected !== defaultOption(current)
+  diffElementAttributes(current, next)
+  diffElementChildren(current, next, context)
+
+  if (edited) {
+    if (selected && (!current.contains(selected) || selected.value !== value)) {
+      selected =
+        Array.from(current.options).find((option) => option.value === value) ??
+        defaultOption(current)
+    }
+    let index = selected?.index ?? -1
+    if (current.selectedIndex !== index) current.selectedIndex = index
   }
 }
 
@@ -85,8 +114,29 @@ export function diffElementAttributes(current: Element, next: Element): void {
     let nextVal = readAttribute(next, name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
+      let radio = name === 'checked' ? getEditedRadioPeer(current) : undefined
       current.setAttribute(name, nextVal == null ? '' : String(nextVal))
+      if (radio && !radio.checked) radio.checked = true
     }
+  }
+}
+
+// Checking a radio can uncheck another one, even outside the subtree being diffed.
+function getEditedRadioPeer(element: Element): HTMLInputElement | undefined {
+  if (
+    !(element instanceof HTMLInputElement) ||
+    element.type !== 'radio' ||
+    !element.name ||
+    element.checked
+  )
+    return
+  let root = element.getRootNode()
+  if (!(root instanceof Document || root instanceof DocumentFragment || root instanceof Element))
+    return
+  for (let radio of root.querySelectorAll<HTMLInputElement>(
+    'input[type="radio"]:checked:not([checked])',
+  )) {
+    if (radio.name === element.name && radio.form === element.form) return radio
   }
 }
 
@@ -101,21 +151,7 @@ function shouldPreserveLiveAttribute(current: Element, next: Element, name: stri
     if (current instanceof HTMLDialogElement && next instanceof HTMLDialogElement)
       return current.open !== next.open
   }
-  if (current instanceof HTMLInputElement && next instanceof HTMLInputElement) {
-    if (name === 'checked') return current.checked !== next.checked
-    if (name === 'value' && shouldPreserveInputValue(current)) return current.value !== next.value
-  }
-  if (
-    name === 'selected' &&
-    current instanceof HTMLOptionElement &&
-    next instanceof HTMLOptionElement
-  )
-    return current.selected !== next.selected
   return name === 'popover' && isPopoverOpen(current) !== isPopoverOpen(next)
-}
-
-function shouldPreserveInputValue(input: HTMLInputElement): boolean {
-  return !['button', 'checkbox', 'hidden', 'image', 'radio', 'reset', 'submit'].includes(input.type)
 }
 
 function isPopoverOpen(element: Element): boolean {

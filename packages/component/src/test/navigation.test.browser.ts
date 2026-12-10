@@ -3026,6 +3026,61 @@ describe('form navigation', () => {
     controller.abort()
   })
 
+  it('displays, resets, and submits the destination album after a GET navigation', async (t) => {
+    function albumForm(album: 'First' | 'Second') {
+      return `<form>
+        <input name="title" value="${album} album">
+        <input name="live" type="checkbox" ${album === 'Second' ? 'checked' : ''}>
+        <select name="format">
+          <option ${album === 'First' ? 'selected' : ''}>LP</option>
+          <option ${album === 'Second' ? 'selected' : ''}>CD</option>
+        </select>
+        <textarea name="notes">${album} notes</textarea>
+      </form>`
+    }
+
+    let originalUrl = window.location.href
+    document.body.innerHTML = albumForm('First') + '<a href="?album=second">Edit second album</a>'
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame() {
+        return `<html><head></head><body>${albumForm('Second')}</body></html>`
+      },
+    })
+    t.after(() => {
+      app.dispose()
+      window.history.replaceState(window.history.state, '', originalUrl)
+    })
+    await app.ready()
+
+    let navigation = waitForNavigationSuccess()
+    let link = document.querySelector('a')
+    if (!link) throw new Error('Expected an album link')
+    link.click()
+    await navigation
+
+    let form = document.querySelector('form')
+    if (!form) throw new Error('Expected an album form')
+    let secondAlbum = { title: 'Second album', live: 'on', format: 'CD', notes: 'Second notes' }
+    expect(Object.fromEntries(new FormData(form))).toEqual(secondAlbum)
+
+    let title = form.querySelector('input')
+    if (!title) throw new Error('Expected an album title')
+    title.value = 'Edited title'
+    await app.frames.top.reload()
+    expect(Object.fromEntries(new FormData(form))).toEqual({
+      ...secondAlbum,
+      title: 'Edited title',
+    })
+
+    form.reset()
+
+    let submission = waitForNavigationSuccess()
+    form.requestSubmit()
+    await submission
+    expect(Object.fromEntries(new URL(window.location.href).searchParams)).toEqual(secondAlbum)
+  })
+
   it('reloads GET form navigations like link navigations', async () => {
     let reload = mock.fn(async (_options?: ResolveFrameOptions) => ({
       signal: new AbortController().signal,
