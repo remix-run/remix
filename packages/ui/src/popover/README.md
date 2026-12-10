@@ -79,7 +79,7 @@ Turns the host into the controlled popover surface.
 - Calls `onHide` for `Escape` and outside clicks with a `PopoverHideRequest`.
 - Restores focus to the registered hide target unless `restoreFocusOnHide: false` or focus has already moved outside the popover and its nested surfaces.
 - Accepts `closeOnAnchorClick: false` when the anchor must stay interactive while open.
-- Accepts `isInside(target)` to treat additional controls (such as sibling trigger or clear buttons) as inside the active popover session.
+- Accepts `ignoreOutsideClick(target)` to exclude additional controls (such as sibling trigger or clear buttons) from outside-click dismissal.
 
 Apply this to the actual floating root, not a nested child.
 

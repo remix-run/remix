@@ -14,7 +14,7 @@ export default function InlineAutocomplete(handle: Handle) {
     return (
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
-          inlineCompletion
+          inlinePreview
           value={query}
           onValueChange={(nextValue) => {
             query = nextValue
@@ -115,12 +115,12 @@ const styles = {
       borderColor: 'var(--focus)',
       boxShadow: 'none',
     },
-    '&[aria-expanded="true"][data-popup-side="bottom"]': {
+    '&[aria-expanded="true"][data-popover-side="bottom"]': {
       borderBottomColor: 'transparent',
       borderBottomLeftRadius: 0,
       borderBottomRightRadius: 0,
     },
-    '&[aria-expanded="true"][data-popup-side="top"]': {
+    '&[aria-expanded="true"][data-popover-side="top"]': {
       borderTopColor: 'transparent',
       borderTopLeftRadius: 0,
       borderTopRightRadius: 0,

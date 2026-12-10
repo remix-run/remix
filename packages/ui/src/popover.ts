@@ -76,7 +76,7 @@ export type PopoverSurfaceOptions = {
   open: boolean
   onHide: (request?: PopoverHideRequest) => void
   closeOnAnchorClick?: boolean
-  isInside?: (target: Node) => boolean
+  ignoreOutsideClick?: (target: Node) => boolean
   restoreFocusOnHide?: boolean
   stopOutsideClickPropagation?: boolean
 }
@@ -189,7 +189,7 @@ const surfaceMixin: MixinFactory<HTMLElement, [options: PopoverSurfaceOptions], 
             isInside: (target) =>
               (currentOptions.closeOnAnchorClick === false &&
                 anchorContains(context.anchor, target)) ||
-              currentOptions.isInside?.(target) === true,
+              currentOptions.ignoreOutsideClick?.(target) === true,
             stopOutsideClickPropagation: () => currentOptions.stopOutsideClickPropagation ?? true,
           }).dispose
           // Descendant focus mixins register after their surface's queued work.

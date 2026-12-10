@@ -115,7 +115,7 @@ Coordinates the input, popover, listbox, and optional helper controls. Supports 
 Options:
 
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`.
-- `inlineCompletion`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
+- `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
 - `disabled`: disables the input, trigger, and clear controls.
@@ -137,7 +137,7 @@ Wrap the element with `autocomplete.popover()` in `autocomplete.PopoverContext` 
 
 ### `autocomplete.popover(options?)`
 
-Turns the host into the anchored autocomplete popover surface and syncs its minimum width and `--anchor-width` CSS variable to the input. Accepts optional `AnchorOptions` (defaulting to `placement: 'bottom-start'`). While open, the input also receives `data-popup-side` (`'bottom'` or `'top'`) reflecting the popup's resolved placement.
+Turns the host into the anchored autocomplete popover surface and syncs its minimum width and `--anchor-width` CSS variable to the input. Accepts optional `AnchorOptions` (defaulting to `placement: 'bottom-start'`). While open, the input also receives `data-popover-side` (`'bottom'` or `'top'`) reflecting the popover's resolved placement.
 
 ### `autocomplete.list()`
 
@@ -169,7 +169,7 @@ Listens for bubbling `AutocompleteChangeEvent` (`rmx:autocomplete-change`) event
 ## Behavior Notes
 
 - Filtering is consumer-owned. Render whichever options match your local filter or async search results.
-- Blur and Escape preserve whatever free-form text the user typed. When `inlineCompletion` is enabled, Escape, blur, outside click, and arrowing back to the input restore the user's typed text from any temporary inline preview.
+- Blur and Escape preserve whatever free-form text the user typed. When `inlinePreview` is enabled, Escape, blur, outside click, and arrowing back to the input restore the user's typed text from any temporary inline preview.
 - `ArrowDown` and `ArrowUp` loop through the input (`aria-activedescendant` cleared) so keyboard users can return to their typed text without closing the popup.
 - `Enter` selects the highlighted option and prevents form submission. When no option is highlighted, `Enter` closes the popup without preventing default so forms submit normally.
 - Keyboard navigation and dismissal are ignored during IME composition.

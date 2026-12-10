@@ -327,11 +327,11 @@ describe('autocomplete', () => {
     expect(changes.map((c) => [c.value, c.reason])).toEqual([['React', 'option-select']])
   })
 
-  it('supports inline preview with inlineCompletion without firing onValueChange until committed', async () => {
+  it('supports inline preview with inlinePreview without firing onValueChange until committed', async () => {
     let valueChanges: Array<[string, AutocompleteValueChangeReason]> = []
     let { container, root } = renderApp(
       <FilterableAutocomplete
-        inlineCompletion
+        inlinePreview
         onValueChange={(value, reason) => {
           valueChanges.push([value, reason])
         }}
@@ -392,11 +392,11 @@ describe('autocomplete', () => {
     ])
   })
 
-  it('restores original text on blur or outside close during inlineCompletion preview', async () => {
+  it('restores original text on blur or outside close during inlinePreview', async () => {
     let api: AutocompleteHandle | undefined
     let { container, root } = renderApp(
       <FilterableAutocomplete
-        inlineCompletion
+        inlinePreview
         ref={(handle) => {
           api = handle
         }}
@@ -849,17 +849,17 @@ describe('autocomplete', () => {
     ok(popover)
     expect(container.contains(popover)).toBe(false)
     expect(input.getAttribute('aria-expanded')).toBe('true')
-    expect(input.getAttribute('data-popup-side')).toBe('bottom')
+    expect(input.getAttribute('data-popover-side')).toBe('bottom')
 
     popover.setAttribute('data-anchor-placement', 'top-start')
     await Promise.resolve()
-    expect(input.getAttribute('data-popup-side')).toBe('top')
+    expect(input.getAttribute('data-popover-side')).toBe('top')
 
     input.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     )
     await settle(root)
-    expect(input.getAttribute('data-popup-side')).toBeNull()
+    expect(input.getAttribute('data-popover-side')).toBeNull()
   })
 
   it('prevents editing and opening while readOnly while keeping the input focusable', async () => {
@@ -984,7 +984,7 @@ describe('autocomplete', () => {
     let openRequests: Array<[boolean, AutocompleteOpenChangeReason]> = []
     let { container, root } = renderApp(
       <FilterableAutocomplete
-        inlineCompletion
+        inlinePreview
         open={false}
         onOpenChange={(nextOpen, reason) => {
           openRequests.push([nextOpen, reason])
@@ -1002,7 +1002,7 @@ describe('autocomplete', () => {
     expect(openRequests).toEqual([[true, 'arrow-key']])
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect(input.getAttribute('aria-activedescendant')).toBeNull()
-    expect(input.hasAttribute('data-surface-visible')).toBe(false)
+    expect(input.getAttribute('data-popover-side')).toBeNull()
     expect(input.value).toBe('')
   })
 

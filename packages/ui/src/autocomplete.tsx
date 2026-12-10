@@ -83,7 +83,7 @@ export interface AutocompleteContextProps {
   defaultOpen?: boolean
   defaultValue?: string
   disabled?: boolean
-  inlineCompletion?: boolean
+  inlinePreview?: boolean
   name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
@@ -106,13 +106,12 @@ interface AutocompleteContextValue {
   readonly canOpen: boolean
   readonly disabled: boolean
   readonly hasOptions: boolean
-  readonly inlineCompletion: boolean
+  readonly inlinePreview: boolean
   readonly inputNode: HTMLInputElement | undefined
   readonly isOpen: boolean
   readonly listId: string
   readonly name: string | undefined
   readonly readOnly: boolean
-  readonly surfaceVisible: boolean
   readonly value: string
   cancelPending: () => void
   clearValue: () => void
@@ -174,7 +173,6 @@ function AutocompleteProvider(
   let uncontrolledOpen = false
   let lastEffectiveOpen = false
   let wasNonInteractive = false
-  let surfaceVisible = false
   let activeValue: listbox.ListboxValue = null
   let activeId: string | undefined = undefined
   let inlinePreviewValue: string | null = null
@@ -219,8 +217,8 @@ function AutocompleteProvider(
     anchorOptions = { placement: 'bottom-start', ...options }
   }
 
-  function isInlineCompletion() {
-    return handle.props.inlineCompletion === true
+  function isInlinePreview() {
+    return handle.props.inlinePreview === true
   }
 
   function getAutoHighlight(): AutocompleteAutoHighlight {
@@ -334,7 +332,7 @@ function AutocompleteProvider(
     returnedToInputByKeyboard = option === null
     setActiveHighlight(option?.value ?? null, option?.id, 'keyboard')
 
-    if (isInlineCompletion()) {
+    if (isInlinePreview()) {
       inlinePreviewValue = option ? option.value : null
       setInputDomValue(inlinePreviewValue ?? getValue())
     }
@@ -380,7 +378,7 @@ function AutocompleteProvider(
       strategy !== 'none' ? 'keyboard' : activeOption ? 'auto' : 'none'
     setActiveHighlight(activeOption?.value ?? null, activeOption?.id, highlightReason)
 
-    if (strategy !== 'none' && activeOption && isInlineCompletion()) {
+    if (strategy !== 'none' && activeOption && isInlinePreview()) {
       inlinePreviewValue = activeOption.value
       setInputDomValue(activeOption.value)
     }
@@ -414,9 +412,6 @@ function AutocompleteProvider(
     }
 
     setActiveHighlight(null, undefined, 'none')
-    if (!surfaceRef?.hasAttribute('data-open')) {
-      surfaceVisible = false
-    }
     void handle.update()
   }
 
@@ -444,7 +439,6 @@ function AutocompleteProvider(
       uncontrolledOpen = true
     }
 
-    surfaceVisible = true
     let activeOption = applyOpenStrategy(strategy)
 
     if (!wasOpen && !isControlledOpen()) {
@@ -519,7 +513,6 @@ function AutocompleteProvider(
     if (!isControlledOpen()) {
       uncontrolledOpen = true
     }
-    surfaceVisible = true
 
     if (!wasOpen) {
       handle.props.onOpenChange?.(true, 'input')
@@ -621,39 +614,30 @@ function AutocompleteProvider(
     return true
   }
 
-  function syncPopupSide() {
+  function syncPopoverSide() {
     if (!inputRef) {
       return
     }
 
     if (!getOpen()) {
-      inputRef.removeAttribute('data-popup-side')
+      inputRef.removeAttribute('data-popover-side')
       return
     }
 
     let placement = surfaceRef?.getAttribute('data-anchor-placement')
     let side = placement ? placement.split('-')[0] : 'bottom'
-    inputRef.setAttribute('data-popup-side', side)
-  }
-
-  function syncSurfaceVisibility() {
-    let isSurfaceOpen = surfaceRef?.hasAttribute('data-open') === true
-    let nextVisible = getOpen() || isSurfaceOpen
-    if (nextVisible !== surfaceVisible) {
-      surfaceVisible = nextVisible
-      void handle.update()
-    }
+    inputRef.setAttribute('data-popover-side', side)
   }
 
   function registerInput(node: HTMLInputElement, signal: AbortSignal) {
     inputRef = node
     setInputDomValue(inlinePreviewValue ?? getValue())
-    syncPopupSide()
+    syncPopoverSide()
 
     inputResizeObserver?.disconnect()
     if (typeof ResizeObserver !== 'undefined') {
       inputResizeObserver = new ResizeObserver(() => {
-        if (getOpen() || surfaceVisible) {
+        if (getOpen() || surfaceRef?.hasAttribute('data-open')) {
           syncPopoverMinWidth()
         }
       })
@@ -690,7 +674,7 @@ function AutocompleteProvider(
     if (inputRef === node) {
       inputResizeObserver?.disconnect()
       inputResizeObserver = undefined
-      inputRef.removeAttribute('data-popup-side')
+      inputRef.removeAttribute('data-popover-side')
       inputRef = undefined
     }
   }
@@ -700,16 +684,14 @@ function AutocompleteProvider(
     surfaceObserver?.disconnect()
     if (typeof MutationObserver !== 'undefined') {
       surfaceObserver = new MutationObserver(() => {
-        syncPopupSide()
-        syncSurfaceVisibility()
+        syncPopoverSide()
       })
       surfaceObserver.observe(node, {
-        attributeFilter: ['data-anchor-placement', 'data-open'],
+        attributeFilter: ['data-anchor-placement'],
         attributes: true,
       })
     }
-    syncPopupSide()
-    syncSurfaceVisibility()
+    syncPopoverSide()
   }
 
   function unregisterSurface(node: HTMLElement) {
@@ -717,8 +699,7 @@ function AutocompleteProvider(
       surfaceObserver?.disconnect()
       surfaceObserver = undefined
       surfaceRef = undefined
-      syncPopupSide()
-      syncSurfaceVisibility()
+      syncPopoverSide()
     }
   }
 
@@ -786,8 +767,8 @@ function AutocompleteProvider(
     get hasOptions() {
       return hasOptions
     },
-    get inlineCompletion() {
-      return isInlineCompletion()
+    get inlinePreview() {
+      return isInlinePreview()
     },
     get inputNode() {
       return inputRef
@@ -803,9 +784,6 @@ function AutocompleteProvider(
     },
     get readOnly() {
       return handle.props.readOnly === true
-    },
-    get surfaceVisible() {
-      return surfaceVisible
     },
     get value() {
       return getValue()
@@ -852,7 +830,6 @@ function AutocompleteProvider(
       lastControlledValue = handle.props.value
       wasNonInteractive = handle.props.disabled === true || handle.props.readOnly === true
       lastEffectiveOpen = getOpen()
-      surfaceVisible = lastEffectiveOpen
       hasInitialized = true
     }
 
@@ -878,14 +855,10 @@ function AutocompleteProvider(
     if (currentOpen !== lastEffectiveOpen) {
       lastEffectiveOpen = currentOpen
       if (currentOpen) {
-        surfaceVisible = true
         returnedToInputByKeyboard = false
       } else {
         clearInlinePreview()
         setActiveHighlight(null, undefined, 'none')
-        if (!surfaceRef?.hasAttribute('data-open')) {
-          surfaceVisible = false
-        }
       }
     }
 
@@ -893,8 +866,7 @@ function AutocompleteProvider(
       if (!isComposing) {
         setInputDomValue(inlinePreviewValue ?? getValue())
       }
-      syncPopupSide()
-      syncSurfaceVisibility()
+      syncPopoverSide()
 
       let visibleOptions = getVisibleOptions()
       let enabledOptions = getEnabledOptions()
@@ -927,7 +899,6 @@ function AutocompleteProvider(
           handle.props.onOpenChange?.(true, 'input')
         } else {
           uncontrolledOpen = true
-          surfaceVisible = true
           handle.props.onOpenChange?.(true, 'input')
           needsUpdate = true
         }
@@ -1020,13 +991,11 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
   return (props) => [
     attrs({
       'aria-activedescendant': context.activeId,
-      'aria-autocomplete':
-        props['aria-autocomplete'] ?? (context.inlineCompletion ? 'both' : 'list'),
+      'aria-autocomplete': props['aria-autocomplete'] ?? (context.inlinePreview ? 'both' : 'list'),
       'aria-controls': context.listId,
       'aria-expanded': context.isOpen ? 'true' : 'false',
       'aria-haspopup': 'listbox',
       autocomplete: props.autocomplete ?? 'off',
-      'data-surface-visible': context.surfaceVisible ? 'true' : undefined,
       defaultValue: props.defaultValue ?? context.value,
       disabled: context.disabled ? true : props.disabled,
       name: props.name ?? context.name,
@@ -1155,7 +1124,7 @@ const popoverMixin: MixinFactory<
           context.close(request?.reason === 'escape-key' ? 'escape-key' : 'outside-click')
         },
         closeOnAnchorClick: false,
-        isInside: (target) => context.isControlNode(target),
+        ignoreOutsideClick: (target) => context.isControlNode(target),
       }),
     ]
   }

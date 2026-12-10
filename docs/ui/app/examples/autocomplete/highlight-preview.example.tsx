@@ -15,7 +15,7 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No named colors match.' : ''}
-          inlineCompletion
+          inlinePreview
           name="color"
           openOnInputClick
           value={query}
@@ -155,12 +155,12 @@ const styles = {
       borderColor: 'var(--focus)',
       boxShadow: 'none',
     },
-    '&[aria-expanded="true"][data-popup-side="bottom"]': {
+    '&[aria-expanded="true"][data-popover-side="bottom"]': {
       borderBottomColor: 'transparent',
       borderBottomLeftRadius: 0,
       borderBottomRightRadius: 0,
     },
-    '&[aria-expanded="true"][data-popup-side="top"]': {
+    '&[aria-expanded="true"][data-popover-side="top"]': {
       borderTopColor: 'transparent',
       borderTopLeftRadius: 0,
       borderTopRightRadius: 0,

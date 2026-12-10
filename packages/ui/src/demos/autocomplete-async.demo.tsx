@@ -208,12 +208,12 @@ const styles = {
       borderColor: 'light-dark(#1A72FF, #6eaaff)',
       boxShadow: 'none',
     },
-    '&[aria-expanded="true"][data-popup-side="bottom"]': {
+    '&[aria-expanded="true"][data-popover-side="bottom"]': {
       borderBottomColor: 'transparent',
       borderBottomLeftRadius: 0,
       borderBottomRightRadius: 0,
     },
-    '&[aria-expanded="true"][data-popup-side="top"]': {
+    '&[aria-expanded="true"][data-popover-side="top"]': {
       borderTopColor: 'transparent',
       borderTopLeftRadius: 0,
       borderTopRightRadius: 0,

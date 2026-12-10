@@ -40,7 +40,8 @@ const anatomyCode = await highlightSource(`
             '&:disabled': {},
             '&[aria-expanded="true"]': {},
             '&[aria-expanded="false"]': {},
-            '&[data-surface-visible]': {},
+            '&[data-popover-side="bottom"]': {},
+            '&[data-popover-side="top"]': {},
           }),
         ]}
       />
@@ -132,7 +133,7 @@ const typeDefinitions = {
   defaultOpen?: boolean
   defaultValue?: string
   disabled?: boolean
-  inlineCompletion?: boolean
+  inlinePreview?: boolean
   name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
@@ -246,10 +247,10 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         </p>
         <Example id="auto-highlight-example" example={autoHighlightExample} />
       </Section>
-      <Section id="inline-completion" title="Inline completion">
+      <Section id="inline-preview" title="Inline preview">
         <p>
-          Pass <code>inlineCompletion</code> to preview the keyboard-highlighted suggestion directly
-          in the input as the user arrows through the list. Previewing does not fire{' '}
+          Pass <code>inlinePreview</code> to preview the keyboard-highlighted suggestion directly in
+          the input as the user arrows through the list. Previewing does not fire{' '}
           <code>onValueChange</code>, so your filtered list stays intact. Pressing Escape, blurring,
           or arrowing back to the input restores the user’s typed text.
         </p>
@@ -277,7 +278,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <p>
           Pass <code>onHighlightChange</code> to observe the currently highlighted suggestion and
           its reason (<code>'keyboard'</code>, <code>'pointer'</code>, <code>'auto'</code>, or{' '}
-          <code>'none'</code>). Combine it with <code>inlineCompletion</code> to keep a live visual
+          <code>'none'</code>). Combine it with <code>inlinePreview</code> to keep a live visual
           preview in sync with the inline text preview.
         </p>
         <Example id="highlight-preview-example" example={highlightPreviewExample} />
@@ -356,7 +357,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           >
             Called when the highlighted option changes.
           </ApiEntry>
-          <ApiEntry name="inlineCompletion" type="boolean" defaultValue="false">
+          <ApiEntry name="inlinePreview" type="boolean" defaultValue="false">
             Previews the keyboard-highlighted option in the input and sets{' '}
             <code>aria-autocomplete="both"</code>.
           </ApiEntry>
@@ -393,7 +394,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Editable suggestion input semantics.
           </ApiEntry>
           <ApiEntry name="aria-autocomplete" type="list | both">
-            Defaults to <code>'both'</code> when <code>inlineCompletion</code> is enabled, otherwise{' '}
+            Defaults to <code>'both'</code> when <code>inlinePreview</code> is enabled, otherwise{' '}
             <code>'list'</code>. Host <code>aria-autocomplete</code> can override it.
           </ApiEntry>
           <ApiEntry name="aria-haspopup" type="listbox">
@@ -408,11 +409,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           <ApiEntry name="aria-activedescendant" type="string | absent">
             Highlighted option ID.
           </ApiEntry>
-          <ApiEntry name="data-surface-visible" type="true | absent">
-            Whether the popup surface is visible.
-          </ApiEntry>
-          <ApiEntry name="data-popup-side" type="top | bottom | left | right | absent">
-            Side where the open popup is currently placed, updated if the popup flips.
+          <ApiEntry name="data-popover-side" type="top | bottom | left | right | absent">
+            Side where the open popover is currently placed, updated if the popover flips.
           </ApiEntry>
           <ApiEntry name="autocomplete" type="off">
             Default. Host <code>autocomplete</code> can override it.
