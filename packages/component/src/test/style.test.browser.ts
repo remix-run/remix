@@ -2,6 +2,7 @@ import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { normalizeCssValue } from '../runtime/vdom.ts'
 import { processStyleClass } from '../style/css-mixin.ts'
+import type { CSSProps } from '../style/css-mixin.ts'
 
 describe('processStyleClass', () => {
   it('returns class selectors and css text', () => {
@@ -34,6 +35,137 @@ describe('processStyleClass', () => {
     expect(first.selector).toBe(second.selector)
     expect(first.css).toBe(second.css)
     expect(cache.size).toBe(1)
+  })
+
+  it('reuses generated rules across separate style collectors and without a collector', () => {
+    let firstCollector = new Map<string, { selector: string; css: string }>()
+    let secondCollector = new Map<string, { selector: string; css: string }>()
+    let key = JSON.stringify({ color: 'teal', padding: 4 })
+
+    let first = processStyleClass({ color: 'teal', padding: 4 }, firstCollector)
+    let second = processStyleClass({ color: 'teal', padding: 4 }, secondCollector)
+    let withoutCollector = processStyleClass({ color: 'teal', padding: 4 })
+
+    expect(second).toBe(first)
+    expect(withoutCollector).toBe(first)
+    expect(firstCollector.get(key)).toBe(first)
+    expect(secondCollector.get(key)).toBe(first)
+  })
+
+  it('caches deeply frozen style objects in the WeakMap across shared-cache evictions and records them in each collector', () => {
+    let frozen = Object.freeze({
+      color: 'rebeccapurple',
+      padding: 6,
+      '&:hover': Object.freeze({ color: 'mediumpurple' }),
+    })
+    let key = JSON.stringify(frozen)
+    let firstCollector = new Map<string, { selector: string; css: string }>()
+    let secondCollector = new Map<string, { selector: string; css: string }>()
+
+    let first = processStyleClass(frozen, firstCollector)
+    // Evict the serialized entry from the shared LRU so only the WeakMap can serve the hit.
+    for (let index = 0; index < 2000; index++) {
+      processStyleClass({ counterReset: `frozen-evict-${index}` })
+    }
+    let second = processStyleClass(frozen, secondCollector)
+
+    expect(second).toBe(first)
+    expect(firstCollector.get(key)).toBe(first)
+    expect(secondCollector.get(key)).toBe(first)
+  })
+
+  it('does not WeakMap-cache shallowly frozen objects, getters, or objects with toJSON', () => {
+    let hover = { color: 'crimson' }
+    let shallowFrozen = Object.freeze({ '&:hover': hover })
+    let firstNested = processStyleClass(shallowFrozen, new Map())
+    hover.color = 'dodgerblue'
+    let secondNested = processStyleClass(shallowFrozen, new Map())
+
+    expect(secondNested.selector).not.toBe(firstNested.selector)
+    expect(secondNested.css).toContain('color: dodgerblue;')
+    expect(secondNested.css).not.toContain('crimson')
+
+    let themeColor = 'forestgreen'
+    let withGetter = Object.freeze({
+      get color() {
+        return themeColor
+      },
+    })
+    let firstGetter = processStyleClass(withGetter, new Map())
+    themeColor = 'goldenrod'
+    let secondGetter = processStyleClass(withGetter, new Map())
+
+    expect(secondGetter.selector).not.toBe(firstGetter.selector)
+    expect(secondGetter.css).toContain('color: goldenrod;')
+
+    let jsonColor = 'slateblue'
+    let withToJson = Object.freeze({
+      color: 'ignored',
+      toJSON() {
+        return { color: jsonColor }
+      },
+    }) as unknown as CSSProps
+    let firstJson = processStyleClass(withToJson, new Map())
+    jsonColor = 'tomato'
+    let secondJson = processStyleClass(withToJson, new Map())
+
+    expect(secondJson.selector).not.toBe(firstJson.selector)
+  })
+
+  it('generates a new rule after an unfrozen style object is mutated in place', () => {
+    let styles: CSSProps = { color: 'olive' }
+    let first = processStyleClass(styles, new Map())
+    styles.color = 'navy'
+    let second = processStyleClass(styles, new Map())
+
+    expect(second.selector).not.toBe(first.selector)
+    expect(second.css).toContain('color: navy;')
+    expect(second.css).not.toContain('olive')
+  })
+
+  it('reuses rules from the per-render collector even when a single render exceeds the shared cache limit', () => {
+    let collector = new Map<string, { selector: string; css: string }>()
+    let firstPass = []
+    for (let index = 0; index < 2100; index++) {
+      firstPass.push(processStyleClass({ zIndex: index }, collector))
+    }
+
+    for (let index = 0; index < 2100; index++) {
+      expect(processStyleClass({ zIndex: index }, collector)).toBe(firstPass[index])
+    }
+    expect(collector.size).toBe(2100)
+  })
+
+  it('bypasses the shared cache for oversized styles while deduplicating within one collector', () => {
+    let largeStyle: CSSProps = {
+      backgroundImage: `url("data:image/svg+xml,${'a'.repeat(5000)}")`,
+    }
+    let collector = new Map<string, { selector: string; css: string }>()
+
+    let first = processStyleClass(largeStyle, collector)
+    let sameCollector = processStyleClass(largeStyle, collector)
+    let nextCollector = processStyleClass(largeStyle, new Map())
+
+    expect(sameCollector).toBe(first)
+    expect(nextCollector).not.toBe(first)
+    expect(nextCollector).toEqual(first)
+  })
+
+  it('evicts the least recently used rules past 2,000 entries while keeping recently used rules', () => {
+    let kept = processStyleClass({ color: 'maroon', borderWidth: 1 })
+    let evicted = processStyleClass({ color: 'coral', borderWidth: 1 })
+
+    for (let index = 0; index < 2000; index++) {
+      if (index === 1000) {
+        expect(processStyleClass({ color: 'maroon', borderWidth: 1 })).toBe(kept)
+      }
+      processStyleClass({ tabSize: index })
+    }
+
+    expect(processStyleClass({ color: 'maroon', borderWidth: 1 })).toBe(kept)
+    let regenerated = processStyleClass({ color: 'coral', borderWidth: 1 })
+    expect(regenerated).not.toBe(evicted)
+    expect(regenerated).toEqual(evicted)
   })
 
   it('keeps declaration order for the same properties written in a different order', () => {
