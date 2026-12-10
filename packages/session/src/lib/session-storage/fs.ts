@@ -55,13 +55,18 @@ export function createFsSessionStorage(
   }
 
   async function deleteFile(id: string): Promise<void> {
-    try {
-      await fsp.unlink(await getFilePath(id))
-    } catch (error) {
-      if (!isNoEntityError(error)) {
-        throw error
-      }
-    }
+    let file = await getFilePath(id)
+    await queueFileMutation(file, () =>
+      retryFileInUse(async () => {
+        try {
+          await fsp.unlink(file)
+        } catch (error) {
+          if (!isNoEntityError(error)) {
+            throw error
+          }
+        }
+      }),
+    )
   }
 
   // Writing in place lets overlapping saves of one session interleave into invalid JSON, and lets
@@ -87,25 +92,30 @@ export function createFsSessionStorage(
     }
   }
 
-  // Windows refuses to replace a file while it is open, and a visitor's overlapping requests keep
-  // their session file open with reads and replaces. So in this process a replace waits for the
-  // replaces of that file before it, and reads that start meanwhile wait for the replaces. Reads
-  // already open when a replace starts close within milliseconds, which its retries outlast.
-  let replacing = new Map<string, Promise<void>>()
+  // Windows refuses to replace or delete a file while it is open, and a visitor's overlapping
+  // requests can access their session file with reads, replaces, and deletes. So in this process
+  // each replace or delete waits for earlier mutations of that file, and reads that start meanwhile
+  // wait for pending mutations. Reads already open when a mutation starts close within milliseconds,
+  // which its retries outlast.
+  let pendingMutations = new Map<string, Promise<void>>()
 
-  function replaceFile(source: string, destination: string): Promise<void> {
-    let replace = (replacing.get(destination) ?? Promise.resolve()).then(() =>
-      renameWithRetries(source, destination),
-    )
-    let settled = replace.then(release, release)
-    replacing.set(destination, settled)
-    return replace
+  function queueFileMutation(file: string, mutation: () => Promise<void>): Promise<void> {
+    let operation = (pendingMutations.get(file) ?? Promise.resolve()).then(mutation)
+    let settled = operation.then(release, release)
+    pendingMutations.set(file, settled)
+    return operation
 
     function release() {
-      if (replacing.get(destination) === settled) {
-        replacing.delete(destination)
+      if (pendingMutations.get(file) === settled) {
+        pendingMutations.delete(file)
       }
     }
+  }
+
+  function replaceFile(source: string, destination: string): Promise<void> {
+    return queueFileMutation(destination, () =>
+      retryFileInUse(() => fsp.rename(source, destination)),
+    )
   }
 
   return {
@@ -115,7 +125,7 @@ export function createFsSessionStorage(
       if (id) {
         try {
           let file = await getFilePath(id)
-          await replacing.get(file)
+          await pendingMutations.get(file)
           let content = await fsp.readFile(file, 'utf-8')
           let data = JSON.parse(content) as SessionData
           return createSession(id, data)
@@ -153,12 +163,12 @@ export function createFsSessionStorage(
   }
 }
 
-// On Windows, a replace can still meet a file that another handle has open, such as a virus
-// scanner's or another process's, so it retries for about a second before failing the save.
-async function renameWithRetries(source: string, destination: string): Promise<void> {
+// On Windows, a replace or delete can still meet a file that another handle has open, such as a
+// virus scanner's or another process's, so it retries for about a second before failing the save.
+async function retryFileInUse(operation: () => Promise<void>): Promise<void> {
   for (let delay = 10; ; delay *= 2) {
     try {
-      return await fsp.rename(source, destination)
+      return await operation()
     } catch (error) {
       if (process.platform !== 'win32' || delay > 640 || !isFileInUseError(error)) {
         throw error

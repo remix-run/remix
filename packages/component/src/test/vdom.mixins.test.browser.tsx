@@ -953,4 +953,736 @@ describe('vnode mixins', () => {
 
     root.dispose()
   })
+
+  it('runs beforeRemove persistence after a child component enables it via handle.update()', async () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let exitGate = Promise.withResolvers<void>()
+    let removed = Promise.withResolvers<void>()
+    let persisted = false
+    let enableExit!: () => void
+
+    let exitMixin = createMixin<Element>((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        persisted = true
+        event.persistNode(async () => {
+          await exitGate.promise
+        })
+      })
+      handle.addEventListener('remove', () => {
+        removed.resolve()
+      })
+      return () => handle.element
+    })
+
+    function Child(handle: Handle) {
+      let active = false
+      enableExit = () => {
+        active = true
+        handle.update()
+      }
+      return () => <li mix={active ? [exitMixin()] : undefined}>child</li>
+    }
+
+    function Wrapper(_handle: Handle) {
+      return () => <Child />
+    }
+
+    let root = createRoot(container)
+    root.render(
+      <ul>
+        <Wrapper />
+      </ul>,
+    )
+    root.flush()
+
+    enableExit()
+    root.flush()
+
+    root.render(<ul />)
+    root.flush()
+    expect(persisted).toBe(true)
+    expect(container.querySelector('li')).not.toBeNull()
+
+    exitGate.resolve()
+    await removed.promise
+    expect(container.querySelector('li')).toBeNull()
+    root.dispose()
+    container.remove()
+  })
+
+  it('reclaims a persisted exiting sibling when replacing remaining keyed siblings', async () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let exitGate = Promise.withResolvers<void>()
+
+    let exitMixin = createMixin<Element>((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        event.persistNode(async () => {
+          await exitGate.promise
+        })
+      })
+      return () => handle.element
+    })
+
+    let root = createRoot(container)
+    root.render(
+      <ul>
+        <li key="a" mix={[exitMixin()]}>
+          A
+        </li>
+        <li key="b">B</li>
+      </ul>,
+    )
+    root.flush()
+    let liA = container.querySelector('li')
+    invariant(liA)
+
+    root.render(
+      <ul>
+        <li key="b">B</li>
+      </ul>,
+    )
+    root.flush()
+
+    // While li#a is still exiting, re-add "a" and remove "b"
+    root.render(
+      <ul>
+        <li key="a" mix={[exitMixin()]}>
+          A
+        </li>
+      </ul>,
+    )
+    root.flush()
+    expect(container.querySelector('li')).toBe(liA)
+    expect(liA.isConnected).toBe(true)
+
+    exitGate.resolve()
+    await Promise.resolve()
+    root.dispose()
+    container.remove()
+  })
+
+  it('supports destructured and unbound mixin handle methods', () => {
+    function ThemeProvider(handle: Handle<{ children?: any }, string>) {
+      handle.context.set('dark')
+      return () => handle.props.children
+    }
+
+    let seenTheme: string | undefined
+    let tasksRun = 0
+    let count = 0
+    let triggerUpdate: (() => Promise<AbortSignal>) | undefined
+
+    let withDestructured = createMixin((handle) => {
+      let { update, queueTask, addEventListener, context } = handle
+      let { get } = context
+      seenTheme = get(ThemeProvider)
+      triggerUpdate = update
+      addEventListener('insert', () => {
+        queueTask(() => {
+          tasksRun++
+        })
+      })
+      return (props: { ['data-count']?: string }) => (
+        <handle.element {...props} data-count={String(count)} />
+      )
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <ThemeProvider>
+        <div mix={withDestructured()} />
+      </ThemeProvider>,
+    )
+    root.flush()
+
+    expect(seenTheme).toBe('dark')
+    expect(tasksRun).toBe(1)
+    expect(container.firstElementChild?.getAttribute('data-count')).toBe('0')
+
+    count = 1
+    void triggerUpdate?.()
+    root.flush()
+    expect(container.firstElementChild?.getAttribute('data-count')).toBe('1')
+    root.dispose()
+  })
+
+  it('preserves remove-before-insert commit order when replacing multiple mixin slots', () => {
+    let events: string[] = []
+    let make = (name: string) =>
+      createMixin((handle) => {
+        handle.addEventListener('insert', () => events.push(`insert:${name}`))
+        handle.addEventListener('remove', () => events.push(`remove:${name}`))
+        return () => handle.element
+      })
+
+    let a = make('a')
+    let b = make('b')
+    let c = make('c')
+    let d = make('d')
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={[a(), b()]} />)
+    root.flush()
+    events.length = 0
+
+    root.render(<div mix={[c(), d()]} />)
+    root.flush()
+
+    expect(events).toEqual(['remove:a', 'insert:c', 'remove:b', 'insert:d'])
+    root.dispose()
+  })
+
+  it('preserves EventTarget semantics including stopImmediatePropagation and mid-dispatch removal', () => {
+    let calls: string[] = []
+    let withListeners = createMixin((handle) => {
+      let second = () => calls.push('second')
+      let ac = new AbortController()
+      handle.addEventListener('insert', () => {
+        calls.push('first')
+        handle.removeEventListener('insert', second)
+        ac.abort()
+      })
+      handle.addEventListener('insert', second)
+      handle.addEventListener('insert', () => calls.push('aborted-mid-dispatch'), {
+        signal: ac.signal,
+      })
+      handle.addEventListener('insert', () => calls.push('pre-aborted'), {
+        signal: AbortSignal.abort(),
+      })
+
+      handle.addEventListener('remove', (event) => {
+        calls.push('remove-1')
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener('remove', () => calls.push('remove-2'))
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={withListeners()} />)
+    root.flush()
+    expect(calls).toEqual(['first'])
+
+    root.render(null)
+    root.flush()
+    expect(calls).toEqual(['first', 'remove-1'])
+    root.dispose()
+  })
+
+  it('updates mixin context lookup when a persisted host is reclaimed under a new provider', () => {
+    let pending = Promise.withResolvers<void>()
+    let seen: Array<string | undefined> = []
+
+    function ValueProvider(handle: Handle<{ value: string; children?: any }, string>) {
+      handle.context.set(handle.props.value)
+      return () => handle.props.children
+    }
+
+    let withCtxAndExit = createMixin((handle) => {
+      handle.addEventListener('beforeRemove', (event) => {
+        event.persistNode((signal) => {
+          signal.addEventListener('abort', () => pending.resolve(), { once: true })
+          return pending.promise
+        })
+      })
+      return () => {
+        seen.push(handle.context.get(ValueProvider))
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <ValueProvider key="a" value="A">
+        <div key="host" mix={withCtxAndExit()} />
+      </ValueProvider>,
+    )
+    root.flush()
+    expect(seen).toEqual(['A'])
+
+    root.render(null)
+    root.flush()
+
+    root.render(
+      <ValueProvider key="b" value="B">
+        <div key="host" mix={withCtxAndExit()} />
+      </ValueProvider>,
+    )
+    root.flush()
+    expect(seen).toEqual(['A', 'B'])
+
+    pending.resolve()
+    root.dispose()
+  })
+
+  it('cleans up active state and signal if mixin setup throws', () => {
+    let capturedSignal: AbortSignal | undefined
+    let capturedHandle: any
+    let errors: unknown[] = []
+    let throwing = createMixin((handle) => {
+      capturedHandle = handle
+      capturedSignal = handle.signal
+      handle.addEventListener('commit', () => {})
+      throw new Error('setup boom')
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.addEventListener('error', (event) => {
+      errors.push((event as ErrorEvent).error)
+    })
+    root.render(<div mix={throwing()} />)
+    root.flush()
+
+    expect(errors.length).toBe(1)
+    expect((errors[0] as Error).message).toBe('setup boom')
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(() => capturedHandle.signal).toThrow()
+    root.dispose()
+  })
+
+  it('skips queued handle.update() once host enters teardown or deferred removal', async () => {
+    let renders = 0
+    let pending = Promise.withResolvers<void>()
+    let triggerUpdate: (() => Promise<AbortSignal>) | undefined
+    let hideChild: (() => void) | undefined
+
+    let withExit = createMixin((handle) => {
+      triggerUpdate = handle.update
+      handle.addEventListener('beforeRemove', (event) => {
+        event.persistNode(() => pending.promise)
+      })
+      return () => {
+        renders++
+        return <handle.element data-renders={String(renders)} />
+      }
+    })
+
+    function App(handle: Handle) {
+      let show = true
+      hideChild = () => {
+        show = false
+        handle.update()
+      }
+      return () => (show ? <div key="exiting" mix={withExit()} /> : null)
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<App />)
+    root.flush()
+    expect(renders).toBe(1)
+
+    // Queue a mixin update and a parent unmount in the same flush; parent unmount runs first
+    // and starts deferred removal, so the queued mixin update must not run on the exiting node.
+    void triggerUpdate?.()
+    hideChild?.()
+    root.flush()
+    expect(renders).toBe(1)
+
+    pending.resolve()
+    await Promise.resolve()
+    root.dispose()
+  })
+
+  it('single-mixin fast path handles plain patches, passthroughs, and nested mixes cleanly', () => {
+    let seenProps: Record<string, unknown> | undefined
+    let patch = createMixin((handle) => (label: string, props: Record<string, unknown>) => {
+      seenProps = props
+      return <handle.element data-label={label} />
+    })
+    let passthrough = createMixin((handle) => (props: Record<string, unknown>) => {
+      seenProps = props
+      return handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <button id="fast-btn" mix={patch('save')}>
+        Save
+      </button>,
+    )
+    root.flush()
+
+    let button = container.querySelector('#fast-btn')
+    invariant(button)
+    expect(button.getAttribute('data-label')).toBe('save')
+    expect(button.textContent).toBe('Save')
+    expect(seenProps).toEqual({ id: 'fast-btn' })
+    expect('mix' in seenProps!).toBe(false)
+    expect('children' in seenProps!).toBe(false)
+
+    root.render(
+      <button id="fast-btn" mix={passthrough()}>
+        Save
+      </button>,
+    )
+    root.flush()
+    expect('mix' in seenProps!).toBe(false)
+    root.dispose()
+  })
+
+  it('preserves EventTarget semantics for custom mixin lifecycle and dispatched events', () => {
+    let calls: string[] = []
+    let ac = new AbortController()
+    let dispatchedResult: boolean | undefined
+
+    let withEventTargetSemantics = createMixin((handle) => {
+      let duplicate = () => calls.push('dup')
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener(
+        'insert',
+        { handleEvent: () => calls.push('object-listener') },
+        { once: true },
+      )
+      handle.addEventListener('insert', () => calls.push('aborted-before-insert'), {
+        signal: ac.signal,
+      })
+      let removed = () => calls.push('removed')
+      handle.addEventListener('insert', removed)
+      handle.removeEventListener('insert', removed)
+
+      handle.addEventListener('remove', (event) => {
+        calls.push('remove-first')
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener('remove', () => calls.push('remove-skipped'))
+
+      // Test handle.dispatchEvent with a native cancelable Event and stopImmediatePropagation
+      let nativeType = 'custom' as unknown as 'insert'
+      handle.addEventListener(nativeType, (event) => {
+        calls.push('custom-1')
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener(nativeType, () => calls.push('custom-2'))
+      dispatchedResult = handle.dispatchEvent(new Event('custom', { cancelable: true }))
+
+      ac.abort()
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={withEventTargetSemantics()} />)
+    root.flush()
+
+    expect(dispatchedResult).toBe(false)
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener'])
+
+    root.render(null)
+    root.flush()
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener', 'remove-first'])
+    root.dispose()
+  })
+
+  it('isolates listener errors and still completes sibling listeners and teardown cleanup', () => {
+    let calls: string[] = []
+    let reported: unknown[] = []
+    let firstSignal: AbortSignal | undefined
+    let secondSignal: AbortSignal | undefined
+    let onWindowError = (event: ErrorEvent) => {
+      event.preventDefault()
+      reported.push(event.error)
+    }
+    window.addEventListener('error', onWindowError)
+
+    try {
+      let firstMixin = createMixin((handle) => {
+        firstSignal = handle.signal
+        handle.addEventListener('insert', () => {
+          calls.push('first-insert-throws')
+          throw new Error('insert boom')
+        })
+        handle.addEventListener('insert', () => calls.push('first-insert-sibling'))
+        handle.addEventListener('remove', () => {
+          calls.push('first-remove-throws')
+          throw new Error('remove boom')
+        })
+        handle.addEventListener('remove', () => calls.push('first-remove-sibling'))
+        return () => handle.element
+      })
+
+      let secondMixin = createMixin((handle) => {
+        secondSignal = handle.signal
+        handle.addEventListener('insert', () => calls.push('second-insert'))
+        handle.addEventListener('remove', () => calls.push('second-remove'))
+        return () => handle.element
+      })
+
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      root.render(<div mix={[firstMixin(), secondMixin()]} />)
+      root.flush()
+
+      expect(calls).toEqual(['first-insert-throws', 'first-insert-sibling', 'second-insert'])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom'])
+
+      root.render(null)
+      root.flush()
+
+      expect(calls).toEqual([
+        'first-insert-throws',
+        'first-insert-sibling',
+        'second-insert',
+        'first-remove-throws',
+        'first-remove-sibling',
+        'second-remove',
+      ])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom', 'remove boom'])
+      expect(firstSignal?.aborted).toBe(true)
+      expect(secondSignal?.aborted).toBe(true)
+      root.dispose()
+    } finally {
+      window.removeEventListener('error', onWindowError)
+    }
+  })
+
+  it('handles edge cases in dispatchEvent, non-cancelable lifecycle events, and re-entrant once listeners', () => {
+    let results: Record<string, unknown> = {}
+    let onceCalls = 0
+    let frozenCalls = 0
+
+    let edgeCases = createMixin((handle) => {
+      // dispatchEvent before any listeners are registered returns !event.defaultPrevented
+      results.noListenersFresh = handle.dispatchEvent(new Event('empty'))
+      let canceled = new Event('empty', { cancelable: true })
+      canceled.preventDefault()
+      results.noListenersPrevented = handle.dispatchEvent(canceled)
+
+      // Lifecycle events are non-cancelable and do not leak internal own properties
+      handle.addEventListener('insert', (event) => {
+        event.preventDefault()
+        results.insertCancelable = event.cancelable
+        results.insertDefaultPrevented = event.defaultPrevented
+        results.insertOwnKeys = Object.keys(event)
+      })
+
+      // Re-entrant dispatch does not fire a { once: true } listener twice when the list shrinks to 1
+      let reentrant = 'reentrant' as unknown as 'insert'
+      let first = () => {
+        handle.removeEventListener(reentrant, first)
+        handle.dispatchEvent(new Event('reentrant'))
+      }
+      handle.addEventListener(reentrant, first)
+      handle.addEventListener(
+        reentrant,
+        () => {
+          onceCalls++
+        },
+        { once: true },
+      )
+      handle.dispatchEvent(new Event('reentrant'))
+
+      // Native Event dispatch does not leave own stopImmediatePropagation property and handles frozen events
+      let nativeType = 'native-clean' as unknown as 'insert'
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      let cleanEvent = new Event('native-clean')
+      handle.dispatchEvent(cleanEvent)
+      results.hasOwnStopAfterDispatch = Object.hasOwn(cleanEvent, 'stopImmediatePropagation')
+
+      let frozenEvent = Object.freeze(new Event('native-clean'))
+      handle.dispatchEvent(frozenEvent)
+
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={edgeCases()} />)
+    root.flush()
+
+    expect(results.noListenersFresh).toBe(true)
+    expect(results.noListenersPrevented).toBe(false)
+    expect(results.insertCancelable).toBe(false)
+    expect(results.insertDefaultPrevented).toBe(false)
+    expect(results.insertOwnKeys).not.toContain('stoppedImmediate')
+    expect(onceCalls).toBe(1)
+    expect(results.hasOwnStopAfterDispatch).toBe(false)
+    expect(frozenCalls).toBe(4)
+    root.dispose()
+  })
+
+  it('preserves FIFO insert and remove commit order across batched sibling hosts', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', (event) => {
+        events.push(`insert:${current}:${event.node.tagName}:${event.key ?? ''}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['insert:a:DIV:a', 'insert:b:DIV:b', 'insert:c:DIV:c'])
+
+    events = []
+    root.render(<div />)
+    root.flush()
+
+    expect(events).toEqual(['remove:a', 'remove:b', 'remove:c'])
+    root.dispose()
+  })
+
+  it('coalesces concurrent handle.update() calls on a mixin host and resolves both callers', async () => {
+    let renders = 0
+    let trigger: (() => Promise<AbortSignal>) | undefined
+
+    let counter = createMixin<HTMLDivElement>((handle) => {
+      trigger = handle.update
+      return () => {
+        renders++
+        return <handle.element data-renders={String(renders)} />
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={counter()} />)
+    root.flush()
+
+    expect(renders).toBe(1)
+    invariant(trigger)
+    let first = trigger()
+    let second = trigger()
+    expect(first).toBe(second)
+
+    let [s1, s2] = await Promise.all([first, second])
+    expect(s1).toBe(s2)
+    expect(s1.aborted).toBe(false)
+    expect(renders).toBe(2)
+    expect(container.querySelector('div')?.getAttribute('data-renders')).toBe('2')
+
+    root.dispose()
+    expect(s1.aborted).toBe(true)
+  })
+
+  it('preserves FIFO order across interleaved insert, inline commit, and remove ops', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', () => {
+        events.push(`insert:${current}`)
+      })
+      handle.addEventListener('commit', () => {
+        events.push(`commit:${current}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="b" mix={track('b')} />
+        <div key="d" mix={track('d')} />
+      </div>,
+    )
+    root.flush()
+
+    events = []
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['remove:d', 'insert:a', 'commit:b', 'insert:c'])
+    root.dispose()
+  })
+
+  it('fires inline commit when a newly added mixin slot registers a commit listener in insert', () => {
+    let events: string[] = []
+    let passive = createMixin<HTMLDivElement>((handle) => () => handle.element)
+    let dynamicCommit = createMixin<HTMLDivElement>((handle) => {
+      handle.addEventListener('insert', () => {
+        events.push('insert')
+        handle.addEventListener('commit', () => {
+          events.push('commit')
+        })
+      })
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={passive()} />)
+    root.flush()
+
+    root.render(<div mix={dynamicCommit()} />)
+    root.flush()
+
+    expect(events).toEqual(['insert', 'commit'])
+    root.dispose()
+  })
+
+  it('omits inherited prototype properties and preserves own __proto__ in mixin props', () => {
+    let seen: Record<string, unknown> | undefined
+    let inspect = createMixin<HTMLDivElement>((handle) => (props) => {
+      seen = props
+      return handle.element
+    })
+
+    let protoPayload = { safe: true }
+    let props = Object.create({ inherited: 'should-not-copy' }) as Record<string, unknown>
+    props.title = 'ok'
+    props.mix = inspect()
+    Object.defineProperty(props, '__proto__', {
+      value: protoPayload,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(createElement('div', props))
+    root.flush()
+
+    invariant(seen)
+    expect(seen.title).toBe('ok')
+    expect('inherited' in seen).toBe(false)
+    expect(Object.getPrototypeOf(seen)).toBe(Object.prototype)
+    expect(Object.hasOwn(seen, '__proto__')).toBe(true)
+    expect(Object.getOwnPropertyDescriptor(seen, '__proto__')?.value).toBe(protoPayload)
+    root.dispose()
+  })
 })

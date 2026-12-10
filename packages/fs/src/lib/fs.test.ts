@@ -114,6 +114,34 @@ describe('openLazyFile', () => {
     assert.equal(new TextDecoder().decode(combined), 'streaming content')
   })
 
+  it('closes the file when a stream is canceled after a partial read', async (t) => {
+    let filePath = createTestFile('large.txt', 'x'.repeat(1024 * 1024))
+    let destroy = t.mock.method(fs.ReadStream.prototype, 'destroy')
+
+    let reader = openLazyFile(filePath).stream().getReader()
+    await reader.read()
+    await reader.cancel()
+
+    let streams = new Set(destroy.mock.calls.map((call) => call.result as fs.ReadStream))
+    assert.equal(streams.size, 1)
+    let [readStream] = streams
+    assert.equal(readStream.path, filePath)
+    assert.equal(readStream.closed, true)
+  })
+
+  it('does not open the file until the stream is read', async (t) => {
+    let filePath = createTestFile('test.txt', 'hello world')
+    let construct = t.mock.method(fs.ReadStream.prototype, '_construct')
+
+    let reader = openLazyFile(filePath).stream().getReader()
+    assert.equal(construct.mock.callCount(), 0)
+
+    let { value } = await reader.read()
+    assert.equal(construct.mock.callCount(), 1)
+    assert.equal(new TextDecoder().decode(value), 'hello world')
+    assert.equal((await reader.read()).done, true)
+  })
+
   it('handles empty files', async () => {
     let filePath = createTestFile('empty.txt', '')
 
@@ -121,6 +149,26 @@ describe('openLazyFile', () => {
 
     assert.equal(lazyFile.size, 0)
     assert.equal(await lazyFile.text(), '')
+  })
+
+  it('handles empty slices as empty content', async () => {
+    let filePath = createTestFile('test.txt', 'hello world')
+
+    let lazyFile = openLazyFile(filePath)
+
+    assert.equal(await lazyFile.slice(0, 0).text(), '')
+    assert.equal(await lazyFile.slice(3, 3).text(), '')
+    assert.equal(await lazyFile.slice(8, 2).text(), '')
+    assert.equal(await lazyFile.slice(lazyFile.size).text(), '')
+    assert.equal(await lazyFile.slice(0, 5).text(), 'hello')
+  })
+
+  it('handles a slice of an empty file', async () => {
+    let filePath = createTestFile('empty.txt', '')
+
+    let lazyFile = openLazyFile(filePath)
+
+    assert.equal(await lazyFile.slice().text(), '')
   })
 
   it('handles large files', async () => {

@@ -10,7 +10,7 @@ export const faceoutImageSizes = '(max-width: 388px) calc(100vw - 88px), 300px'
 export const ImageCarousel = clientEntry(
   import.meta.url,
   function ImageCarousel(
-    handle: Handle<{ albumId: Album['id']; images: AlbumImage[]; startIndex?: number }>,
+    handle: Handle<{ albumSlug: Album['slug']; images: AlbumImage[]; startIndex?: number }>,
   ) {
     let index = handle.props.startIndex ?? 0
     let hydrated = false
@@ -96,9 +96,8 @@ export const ImageCarousel = clientEntry(
           })}
         >
           <div
-            data-album-faceout={handle.props.albumId}
             mix={[
-              albumCoverTransition(handle.props.albumId),
+              albumCoverTransition(handle.props.albumSlug),
               css({
                 position: 'relative',
                 width: '100%',
