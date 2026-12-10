@@ -343,6 +343,49 @@ type SavepointCounter = {
   value: number
 }
 
+type TransactionLifecycle = {
+  closed: boolean
+}
+
+type TransactionScopeStore = {
+  getStore(): Map<TransactionToken, Database<any>> | undefined
+  run<result>(
+    store: Map<TransactionToken, Database<any>>,
+    callback: () => Promise<result>,
+  ): Promise<result>
+}
+
+let transactionScopeStore: TransactionScopeStore | null | undefined
+let loadingTransactionScopeStore: Promise<TransactionScopeStore | null> | undefined
+
+async function loadTransactionScopeStore(): Promise<TransactionScopeStore | null> {
+  if (transactionScopeStore !== undefined) return transactionScopeStore
+  if (!loadingTransactionScopeStore) {
+    loadingTransactionScopeStore = import('node:async_hooks')
+      .then((mod) => {
+        transactionScopeStore = new mod.AsyncLocalStorage<Map<TransactionToken, Database<any>>>()
+        return transactionScopeStore
+      })
+      .catch(() => {
+        transactionScopeStore = null
+        return null
+      })
+  }
+  return loadingTransactionScopeStore
+}
+
+function runWithTransactionScope<result>(
+  store: TransactionScopeStore | null,
+  token: TransactionToken,
+  database: Database<any>,
+  callback: () => Promise<result>,
+): Promise<result> {
+  if (!store) return callback()
+  let next = new Map(store.getStore())
+  next.set(token, database)
+  return store.run(next, callback)
+}
+
 /** Options shared by database instances. */
 export interface DatabaseOptions {
   /** Clock function used for auto-managed timestamps. */
@@ -352,6 +395,7 @@ export interface DatabaseOptions {
 type DatabaseInternalState = {
   token?: TransactionToken
   savepointCounter: SavepointCounter
+  lifecycle?: TransactionLifecycle
 }
 
 /**
@@ -367,6 +411,8 @@ export class Database<dialect extends string = string> {
   #token?: TransactionToken
   #now: () => unknown
   #savepointCounter: SavepointCounter
+  #lifecycle?: TransactionLifecycle
+  #closed = false
   #savepointQueue: Promise<void> = Promise.resolve()
 
   /**
@@ -407,6 +453,7 @@ export class Database<dialect extends string = string> {
     let database = new Database(driver, options)
     database.#token = internal.token
     database.#savepointCounter = internal.savepointCounter
+    database.#lifecycle = internal.lifecycle
     return database
   }
 
@@ -426,6 +473,7 @@ export class Database<dialect extends string = string> {
    * @returns A promise that resolves when execution completes.
    */
   executeScript(sql: string): Promise<void> {
+    this.#assertTransactionOpen()
     return this.#driver.executeScript(sql, this.#token)
   }
 
@@ -435,6 +483,7 @@ export class Database<dialect extends string = string> {
    * @returns A promise that resolves to `true` when the table exists.
    */
   hasTable(table: TableRef): Promise<boolean> {
+    this.#assertTransactionOpen()
     return this.#driver.hasTable(table, this.#token)
   }
 
@@ -445,6 +494,7 @@ export class Database<dialect extends string = string> {
    * @returns A promise that resolves to `true` when the column exists.
    */
   hasColumn(table: TableRef, column: string): Promise<boolean> {
+    this.#assertTransactionOpen()
     return this.#driver.hasColumn(table, column, this.#token)
   }
 
@@ -901,11 +951,29 @@ export class Database<dialect extends string = string> {
     return executeQuery(this.#executionContext, statementOrInput)
   }
 
-  async transaction<result>(
+  /**
+   * Executes `callback` inside a database transaction (or a nested savepoint when called on a
+   * transaction-scoped `Database` handle).
+   *
+   * Concurrent sibling nested transactions on the same scope are serialized to preserve SQL's
+   * strict LIFO savepoint stack. Direct writes on a parent transaction handle share the same
+   * underlying connection and should run sequentially or inside their own nested transaction.
+   *
+   * @param callback Async work to run within the transaction scope.
+   * @param options Optional driver transaction hints (applied on outer transactions).
+   * @returns The value returned by `callback`.
+   */
+  transaction<result>(
     callback: (database: Database<dialect>) => Promise<result>,
     options?: TransactionOptions,
   ): Promise<result> {
     return this.#runInTransaction(callback, options)
+  }
+
+  #assertTransactionOpen(): void {
+    if (this.#closed || this.#lifecycle?.closed) {
+      throw new DataTableQueryError('Transaction is already closed')
+    }
   }
 
   async #runInTransaction<result>(
@@ -914,19 +982,23 @@ export class Database<dialect extends string = string> {
   ): Promise<result> {
     if (!this.#token) {
       let token = await this.#driver.beginTransaction(options)
+      let store = await loadTransactionScopeStore()
+      let lifecycle: TransactionLifecycle = { closed: false }
       let tx = Database.#createInternalDatabase(
         this.#driver,
         { now: this.#now },
         {
           token,
           savepointCounter: this.#savepointCounter,
+          lifecycle,
         },
       )
 
       let result: result
       try {
-        result = await callback(tx)
+        result = await runWithTransactionScope(store, token, tx, () => callback(tx))
       } catch (error) {
+        lifecycle.closed = true
         try {
           await this.#driver.rollbackTransaction(token)
         } catch (rollbackError) {
@@ -939,8 +1011,20 @@ export class Database<dialect extends string = string> {
         throw error
       }
 
+      lifecycle.closed = true
       await this.#driver.commitTransaction(token)
       return result
+    }
+
+    this.#assertTransactionOpen()
+
+    // When a nested callback reuses an ancestor transaction handle (including via internal
+    // savepoints such as scoped updateMany/deleteMany), delegate to the active nested scope
+    // instead of waiting on the ancestor's savepoint queue and deadlocking.
+    let store = transactionScopeStore ?? (await loadTransactionScopeStore())
+    let activeScope = store?.getStore()?.get(this.#token)
+    if (activeScope !== undefined && activeScope !== this && !activeScope.#closed) {
+      return activeScope.#runInTransaction(callback, options)
     }
 
     if (!this.capabilities.savepoints) {
@@ -950,18 +1034,22 @@ export class Database<dialect extends string = string> {
     // Serialize sibling savepoints on this transaction scope so SQL's LIFO savepoint stack
     // cannot be corrupted by concurrent nested transactions (e.g. Promise.all).
     let previous = this.#savepointQueue
-    let releaseQueue!: () => void
+    let releaseQueue = () => {}
     this.#savepointQueue = new Promise<void>((resolve) => {
       releaseQueue = resolve
     })
 
     await previous
 
+    let failed = false
     try {
+      this.#assertTransactionOpen()
+
       let savepointName = 'sp_' + String(this.#savepointCounter.value)
       this.#savepointCounter.value += 1
 
       await this.#driver.createSavepoint(this.#token, savepointName)
+      this.#assertTransactionOpen()
 
       let nestedTx = Database.#createInternalDatabase(
         this.#driver,
@@ -969,13 +1057,18 @@ export class Database<dialect extends string = string> {
         {
           token: this.#token,
           savepointCounter: this.#savepointCounter,
+          lifecycle: this.#lifecycle,
         },
       )
 
       let result: result
       try {
-        result = await callback(nestedTx)
+        result = await runWithTransactionScope(store, this.#token, nestedTx, () =>
+          callback(nestedTx),
+        )
       } catch (error) {
+        failed = true
+        nestedTx.#closed = true
         let failures: unknown[] = [error]
         try {
           await this.#driver.rollbackToSavepoint(this.#token, savepointName)
@@ -991,16 +1084,26 @@ export class Database<dialect extends string = string> {
           throw new AggregateError(failures, 'Nested transaction cleanup failed', { cause: error })
         }
         throw error
+      } finally {
+        nestedTx.#closed = true
       }
 
+      this.#assertTransactionOpen()
       await this.#driver.releaseSavepoint(this.#token, savepointName)
       return result
     } finally {
-      releaseQueue()
+      if (failed) {
+        // Yield past Promise.all + outer callback rejection hops so db.transaction()'s catch block
+        // marks lifecycle.closed before any queued sibling wakes up.
+        queueMicrotask(() => queueMicrotask(() => queueMicrotask(releaseQueue)))
+      } else {
+        releaseQueue()
+      }
     }
   }
 
   async #executeOperation(operation: DataManipulationOperation): Promise<DataManipulationResult> {
+    this.#assertTransactionOpen()
     // Encode outside the driver error wrapper so values JSON cannot represent report directly.
     let driverOperation = encodeOperationValues(operation)
 

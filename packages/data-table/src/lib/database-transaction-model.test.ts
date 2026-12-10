@@ -8,6 +8,7 @@ import {
 import type { Model, TraceStep, Transition } from '../../../../scripts/utils/model-checker.ts'
 import { Database } from './database.ts'
 import type { DatabaseDriver, TransactionToken } from './driver.ts'
+import { DataTableQueryError } from './errors.ts'
 import { sql } from './sql.ts'
 
 // Formal models of Database.transaction() outer transactions, nested SQL LIFO
@@ -914,5 +915,114 @@ describe('data-table transaction & savepoint formal model', () => {
 
     assert.deepEqual(harness3.committedWrites, ['outer_nested', 'gc0', 'gc1'])
     assert.deepEqual(harness3.getActiveSavepoints(), [])
+  })
+
+  it('delegates re-entrant calls on outer tx handles without deadlocking', async () => {
+    let harness = createSqlLifoDriver()
+    let db = new Database(harness.driver)
+
+    await db.transaction(async (tx) => {
+      await tx.transaction(async () => {
+        await tx.exec(sql`insert ${'outer_nested'}`)
+        // Calling tx.transaction() again on the outer handle delegates to the active nested scope
+        await tx.transaction(async () => {
+          await tx.exec(sql`insert ${'deep_nested'}`)
+        })
+        await Promise.all([
+          tx.transaction(async () => {
+            await tx.exec(sql`insert ${'gc0'}`)
+          }),
+          tx.transaction(async () => {
+            await tx.exec(sql`insert ${'gc1'}`)
+          }),
+        ])
+      })
+    })
+
+    assert.deepEqual(harness.committedWrites, ['outer_nested', 'deep_nested', 'gc0', 'gc1'])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
+  })
+
+  it('prevents queued siblings from running after an uncaught sibling failure aborts the outer transaction', async () => {
+    let harness = createSqlLifoDriver()
+    let db = new Database(harness.driver)
+    let secondCallbackRan = false
+
+    await assert.rejects(
+      () =>
+        db.transaction(async (tx) => {
+          await Promise.all([
+            tx.transaction(async (inner) => {
+              await inner.exec(sql`insert ${'a'}`)
+              throw CALLBACK_ERROR
+            }),
+            tx.transaction(async (inner) => {
+              secondCallbackRan = true
+              await inner.exec(sql`insert ${'b'}`)
+            }),
+          ])
+        }),
+      (error: unknown) => error === CALLBACK_ERROR,
+    )
+
+    // Allow deferred queue release microtasks to drain
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    assert.equal(secondCallbackRan, false)
+    assert.deepEqual(harness.committedWrites, [])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
+  })
+
+  it('rejects escaped nested and closed outer transaction handles and drains the queue on savepoint driver errors', async () => {
+    let harness = createSqlLifoDriver()
+    let failFirstCreate = true
+    let driver: DatabaseDriver<'test-sql'> = {
+      ...harness.driver,
+      async createSavepoint(token, name) {
+        if (failFirstCreate) {
+          failFirstCreate = false
+          throw new Error('createSavepoint failed')
+        }
+        return harness.driver.createSavepoint(token, name)
+      },
+    }
+    let db = new Database(driver)
+    let escapedInner: Database<'test-sql'> | undefined
+    let escapedOuter: Database<'test-sql'> | undefined
+
+    await db.transaction(async (tx) => {
+      escapedOuter = tx
+
+      // First sibling fails in createSavepoint; queued second sibling must still run and succeed
+      let p0 = tx.transaction(async () => {})
+      let p1 = tx.transaction(async (inner) => {
+        escapedInner = inner
+        await inner.exec(sql`insert ${'recovered'}`)
+      })
+
+      await assert.rejects(() => p0, /createSavepoint failed/)
+      await p1
+
+      // Escaped nested handle must reject after its callback exits
+      await assert.rejects(
+        () => escapedInner!.exec(sql`insert ${'late'}`),
+        (error: unknown) => error instanceof DataTableQueryError,
+      )
+      await assert.rejects(
+        () => escapedInner!.transaction(async () => {}),
+        (error: unknown) => error instanceof DataTableQueryError,
+      )
+    })
+
+    // Closed outer handle must reject after commit
+    await assert.rejects(
+      () => escapedOuter!.exec(sql`insert ${'after_commit'}`),
+      (error: unknown) => error instanceof DataTableQueryError,
+    )
+
+    assert.deepEqual(harness.committedWrites, ['recovered'])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
   })
 })
