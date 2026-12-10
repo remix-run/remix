@@ -1,1 +1,1 @@
-Show the server’s error document when a top-frame GET link, form, or `navigate()` call receives a 5xx from the default resolver. The browser requests the committed URL again, preserving Back history.
+Show the server’s error document when a top-frame GET link, form, or `navigate()` call receives a 5xx from the default resolver, including through a custom `resolveFrame` that delegates to `defaultResolveFrame`. The browser requests the committed URL again, preserving Back history.

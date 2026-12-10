@@ -7,7 +7,7 @@ import type { NavigationEvent } from '../runtime/navigation.ts'
 import type { FrameNavigationOptions, ResolveFrameOptions } from '../runtime/frame-runtime.ts'
 import { withResolvers } from './utils.ts'
 import { reloadDocument } from '../runtime/frame.ts'
-import { run } from '../runtime/run.ts'
+import { defaultResolveFrame, run } from '../runtime/run.ts'
 
 type StubFrameReloadResult = { signal: AbortSignal; redirectedTo?: string }
 
@@ -100,7 +100,7 @@ function stubAnimationFrames(t: TestContext) {
 type StubNavigationTransition = {
   runHandler(): Promise<void>
   succeed(): Promise<void>
-  fail(): Promise<void>
+  fail(reason?: unknown): Promise<void>
 }
 
 function startStubNavigationListener(
@@ -111,6 +111,7 @@ function startStubNavigationListener(
     currentEntry: window.navigation.currentEntry,
     updateCurrentEntry: mock.fn(),
     navigate: mock.fn(),
+    reload: mock.fn(),
     entries: mock.fn(() => []),
     transition: null as NavigationTransition | null,
   })
@@ -149,8 +150,8 @@ function startStubNavigationListener(
         await finished
         clearTransition()
       },
-      async fail() {
-        rejectFinished(new Error('Navigation failed'))
+      async fail(reason = new Error('Navigation failed')) {
+        rejectFinished(reason)
         await finished.catch(() => {})
         clearTransition()
       },
@@ -3293,6 +3294,94 @@ describe('form navigation', () => {
 
     expect(intercept).not.toHaveBeenCalled()
     controller.abort()
+  })
+})
+
+describe('failed top-frame GET navigation', () => {
+  // Runs the handler of a navigation to the current URL whose default-resolver GET received a 503.
+  async function failNavigation(
+    t: TestContext,
+    options: { event?: Event; requestSignal?: AbortSignal } = {},
+  ) {
+    let reloadSignal = new AbortController().signal
+    let failure = await defaultResolveFrame(
+      '/unavailable',
+      { signal: options.requestSignal ?? reloadSignal },
+      { fetch: async () => new Response(null, { status: 503 }) },
+    ).then(
+      () => {
+        throw new Error('Expected the default resolver to reject')
+      },
+      (error: unknown) => error,
+    )
+    let dispatchNavigation = startStubNavigationListener(t, {
+      ...stubFrames,
+      reloadFrame: () => ({
+        signal: reloadSignal,
+        committed: Promise.reject(failure),
+        finished: Promise.reject(failure),
+      }),
+    })
+    let anchor = document.createElement('a')
+    anchor.href = window.location.href
+    let transition = dispatchNavigation(
+      options.event ??
+        createAnchorNavigateEvent(anchor, { intercept: mock.fn(), destinationUrl: anchor.href }),
+    )
+    await expect(transition.runHandler()).rejects.toBe(failure)
+    return { failure, transition, reload: Reflect.get(navigation, 'reload') }
+  }
+
+  function dispatchNextNavigation(destination: { sameDocument: boolean; url: string }) {
+    navigation.dispatchEvent(
+      Object.assign(new Event('navigate', { cancelable: true }), { destination }),
+    )
+  }
+
+  it('loads the committed URL as a document once the failed transition settles', async (t) => {
+    let { failure, transition, reload } = await failNavigation(t)
+    expect(reload).not.toHaveBeenCalled()
+
+    await transition.fail(failure)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the failure to a navigation started before the transition settles', async (t) => {
+    let { failure, transition, reload } = await failNavigation(t)
+    dispatchNextNavigation({ sameDocument: false, url: new URL('/elsewhere', location.href).href })
+
+    await transition.fail(failure)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('retries after a canceled navigation or a same-URL history update', async (t) => {
+    let { failure, transition, reload } = await failNavigation(t)
+    navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true })
+    dispatchNextNavigation({ sameDocument: false, url: new URL('/elsewhere', location.href).href })
+    dispatchNextNavigation({ sameDocument: true, url: location.href })
+
+    await transition.fail(failure)
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the current document when another request received the 5xx', async (t) => {
+    let { failure, transition, reload } = await failNavigation(t, {
+      requestSignal: new AbortController().signal,
+    })
+
+    await transition.fail(failure)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('keeps the current document when a traversal fails', async (t) => {
+    let state = { target: undefined, src: location.href, $rmx: true }
+    let event = Object.assign(createTraverseNavigateEvent(state), {
+      destination: { url: location.href, key: 'previous', getState: () => state },
+    })
+    let { failure, transition, reload } = await failNavigation(t, { event })
+
+    await transition.fail(failure)
+    expect(reload).not.toHaveBeenCalled()
   })
 })
 

@@ -79,18 +79,31 @@ describe('failed frame navigation', () => {
       if (url.pathname === '/unavailable')
         return new Response('Service unavailable', { status: 503 })
     })
-    let error = await page.getByRole('link', { name: 'Back' }).evaluate((link) => {
+    let result = await page.getByRole('link', { name: 'Back' }).evaluate((link) => {
       if (!(link instanceof HTMLAnchorElement)) throw new Error('Expected a link')
       link.href = '/unavailable'
       link.setAttribute('data-rmx-target', 'reload-scope-blocking')
-      return new Promise<string>((resolve) => {
-        window.navigation.addEventListener('navigateerror', (event) => resolve(event.message), {
-          once: true,
-        })
+      return new Promise<{ error: string; navigations: string[] }>((resolve, reject) => {
+        window.navigation.addEventListener(
+          'navigateerror',
+          (event) => {
+            // A document retry would start when the failed transition settles.
+            let finished = window.navigation.transition?.finished
+            if (!finished) return reject(new Error('Expected the failed navigation transition'))
+            let navigations: string[] = []
+            window.navigation.addEventListener('navigate', (next) =>
+              navigations.push(`${next.navigationType} ${next.destination.url}`),
+            )
+            let settled = () => resolve({ error: event.message, navigations })
+            void finished.then(settled, settled)
+          },
+          { once: true },
+        )
         link.click()
       })
     })
-    assert.match(error, /Failed to resolve frame: 503/)
+    assert.match(result.error, /Failed to resolve frame: 503/)
+    assert.deepEqual(result.navigations, [])
     await page.getByRole('heading', { name: 'Frame reload vs top reload' }).waitFor()
     assert.deepEqual(requests, ['GET /unavailable reload-scope-blocking'])
   })
@@ -105,19 +118,32 @@ describe('failed frame navigation', () => {
       }
     })
     await page.getByLabel('Email address').fill('reader@example.com')
-    let error = await page
+    let result = await page
       .getByRole('button', { name: 'Subscribe with replace' })
       .evaluate((button) => {
         if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a submit button')
-        return new Promise<string>((resolve) => {
-          window.navigation.addEventListener('navigateerror', (event) => resolve(event.message), {
-            once: true,
-          })
+        return new Promise<{ error: string; navigations: string[] }>((resolve, reject) => {
+          window.navigation.addEventListener(
+            'navigateerror',
+            (event) => {
+              // A document retry would start when the failed transition settles.
+              let finished = window.navigation.transition?.finished
+              if (!finished) return reject(new Error('Expected the failed navigation transition'))
+              let navigations: string[] = []
+              window.navigation.addEventListener('navigate', (next) =>
+                navigations.push(`${next.navigationType} ${next.destination.url}`),
+              )
+              let settled = () => resolve({ error: event.message, navigations })
+              void finished.then(settled, settled)
+            },
+            { once: true },
+          )
           button.click()
         })
       })
 
-    assert.match(error, /Failed to resolve frame: 500/)
+    assert.match(result.error, /Failed to resolve frame: 500/)
+    assert.deepEqual(result.navigations, [])
     await page.getByRole('heading', { name: 'Newsletter form navigation' }).waitFor()
     assert.deepEqual(requests, ['POST /scroll-restoration/newsletter frame'])
   })

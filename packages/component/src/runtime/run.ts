@@ -116,7 +116,8 @@ export interface DefaultResolveFrameOverrides {
   commit?: FrameCommit
 }
 
-// A navigation can also fail while rendering a nested frame. Identify the GET that failed.
+// Custom resolvers can delegate here, and a navigation can also fail while rendering a nested frame.
+// The request signal identifies the GET that failed.
 const serverErrorGetRequests = new WeakMap<Error, AbortSignal>()
 
 /**
@@ -233,7 +234,7 @@ export function run(init: RunInit): AppRuntime {
       signal,
     })
   }
-  startNavigationListener(signal, { ...frames, resolveFrame })
+  startNavigationListener(signal, frames)
   startPrefetching(signal, init.prefetch)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
@@ -424,10 +425,7 @@ function dispatchNavigationEvent(init: NavigationEventInit, signal: AbortSignal)
  */
 export function startNavigationListener(
   signal: AbortSignal,
-  options: Handle['frames'] & {
-    resolveFrame?: ResolveFrame
-    reloadFrame?: typeof reloadFrameForNavigation
-  },
+  options: Handle['frames'] & { reloadFrame?: typeof reloadFrameForNavigation },
 ) {
   let reloadFrame = options.reloadFrame ?? reloadFrameForNavigation
   let navigation = getInterceptableNavigation()
@@ -766,7 +764,6 @@ export function startNavigationListener(
           if (commitNavigation) completion.reject(error)
           if (
             commitNavigation?.transition &&
-            options.resolveFrame === defaultResolveFrame &&
             frame === topFrame &&
             (event.navigationType === 'push' || event.navigationType === 'replace') &&
             reloadSignal &&
@@ -776,24 +773,31 @@ export function startNavigationListener(
             !signal.aborted
           ) {
             // Let the navigation report the 5xx first. An error listener may navigate elsewhere.
-            let superseded = false
+            // Same-document updates commit at once, so the URL check below covers them; a canceled
+            // navigation leaves the failed entry in place.
+            let takeovers: NavigateEvent[] = []
+            let watch = new AbortController()
             navigation.addEventListener(
               'navigate',
-              () => {
-                superseded = true
+              (next) => {
+                if (!next.destination.sameDocument) takeovers.push(next)
               },
-              { once: true, signal },
+              { signal: AbortSignal.any([signal, watch.signal]) },
             )
-            void commitNavigation.transition.finished.catch((reason) => {
-              if (
-                reason === error &&
-                !superseded &&
-                !signal.aborted &&
-                location.href === event.destination.url
-              ) {
-                reloadCurrentDocument(document)
-              }
-            })
+            void commitNavigation.transition.finished.then(
+              () => watch.abort(),
+              (reason) => {
+                watch.abort()
+                if (
+                  reason === error &&
+                  !signal.aborted &&
+                  location.href === event.destination.url &&
+                  takeovers.every((next) => next.defaultPrevented)
+                ) {
+                  reloadCurrentDocument(document)
+                }
+              },
+            )
           }
           throw error
         } finally {
