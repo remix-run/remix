@@ -291,6 +291,7 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
             requests: setReq(state.requests, activeIdx, {
               ...req,
               destroyed: true,
+              deleteId: req.currentId !== req.originalId ? req.originalId : req.deleteId,
               mutated: true,
               opsLeft: req.opsLeft - 1,
             }),
@@ -350,6 +351,12 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
       }
       return true
     },
+
+    // Destroying a session always removes its originalId even after regenerateId(false).
+    noOrphanOriginalIdOnDestroy: (state) =>
+      state.requests.every(
+        (req) => req.phase !== 'saved' || !req.destroyed || !(req.originalId in state.storage),
+      ),
   },
 
   liveness: {
@@ -359,14 +366,6 @@ const sequentialSessionModel: Model<SessionSystemState, SessionAction> = {
         state.requests[0].phase === 'saved' && state.requests[1].phase === 'saved',
     },
   },
-}
-
-// Optional stricter invariant: calling destroy() on a loaded session should remove
-// its originalId from storage even if regenerateId(false) was called earlier in the same request.
-function noOrphanOriginalIdOnDestroy(state: Readonly<SessionSystemState>): boolean {
-  return state.requests.every(
-    (req) => req.phase !== 'saved' || !req.destroyed || !(req.originalId in state.storage),
-  )
 }
 
 // --- Model 2: Concurrent 2-request interleaving over the same browser session ---
@@ -631,32 +630,7 @@ describe('session formal model', () => {
     }
   })
 
-  it('finds and reproduces the regenerateId(false) + destroy() orphan-session counterexample', async () => {
-    let result = checkModel({
-      ...sequentialSessionModel,
-      invariants: {
-        ...sequentialSessionModel.invariants,
-        noOrphanOriginalIdOnDestroy,
-      },
-      liveness: undefined,
-    })
-
-    assert.equal(result.ok, false)
-    assert.equal(result.violation?.kind, 'safety')
-    if (result.violation?.kind !== 'safety') return
-
-    assert.equal(result.violation.property, 'noOrphanOriginalIdOnDestroy')
-    assert.deepEqual(
-      result.violation.trace.slice(1).map((step) => step.action),
-      [
-        { type: 'read', req: 0 },
-        { type: 'regenerateId', req: 0, deleteOld: false },
-        { type: 'destroy', req: 0 },
-        { type: 'save', req: 0 },
-      ],
-    )
-
-    // Reproduce the exact 4-step counterexample on real Session + createMemorySessionStorage()
+  it('removes the original session ID when destroy() follows regenerateId(false)', async () => {
     let storage = createMemorySessionStorage()
     let initial = await storage.read(null)
     initial.set('user', 'alice')
@@ -665,12 +639,12 @@ describe('session formal model', () => {
     let session = await storage.read(originalId)
     session.regenerateId(false)
     session.destroy()
+    assert.equal(session.deleteId, originalId)
     assert.equal(await storage.save(session), '')
 
-    // Original session ID is still live in storage despite destroy()
-    let leaked = await storage.read(originalId)
-    assert.equal(leaked.id, originalId)
-    assert.equal(leaked.get('user'), 'alice')
+    let probe = await storage.read(originalId)
+    assert.notEqual(probe.id, originalId)
+    assert.equal(probe.get('user'), undefined)
   })
 
   it('finds and reproduces concurrent flash auto-dirty clobber and session resurrection counterexamples', async () => {

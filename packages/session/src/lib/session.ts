@@ -64,6 +64,9 @@ export class Session<valueData extends Data = Data, flashData extends Data = Dat
    */
   destroy(): void {
     this.#destroyed = true
+    if (this.#currentId !== this.#originalId) {
+      this.#deleteId = this.#originalId
+    }
   }
 
   /**

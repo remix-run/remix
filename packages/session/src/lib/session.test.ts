@@ -108,6 +108,16 @@ describe('Session', () => {
     assert.equal(session.dirty, true)
   })
 
+  it('marks the original session ID for deletion when destroyed after regenerateId(false)', () => {
+    let session = createSession('original-id')
+    session.regenerateId(false)
+    assert.equal(session.deleteId, undefined)
+
+    session.destroy()
+    assert.equal(session.destroyed, true)
+    assert.equal(session.deleteId, 'original-id')
+  })
+
   it('destroys the session', () => {
     let session = createSession()
     assert.equal(session.destroyed, false)

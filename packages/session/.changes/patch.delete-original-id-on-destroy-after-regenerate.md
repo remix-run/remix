@@ -1,0 +1,1 @@
+Fix `session.destroy()` leaving the original session record in storage when called after `session.regenerateId(false)`. Destroying a regenerated session now sets `session.deleteId` to the original session ID so server-side session storage deletes it on save, and `createFsSessionStorage` now serializes file deletes with overlapping atomic replacements on the same session file.

@@ -55,13 +55,16 @@ export function createFsSessionStorage(
   }
 
   async function deleteFile(id: string): Promise<void> {
-    try {
-      await fsp.unlink(await getFilePath(id))
-    } catch (error) {
-      if (!isNoEntityError(error)) {
-        throw error
+    let file = await getFilePath(id)
+    await queueFileMutation(file, async () => {
+      try {
+        await fsp.unlink(file)
+      } catch (error) {
+        if (!isNoEntityError(error)) {
+          throw error
+        }
       }
-    }
+    })
   }
 
   // Writing in place lets overlapping saves of one session interleave into invalid JSON, and lets
@@ -93,19 +96,21 @@ export function createFsSessionStorage(
   // already open when a replace starts close within milliseconds, which its retries outlast.
   let replacing = new Map<string, Promise<void>>()
 
-  function replaceFile(source: string, destination: string): Promise<void> {
-    let replace = (replacing.get(destination) ?? Promise.resolve()).then(() =>
-      renameWithRetries(source, destination),
-    )
-    let settled = replace.then(release, release)
-    replacing.set(destination, settled)
-    return replace
+  function queueFileMutation(file: string, mutation: () => Promise<void>): Promise<void> {
+    let operation = (replacing.get(file) ?? Promise.resolve()).then(mutation)
+    let settled = operation.then(release, release)
+    replacing.set(file, settled)
+    return operation
 
     function release() {
-      if (replacing.get(destination) === settled) {
-        replacing.delete(destination)
+      if (replacing.get(file) === settled) {
+        replacing.delete(file)
       }
     }
+  }
+
+  function replaceFile(source: string, destination: string): Promise<void> {
+    return queueFileMutation(destination, () => renameWithRetries(source, destination))
   }
 
   return {
