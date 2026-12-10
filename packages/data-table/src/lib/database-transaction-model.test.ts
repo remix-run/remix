@@ -8,6 +8,7 @@ import {
 import type { Model, TraceStep, Transition } from '../../../../scripts/utils/model-checker.ts'
 import { Database } from './database.ts'
 import type { DatabaseDriver, TransactionToken } from './driver.ts'
+import { DataTableQueryError } from './errors.ts'
 import { sql } from './sql.ts'
 
 // Formal models of Database.transaction() outer transactions, nested SQL LIFO
@@ -241,9 +242,9 @@ const nestedTransactionModel: Model<NestedTxState, NestedTxAction> = {
   },
 }
 
-// --- Model 2: Concurrent sibling nested transactions sharing one outer transaction ---
+// --- Model 2: Concurrent sibling nested transactions serialized per transaction scope ---
 
-type ChildPhase = 'idle' | 'open' | 'committed' | 'rolled_back' | 'failed_missing_sp'
+type ChildPhase = 'idle' | 'queued' | 'open' | 'committed' | 'rolled_back' | 'failed_missing_sp'
 
 interface ChildState {
   phase: ChildPhase
@@ -254,6 +255,8 @@ interface ChildState {
 interface ConcurrentSavepointState {
   nextSavepoint: number
   savepointStack: ReadonlyArray<SavepointEntry>
+  /** FIFO queue matching Database's `#savepointQueue` on the parent transaction handle. */
+  queue: ReadonlyArray<0 | 1>
   workingWrites: ReadonlyArray<string>
   children: readonly [ChildState, ChildState]
   /** Set when RELEASE or ROLLBACK TO fails because a sibling popped our savepoint. */
@@ -263,7 +266,8 @@ interface ConcurrentSavepointState {
 }
 
 type ConcurrentSavepointAction =
-  | { type: 'enter'; child: 0 | 1 }
+  | { type: 'enqueue'; child: 0 | 1 }
+  | { type: 'open'; child: 0 | 1 }
   | { type: 'write'; child: 0 | 1 }
   | { type: 'commit'; child: 0 | 1 }
   | { type: 'fail'; child: 0 | 1 }
@@ -281,6 +285,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
     return {
       nextSavepoint: 0,
       savepointStack: [],
+      queue: [],
       workingWrites: [],
       children: [
         { phase: 'idle', savepoint: null, wrote: false },
@@ -293,29 +298,48 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
 
   next(state): Array<Transition<ConcurrentSavepointState, ConcurrentSavepointAction>> {
     let transitions: Array<Transition<ConcurrentSavepointState, ConcurrentSavepointAction>> = []
+    let anyOpen = state.children[0].phase === 'open' || state.children[1].phase === 'open'
 
     for (let idx of [0, 1] as const) {
       let child = state.children[idx]
       let sibling = state.children[idx === 0 ? 1 : 0]
 
       if (child.phase === 'idle') {
-        let spName = `sp_${state.nextSavepoint}`
         transitions.push({
-          action: { type: 'enter', child: idx },
+          action: { type: 'enqueue', child: idx },
           next: {
             ...state,
-            nextSavepoint: state.nextSavepoint + 1,
-            savepointStack: [
-              ...state.savepointStack,
-              { name: spName, snapshotLen: state.workingWrites.length },
-            ],
+            queue: [...state.queue, idx],
             children: setChild(state.children, idx, {
-              phase: 'open',
-              savepoint: spName,
+              phase: 'queued',
+              savepoint: null,
               wrote: false,
             }),
           },
         })
+        continue
+      }
+
+      if (child.phase === 'queued') {
+        if (!anyOpen && state.queue[0] === idx) {
+          let spName = `sp_${state.nextSavepoint}`
+          transitions.push({
+            action: { type: 'open', child: idx },
+            next: {
+              ...state,
+              nextSavepoint: state.nextSavepoint + 1,
+              savepointStack: [
+                ...state.savepointStack,
+                { name: spName, snapshotLen: state.workingWrites.length },
+              ],
+              children: setChild(state.children, idx, {
+                phase: 'open',
+                savepoint: spName,
+                wrote: false,
+              }),
+            },
+          })
+        }
         continue
       }
 
@@ -332,6 +356,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
         }
 
         let spIndex = state.savepointStack.findIndex((entry) => entry.name === child.savepoint)
+        let nextQueue = state.queue.slice(1)
 
         // Child resolves -> RELEASE SAVEPOINT sp_i (in SQL, pops sp_i and everything above it)
         if (spIndex === -1) {
@@ -339,6 +364,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
             action: { type: 'commit', child: idx },
             next: {
               ...state,
+              queue: nextQueue,
               missingSavepointError: true,
               children: setChild(state.children, idx, { ...child, phase: 'failed_missing_sp' }),
             },
@@ -348,6 +374,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
             action: { type: 'commit', child: idx },
             next: {
               ...state,
+              queue: nextQueue,
               savepointStack: state.savepointStack.slice(0, spIndex),
               children: setChild(state.children, idx, { ...child, phase: 'committed' }),
             },
@@ -360,6 +387,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
             action: { type: 'fail', child: idx },
             next: {
               ...state,
+              queue: nextQueue,
               missingSavepointError: true,
               children: setChild(state.children, idx, { ...child, phase: 'failed_missing_sp' }),
             },
@@ -373,6 +401,7 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
             action: { type: 'fail', child: idx },
             next: {
               ...state,
+              queue: nextQueue,
               savepointStack: state.savepointStack.slice(0, spIndex),
               workingWrites: rolledWrites,
               lostCommittedChildWrite: state.lostCommittedChildWrite || wipedSibling,
@@ -384,6 +413,28 @@ const concurrentSavepointModel: Model<ConcurrentSavepointState, ConcurrentSavepo
     }
 
     return transitions
+  },
+
+  invariants: {
+    noMissingSavepoint: (state) => !state.missingSavepointError,
+
+    noLostCommittedChildWrite: (state) => !state.lostCommittedChildWrite,
+
+    atMostOneSiblingSavepointOpen: (state) => state.savepointStack.length <= 1,
+  },
+
+  liveness: {
+    eventuallyAllChildrenFinish: {
+      kind: 'leadsTo',
+      when: (state) =>
+        state.children.some((child) => child.phase === 'queued' || child.phase === 'open'),
+      eventually: (state) =>
+        state.children.every(
+          (child) => child.phase === 'committed' || child.phase === 'rolled_back',
+        ) &&
+        state.savepointStack.length === 0 &&
+        state.queue.length === 0,
+    },
   },
 }
 
@@ -397,6 +448,7 @@ interface SqlLifoDriverHarness {
   driver: DatabaseDriver<'test-sql'>
   committedWrites: string[]
   getActiveSavepoints(): string[]
+  getMaxSavepointDepth(): number
   failNextRollback(): void
   failNextSavepointRollback(): void
   failNextSavepointRelease(): void
@@ -406,6 +458,7 @@ function createSqlLifoDriver(): SqlLifoDriverHarness {
   let tokenCounter = 0
   let openToken: TransactionToken | null = null
   let savepoints: SavepointEntry[] = []
+  let maxSavepointDepth = 0
   let workingWrites: string[] = []
   let committedWrites: string[] = []
 
@@ -468,6 +521,9 @@ function createSqlLifoDriver(): SqlLifoDriverHarness {
     async createSavepoint(token, name) {
       if (openToken?.id !== token.id) throw new Error(`Unknown transaction ${token.id}`)
       savepoints.push({ name, snapshotLen: workingWrites.length })
+      if (savepoints.length > maxSavepointDepth) {
+        maxSavepointDepth = savepoints.length
+      }
     },
 
     async rollbackToSavepoint(token, name) {
@@ -514,6 +570,7 @@ function createSqlLifoDriver(): SqlLifoDriverHarness {
     driver,
     committedWrites,
     getActiveSavepoints: () => savepoints.map((sp) => sp.name),
+    getMaxSavepointDepth: () => maxSavepointDepth,
     failNextRollback() {
       nextRollbackFails = true
     },
@@ -645,6 +702,111 @@ async function replayNestedTxTrace(
   )
 }
 
+async function replayConcurrentSavepointTrace(
+  trace: Array<TraceStep<ConcurrentSavepointState, ConcurrentSavepointAction>>,
+  traceIndex: number,
+): Promise<void> {
+  let harness = createSqlLifoDriver()
+  let db = new Database(harness.driver)
+
+  interface ChildController {
+    entered: PromiseWithResolvers<void>
+    nextCmd: PromiseWithResolvers<'write' | 'commit' | 'fail'>
+    writeDone: PromiseWithResolvers<void>
+    promise: Promise<void> | null
+  }
+
+  let makeController = (): ChildController => ({
+    entered: Promise.withResolvers<void>(),
+    nextCmd: Promise.withResolvers<'write' | 'commit' | 'fail'>(),
+    writeDone: Promise.withResolvers<void>(),
+    promise: null,
+  })
+
+  let controllers: [ChildController, ChildController] = [makeController(), makeController()]
+
+  await db.transaction(async (tx) => {
+    for (let stepIdx = 1; stepIdx < trace.length; stepIdx++) {
+      let step = trace[stepIdx]
+      let action = step.action!
+      let ctrl = controllers[action.child]
+
+      if (action.type === 'enqueue') {
+        ctrl.promise = tx.transaction(async (inner) => {
+          ctrl.entered.resolve()
+          while (true) {
+            let cmd = await ctrl.nextCmd.promise
+            ctrl.nextCmd = Promise.withResolvers<'write' | 'commit' | 'fail'>()
+            if (cmd === 'write') {
+              await inner.exec(sql`insert ${`w${action.child}`}`)
+              ctrl.writeDone.resolve()
+              continue
+            }
+            if (cmd === 'commit') return
+            throw CALLBACK_ERROR
+          }
+        })
+        // Attach a no-op handler until `commit`/`fail` explicitly awaits `ctrl.promise`.
+        ctrl.promise.catch(() => {})
+        continue
+      }
+
+      if (action.type === 'open') {
+        await ctrl.entered.promise
+        assert.deepEqual(
+          harness.getActiveSavepoints(),
+          step.state.savepointStack.map((entry) => entry.name),
+          `concurrent trace #${traceIndex} step ${stepIdx}: savepoint stack mismatch`,
+        )
+        continue
+      }
+
+      if (action.type === 'write') {
+        ctrl.nextCmd.resolve('write')
+        await ctrl.writeDone.promise
+        continue
+      }
+
+      if (action.type === 'commit') {
+        let closingSp = trace[stepIdx - 1].state.children[action.child].savepoint
+        ctrl.nextCmd.resolve('commit')
+        await ctrl.promise
+        assert.ok(
+          !harness.getActiveSavepoints().includes(closingSp!),
+          `concurrent trace #${traceIndex} step ${stepIdx}: savepoint ${closingSp} still active after commit`,
+        )
+        continue
+      }
+
+      if (action.type === 'fail') {
+        let closingSp = trace[stepIdx - 1].state.children[action.child].savepoint
+        ctrl.nextCmd.resolve('fail')
+        await assert.rejects(ctrl.promise!, (error: unknown) => error === CALLBACK_ERROR)
+        assert.ok(
+          !harness.getActiveSavepoints().includes(closingSp!),
+          `concurrent trace #${traceIndex} step ${stepIdx}: savepoint ${closingSp} still active after rollback`,
+        )
+      }
+    }
+  })
+
+  let finalState = trace[trace.length - 1].state
+  assert.ok(
+    harness.getMaxSavepointDepth() <= 1,
+    `concurrent trace #${traceIndex}: sibling savepoints overlapped (max depth ${harness.getMaxSavepointDepth()})`,
+  )
+  assert.deepEqual(
+    harness.committedWrites,
+    [...finalState.workingWrites],
+    `concurrent trace #${traceIndex}: committed writes mismatch`,
+  )
+  assert.deepEqual(
+    harness.getActiveSavepoints(),
+    [],
+    `concurrent trace #${traceIndex}: active savepoints leaked`,
+  )
+}
+
 describe('data-table transaction & savepoint formal model', () => {
   it('exhaustively verifies nested savepoint invariants and liveness, then replays 100% of transitions', async () => {
     let result = checkModel(nestedTransactionModel)
@@ -659,68 +821,52 @@ describe('data-table transaction & savepoint formal model', () => {
     }
   })
 
-  it('finds and reproduces concurrent nested savepoint LIFO corruption counterexamples', async () => {
-    // Counterexample 1: out-of-order release destroys sibling's savepoint
-    let missingSpCheck = checkModel({
-      ...concurrentSavepointModel,
-      invariants: {
-        noMissingSavepoint: (state) => !state.missingSavepointError,
-      },
-    })
-    assert.equal(missingSpCheck.ok, false)
-    assert.equal(missingSpCheck.violation?.kind, 'safety')
-    if (missingSpCheck.violation?.kind === 'safety') {
-      assert.deepEqual(
-        missingSpCheck.violation.trace.slice(1).map((step) => step.action),
-        [
-          { type: 'enter', child: 0 },
-          { type: 'enter', child: 1 },
-          { type: 'commit', child: 0 },
-          { type: 'commit', child: 1 },
-        ],
-      )
+  it('exhaustively verifies serialized concurrent sibling savepoints and replays 100% of transitions', async () => {
+    let result = checkModel(concurrentSavepointModel)
+    assert.equal(result.ok, true, `Unexpected violation: ${JSON.stringify(result.violation)}`)
+    assert.ok(result.stats.distinctStates > 50)
+
+    let traces = extractTransitionCoveringTraces(result.graph)
+    assert.ok(traces.length > 0)
+
+    for (let i = 0; i < traces.length; i++) {
+      await replayConcurrentSavepointTrace(traces[i], i)
     }
+  })
 
-    // Counterexample 2: sibling rollback silently discards an already-committed nested write
-    let lostWriteCheck = checkModel({
-      ...concurrentSavepointModel,
-      invariants: {
-        noLostCommittedChildWrite: (state) => !state.lostCommittedChildWrite,
-      },
-    })
-    assert.equal(lostWriteCheck.ok, false)
-    assert.equal(lostWriteCheck.violation?.kind, 'safety')
-
-    // Reproduce Counterexample 1 on real Database(driver)
+  it('serializes concurrent sibling savepoints without LIFO corruption or deadlocking nested scopes', async () => {
+    // Sibling savepoints spawned via Promise.all execute in strict LIFO order without missing-savepoint errors
     let harness1 = createSqlLifoDriver()
     let db1 = new Database(harness1.driver)
+    let order: string[] = []
     let child0Entered = Promise.withResolvers<void>()
-    let child1Entered = Promise.withResolvers<void>()
     let releaseChild0 = Promise.withResolvers<void>()
-    let releaseChild1 = Promise.withResolvers<void>()
 
     await db1.transaction(async (tx) => {
-      let p0 = tx.transaction(async () => {
+      let p0 = tx.transaction(async (inner) => {
+        order.push('c0:start')
         child0Entered.resolve()
         await releaseChild0.promise
+        await inner.exec(sql`insert ${'w0'}`)
+        order.push('c0:end')
       })
       await child0Entered.promise
 
-      let p1 = tx.transaction(async () => {
-        child1Entered.resolve()
-        await releaseChild1.promise
+      let p1 = tx.transaction(async (inner) => {
+        order.push('c1:start')
+        await inner.exec(sql`insert ${'w1'}`)
+        order.push('c1:end')
       })
-      await child1Entered.promise
 
-      // child0 releases sp_0 first -> SQL pops sp_1 underneath child1
       releaseChild0.resolve()
-      await p0
-
-      releaseChild1.resolve()
-      await assert.rejects(p1, /Savepoint sp_1 does not exist/)
+      await Promise.all([p0, p1])
     })
 
-    // Reproduce Counterexample 2 on real Database(driver)
+    assert.deepEqual(order, ['c0:start', 'c0:end', 'c1:start', 'c1:end'])
+    assert.deepEqual(harness1.committedWrites, ['w0', 'w1'])
+    assert.deepEqual(harness1.getActiveSavepoints(), [])
+
+    // A failing sibling rolls back before the queued sibling starts, preserving the queued sibling's writes
     let harness2 = createSqlLifoDriver()
     let db2 = new Database(harness2.driver)
     let c0Started = Promise.withResolvers<void>()
@@ -728,7 +874,8 @@ describe('data-table transaction & savepoint formal model', () => {
 
     await db2.transaction(async (tx) => {
       let p0 = tx
-        .transaction(async () => {
+        .transaction(async (inner) => {
+          await inner.exec(sql`insert ${'w0'}`)
           c0Started.resolve()
           await failC0.promise
           throw CALLBACK_ERROR
@@ -737,16 +884,145 @@ describe('data-table transaction & savepoint formal model', () => {
 
       await c0Started.promise
 
-      // child1 opens sp_1, writes 'w1', and commits cleanly
-      await tx.transaction(async (inner) => {
+      let p1 = tx.transaction(async (inner) => {
         await inner.exec(sql`insert ${'w1'}`)
       })
 
-      // child0 now fails and rolls back to sp_0 -> silently erases child1's committed 'w1'
       failC0.resolve()
-      await p0
+      await Promise.all([p0, p1])
     })
 
-    assert.deepEqual(harness2.committedWrites, [])
+    assert.deepEqual(harness2.committedWrites, ['w1'])
+    assert.deepEqual(harness2.getActiveSavepoints(), [])
+
+    // Truly nested transactions on the inner handle do not deadlock and serialize their own siblings
+    let harness3 = createSqlLifoDriver()
+    let db3 = new Database(harness3.driver)
+
+    await db3.transaction(async (tx) => {
+      await tx.transaction(async (inner) => {
+        await inner.exec(sql`insert ${'outer_nested'}`)
+        await Promise.all([
+          inner.transaction(async (grandchild) => {
+            await grandchild.exec(sql`insert ${'gc0'}`)
+          }),
+          inner.transaction(async (grandchild) => {
+            await grandchild.exec(sql`insert ${'gc1'}`)
+          }),
+        ])
+      })
+    })
+
+    assert.deepEqual(harness3.committedWrites, ['outer_nested', 'gc0', 'gc1'])
+    assert.deepEqual(harness3.getActiveSavepoints(), [])
+  })
+
+  it('delegates re-entrant calls on outer tx handles without deadlocking', async () => {
+    let harness = createSqlLifoDriver()
+    let db = new Database(harness.driver)
+
+    await db.transaction(async (tx) => {
+      await tx.transaction(async () => {
+        await tx.exec(sql`insert ${'outer_nested'}`)
+        // Calling tx.transaction() again on the outer handle delegates to the active nested scope
+        await tx.transaction(async () => {
+          await tx.exec(sql`insert ${'deep_nested'}`)
+        })
+        await Promise.all([
+          tx.transaction(async () => {
+            await tx.exec(sql`insert ${'gc0'}`)
+          }),
+          tx.transaction(async () => {
+            await tx.exec(sql`insert ${'gc1'}`)
+          }),
+        ])
+      })
+    })
+
+    assert.deepEqual(harness.committedWrites, ['outer_nested', 'deep_nested', 'gc0', 'gc1'])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
+  })
+
+  it('prevents queued siblings from running after an uncaught sibling failure aborts the outer transaction', async () => {
+    let harness = createSqlLifoDriver()
+    let db = new Database(harness.driver)
+    let secondCallbackRan = false
+
+    await assert.rejects(
+      () =>
+        db.transaction(async (tx) => {
+          await Promise.all([
+            tx.transaction(async (inner) => {
+              await inner.exec(sql`insert ${'a'}`)
+              throw CALLBACK_ERROR
+            }),
+            tx.transaction(async (inner) => {
+              secondCallbackRan = true
+              await inner.exec(sql`insert ${'b'}`)
+            }),
+          ])
+        }),
+      (error: unknown) => error === CALLBACK_ERROR,
+    )
+
+    // Allow deferred queue release microtasks to drain
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    assert.equal(secondCallbackRan, false)
+    assert.deepEqual(harness.committedWrites, [])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
+  })
+
+  it('rejects escaped nested and closed outer transaction handles and drains the queue on savepoint driver errors', async () => {
+    let harness = createSqlLifoDriver()
+    let failFirstCreate = true
+    let driver: DatabaseDriver<'test-sql'> = {
+      ...harness.driver,
+      async createSavepoint(token, name) {
+        if (failFirstCreate) {
+          failFirstCreate = false
+          throw new Error('createSavepoint failed')
+        }
+        return harness.driver.createSavepoint(token, name)
+      },
+    }
+    let db = new Database(driver)
+    let escapedInner: Database<'test-sql'> | undefined
+    let escapedOuter: Database<'test-sql'> | undefined
+
+    await db.transaction(async (tx) => {
+      escapedOuter = tx
+
+      // First sibling fails in createSavepoint; queued second sibling must still run and succeed
+      let p0 = tx.transaction(async () => {})
+      let p1 = tx.transaction(async (inner) => {
+        escapedInner = inner
+        await inner.exec(sql`insert ${'recovered'}`)
+      })
+
+      await assert.rejects(() => p0, /createSavepoint failed/)
+      await p1
+
+      // Escaped nested handle must reject after its callback exits
+      await assert.rejects(
+        () => escapedInner!.exec(sql`insert ${'late'}`),
+        (error: unknown) => error instanceof DataTableQueryError,
+      )
+      await assert.rejects(
+        () => escapedInner!.transaction(async () => {}),
+        (error: unknown) => error instanceof DataTableQueryError,
+      )
+    })
+
+    // Closed outer handle must reject after commit
+    await assert.rejects(
+      () => escapedOuter!.exec(sql`insert ${'after_commit'}`),
+      (error: unknown) => error instanceof DataTableQueryError,
+    )
+
+    assert.deepEqual(harness.committedWrites, ['recovered'])
+    assert.deepEqual(harness.getActiveSavepoints(), [])
   })
 })
