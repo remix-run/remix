@@ -1902,6 +1902,32 @@ export function compileRemixBlocks(source: string, options: CompileOptions = {})
 
   let compiledAny = false
   walkAst(parsed.program, (node, parent) => {
+    if (node.type === 'CallExpression') {
+      let call = node as unknown as CallExpression
+      if (
+        call.callee.type === 'MemberExpression' &&
+        !call.callee.computed &&
+        call.callee.property.type === 'Identifier' &&
+        call.callee.property.name === 'registerComponentRenderForHmr'
+      ) {
+        let arg = call.arguments[4]
+        if (arg && arg.type !== 'SpreadElement') {
+          let renderArg = unwrapParens(arg)
+          if (
+            (renderArg.type === 'ArrowFunctionExpression' ||
+              renderArg.type === 'FunctionExpression') &&
+            !renderArg.async &&
+            !(renderArg.type === 'FunctionExpression' && renderArg.generator) &&
+            renderArg.params.length === 0 &&
+            !compiler.edits.some(([s, e]) => s < e && renderArg.start >= s && renderArg.end <= e) &&
+            compiler.transformComponentRenderFn(renderArg)
+          ) {
+            compiledAny = true
+          }
+        }
+      }
+      return
+    }
     if (
       (node.type !== 'FunctionDeclaration' &&
         node.type !== 'FunctionExpression' &&

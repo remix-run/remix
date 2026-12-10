@@ -113,8 +113,6 @@ interface CompSlot {
   ce: BlockEnv
   cb: Map<ElementFunction, ComponentHandle> | undefined
   s: Slot
-  fn: ((slot: Slot) => void) | null
-  ok: boolean
 }
 
 function setElClass(el: Element, cls: string, isSvg: boolean): void {
@@ -240,8 +238,6 @@ function createComp(
     ce: null!,
     cb: env.c,
     s: null!,
-    fn: null,
-    ok: false,
   }
   c.ce = { r: env.r, c: env.c, g: env.g, svg: env.svg, p: c, o: c.i }
   c.s = new Slot(p, anc, c.ce, cur)
@@ -272,15 +268,14 @@ function renderComp(c: CompSlot): void {
     syncCompCtx(c)
     return diffSlotVdom(c.s, jsx(c.type, inst.props), false)
   }
-  if (!c.ok) {
-    let fn = inst.ensureSetup()
-    c.ok = true
-    if (COMPILED_RENDER in fn) c.fn = fn as unknown as (slot: Slot) => void
-  }
+  let fn = inst.ensureSetup()
+  let compiled = (fn as { [COMPILED_RENDER]?: boolean })[COMPILED_RENDER]
+    ? (fn as unknown as (slot: Slot) => void)
+    : null
   syncCompCtx(c)
   let scheduler = c.e.r.scheduler
-  if (c.fn) {
-    inst.renderCompiled(c.s, c.fn)
+  if (compiled) {
+    inst.renderCompiled(c.s, compiled)
     c.s.u = undefined
     syncCompCtx(c)
   } else {

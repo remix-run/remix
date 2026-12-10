@@ -854,6 +854,9 @@ importers:
       '@remix-run/component':
         specifier: workspace:^
         version: link:../component
+      '@remix-run/component-compiler':
+        specifier: workspace:^
+        version: link:../component-compiler
       '@remix-run/fetch-proxy':
         specifier: workspace:*
         version: link:../fetch-proxy

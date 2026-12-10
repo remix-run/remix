@@ -65,6 +65,7 @@
     "@remix-run/assert": "workspace:*",
     "@remix-run/assets": "workspace:^",
     "@remix-run/component": "workspace:^",
+    "@remix-run/component-compiler": "workspace:^",
     "@remix-run/fetch-proxy": "workspace:*",
     "@remix-run/node-fetch-server": "workspace:*",
     "@remix-run/node-hmr": "workspace:^",

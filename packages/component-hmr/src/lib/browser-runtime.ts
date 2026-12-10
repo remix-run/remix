@@ -21,6 +21,8 @@ type ComponentEntry = {
   setupHash: string
 }
 
+const COMPILED_RENDER = Symbol.for('remix.compiledRender')
+
 const components = new Map<string, ComponentEntry>()
 const registrations = new WeakMap<Function, ComponentEntry>()
 const componentKeys = new WeakMap<Function, string>()
@@ -158,7 +160,7 @@ export function registerComponentRenderForHmr(
   handle: ComponentHmrHandle,
   render: ComponentFunction,
   wrapper: Function,
-): void {
+): ComponentFunction {
   let key = getComponentKey(moduleUrl, componentName)
   installStalenessCheck(refresh)
   componentKeys.set(wrapper, key)
@@ -171,17 +173,30 @@ export function registerComponentRenderForHmr(
     component.handles.add(handle)
   }
 
-  if (wasTracked) return
+  if (!wasTracked) {
+    handle.signal.addEventListener(
+      'abort',
+      () => {
+        component?.handles.delete(handle)
+        components.get(key)?.handles.delete(handle)
+        clearComponentHmrState(handle)
+      },
+      { once: true },
+    )
+  }
 
-  handle.signal.addEventListener(
-    'abort',
-    () => {
-      component?.handles.delete(handle)
-      components.get(key)?.handles.delete(handle)
-      clearComponentHmrState(handle)
-    },
-    { once: true },
-  )
+  let renderWrapper: ComponentFunction = function (...args: unknown[]) {
+    return callComponentRenderForHmr(handle, ...args)
+  }
+  Object.defineProperty(renderWrapper, COMPILED_RENDER, {
+    get: () =>
+      Boolean(
+        (renderFunctions.get(handle) as { [COMPILED_RENDER]?: boolean } | undefined)?.[
+          COMPILED_RENDER
+        ],
+      ),
+  })
+  return renderWrapper
 }
 
 export function callComponentRenderForHmr(handle: ComponentHmrHandle, ...args: unknown[]): unknown {

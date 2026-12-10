@@ -1227,12 +1227,9 @@ function createHmrImplementationBody(
     `  }, ${identifiers.wrapper})) {\n`,
     `    return () => null;\n`,
     `  }\n`,
-    `  ${identifiers.componentHmr}.registerComponentRenderForHmr(${identifiers.componentRefresh}, ${JSON.stringify(moduleUrl)}, ${JSON.stringify(match.name)}, ${identifiers.handle}, `,
+    `  return ${identifiers.componentHmr}.registerComponentRenderForHmr(${identifiers.componentRefresh}, ${JSON.stringify(moduleUrl)}, ${JSON.stringify(match.name)}, ${identifiers.handle}, `,
     renderSnippet,
     `, ${identifiers.wrapper});\n`,
-    `  return function () {\n`,
-    `    return ${identifiers.componentHmr}.callComponentRenderForHmr(${identifiers.handle}, ...arguments);\n`,
-    `  };\n`,
     `}`,
   ]
 }

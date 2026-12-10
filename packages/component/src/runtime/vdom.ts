@@ -1927,7 +1927,7 @@ export function renderComponent(
   let tasks: Array<() => void>
   if (handle instanceof ComponentInstance) {
     let fn = handle.ensureSetup(next.props)
-    if (COMPILED_RENDER in fn) {
+    if ((fn as { [COMPILED_RENDER]?: boolean })[COMPILED_RENDER]) {
       let driver = defaultBlockDriver
       invariant(driver, 'Compiled block runtime is not loaded')
       let syncCtx = () => {
