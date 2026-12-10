@@ -130,6 +130,16 @@ export function runMiddleware(
     )
   }
 
+  // Cancels a downstream response left behind when middleware throws after calling next()
+  function cancelAbandonedResponse(promise: Promise<Response> | undefined, reason: unknown): void {
+    if (promise === undefined) return
+    void promise.then((response) => {
+      if (response instanceof Response) {
+        response.body?.cancel(reason).catch(() => {})
+      }
+    }, noop)
+  }
+
   function dispatch(i: number): Response | Promise<Response> {
     if (i <= index) throw new Error('next() called multiple times')
     index = i
@@ -171,7 +181,13 @@ export function runMiddleware(
       return nextPromise
     }
 
-    let result = fn(context, next)
+    let result: Response | Promise<Response>
+    try {
+      result = fn(context, next)
+    } catch (error) {
+      cancelAbandonedResponse(nextPromise, getRejectionReason(signal, error))
+      throw error
+    }
 
     if (result instanceof Response) {
       throwIfRequestAborted(signal, result)
@@ -202,7 +218,9 @@ export function runMiddleware(
           throw new Error('Middleware must return a Response or call next()')
         },
         (error) => {
-          throw getRejectionReason(signal, error)
+          let reason = getRejectionReason(signal, error)
+          cancelAbandonedResponse(nextPromise, reason)
+          throw reason
         },
       )
     }

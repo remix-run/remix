@@ -668,6 +668,46 @@ describe('abort signal support', () => {
     assert.equal(response.body, null)
   })
 
+  it('cancels the downstream response when async middleware throws after awaiting next() on an aborted request', async () => {
+    let controller = new AbortController()
+    let reason = new Error('Client disconnected')
+    let { response, cancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          controller.abort(reason)
+          throw new Error('Post-processing failed')
+        },
+      ],
+    })
+    router.get('/', () => response)
+
+    await assert.rejects(router.fetch('https://remix.run', { signal: controller.signal }), reason)
+    assert.equal(await cancelled, reason)
+  })
+
+  it('cancels the downstream response when sync middleware throws after calling next() on an aborted request', async () => {
+    let controller = new AbortController()
+    let reason = new Error('Client disconnected')
+    let { response, cancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        (_, next) => {
+          next()
+          controller.abort(reason)
+          throw new Error('Sync failure after next()')
+        },
+      ],
+    })
+    router.get('/', () => response)
+
+    await assert.rejects(router.fetch('https://remix.run', { signal: controller.signal }), reason)
+    assert.equal(await cancelled, reason)
+  })
+
   it('does not add abort listeners to the request signal', async () => {
     let directRouter = createRouter()
     directRouter.get('/direct', async () => new Response('direct'))

@@ -1,0 +1,1 @@
+Cancel the downstream `Response` body when middleware throws after calling `next()`. Previously, throwing during post-processing after `next()` resolved to a streaming `Response` discarded the response without cancelling its body, including when the request aborted before or after the throw.
