@@ -1,0 +1,1 @@
+Fix reading empty slices of files opened with `openLazyFile()`. Reading a zero-length slice such as `file.slice(0, 0)`, or any slice of an empty file, rejected with an `ERR_OUT_OF_RANGE` error from `.text()`, `.bytes()`, `.arrayBuffer()`, and `.stream()`. Empty slices now read as empty content without opening the file, matching `Blob.slice()`.
