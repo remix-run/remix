@@ -5,6 +5,7 @@ import type * as tls from 'node:tls'
 
 import type { FetchHandler } from './fetch-handler.ts'
 import { FastIncomingMessage } from './node-request.ts'
+import { isNodeResponseClosed } from './request-abort.ts'
 import type { RequestListenerOptions } from './request-listener.ts'
 import { createInternalRequestListener } from './request-listener.ts'
 
@@ -169,8 +170,27 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
   let sockets = new Set<net.Socket>()
   let pendingRequests = 0
   let stopPromise: Promise<void> | undefined
+  let serverClosed = false
+  let resolveStop: (() => void) | undefined
   let forceStopping = false
   let stopped = false
+
+  function maybeResolveStop(): void {
+    if (serverClosed && pendingRequests === 0 && resolveStop !== undefined) {
+      stopped = true
+      let resolve = resolveStop
+      resolveStop = undefined
+      resolve()
+    }
+  }
+
+  function finishRequest(): void {
+    pendingRequests--
+    if (stopPromise !== undefined && !stopped) {
+      server.closeIdleConnections()
+      maybeResolveStop()
+    }
+  }
 
   let tlsOptions = options.tls
   let isHttps = tlsOptions !== undefined
@@ -189,19 +209,11 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
       onRequestStart() {
         pendingRequests++
       },
-      onRequestEnd(res) {
-        if (res.writableFinished || res.destroyed) {
-          pendingRequests--
-          if (stopPromise !== undefined && !stopped) {
-            server.closeIdleConnections()
-          }
+      onRequestEnd(res, closed) {
+        if (closed || res.writableFinished || isNodeResponseClosed(res)) {
+          finishRequest()
         } else {
-          res.once('close', () => {
-            pendingRequests--
-            if (stopPromise !== undefined && !stopped) {
-              server.closeIdleConnections()
-            }
-          })
+          res.once('close', finishRequest)
         }
       },
     },
@@ -257,12 +269,15 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
     }
 
     stopPromise = new Promise<void>((resolve, reject) => {
+      resolveStop = resolve
       server.close((error) => {
-        stopped = true
         if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+          stopped = true
+          resolveStop = undefined
           reject(error)
         } else {
-          resolve()
+          serverClosed = true
+          maybeResolveStop()
         }
       })
     })

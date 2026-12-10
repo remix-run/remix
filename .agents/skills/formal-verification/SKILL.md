@@ -22,6 +22,7 @@ Reference implementations:
 - `packages/data-table/src/lib/database-transaction-model.test.ts` (nested SQL LIFO savepoints & cleanup errors)
 - `packages/component/src/test/frame-reload-model.test.browser.ts` (browser frame reload lifecycle, re-entrancy & disposal)
 - `packages/component/src/test/navigation-model.test.browser.ts` (Navigation API interception, redirects, history replacement & abort lifecycles)
+- `packages/node-fetch-server/src/lib/server-lifecycle-model.test.ts` (HTTP request/response stream lifecycle, backpressure, aborts & `serve()` shutdown)
 
 ## When to Use
 
