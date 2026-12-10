@@ -460,6 +460,7 @@ const concurrentSessionModel: Model<SessionSystemState, SessionAction> = {
               requests: setReq(state.requests, idx, {
                 ...req,
                 destroyed: true,
+                deleteId: req.currentId !== req.originalId ? req.originalId : req.deleteId,
                 mutated: true,
                 opsLeft: 1,
               }),
@@ -551,13 +552,11 @@ async function replaySequentialSessionTrace(
         session.regenerateId(action.deleteOld)
         modelToReal.set(reqState.currentId, session.id)
         assert.equal(session.dirty, true, `${ctx}: dirty after regenerateId`)
-        if (action.deleteOld) {
-          assert.equal(
-            session.deleteId,
-            modelToReal.get(reqState.originalId),
-            `${ctx}: deleteId should equal originalId`,
-          )
-        }
+        assert.equal(
+          session.deleteId,
+          reqState.deleteId ? modelToReal.get(reqState.deleteId) : undefined,
+          `${ctx}: deleteId mismatch after regenerateId`,
+        )
         break
       }
 
@@ -566,6 +565,11 @@ async function replaySequentialSessionTrace(
         session.destroy()
         assert.equal(session.destroyed, true, `${ctx}: destroyed flag`)
         assert.equal(session.get('v'), undefined, `${ctx}: get after destroy`)
+        assert.equal(
+          session.deleteId,
+          reqState.deleteId ? modelToReal.get(reqState.deleteId) : undefined,
+          `${ctx}: deleteId mismatch after destroy`,
+        )
         break
       }
 

@@ -118,11 +118,28 @@ describe('Session', () => {
     assert.equal(session.deleteId, 'original-id')
   })
 
+  it('keeps the original session ID marked for deletion when destroyed after regenerateId(true) or repeated regeneration', () => {
+    let session1 = createSession('orig-1')
+    session1.regenerateId(true)
+    session1.destroy()
+    assert.equal(session1.destroyed, true)
+    assert.equal(session1.deleteId, 'orig-1')
+
+    let session2 = createSession('orig-2')
+    session2.regenerateId(false)
+    session2.regenerateId(false)
+    assert.equal(session2.deleteId, undefined)
+    session2.destroy()
+    assert.equal(session2.destroyed, true)
+    assert.equal(session2.deleteId, 'orig-2')
+  })
+
   it('destroys the session', () => {
     let session = createSession()
     assert.equal(session.destroyed, false)
     session.destroy()
     assert.equal(session.destroyed, true)
+    assert.equal(session.deleteId, undefined)
   })
 
   it('deletes the original session when the session id is regenerated more than once', () => {
