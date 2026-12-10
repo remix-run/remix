@@ -46,7 +46,7 @@ Every browser-initiated frame reload, soft navigation, intercepted form submissi
 
 **Request rules**:
 
-- HTTP requests **MUST** strip URL hash fragments (`url.hash = ''`), while top-frame browser URL/history **MUST** preserve the destination hash fragment (unless replaced by a redirect URL that specifies its own hash).
+- HTTP requests **MUST** strip URL hash fragments (`url.hash = ''`), while top-frame browser URL/history **MUST** preserve the destination hash fragment on non-redirected navigations (note: `fetch()` strips URL fragments from `response.url` per the Fetch Standard).
 - The default browser resolver **MUST** use `mode: 'same-origin'` (rejecting cross-origin redirects).
 - Navigation-initiated requests **SHOULD** set `referrer` to the URL of the page being left (preserving accurate referrers when using the Navigation API, which commits the destination URL before fetching), except when the initiating link or form specifies `rel~="noreferrer"` or `referrerpolicy="no-referrer"`.
 - Form submissions **MUST** follow standard HTML encoding rules:
@@ -566,4 +566,16 @@ Any server + browser runtime pair claiming Remix Wire Protocol v1 compliance **M
 
 ### Security & Delimiter Safety (§4.3, §5.2, §6.1)
 
-28. `</script>`, mixed-case `</ScRiPt>`, and `<!--` XSS payloads in `data-rmx-data` escape safely (`\u003c`), nested `<template>` elements survive intact, and literal `<!--rmx:template-end--></template>` sentinels inside streamed frames are neutralized on both initial loads and `fetch()` streams.
+28. `</script>`, mixed-case `</ScRiPt>`, `<script>`, and `<!--` XSS payloads in `data-rmx-data` and import maps escape safely (`\u003c`), nested `<template>` elements survive intact, nested sentinel re-formation payloads and interior flush-marker mXSS stay safe on both initial loads and `fetch()` streams.
+
+### Extended Protocol Coverage (§1, §3.4, §4–§7)
+
+29. Redirected `response.url` updates a named frame's `src` for subsequent reloads, top-frame `GET` redirects update browser history (`goBack`/`goForward`), and out-of-band sibling `<template data-rmx-frame>` chunks are ignored.
+30. Blocking sub-frame `<head>` hoisting lifts `<script data-rmx-import-map>` and `<link data-rmx-module-preload>` into the enclosing `<head>` re-stamped with the enclosing CSP nonce while leaving `<style data-rmx-style>` inline.
+31. Frame comment whitespace trimming (`<!--rmx:f:id-->`, `<!--  rmx:f:id  -->`), mid-template `DocumentFragment` observation during initial document streaming, and sentinels split across `fetch()` stream chunks.
+32. Streamed `<template>` chunks activate nested `lazy` frames, `<script data-rmx-import-map>`, and `<link data-rmx-module-preload>`, and response-scoped EOF ignores unrelated concurrent frame reloads.
+33. Multiple `script[data-rmx-data]` tags in one chunk, omitted `props` defaulting to `{}`, and deterministic left-to-right async `setup(handle)` ordering when an earlier mixin module downloads slower.
+34. `data-rmx-reset-scroll` and `data-rmx-reset-focus` honor `true`, `false`, `manual`, and `after-transition` modes across soft navigations.
+35. Named-frame and already-flushed open-stream supersession abort stale responses, and `<form>` honors `data-rmx-src` and `data-rmx-history="replace"`.
+36. Keyed exiting nodes held by `beforeRemove` + `persistNode()` fire `reclaimed` when re-introduced before exit completes, and `<!--rmx:portal-->` ranges are excluded during mixin/frame walks.
+37. Progressive enhancement: links, targeted forms (`303` redirect), and server fallbacks remain functional with JavaScript disabled.

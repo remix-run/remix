@@ -11,6 +11,8 @@ interface ObservedPrefetchLink {
   pathname: string
   as: string
   crossOrigin: string | null
+  integrity: string | null
+  referrerPolicy: string | null
 }
 
 interface ObservedPreloadLink {
@@ -20,12 +22,19 @@ interface ObservedPreloadLink {
 
 interface ConformanceWindow extends Window {
   __rmx?: {
+    app?: {
+      frames?: {
+        get(name: string): { reload(): Promise<void> } | undefined
+      }
+    }
     bootId: string
     errors: string[]
     ready: Promise<void>
   }
   __seenPrefetches?: ObservedPrefetchLink[]
+  __seenPrefetchPriorities?: Array<{ pathname: string; priority: string | undefined }>
   __seenPreloads?: ObservedPreloadLink[]
+  __seenImportMapMutations?: string[]
   __xss?: unknown
 }
 
@@ -108,7 +117,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       // Stylesheet in <head> was diffed in
       await expect(page.locator('head link[href="/assets/extra.css"]')).toHaveCount(1)
 
-      // Verify wire request headers: Remix-Target omitted on top-frame requests
+      // Verify wire request headers: Remix-Target omitted on top-frame requests; Referer preserved
       let reqs = await getRecordedRequests()
       let navReq = reqs.find((r) => r.path === '/nav-b')
       expect(navReq).toBeDefined()
@@ -117,6 +126,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(navReq?.headers['remix-frame']).toBe('true')
       expect(navReq?.headers['remix-target']).toBeUndefined()
       expect(navReq?.headers['remix-prefetch']).toBeUndefined()
+      expect(navReq?.headers['referer']).toContain('/nav-a')
 
       // Navigate softly back to A: stale Page B stylesheet removed without full reload
       await page.locator('#to-a').click()
@@ -124,15 +134,42 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('head link[href="/assets/extra.css"]')).toHaveCount(0)
       expect(await waitForRuntime(page)).toBe(bootIdA)
 
+      // rel="noreferrer" omits Referer on soft navigation
+      await page.locator('#to-b-noreferrer').click()
+      await expect(page.locator('[data-page="b"]')).toBeVisible()
+      let nrReq = (await getRecordedRequests()).findLast((r) => r.path === '/nav-b')
+      expect(nrReq?.headers['referer']).toBeUndefined()
+      expect(await waitForRuntime(page)).toBe(bootIdA)
+
+      // Browser back/forward preserves hash on top-frame history entries
+      await page.locator('#to-a').click()
+      await expect(page.locator('[data-page="a"]')).toBeVisible()
+      await page.locator('#to-b-hash').click()
+      await expect(page).toHaveURL(`${baseUrl}/nav-b#section-2`)
+      await page.goBack()
+      await expect(page).toHaveURL(`${baseUrl}/nav-a`)
+      await page.goForward()
+      await expect(page).toHaveURL(`${baseUrl}/nav-b#section-2`)
+      expect(await waitForRuntime(page)).toBe(bootIdA)
+
+      // Response omitting Remix-Version commits softly without reloading
+      await page.locator('#to-a').click()
+      await expect(page.locator('[data-page="a"]')).toBeVisible()
+      await page.locator('#to-no-version').click()
+      await expect(page.locator('[data-no-version]')).toHaveText('No Version OK')
+      expect(await waitForRuntime(page)).toBe(bootIdA)
+
       // data-rmx-document opt-out triggers full browser document load
+      await page.goto(`${baseUrl}/nav-a`)
+      let bootIdHard = await waitForRuntime(page)
       await page.locator('#to-hard').click()
       await expect(page).toHaveURL(`${baseUrl}/nav-b?hard=1`)
-      expect(await waitForRuntime(page)).not.toBe(bootIdA)
+      expect(await waitForRuntime(page)).not.toBe(bootIdHard)
 
-      // Incompatible Remix-Version: 2 aborts soft commit and triggers full document load
+      // Incompatible Remix-Version: 2 aborts soft commit and triggers full document load (also after redirect)
       await page.goto(`${baseUrl}/nav-a`)
       let bootIdSkew = await waitForRuntime(page)
-      await page.locator('#to-skew').click()
+      await page.locator('#to-redirect-skew').click()
       await expect(page.locator('[data-v2]')).toHaveText('V2 Page')
       await expect(page).toHaveURL(`${baseUrl}/version-skew`)
       let postSkewBootId = await page.evaluate(() => (window as ConformanceWindow).__rmx?.bootId)
@@ -210,17 +247,31 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('#val-content')).toHaveAttribute('data-not-found', '')
       expect(await getErrorCount(page)).toBe(0)
 
+      // Non-followed 300 text/html commits into target frame
+      await page.locator('#btn-300').click()
+      await expect(page.locator('#val-content')).toHaveText('Status 300 HTML')
+      await expect(page.locator('#val-content')).toHaveAttribute('data-status-300', '')
+      expect(await getErrorCount(page)).toBe(0)
+
       // 500 fails cleanly: DOM preserved and error reported
       let errsBefore500 = await getErrorCount(page)
       await page.locator('#btn-500').click()
       await expect.poll(() => getErrorCount(page)).toBe(errsBefore500 + 1)
-      await expect(page.locator('#val-content')).toHaveText('Frame Not Found')
+      await expect(page.locator('#val-content')).toHaveText('Status 300 HTML')
 
       // Non-HTML 200 (application/json) fails cleanly: DOM preserved and error reported
       let errsBeforeJson = await getErrorCount(page)
       await page.locator('#btn-json').click()
       await expect.poll(() => getErrorCount(page)).toBe(errsBeforeJson + 1)
-      await expect(page.locator('#val-content')).toHaveText('Frame Not Found')
+      await expect(page.locator('#val-content')).toHaveText('Status 300 HTML')
+
+      // ETag conditional revalidation (200 then 304 Not Modified served via browser HTTP cache)
+      await page.locator('#load-etag').click()
+      await expect(page.locator('#val-content')).toHaveText('ETag V1')
+      await page.locator('#load-etag').click()
+      await expect(page.locator('#val-content')).toHaveText('ETag V1')
+      let etagReqs = (await getRecordedRequests()).filter((r) => r.path === '/frames/etag-frame')
+      expect(etagReqs.some((r) => r.headers['if-none-match'] === '"etag-v1"')).toBe(true)
 
       // Empty 200 text/html clears the target frame without error or full reload
       let errsBeforeEmpty = await getErrorCount(page)
@@ -248,6 +299,28 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('#tp-result')).toContainText('msg=line1')
       await expect(page.locator('#tp-result')).toContainText('line2')
       expect(await waitForRuntime(page)).toBe(bootId)
+
+      // Top-frame status codes: 404 HTML commits; 500, JSON, and missing Content-Type reject preserving URL & DOM
+      await page.goto(`${baseUrl}/nav-a`)
+      let topBootId = await waitForRuntime(page)
+      let topErrs = await getErrorCount(page)
+      await page.locator('#top-500-link').click()
+      await expect.poll(() => getErrorCount(page)).toBe(topErrs + 1)
+      await expect(page).toHaveURL(`${baseUrl}/nav-a`)
+      await expect(page.locator('[data-page="a"]')).toBeVisible()
+
+      await page.locator('#top-json-link').click()
+      await expect.poll(() => getErrorCount(page)).toBe(topErrs + 2)
+      await expect(page).toHaveURL(`${baseUrl}/nav-a`)
+
+      await page.locator('#top-no-ct-link').click()
+      await expect.poll(() => getErrorCount(page)).toBe(topErrs + 3)
+      await expect(page).toHaveURL(`${baseUrl}/nav-a`)
+
+      await page.locator('#top-404-link').click()
+      await expect(page.locator('[data-top-404]')).toHaveText('Top 404 Page')
+      await expect(page).toHaveURL(`${baseUrl}/top-404`)
+      expect(await waitForRuntime(page)).toBe(topBootId)
     })
 
     test('4. Vary: Remix-Target and Vary: Remix-Frame isolate cached variants at the same URL', async ({
@@ -293,13 +366,17 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       let baseUrl = getBaseUrl()
       let outerUrl = `${baseUrl}/private?secret=42`
 
-      // Same-origin named subrequest
-      let sameUrl = `${baseUrl}/subrequest-headers?outer=${encodeURIComponent(outerUrl)}&target=embedded`
+      // Same-origin named subrequest (outer POST body dropped, method coerced to GET, spoofed headers overwritten)
+      let sameUrl = `${baseUrl}/subrequest-headers?outer=${encodeURIComponent(outerUrl)}&target=embedded&envelope=1`
       let sameRes = await fetch(sameUrl, {
+        method: 'POST',
+        body: 'outer-post-body-must-not-forward',
         headers: {
           Cookie: 'sid=secret',
           Authorization: 'Bearer tok-1',
           'X-App-Trace': 'trace-42',
+          'Proxy-Authorization': 'Basic c2VjcmV0',
+          'Proxy-Connection': 'keep-alive',
           'If-Match': '"m1"',
           'If-None-Match': '"etag-1"',
           'If-Modified-Since': 'Wed, 21 Oct 2015 07:28:00 GMT',
@@ -307,15 +384,28 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
           'If-Unmodified-Since': 'Wed, 21 Oct 2015 07:28:00 GMT',
           Range: 'bytes=0-10',
           'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
           'Content-Language': 'en-US',
           'Content-Location': '/alt',
+          Trailer: 'Expires',
           'Sec-Fetch-Mode': 'navigate',
           'Sec-Fetch-Site': 'same-origin',
           'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-User': '?1',
+          'Remix-Version': '99',
+          'Remix-Frame': 'false',
+          'Remix-Top-Frame-Src': 'https://evil.test/spoof',
         },
       })
-      expect(sameRes.ok, `GET ${sameUrl} failed with HTTP ${sameRes.status}`).toBe(true)
-      let same = (await sameRes.json()) as Record<string, string>
+      expect(sameRes.ok, `POST ${sameUrl} failed with HTTP ${sameRes.status}`).toBe(true)
+      let sameEnvelope = (await sameRes.json()) as {
+        method: string
+        body: string
+        headers: Record<string, string>
+      }
+      expect(sameEnvelope.method).toBe('GET')
+      expect(sameEnvelope.body).toBe('')
+      let same = sameEnvelope.headers
       expect(same['cookie']).toBe('sid=secret')
       expect(same['authorization']).toBe('Bearer tok-1')
       expect(same['x-app-trace']).toBe('trace-42')
@@ -326,6 +416,10 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(same['remix-frame']).toBe('true')
       expect(same['remix-target']).toBe('embedded')
       for (let stripped of [
+        'host',
+        'content-length',
+        'proxy-authorization',
+        'proxy-connection',
         'if-match',
         'if-none-match',
         'if-modified-since',
@@ -333,11 +427,14 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         'if-unmodified-since',
         'range',
         'content-type',
+        'content-encoding',
         'content-language',
         'content-location',
+        'trailer',
         'sec-fetch-mode',
         'sec-fetch-site',
         'sec-fetch-dest',
+        'sec-fetch-user',
       ]) {
         expect(same[stripped], `header "${stripped}" should be stripped`).toBeUndefined()
       }
@@ -412,14 +509,49 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         'remix-target',
         'remix-version',
       ])
+      // Same-origin -> cross-origin -> same-origin bounce-back MUST NOT re-attach stripped credentials
+      let bounceUrl = `${baseUrl}/subrequest-headers?outer=${encodeURIComponent(outerUrl)}&target=embedded&redirect=bounce`
+      let bounceRes = await fetch(bounceUrl, {
+        headers: {
+          Cookie: 'sid=secret',
+          Authorization: 'Bearer top-secret',
+          'X-App-Trace': 'trace-42',
+        },
+      })
+      expect(bounceRes.ok).toBe(true)
+      let bounced = (await bounceRes.json()) as Record<string, string>
+      expect(Object.keys(bounced).sort()).toEqual([
+        'accept',
+        'accept-encoding',
+        'remix-frame',
+        'remix-target',
+        'remix-version',
+      ])
     })
   })
 
   test.describe('HTML Payload Layout, Flush Markers & Streaming Frames (§4–§5)', () => {
-    test('6. Initial document flushes shell before pending frame resolves, strips flush markers, and removes consumed data-rmx-data', async ({
+    test('6. Initial document validates wire layout, flushes shell before pending frame resolves, strips flush markers, and removes consumed data-rmx-data', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
+
+      // Validate raw HTTP document wire layout (§3.3, §4.1)
+      let rawRes = await fetch(`${baseUrl}/`)
+      expect(rawRes.ok).toBe(true)
+      expect(rawRes.headers.get('Content-Type')?.toLowerCase()).toContain('text/html')
+      expect(rawRes.headers.get('Remix-Version')).toBe('1')
+      let rawHtml = await rawRes.text()
+      expect(rawHtml.trimStart()).toMatch(/^<!doctype html>/i)
+      let headEnd = rawHtml.toLowerCase().indexOf('</head>')
+      let bodyEnd = rawHtml.toLowerCase().indexOf('</body>')
+      let importMapIdx = rawHtml.indexOf('data-rmx-import-map')
+      let dataIdx = rawHtml.indexOf('data-rmx-data')
+      expect(importMapIdx).toBeGreaterThan(-1)
+      expect(importMapIdx).toBeLessThan(headEnd)
+      expect(dataIdx).toBeGreaterThan(headEnd)
+      expect(dataIdx).toBeLessThan(bodyEnd)
+
       await postControl('/__gate/arm/dash')
 
       await page.goto(`${baseUrl}/?gate=dash`, { waitUntil: 'commit' })
@@ -531,14 +663,17 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       let baseUrl = getBaseUrl()
       await page.goto(`${baseUrl}/`)
 
-      // Empty-fallback lazy frame fetches immediately without scrolling
+      // Empty-fallback and text-only (element-free) lazy frames fetch immediately without scrolling
       await expect(page.locator('[data-empty-lazy-loaded]')).toHaveText('Empty Fallback Lazy Ready')
+      await expect(page.locator('[data-text-lazy-loaded]')).toHaveText('Text Fallback Lazy Ready')
 
       await expect(page.locator('[data-lazy-fallback]')).toBeAttached()
       await expect(page.locator('[data-lazy-loaded]')).toHaveCount(0)
 
       let before = await getRecordedRequests()
       expect(before.some((r) => r.path === '/frames/lazy')).toBe(false)
+      let textLazyReq = before.find((r) => r.path === '/frames/text-lazy')
+      expect(textLazyReq?.headers['remix-target']).toBeUndefined()
 
       // Scroll lazy fallback into view
       await page.locator('#lazy-section').scrollIntoViewIfNeeded()
@@ -551,6 +686,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(lazyReq?.headers['remix-version']).toBe('1')
       expect(lazyReq?.headers['remix-frame']).toBe('true')
       expect(lazyReq?.headers['remix-target']).toBe('lazy-box')
+      expect(lazyReq?.headers['remix-prefetch']).toBeUndefined()
     })
 
     test('11. Late streaming errors swap non-empty data-rmx-error HTML, preserve fallback on empty data-rmx-error, settle without duplicate errors, and report unresolved EOF', async ({
@@ -566,6 +702,11 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
 
       // Empty data-rmx-error preserves fallback in place and settles with exactly 1 error
       await page.goto(`${baseUrl}/streaming-errors?mode=empty-error`, { waitUntil: 'load' })
+      await expect.poll(() => getErrorCount(page)).toBe(1)
+      await expect(page.locator('[data-broken-fallback]')).toBeVisible()
+
+      // Whitespace-only data-rmx-error also preserves fallback and settles with 1 error
+      await page.goto(`${baseUrl}/streaming-errors?mode=whitespace-error`, { waitUntil: 'load' })
       await expect.poll(() => getErrorCount(page)).toBe(1)
       await expect(page.locator('[data-broken-fallback]')).toBeVisible()
 
@@ -616,6 +757,11 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       expect(nestedFetchTpl).toBe('<span>Nested Fetch Template</span>')
       expect(await waitForRuntime(page)).toBe(bootId2)
+
+      // Nested pending frame inside a streamed <template> over fetch() delivers on the same stream
+      await page.locator('#reload-deep-pending').click()
+      await expect(page.locator('[data-fetch-deep-stage2]')).toHaveText('Fetch Deep Pending OK')
+      await expect(page.locator('script[data-rmx-data]')).toHaveCount(0)
 
       // Late non-empty error template streamed over fetch()
       let errsBeforeErr = await getErrorCount(page)
@@ -729,28 +875,47 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await btn.dispatchEvent('rmx-resolve-reentry')
       await expect(btn).toHaveAttribute('data-resolved-count', '2')
       await expect(btn).toHaveAttribute('data-completed', '1')
+
+      // Detaching mixin while an on() invocation is in-flight aborts its AbortSignal
+      await btn.click()
+      await expect(btn).toHaveAttribute('data-started', '3')
+      let abortedBeforeLeave = Number(
+        (await page.locator('html').getAttribute('data-reentry-aborted')) ?? '0',
+      )
+      await page.locator('#leave-widget').click()
+      await expect(page.locator('[data-page="a"]')).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-reentry-aborted',
+        String(abortedBeforeLeave + 1),
+      )
     })
 
-    test('16. mount(Component) replaces fallback, updates props across frame reload, and disposes on navigation', async ({
+    test('16. mount(Component) replaces fallback, inherits context and frame, preserves handle.props identity across reloads, and disposes on navigation', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
       await page.goto(`${baseUrl}/mixins-advanced`)
       await waitForReady(page)
 
-      // Fallback <input type="date"> was replaced by mounted client widget
+      // Fallback <input type="date"> replaced; inherits outer handle.context and handle.frame
       await expect(page.locator('#date-widget input[type="date"]')).toHaveCount(0)
       await expect(page.locator('[data-widget-value]')).toHaveText('2026-12-09')
       await expect(page.locator('#date-widget')).toHaveAttribute('data-widget-mounts', '1')
+      await expect(page.locator('#date-widget')).toHaveAttribute('data-widget-frame', 'widget-box')
+      await expect(page.locator('#date-widget')).toHaveAttribute('data-widget-ctx-tab', 'billing')
 
       // Interact with widget internal state
       await page.locator('[data-widget-bump]').click()
       await expect(page.locator('[data-widget-bump]')).toHaveAttribute('data-clicks', '1')
 
-      // Reload enclosing frame with new value prop -> widget stays mounted (clicks survive, value updates)
+      // Reload enclosing frame with new value prop -> widget stays mounted with same handle.props reference
       await page.locator('#reload-widget').click()
       await expect(page.locator('[data-widget-value]')).toHaveText('2027-01-15')
       await expect(page.locator('#date-widget')).toHaveAttribute('data-widget-mounts', '1')
+      await expect(page.locator('#date-widget')).toHaveAttribute(
+        'data-widget-props-identity',
+        'true',
+      )
       await expect(page.locator('[data-widget-bump]')).toHaveAttribute('data-clicks', '1')
 
       // Soft navigate away -> widget disposes via handle.signal
@@ -860,10 +1025,27 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
     }) => {
       let baseUrl = getBaseUrl()
 
-      // Observe every injected <link rel="prefetch"> before page boot so cleanup on load/error is verified
+      // Observe every injected <link rel="prefetch"> and fetch `priority: "low"` before page boot
       await page.addInitScript(() => {
         let seen: ObservedPrefetchLink[] = []
+        let priorities: Array<{ pathname: string; priority: string | undefined }> = []
         ;(window as ConformanceWindow).__seenPrefetches = seen
+        ;(window as ConformanceWindow).__seenPrefetchPriorities = priorities
+
+        let origFetch = window.fetch.bind(window)
+        window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          let rawUrl =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+          let headers = new Headers(init?.headers)
+          if (headers.get('Remix-Prefetch') === 'true') {
+            priorities.push({
+              pathname: new URL(rawUrl, document.baseURI).pathname,
+              priority: (init as (RequestInit & { priority?: string }) | undefined)?.priority,
+            })
+          }
+          return origFetch(input, init)
+        }) as typeof window.fetch
+
         let observeHead = () => {
           if (!document.head) return
           let obs = new MutationObserver((records) => {
@@ -874,6 +1056,8 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
                     pathname: new URL(node.href, document.baseURI).pathname,
                     as: node.as || node.getAttribute('as') || '',
                     crossOrigin: node.getAttribute('crossorigin'),
+                    integrity: node.getAttribute('integrity'),
+                    referrerPolicy: node.getAttribute('referrerpolicy'),
                   })
                 }
               }
@@ -888,7 +1072,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await page.goto(`${baseUrl}/prefetch`)
       await waitForRuntime(page)
 
-      // Viewport prefetch warms /assets/extra.css
+      // Viewport prefetch warms /assets/extra.css with priority: "low"
       await expect
         .poll(() =>
           page.evaluate(() =>
@@ -899,30 +1083,64 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         )
         .toBe(true)
 
-      // Intent hover warms stylesheet, nested <template> stylesheet, and modulepreload (as="script", crossorigin="anonymous")
+      // Intent hover warms stylesheet (forwarding integrity/referrerpolicy), nested <template>, modulepreload,
+      // matching preload image, allowed script type, and 404 asset — while skipping already-active, non-matching media,
+      // imagesrcset, and non-JS script types, and keeping inline <script> inert!
       await page.locator('#intent-link').hover()
       await expect
         .poll(() =>
           page.evaluate(() => {
             let list = (window as ConformanceWindow).__seenPrefetches ?? []
             return {
-              prefetchedCss: list.some((l) => l.pathname === '/assets/prefetched.css'),
+              prefetchedCss: list.find((l) => l.pathname === '/assets/prefetched.css') ?? null,
               nestedCss: list.some((l) => l.pathname === '/assets/nested-prefetched.css'),
               modulePreload: list.find((l) => l.pathname === '/assets/counter.js') ?? null,
+              preloadImg: list.find((l) => l.pathname === '/assets/preload-img.svg') ?? null,
+              moduleScript: list.some((l) => l.pathname === '/assets/badge.js'),
+              missing404: list.some((l) => l.pathname === '/assets/missing-404.css'),
+              alreadyActive: list.some((l) => l.pathname === '/assets/already-active.css'),
+              skipMedia: list.some((l) => l.pathname === '/assets/skip-media.svg'),
+              skipSrcset: list.some((l) => l.pathname === '/assets/skip-srcset.svg'),
+              skipJson: list.some((l) => l.pathname === '/assets/skip-json.json'),
             }
           }),
         )
         .toMatchObject({
-          prefetchedCss: true,
+          prefetchedCss: {
+            pathname: '/assets/prefetched.css',
+            integrity: 'sha384-test',
+            referrerPolicy: 'no-referrer',
+          },
           nestedCss: true,
           modulePreload: {
             pathname: '/assets/counter.js',
             as: 'script',
             crossOrigin: 'anonymous',
           },
+          preloadImg: {
+            pathname: '/assets/preload-img.svg',
+            as: 'image',
+          },
+          moduleScript: true,
+          missing404: true,
+          alreadyActive: false,
+          skipMedia: false,
+          skipSrcset: false,
+          skipJson: false,
         })
 
-      // Prefetch <link> elements clean up after load/error per §7.2
+      // Inline <script> inside prefetched HTML remained completely inert
+      expect(await page.evaluate(() => (window as ConformanceWindow).__xss)).toBeUndefined()
+
+      // Prefetch fetches used Fetch priority: "low"
+      let prios = await page.evaluate(
+        () => (window as ConformanceWindow).__seenPrefetchPriorities ?? [],
+      )
+      expect(prios.some((p) => p.pathname === '/prefetch-target' && p.priority === 'low')).toBe(
+        true,
+      )
+
+      // All prefetch <link> elements (including the 404 error one) clean up on load/error per §7.2
       await expect(page.locator('head link[rel="prefetch"]')).toHaveCount(0)
 
       // Keyboard focus triggers intent prefetch
@@ -982,12 +1200,24 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         let preserveNext = document.getElementById('preserve-box')!
         preserveNext.textContent = 'Client Custom DOM'
         preserveNext.setAttribute('data-next-preserved', 'kept')
+        let preserveNextMixin = document.getElementById('preserve-next-mixin')!
+        preserveNextMixin.textContent = 'Preserved Next Mixin Children'
         let currOnly = document.getElementById('preserve-current-only')!
         currOnly.setAttribute('data-rmx-preserve-dom', '')
         currOnly.textContent = 'Live Only Preserved Children'
-        document
-          .getElementById('preserve-attr-box')!
-          .setAttribute('data-client-flag', 'client-owned')
+        let attrBox = document.getElementById('preserve-attr-box')!
+        attrBox.setAttribute('data-client-flag', 'client-owned')
+        attrBox.setAttribute('data-client-two', 'client-two')
+
+        // Watch data-rmx-mixin attribute on #diff-counter to prove diff-dom ignores it during attribute diffing
+        ;(window as Window & { __mixinAttrMutated?: boolean }).__mixinAttrMutated = false
+        let obs = new MutationObserver(() => {
+          ;(window as Window & { __mixinAttrMutated?: boolean }).__mixinAttrMutated = true
+        })
+        obs.observe(document.getElementById('diff-counter')!, {
+          attributes: true,
+          attributeFilter: ['data-rmx-mixin'],
+        })
       })
 
       let beforeUpdatesInitial = Number(
@@ -1029,9 +1259,11 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(idNodeIdentity).toBe('kept-by-id')
       await expect(page.locator('#id-preserved-node')).toHaveText('ID Node Updated')
 
-      // data-rmx-preserve-dom on `next` skipped both children AND attribute diffing
+      // data-rmx-preserve-dom on `next` skipped children/attrs AND still reconciled live mixin props
       await expect(page.locator('#preserve-box')).toHaveText('Client Custom DOM')
       await expect(page.locator('#preserve-box')).toHaveAttribute('data-next-preserved', 'kept')
+      await expect(page.locator('#preserve-next-mixin')).toHaveText('Preserved Next Mixin Children')
+      await expect(page.locator('#preserve-next-mixin')).toHaveAttribute('data-scalar-owner', 'v2')
 
       // data-rmx-preserve-dom on `current` ONLY preserved children while still diffing attributes
       await expect(page.locator('#preserve-current-only')).toHaveText(
@@ -1039,11 +1271,32 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       await expect(page.locator('#preserve-current-only')).toHaveAttribute('data-server-attr', 'v2')
 
-      // data-rmx-preserve-attrs kept client-owned attribute
+      // Multi-token data-rmx-preserve-attrs kept both client-owned attributes
       await expect(page.locator('#preserve-attr-box')).toHaveAttribute(
         'data-client-flag',
         'client-owned',
       )
+      await expect(page.locator('#preserve-attr-box')).toHaveAttribute(
+        'data-client-two',
+        'client-two',
+      )
+
+      // Surviving mixin re-merged owned class over updated server base class (base-v1 -> base-v2)
+      await expect(page.locator('#surviving-base-target')).toHaveAttribute('class', /base-v2/)
+      await expect(page.locator('#surviving-base-target')).toHaveAttribute('class', /extra-live/)
+      await expect(page.locator('#surviving-base-target')).not.toHaveAttribute('class', /base-v1/)
+
+      // Duplicate (module, export) mixins reconciled in occurrence order with updated props
+      await expect(page.locator('#dup-mixin-target')).toHaveAttribute('class', /dup-a2/)
+      await expect(page.locator('#dup-mixin-target')).toHaveAttribute('class', /dup-b2/)
+      await expect(page.locator('#dup-mixin-target')).toHaveAttribute('data-scalar-owner', 'd2-v2')
+
+      // diff-dom ignored ephemeral data-rmx-mixin attribute during attribute diffing
+      expect(
+        await page.evaluate(
+          () => (window as Window & { __mixinAttrMutated?: boolean }).__mixinAttrMutated,
+        ),
+      ).toBe(false)
 
       // Counter survived with shifted ID, preserved handle.props identity, fired beforeUpdate/commit, and applied step=10
       await expect(page.locator('#diff-counter')).toHaveAttribute('data-mounts', '1')
@@ -1085,6 +1338,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
 
       await page.locator('#dirty-input').fill('unsaved typing')
       await page.locator('#dirty-checkbox').check()
+      await page.locator('#dirty-radio-b').check()
       await page.locator('#dirty-textarea').fill('edited memo text')
       await page.locator('#dirty-select').selectOption('beta')
       await page.locator('#live-details summary').click()
@@ -1092,6 +1346,8 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
 
       await page.evaluate(() => {
         ;(document.getElementById('live-dialog') as HTMLDialogElement).show()
+        ;(document.getElementById('live-modal-dialog') as HTMLDialogElement).showModal()
+        ;(document.getElementById('live-popover') as HTMLElement).showPopover()
         let host = document.getElementById('portal-host')!
         let start = document.createComment('rmx:portal')
         let body = document.createElement('span')
@@ -1101,16 +1357,31 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         host.append(start, body, end)
       })
       await expect(page.locator('#live-dialog')).toHaveAttribute('open', '')
+      await expect(page.locator('#live-modal-dialog')).toHaveAttribute('open', '')
 
-      await page.locator('#reload-v2').click()
+      // Trigger #reload-v2 via DOM click event because #live-modal-dialog makes background inert
+      await page
+        .locator('#reload-v2')
+        .evaluate((el) =>
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+        )
       await expect(page.locator('[data-diff-version="2"]')).toBeVisible()
 
       await expect(page.locator('#dirty-input')).toHaveValue('unsaved typing')
       await expect(page.locator('#dirty-checkbox')).toBeChecked()
+      await expect(page.locator('#dirty-radio-b')).toBeChecked()
+      // Server-owned hidden input DOES update to v2 (not treated as dirty text input)
+      await expect(page.locator('#server-hidden')).toHaveValue('hidden-v2')
       await expect(page.locator('#dirty-textarea')).toHaveValue('edited memo text')
       await expect(page.locator('#dirty-select')).toHaveValue('beta')
       await expect(page.locator('#live-details')).toHaveAttribute('open', '')
       await expect(page.locator('#live-dialog')).toHaveAttribute('open', '')
+      await expect(page.locator('#live-modal-dialog')).toHaveAttribute('open', '')
+      expect(
+        await page.evaluate(() =>
+          document.getElementById('live-popover')!.matches(':popover-open'),
+        ),
+      ).toBe(true)
       await expect(page.locator('#live-portal-node')).toHaveText('Client Portal Content')
     })
 
@@ -1129,44 +1400,97 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(await waitForRuntime(page)).toBe(bootId)
       expect((await getRecordedRequests()).length).toBe(reqCountBefore)
 
-      // Shift-click (modifier) and cross-origin links must NOT be intercepted (defaultPrevented stays false)
-      let shiftIntercepted = await page.evaluate(async () => {
-        let wasPrevented = true
-        document.addEventListener(
-          'click',
-          (event) => {
-            wasPrevented = event.defaultPrevented
-            event.preventDefault()
-          },
-          { once: true },
-        )
-        document
-          .getElementById('to-b')!
-          .dispatchEvent(
-            new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }),
+      // Non-primary clicks, modifiers (Shift/Ctrl/Meta/Alt), defaultPrevented, cross-origin links/forms/data-rmx-src,
+      // non-HTTP schemes, formtarget="_blank", and method="dialog" MUST NOT be intercepted
+      let boundaryChecks = await page.evaluate(() => {
+        function testClick(el: HTMLElement, init: MouseEventInit = {}, prePrevent = false) {
+          let wasPrevented = true
+          if (prePrevent) {
+            el.addEventListener('click', (e) => e.preventDefault(), { once: true })
+          }
+          document.addEventListener(
+            'click',
+            (event) => {
+              wasPrevented = event.defaultPrevented
+              event.preventDefault()
+            },
+            { once: true },
           )
-        return wasPrevented
-      })
-      expect(shiftIntercepted).toBe(false)
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }))
+          return wasPrevented
+        }
 
-      let crossOriginIntercepted = await page.evaluate(() => {
-        let wasPrevented = true
-        document.addEventListener(
-          'click',
-          (event) => {
-            wasPrevented = event.defaultPrevented
-            event.preventDefault()
-          },
-          { once: true },
-        )
-        let a = document.createElement('a')
-        a.href = 'https://example.com/'
-        document.body.appendChild(a)
-        a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-        a.remove()
-        return wasPrevented
+        function testSubmit(form: HTMLFormElement, submitter?: HTMLButtonElement) {
+          let wasPrevented = true
+          document.addEventListener(
+            'submit',
+            (event) => {
+              wasPrevented = event.defaultPrevented
+              event.preventDefault()
+            },
+            { once: true },
+          )
+          form.dispatchEvent(
+            new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }),
+          )
+          return wasPrevented
+        }
+
+        let toB = document.getElementById('to-b')!
+        let crossA = document.createElement('a')
+        crossA.href = 'https://example.com/'
+        let mailtoA = document.createElement('a')
+        mailtoA.href = 'mailto:test@example.com'
+        let crossSrcA = document.createElement('a')
+        crossSrcA.href = '/nav-b'
+        crossSrcA.setAttribute('data-rmx-src', 'https://example.com/frame')
+
+        let crossForm = document.createElement('form')
+        crossForm.action = 'https://example.com/submit'
+        let dialogForm = document.createElement('form')
+        dialogForm.setAttribute('method', 'dialog')
+        let targetForm = document.createElement('form')
+        targetForm.action = '/nav-b'
+        let blankSubmitter = document.createElement('button')
+        blankSubmitter.type = 'submit'
+        blankSubmitter.setAttribute('formtarget', '_blank')
+        targetForm.appendChild(blankSubmitter)
+
+        document.body.append(crossA, mailtoA, crossSrcA, crossForm, dialogForm, targetForm)
+        let res = {
+          shift: testClick(toB, { shiftKey: true }),
+          ctrl: testClick(toB, { ctrlKey: true }),
+          meta: testClick(toB, { metaKey: true }),
+          alt: testClick(toB, { altKey: true }),
+          middleButton: testClick(toB, { button: 1 }),
+          crossOriginLink: testClick(crossA),
+          mailtoLink: testClick(mailtoA),
+          crossOriginDataSrc: testClick(crossSrcA),
+          crossOriginForm: testSubmit(crossForm),
+          dialogForm: testSubmit(dialogForm),
+          formtargetBlank: testSubmit(targetForm, blankSubmitter),
+        }
+        crossA.remove()
+        mailtoA.remove()
+        crossSrcA.remove()
+        crossForm.remove()
+        dialogForm.remove()
+        targetForm.remove()
+        return res
       })
-      expect(crossOriginIntercepted).toBe(false)
+      expect(boundaryChecks).toEqual({
+        shift: false,
+        ctrl: false,
+        meta: false,
+        alt: false,
+        middleButton: false,
+        crossOriginLink: false,
+        mailtoLink: false,
+        crossOriginDataSrc: false,
+        crossOriginForm: false,
+        dialogForm: false,
+        formtargetBlank: false,
+      })
       expect((await getRecordedRequests()).length).toBe(reqCountBefore)
 
       // target="_blank" is NOT intercepted
@@ -1187,6 +1511,12 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await page.locator('#cross-redirect-link').click()
       await expect.poll(() => getErrorCount(page)).toBe(errsBefore + 1)
       await expect(page.locator('[data-page="a"]')).toBeVisible()
+
+      // Unknown data-rmx-target falls back to native browser navigation (does NOT swallow the click)
+      await page.locator('#unknown-target-link').click()
+      await expect(page.locator('[data-page="b"]')).toBeVisible()
+      await expect(page).toHaveURL(`${baseUrl}/nav-b?unknown=1`)
+      expect(await waitForRuntime(page)).not.toBe(bootId)
     })
   })
 
@@ -1236,9 +1566,57 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('[data-im-authored-conflict]')).toBeVisible()
       await expect(page).toHaveURL(`${baseUrl}/import-map-authored-conflict`)
       expect(await waitForRuntime(page)).not.toBe(bootId5)
+
+      // Atomic pre-validation: response with valid delta + conflict aborts WITHOUT installing the valid delta
+      await page.goto(`${baseUrl}/import-map-start`)
+      let bootId6 = await waitForRuntime(page)
+      await page.evaluate(() => {
+        let added: string[] = []
+        ;(window as ConformanceWindow).__seenImportMapMutations = added
+        let obs = new MutationObserver((records) => {
+          for (let rec of records) {
+            for (let node of rec.addedNodes) {
+              if (node instanceof HTMLScriptElement && node.type === 'importmap') {
+                added.push(node.textContent || '')
+              }
+            }
+          }
+        })
+        obs.observe(document.head, { childList: true })
+        window.addEventListener('beforeunload', () => {
+          sessionStorage.setItem('rmx_atomic_added', JSON.stringify(added))
+        })
+      })
+      await page.locator('#go-atomic-conflict').click()
+      await expect(page.locator('[data-im-atomic-conflict]')).toBeVisible()
+      expect(await waitForRuntime(page)).not.toBe(bootId6)
+      let atomicAdded = await page.evaluate(() =>
+        JSON.parse(sessionStorage.getItem('rmx_atomic_added') || '[]'),
+      )
+      expect(atomicAdded).toEqual([])
+
+      // Named-frame import map conflict reloads window.location.href (NOT the fragment URL)
+      await page.goto(`${baseUrl}/import-map-start`)
+      let bootId7 = await waitForRuntime(page)
+      await page.locator('#reload-frame-im-conflict').click()
+      await expect.poll(() => waitForRuntime(page)).not.toBe(bootId7)
+      await expect(page).toHaveURL(`${baseUrl}/import-map-start`)
+
+      // Under nonce-based CSP: authorized delta import map stamps <docNonce> & resolves; wrong-nonce conflict map is ignored
+      await page.goto(`${baseUrl}/csp-start`)
+      let bootIdCsp = await waitForRuntime(page)
+      await page.locator('#go-csp-im-delta').click()
+      await expect(page.locator('#csp-im-echo')).toHaveText('CSP Delta OK')
+      expect(await waitForRuntime(page)).toBe(bootIdCsp)
+      let deltaNonce = await page.evaluate(() => {
+        let scripts = [...document.head.querySelectorAll('script[data-rmx-import-map]')]
+        let delta = scripts.find((s) => s.textContent?.includes('remix/csp-echo'))
+        return (delta as HTMLScriptElement | undefined)?.nonce || delta?.getAttribute('nonce') || ''
+      })
+      expect(deltaNonce).toBe('doc111')
     })
 
-    test('25. Managed modulepreload links deduplicate by resolved URL, inherit document nonce, and clean up after load', async ({
+    test('25. Managed modulepreload links deduplicate by resolved URL (including multi-token/case-insensitive rel), enforce CSP nonce, and clean up on load and error', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
@@ -1266,24 +1644,29 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await page.locator('#go-csp-next').click()
       await expect(page.locator('[data-csp-next]')).toBeVisible()
 
-      // /assets/echo.js preload injected once with doc111 nonce (even though duplicated in response)
+      // /assets/echo.js and ./assets/echo.js deduplicated to 1; missing-preload.js injected; wrong-nonce evil-preload.js rejected
       await expect
         .poll(() =>
-          page.evaluate(() =>
-            ((window as ConformanceWindow).__seenPreloads ?? []).filter(
-              (p) => p.pathname === '/assets/echo.js',
-            ),
-          ),
+          page.evaluate(() => {
+            let list = (window as ConformanceWindow).__seenPreloads ?? []
+            return {
+              echo: list.filter((p) => p.pathname === '/assets/echo.js'),
+              missing: list.filter((p) => p.pathname === '/assets/missing-preload.js'),
+              evil: list.filter((p) => p.pathname === '/assets/evil-preload.js'),
+            }
+          }),
         )
-        .toEqual([{ pathname: '/assets/echo.js', nonce: 'doc111' }])
+        .toEqual({
+          echo: [{ pathname: '/assets/echo.js', nonce: 'doc111' }],
+          missing: [{ pathname: '/assets/missing-preload.js', nonce: 'doc111' }],
+          evil: [],
+        })
 
-      // Managed modulepreload link cleans up after load
-      await expect(
-        page.locator('head link[rel~="modulepreload" i][href$="/assets/echo.js"]'),
-      ).toHaveCount(0)
+      // Both loaded and 404-errored managed modulepreload links clean up
+      await expect(page.locator('head link[rel~="modulepreload" i]')).toHaveCount(0)
     })
 
-    test('26. Optional <style data-rmx-style> adopts authorized styles into adoptedStyleSheets, deduplicates across loads, and escapes </STYLE> and flush-marker mXSS', async ({
+    test('26. Optional <style data-rmx-style> adopts authorized styles into adoptedStyleSheets, deduplicates across loads, preserves range media queries, does not pin CSP-blocked styles, and escapes </STYLE> and <!--', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
@@ -1312,18 +1695,34 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       })
       expect(pillRuleCount).toBe(1)
 
-      // Uppercase </STYLE> and flush-marker mXSS payloads inside <style data-rmx-style> stay safe
+      // Uppercase </STYLE>, <!-- mXSS, and range media query (@media (width < 99999px)) stay safe and active
       await page.goto(`${baseUrl}/security`)
       await expect(page.locator('[data-escaped-style]')).toHaveCSS('color', 'rgb(30, 110, 50)')
+      await expect(page.locator('[data-range-mq]')).toHaveCSS('font-weight', '700')
       expect(await page.evaluate(() => (window as ConformanceWindow).__xss)).toBeUndefined()
+
+      // CSP-blocked <style data-rmx-style=".csp-bad"> is NOT falsely pinned, so a later authorized response adopts it
+      await page.goto(`${baseUrl}/csp-start`)
+      let bootId = await waitForRuntime(page)
+      await page.locator('#go-csp-next').click()
+      await expect(page.locator('[data-csp-bad]')).toBeVisible()
+      await expect(page.locator('[data-csp-bad]')).not.toHaveCSS('color', 'rgb(255, 0, 0)')
+      await page.locator('#go-csp-retry-bad').click()
+      await expect(page.locator('[data-csp-retried]')).toHaveCSS('color', 'rgb(10, 140, 20)')
+      expect(await waitForRuntime(page)).toBe(bootId)
     })
 
-    test('27. CSP nonce continuity translates single-shared nonces (including streamed templates), honors Report-Only only when enforcing CSP is absent, enforces precedence and cross-directive isolation, and blocks forged meta nonces', async ({
+    test('27. CSP nonce continuity handles single-shared nonces, streamed templates, named-frame reloads, Report-Only fallback, dual-header rejection, comma-separated policies, directive precedence, cross-directive isolation, and forged meta nonces', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
       await page.goto(`${baseUrl}/csp-start`)
       let bootId = await waitForRuntime(page)
+
+      // 0. Named-frame reload under CSP translates response nonce to doc111
+      await page.locator('#reload-csp-frag').click()
+      await expect(page.locator('[data-csp-frag-ok]')).toHaveCSS('color', 'rgb(0, 110, 140)')
+      expect(await waitForRuntime(page)).toBe(bootId)
 
       // 1. Enforcing CSP with single shared nonce `next222` (shell + streamed template)
       await page.locator('#go-csp-next').click()
@@ -1332,7 +1731,6 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('[data-csp-bad]')).toBeVisible()
       expect(await waitForRuntime(page)).toBe(bootId)
 
-      // Incoming meta[name="rmx-nonce"] stripped; boot nonce never overwritten
       let metas = await page.evaluate(() =>
         [...document.querySelectorAll('meta[name="rmx-nonce"]')].map(
           (m) => (m as HTMLMetaElement).nonce || m.getAttribute('nonce') || '',
@@ -1341,22 +1739,18 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       expect(metas.length).toBeLessThanOrEqual(1)
       for (let m of metas) expect(m).toBe('doc111')
 
-      // Matching shell & streamed template styles translated to doc111 and applied under CSP
       await expect(page.locator('[data-csp-next]')).toHaveCSS('color', 'rgb(0, 128, 0)')
       await expect(page.locator('[data-csp-streamed]')).toHaveCSS('color', 'rgb(0, 90, 180)')
-
-      // Mismatched style nonce (`evil999`) was NOT translated and did not apply
       await expect(page.locator('[data-csp-bad]')).not.toHaveCSS('color', 'rgb(255, 0, 0)')
 
-      // 2. Content-Security-Policy-Report-Only fallback when enforcing CSP header is absent
+      // 2. Report-Only fallback when enforcing CSP header is absent
       await page.goto(`${baseUrl}/csp-start`)
       let bootIdRo = await waitForRuntime(page)
       await page.locator('#go-csp-report-only').click()
-      await expect(page.locator('[data-csp-ro]')).toBeVisible()
       await expect(page.locator('[data-csp-ro]')).toHaveCSS('color', 'rgb(0, 128, 64)')
       expect(await waitForRuntime(page)).toBe(bootIdRo)
 
-      // 3. Dual header: enforcing CSP WITHOUT nonce + Report-Only WITH nonce MUST NOT fall back to Report-Only
+      // 3. Dual header: enforcing CSP without nonce + Report-Only with nonce MUST NOT fall back
       await page.goto(`${baseUrl}/csp-start`)
       let bootIdDual = await waitForRuntime(page)
       await page.locator('#go-csp-dual-header').click()
@@ -1364,7 +1758,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('[data-csp-dual]')).not.toHaveCSS('color', 'rgb(180, 30, 180)')
       expect(await waitForRuntime(page)).toBe(bootIdDual)
 
-      // 4. Directive precedence: script-src-elem 'none' / style-src-elem 'none' shadows script-src/style-src nonces
+      // 4. Negative directive precedence: *-src-elem 'none' shadows *-src nonces
       await page.goto(`${baseUrl}/csp-start`)
       let bootIdPrec = await waitForRuntime(page)
       await page.locator('#go-csp-precedence').click()
@@ -1372,23 +1766,38 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await expect(page.locator('[data-csp-prec]')).not.toHaveCSS('color', 'rgb(190, 60, 20)')
       expect(await waitForRuntime(page)).toBe(bootIdPrec)
 
-      // 5. Cross-directive isolation: style-only nonce (script-src 'none') must NOT promote
+      // 5. Positive *-src-elem precedence over default-src 'none' AND default-src fallback
       await page.goto(`${baseUrl}/csp-start`)
-      let bootIdCross = await waitForRuntime(page)
-      await page.locator('#go-csp-cross-directive').click()
-      await expect(page.locator('[data-csp-cross]')).toBeVisible()
-      await expect(page.locator('[data-csp-cross]')).not.toHaveCSS('color', 'rgb(170, 20, 90)')
-      expect(await waitForRuntime(page)).toBe(bootIdCross)
+      let bootIdPos = await waitForRuntime(page)
+      await page.locator('#go-csp-pos-elem').click()
+      await expect(page.locator('[data-csp-pe]')).toHaveCSS('color', 'rgb(35, 125, 85)')
+      expect(await waitForRuntime(page)).toBe(bootIdPos)
 
-      // 6. Ambiguous CSP (distinct nonces across directives) leaves incoming nonces untouched
       await page.goto(`${baseUrl}/csp-start`)
-      let bootIdAmb = await waitForRuntime(page)
-      await page.locator('#go-csp-ambiguous').click()
-      await expect(page.locator('[data-csp-ambiguous]')).toBeVisible()
-      await expect(page.locator('[data-csp-ambiguous]')).not.toHaveCSS('color', 'rgb(200, 50, 50)')
-      expect(await waitForRuntime(page)).toBe(bootIdAmb)
+      let bootIdDef = await waitForRuntime(page)
+      await page.locator('#go-csp-default-src').click()
+      await expect(page.locator('[data-csp-def]')).toHaveCSS('color', 'rgb(15, 115, 175)')
+      expect(await waitForRuntime(page)).toBe(bootIdDef)
 
-      // 7. Boot WITHOUT nonce + incoming forged <meta name="rmx-nonce" nonce="evil">: stripped and ignored
+      // 6. Cross-directive isolation (style-only and script-only), comma-separated multi-policy,
+      //    multiple nonces in one directive, differing nonces, and missing CSP header
+      for (let [linkId, sel, blockedColor] of [
+        ['#go-csp-cross-directive', '[data-csp-cross]', 'rgb(170, 20, 90)'],
+        ['#go-csp-script-only', '[data-csp-so]', 'rgb(220, 60, 10)'],
+        ['#go-csp-multi-policy', '[data-csp-mp]', 'rgb(210, 40, 40)'],
+        ['#go-csp-multi-nonce', '[data-csp-mn]', 'rgb(200, 10, 100)'],
+        ['#go-csp-ambiguous', '[data-csp-ambiguous]', 'rgb(200, 50, 50)'],
+        ['#go-csp-no-header', '[data-csp-nh]', 'rgb(185, 85, 15)'],
+      ] as const) {
+        await page.goto(`${baseUrl}/csp-start`)
+        let b = await waitForRuntime(page)
+        await page.locator(linkId).click()
+        await expect(page.locator(sel)).toBeVisible()
+        await expect(page.locator(sel)).not.toHaveCSS('color', blockedColor)
+        expect(await waitForRuntime(page)).toBe(b)
+      }
+
+      // 7. Boot WITHOUT nonce + incoming forged <meta name="rmx-nonce" nonce="forged999">: stripped & ignored
       await page.goto(`${baseUrl}/nav-a`)
       let bootIdNoNonce = await waitForRuntime(page)
       await page.locator('#go-forged-meta').click()
@@ -1399,17 +1808,21 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
   })
 
   test.describe('Security & Delimiter Safety (§4.3, §5.2, §6.1)', () => {
-    test('28. Escapes </ScRiPt> and <!-- in data-rmx-data, preserves nested <template>, and neutralizes literal template-end sentinels on initial load and fetch() streams', async ({
+    test('28. Escapes </ScRiPt>, <script>, <!-- in data-rmx-data and import maps, neutralizes nested template-end sentinels and interior flush mXSS on initial load and fetch()', async ({
       page,
     }) => {
       let baseUrl = getBaseUrl()
 
-      // Verify raw wire escaping directly over HTTP (§6.1 \u003c and §8.3 \3C/style)
+      // Verify raw wire escaping directly over HTTP (§6.1 \u003c, §8.1 \u003c, §8.3 \3C/style & \3C!--)
       let rawRes = await fetch(`${baseUrl}/security`)
       expect(rawRes.ok).toBe(true)
       let rawHtml = await rawRes.text()
       expect(rawHtml).toContain('\\u003c/ScRiPt>')
+      expect(rawHtml).toContain('\\u003cscript>')
+      expect(rawHtml).toContain('\\u003c!--')
+      expect(rawHtml).toContain('\\u003c/script>')
       expect(rawHtml).toContain('\\3C/STYLE')
+      expect(rawHtml).toContain('\\3C!--')
 
       await page.goto(`${baseUrl}/security`)
       await expect(page.locator('#echo-box')).toHaveAttribute('data-echoed', 'true')
@@ -1420,7 +1833,7 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       expect(await page.evaluate(() => (window as ConformanceWindow).__xss)).toBeUndefined()
 
-      // Initial streaming: nested <template> containing literal <!--rmx:template-end--></template> survived
+      // Initial streaming: nested <template>, literal sentinel, nested re-formation sentinel, and padded sentinel survived
       await expect(page.locator('#tpl-section [data-after-tpl]')).toHaveText('After Inner Template')
       await expect(page.locator('#tpl-section [data-after-sentinel]')).toHaveText(
         'After Sanitized Sentinel',
@@ -1430,10 +1843,14 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       expect(innerTplHtml).toContain('<span>Inner Template Content</span>')
 
-      // Over fetch() streaming reload: literal <!--rmx:template-end--></template> inside nested <template> does NOT truncate
+      // Over fetch() streaming reload: sentinels + interior flush-marker mXSS in <style> stay safe
       await page.locator('#reload-security-stream').click()
       await expect(page.locator('#security-fetch-wrap [data-fetch-after-sentinel]')).toHaveText(
         'Fetch After Sanitized Sentinel',
+      )
+      await expect(page.locator('#security-fetch-wrap [data-fetch-sec-streamed]')).toHaveCSS(
+        'color',
+        'rgb(40, 100, 120)',
       )
       let fetchInnerTplHtml = await page.evaluate(
         () =>
@@ -1442,6 +1859,264 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       expect(fetchInnerTplHtml).toContain('<span>Fetch Inner Template</span>')
       expect(await page.evaluate(() => (window as ConformanceWindow).__xss)).toBeUndefined()
+    })
+  })
+
+  test.describe('Extended Protocol Coverage (§1, §3.4, §4–§7)', () => {
+    test('29. Redirected response.url updates named frame src for reloads, top-frame GET redirect updates history, and out-of-band sibling templates are ignored', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await postControl('/__gate/arm/oob-sibling')
+      await page.goto(`${baseUrl}/redirects-scope`, { waitUntil: 'commit' })
+      let bootId = await waitForRuntime(page)
+
+      // Named-frame POST -> 303 -> /frames/redirected-v2 updates frame src
+      await page.locator('#redir-submit').click()
+      await expect(page.locator('#redir-body')).toHaveText('Redirected V2')
+
+      // Triggering reload() on `redir-box` now fetches `/frames/redirected-v2` (not `/frames/redir-init`)
+      let reloadResPromise = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/frames/redirected-v2',
+      )
+      await page.evaluate(() =>
+        (window as ConformanceWindow).__rmx?.app?.frames?.get('redir-box')?.reload(),
+      )
+      await (await reloadResPromise).finished()
+
+      // Out-of-band <template data-rmx-frame="f2"> from redir-box response MUST NOT hijack sibling frame
+      await page.locator('#trigger-oob').click()
+      await expect(page.locator('#redir-body')).toHaveText('Attack Shell')
+      await expect(page.locator('#sibling-hijacked')).toHaveCount(0)
+      await expect(page.locator('#sibling-fb')).toBeVisible()
+
+      await postControl('/__gate/release/oob-sibling')
+      await expect(page.locator('#sibling-real')).toHaveText('Real Sibling Content')
+
+      // Top-frame GET 302 redirect updates URL and history (goBack returns to /redirects-scope)
+      await page.locator('#top-get-redir').click()
+      await expect(page).toHaveURL(`${baseUrl}/nav-b?from=redirect`)
+      await expect(page.locator('[data-page="b"]')).toBeVisible()
+      expect(await waitForRuntime(page)).toBe(bootId)
+
+      await page.goBack()
+      await expect(page).toHaveURL(`${baseUrl}/redirects-scope`)
+    })
+
+    test('30. Blocking sub-frame <head> hoisting lifts import maps and module preloads into outer <head> with enclosing CSP nonce while leaving inline styles in place', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      let rawRes = await fetch(`${baseUrl}/subframe-hoist`)
+      expect(rawRes.ok).toBe(true)
+      let rawHtml = await rawRes.text()
+      let headEnd = rawHtml.toLowerCase().indexOf('</head>')
+      let hoistImIdx = rawHtml.indexOf('remix/hoisted-echo')
+      let hoistPreloadIdx = rawHtml.indexOf('href="/assets/echo.js"')
+      let inlineStyleIdx = rawHtml.indexOf('data-rmx-style=".hoist-inline-style"')
+      expect(hoistImIdx).toBeGreaterThan(-1)
+      expect(hoistImIdx).toBeLessThan(headEnd)
+      expect(hoistPreloadIdx).toBeGreaterThan(-1)
+      expect(hoistPreloadIdx).toBeLessThan(headEnd)
+      expect(inlineStyleIdx).toBeGreaterThan(headEnd)
+
+      await page.goto(`${baseUrl}/subframe-hoist`)
+      await expect(page.locator('#hoisted-echo')).toHaveText('Hoisted Subframe OK')
+      await expect(page.locator('#hoisted-echo')).toHaveCSS('color', 'rgb(25, 115, 65)')
+    })
+
+    test('31. Trimmed frame comment whitespace, mid-template DocumentFragment observation during initial streaming, and chunk-split sentinel over fetch()', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await postControl('/__gate/arm/mid-tpl-split')
+      await postControl('/__gate/arm/mid-tpl-keepopen')
+
+      await page.goto(`${baseUrl}/delim-stream`, { waitUntil: 'commit' })
+      // Tight <!--rmx:f:f1--> and extra-whitespace <!--   rmx:f:f2   --> parsed cleanly
+      await expect(page.locator('[data-ws-tight]')).toHaveText('Tight Marker OK')
+      await expect(page.locator('[data-mid-fb]')).toBeVisible()
+
+      // Release second half of <template data-rmx-frame="f2"> while f3 keeps HTTP stream open ->
+      // proves client observes template.content (DocumentFragment) mutations!
+      await postControl('/__gate/release/mid-tpl-split')
+      await expect(page.locator('[data-mid-part1]')).toHaveText('Part 1')
+      await expect(page.locator('[data-mid-part2]')).toHaveText('Part 2')
+      await expect(page.locator('[data-keep-fb]')).toBeVisible()
+
+      await postControl('/__gate/release/mid-tpl-keepopen')
+      await expect(page.locator('[data-keep-ready]')).toHaveText('Keep Open Done')
+
+      // Sentinel <!--rmx:template-end--></template> split across two HTTP chunks over fetch()
+      await page.locator('#load-split-sentinel').click()
+      await expect(page.locator('[data-split-ready]')).toHaveText('Split Sentinel OK')
+    })
+
+    test('32. Streamed <template> activates nested lazy frames, import maps, and preloads; response-scoped EOF ignores unrelated concurrent frame reloads', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await postControl('/__gate/arm/resp-a-hold')
+
+      await page.goto(`${baseUrl}/stream-assets-eof`, { waitUntil: 'commit' })
+      await expect(page.locator('#stream-im-echo')).toHaveText('Stream ImportMap OK')
+      await expect(page.locator('[data-empty-lazy-loaded]')).toHaveText('Empty Fallback Lazy Ready')
+      await expect(page.locator('#resp-a-fb')).toBeVisible()
+
+      // While resp-a is still pending on response A, reload unrelated named frame resp-b (response B hits EOF)
+      await page.locator('#reload-resp-b').click()
+      await expect(page.locator('#resp-b-body')).toHaveText('Resp B Done')
+
+      // Response B reaching EOF MUST NOT error or settle still-pending resp-a from response A!
+      expect(await getErrorCount(page)).toBe(0)
+
+      await postControl('/__gate/release/resp-a-hold')
+      await expect(page.locator('#resp-a-ready')).toHaveText('Resp A Ready')
+      expect(await getErrorCount(page)).toBe(0)
+    })
+
+    test('33. Multiple data-rmx-data tags in one chunk, omitted props defaulting to {}, and left-to-right async setup(handle) ordering', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      // Gate slow-order.js (m_slow, first mixin) so echo.js (m_fast, second mixin) finishes downloading first
+      await postControl('/__gate/arm/slow-order-js')
+
+      let fastLoaded = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/assets/echo.js',
+      )
+      await page.goto(`${baseUrl}/mixins-order`, { waitUntil: 'commit' })
+      await waitForRuntime(page)
+      await (await fastLoaded).finished()
+
+      // First element (omitted props) activated with {} as handle.props
+      await expect(page.locator('#empty-props-echo')).toHaveAttribute('data-empty-props', 'true')
+      // Second mixin on #ltr-multi MUST wait for gated first mixin (left-to-right order)
+      await expect(page.locator('html')).not.toHaveAttribute('data-setup-order', /second/)
+
+      await postControl('/__gate/release/slow-order-js')
+      await expect(page.locator('html')).toHaveAttribute('data-setup-order', 'first,second')
+      await expect(page.locator('script[data-rmx-data]')).toHaveCount(0)
+    })
+
+    test('34. data-rmx-reset-scroll and data-rmx-reset-focus honor true, false, manual, and after-transition modes', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await page.goto(`${baseUrl}/reset-scroll-focus`)
+      await waitForRuntime(page)
+
+      // Scroll down and focus #focus-keeper; data-rmx-reset-scroll="false" + reset-focus="false" preserves both
+      await page.locator('#focus-keeper').scrollIntoViewIfNeeded()
+      await page.locator('#focus-keeper').focus()
+      let scrollBefore = await page.evaluate(() => window.scrollY)
+      expect(scrollBefore).toBeGreaterThan(500)
+
+      await page.locator('#nav-reset-false').click()
+      await expect(page).toHaveURL(`${baseUrl}/reset-scroll-focus?step=2`)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+
+      // manual also preserves scroll position
+      await page.locator('#nav-reset-manual').click()
+      await expect(page).toHaveURL(`${baseUrl}/reset-scroll-focus?step=3`)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+
+      // true resets scroll to top and blurs focused control
+      await page.locator('#focus-keeper').focus()
+      await page.locator('#nav-reset-true').click()
+      await expect(page).toHaveURL(`${baseUrl}/reset-scroll-focus?step=1`)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+      expect(await page.evaluate(() => document.activeElement?.id ?? '')).not.toBe('focus-keeper')
+
+      // after-transition also resets scroll to top
+      await page.locator('#nav-reset-after').scrollIntoViewIfNeeded()
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+      await page.locator('#nav-reset-after').click()
+      await expect(page).toHaveURL(`${baseUrl}/reset-scroll-focus?step=4`)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    })
+
+    test('35. Named-frame and open-stream supersession abort stale responses, and forms honor data-rmx-src and data-rmx-history="replace"', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await postControl('/__gate/arm/nf-slow')
+      await page.goto(`${baseUrl}/supersede-advanced`)
+      let bootId = await waitForRuntime(page)
+
+      // Named-frame supersession
+      let nfAborted = page.waitForEvent(
+        'requestfailed',
+        (req) => new URL(req.url()).pathname === '/frames/nf-slow',
+      )
+      await page.locator('#nf-go-slow').click()
+      await expect
+        .poll(async () => (await getRecordedRequests()).some((r) => r.path === '/frames/nf-slow'))
+        .toBe(true)
+
+      await page.locator('#nf-go-fast').click()
+      await expect(page.locator('#sup-body')).toHaveText('NF Fast')
+      await nfAborted
+      await postControl('/__gate/release/nf-slow')
+      await expect(page.locator('#sup-body')).toHaveText('NF Fast')
+
+      // Open-stream supersession: shell committed, then new reload supersedes before late <template> arrives
+      await postControl('/__gate/arm/stream-sup-hold')
+      await page.locator('#open-stream-slow').click()
+      await expect(page.locator('#sup-body')).toHaveText('Stream FB')
+      await page.locator('#nf-go-fast').click()
+      await expect(page.locator('#sup-body')).toHaveText('NF Fast')
+      await postControl('/__gate/release/stream-sup-hold')
+      await expect(page.locator('#sup-body')).toHaveText('NF Fast')
+
+      // <form data-rmx-src data-rmx-history="replace"> navigates softly using data-rmx-src and replaces history
+      await page.locator('#form-src-btn').click()
+      await expect(page).toHaveURL(`${baseUrl}/nav-b?from=form-src`)
+      await expect(page.locator('[data-page="b"]')).toBeVisible()
+      expect(await waitForRuntime(page)).toBe(bootId)
+    })
+
+    test('36. Keyed exiting node fires reclaimed hook when re-introduced before exit completes, and portal ranges are excluded from mixin walks', async ({
+      page,
+    }) => {
+      let baseUrl = getBaseUrl()
+      await page.goto(`${baseUrl}/reclaim-portal`)
+      await waitForReady(page)
+
+      // Mixin inside <!--rmx:portal-->...<!--/rmx:portal--> was NOT activated by enclosing mixin walk
+      await expect(page.locator('#portal-ignored-mixin')).toHaveText('Untouched Portal Mixin')
+      await expect(page.locator('#portal-ignored-mixin')).not.toHaveAttribute('data-echoed', 'true')
+
+      // Trigger removal: exitAnim holds #reclaim-item in DOM via beforeRemove persistNode
+      await page.locator('#reclaim-remove').click()
+      await expect(page.locator('#reclaim-item')).toHaveAttribute('data-exiting', 'true')
+
+      // Re-introduce #reclaim-item before exit finishes -> cancels exit and dispatches `reclaimed`
+      await page.locator('#reclaim-restore').click()
+      await expect(page.locator('#reclaim-item')).toHaveAttribute('data-reclaimed', 'true')
+      await expect(page.locator('#reclaim-item')).not.toHaveAttribute('data-exiting', 'true')
+    })
+
+    test('37. Progressive enhancement: links, forms (303 redirect), and server fallbacks work with JavaScript disabled', async ({
+      browser,
+    }) => {
+      let baseUrl = getBaseUrl()
+      let context = await browser.newContext({ javaScriptEnabled: false })
+      let page = await context.newPage()
+      try {
+        await page.goto(`${baseUrl}/nav-a`)
+        await expect(page.locator('[data-page="a"]')).toBeVisible()
+        await page.locator('#to-b').click()
+        await expect(page.locator('[data-page="b"]')).toBeVisible()
+        await expect(page).toHaveURL(`${baseUrl}/nav-b`)
+
+        await page.goto(`${baseUrl}/forms`)
+        await page.locator('#note-input').fill('No-JS Note')
+        await page.locator('#note-submit').click()
+        await expect(page.locator('#notes-list')).toContainText('No-JS Note')
+      } finally {
+        await context.close()
+      }
     })
   })
 })
