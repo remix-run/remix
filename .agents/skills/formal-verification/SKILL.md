@@ -15,7 +15,11 @@ The checker provides three primitives:
 - **`extractTransitionCoveringTraces(graph)`**: Multi-source reverse-BFS extractor that produces complete traces covering **100% of reachable non-stuttering transitions** for Model-Based Testing (MBT) against real code.
 - **`canonicalFingerprint(value)`**: Deterministic canonical serialization for plain objects, arrays, `Map`, and `Set`.
 
-Reference implementation: `packages/fetch-router/src/lib/router-abort-model.test.ts`.
+Reference implementations:
+
+- `packages/fetch-router/src/lib/router-abort-model.test.ts` (middleware pipeline & cooperative aborts)
+- `packages/session/src/lib/session-model.test.ts` (multi-request session rotation, flash & persistence)
+- `packages/data-table/src/lib/database-transaction-model.test.ts` (nested SQL LIFO savepoints & cleanup errors)
 
 ## When to Use
 
