@@ -3373,6 +3373,18 @@ describe('failed top-frame GET navigation', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
+  it('keeps the current document when a resolver GET fails during a POST navigation', async (t) => {
+    let form = document.createElement('form')
+    form.method = 'post'
+    form.action = location.href
+    form.setAttribute('data-rmx-history', 'push')
+    let event = createFormNavigateEvent(form, { destinationUrl: form.action, intercept: mock.fn() })
+    let { failure, transition, reload } = await failNavigation(t, { event })
+
+    await transition.fail(failure)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
   it('keeps the current document when a traversal fails', async (t) => {
     let state = { target: undefined, src: location.href, $rmx: true }
     let event = Object.assign(createTraverseNavigateEvent(state), {

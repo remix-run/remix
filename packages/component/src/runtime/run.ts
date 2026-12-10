@@ -764,6 +764,7 @@ export function startNavigationListener(
           if (commitNavigation) completion.reject(error)
           if (
             commitNavigation?.transition &&
+            commitNavigation.navigation.method === 'get' &&
             frame === topFrame &&
             (event.navigationType === 'push' || event.navigationType === 'replace') &&
             reloadSignal &&
