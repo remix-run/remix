@@ -5,6 +5,7 @@ This directory contains the normative Remix Wire Protocol specification and its 
 - [`wire-protocol-v1.md`](./wire-protocol-v1.md) — Remix Wire Protocol v1.0 specification
 - [`conformance/`](./conformance/) — Independent Playwright conformance test suite
 - [`conformance/FIXTURES.md`](./conformance/FIXTURES.md) — Complete fixture server, control endpoint, gate, and asset contract for third-party server implementers
+- [`conformance/clauses.json`](./conformance/clauses.json) & [`conformance/ratchet.ts`](./conformance/ratchet.ts) — Spec clause coverage registry and monotonic completeness ratchet
 
 ## Running the Conformance Suite
 
@@ -12,6 +13,17 @@ Point `BASE_URL` at any running server implementation (JavaScript/TypeScript, Ru
 
 ```sh
 BASE_URL=http://127.0.0.1:3000 pnpm exec playwright test --config spec/conformance/playwright.config.ts
+```
+
+## Checking Spec Coverage (Ratchet)
+
+Run the clause coverage ratchet to inspect completeness across every section of `wire-protocol-v1.md` and verify that no normative clause or test link has regressed:
+
+```sh
+node ./spec/conformance/ratchet.ts          # summary table + ratchet check
+node ./spec/conformance/ratchet.ts --gaps   # also list all partial & uncovered clauses
+node ./spec/conformance/ratchet.ts --json   # machine-readable JSON report
+node ./spec/conformance/ratchet.ts --tighten # lock in improved coverage bounds
 ```
 
 ## Conformance Contract Summary

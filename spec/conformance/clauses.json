@@ -1,0 +1,1004 @@
+{
+  "specVersion": "1.0",
+  "specFile": "spec/wire-protocol-v1.md",
+  "testFile": "spec/conformance/wire-protocol.test.ts",
+  "ratchet": {
+    "minCovered": 29,
+    "maxUncovered": 4,
+    "maxOpenGaps": 68,
+    "maxOutOfScope": 5
+  },
+  "clauses": [
+    {
+      "id": "1-zero-server-js",
+      "section": "1",
+      "level": "NORMATIVE",
+      "summary": "All wire constructs use standard HTTP, HTML, and plain JSON without requiring server-side JS execution.",
+      "specQuote": "Every wire construct is standard HTTP, HTML, and plain JSON.",
+      "status": "out-of-scope",
+      "tests": [],
+      "reason": "Internal server architecture property; not directly observable through the black-box Playwright browser suite."
+    },
+    {
+      "id": "1-no-proprietary-cache",
+      "section": "1",
+      "level": "NORMATIVE",
+      "summary": "Standard HTTP caching headers are authoritative and the client maintains no proprietary HTML response cache.",
+      "specQuote": "The client maintains no proprietary HTML response cache.",
+      "status": "partial",
+      "tests": [3, 20],
+      "gap": "Verifies ETag/304 and prefetch Cache-Control: no-store discovery, but does not verify that repeated navigations/reloads to a Cache-Control: no-store HTML route always re-fetch fresh HTML."
+    },
+    {
+      "id": "1-progressive-enhancement",
+      "section": "1",
+      "level": "NORMATIVE",
+      "summary": "Links, forms, redirects, native controls, fallbacks, and accessible server HTML work before JavaScript executes.",
+      "specQuote": "Links, forms, redirects, native controls, fallbacks, and accessible server HTML work before JavaScript executes.",
+      "status": "partial",
+      "tests": [37],
+      "gap": "Test 37 verifies link navigation and form POST/303 redirect with JavaScript disabled, but does not assert server frame fallbacks or native controls."
+    },
+    {
+      "id": "3.1-req-headers-top-nav",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "Top-frame soft navigations send Accept: text/html, Remix-Version: 1, Remix-Frame: true, and omit Remix-Target.",
+      "specQuote": "Every browser-initiated frame reload, soft navigation, intercepted form submission, and prefetch **MUST** send:",
+      "status": "covered",
+      "tests": [1, 29]
+    },
+    {
+      "id": "3.1-req-headers-named-frame",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "Named-frame requests send Accept, Remix-Version, Remix-Frame, and Remix-Target: <frameName> (omitting Remix-Prefetch).",
+      "specQuote": "| `Remix-Target` | `<frameName>` | Present when targeting a named frame; omitted for top-frame requests |",
+      "status": "partial",
+      "tests": [2, 10],
+      "gap": "Test 2 omits Accept and Remix-Prefetch assertions on named-frame POST; link-triggered named-frame reloads (Tests 19, 21) and frame.reload() (Test 29) do not inspect request headers."
+    },
+    {
+      "id": "3.1-req-headers-top-form",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "Top-frame intercepted form submissions send Accept: text/html, Remix-Version: 1, Remix-Frame: true, and omit Remix-Target.",
+      "specQuote": "intercepted form submission",
+      "status": "uncovered",
+      "tests": [],
+      "gap": "Test 35 submits a top-frame form without inspecting /__requests to verify Remix headers and Remix-Target omission."
+    },
+    {
+      "id": "3.1-req-headers-prefetch",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "Speculative prefetches send Remix-Prefetch: true, optional Remix-Target, and Fetch priority: \"low\".",
+      "specQuote": "| `Remix-Prefetch` | `true` | Present only on speculative prefetch requests (sent with Fetch `priority: \"low\"`) |",
+      "status": "partial",
+      "tests": [20],
+      "gap": "Test 20 only checks priority: \"low\" and headers on intent hover (/prefetch-target) and omits Remix-Target === undefined; viewport/focus prefetches and named-frame prefetch headers/priority are not verified."
+    },
+    {
+      "id": "3.1-strip-url-hash",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "HTTP requests strip URL hash fragments while top-frame browser URL/history preserves non-redirected destination hashes.",
+      "specQuote": "HTTP requests **MUST** strip URL hash fragments (`url.hash = ''`), while top-frame browser URL/history **MUST** preserve the destination hash fragment on non-redirected navigations",
+      "status": "partial",
+      "tests": [1],
+      "gap": "Test 1 checks browser URL hash preservation and /__requests path, but does not spy on window.fetch input URL to verify the client stripped url.hash before fetching."
+    },
+    {
+      "id": "3.1-same-origin-mode",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "The default browser resolver uses mode: 'same-origin', rejecting cross-origin redirects.",
+      "specQuote": "The default browser resolver **MUST** use `mode: 'same-origin'` (rejecting cross-origin redirects).",
+      "status": "partial",
+      "tests": [23],
+      "gap": "Test 23 clicks a cross-origin redirect link and checks error count, but neither spies on fetch init.mode === 'same-origin' nor serves Access-Control-Allow-Origin: * on the cross-origin target so mode: 'cors' would falsely pass."
+    },
+    {
+      "id": "3.1-referrer-policy",
+      "section": "3.1",
+      "level": "SHOULD",
+      "summary": "Navigation requests preserve Referer of the page being left unless rel~=\"noreferrer\" or referrerpolicy=\"no-referrer\" is set.",
+      "specQuote": "Navigation-initiated requests **SHOULD** set `referrer` to the URL of the page being left (preserving accurate referrers when using the Navigation API, which commits the destination URL before fetching), except when the initiating link or form specifies `rel~=\"noreferrer\"` or `referrerpolicy=\"no-referrer\"`.",
+      "status": "partial",
+      "tests": [1],
+      "gap": "Only tests Referer and rel=\"noreferrer\" on <a>; missing referrerpolicy=\"no-referrer\" on <a>, and Referer, rel~=\"noreferrer\", and referrerpolicy=\"no-referrer\" on <form>."
+    },
+    {
+      "id": "3.1-form-encoding-get",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "GET and HEAD form submissions serialize form fields onto the URL query string per HTML rules.",
+      "specQuote": "Form submissions **MUST** follow standard HTML encoding rules: - `GET` / `HEAD`: append form fields to the URL query string.",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Missing action with pre-existing query params, multi-value fields, submitter button name/value, formenctype/formmethod, and HEAD."
+    },
+    {
+      "id": "3.1-form-encoding-multipart",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "multipart/form-data form submissions send a FormData body directly with browser-generated boundary.",
+      "specQuote": "`multipart/form-data`: send `FormData` body directly (browser sets boundary).",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Relies on fixture data-is-multipart=\"true\" without asserting boundary= in Content-Type or testing <input type=\"file\">."
+    },
+    {
+      "id": "3.1-form-encoding-text-plain",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "text/plain form submissions normalize line breaks to CRLF, serialize name=value\\r\\n, and send Content-Type: text/plain.",
+      "specQuote": "`text/plain`: normalize line breaks (`\\r\\n|\\r|\\n` → `\\r\\n`), serialize `name=value\\r\\n`, set `Content-Type: text/plain`.",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Only tests \\n -> \\r\\n on one field; missing standalone \\r, preserving existing \\r\\n (no \\r\\r\\n), trailing \\r\\n, multiple fields, and direct Content-Type: text/plain assertion."
+    },
+    {
+      "id": "3.1-form-encoding-urlencoded",
+      "section": "3.1",
+      "level": "MUST",
+      "summary": "Default POST form submissions encode as URLSearchParams with Content-Type: application/x-www-form-urlencoded.",
+      "specQuote": "Default (`application/x-www-form-urlencoded`): encode as `URLSearchParams`, set `Content-Type: application/x-www-form-urlencoded`.",
+      "status": "covered",
+      "tests": [2]
+    },
+    {
+      "id": "3.2-subreq-get-no-body",
+      "section": "3.2",
+      "level": "MUST",
+      "summary": "Internal frame subrequests always use GET and never forward the outer request body.",
+      "specQuote": "Internal frame subrequests **MUST** use `GET` and **MUST NOT** forward the outer request body.",
+      "status": "partial",
+      "tests": [5],
+      "gap": "Verified on same-origin POST subrequests only; cross-origin POST subrequest coercion is untested."
+    },
+    {
+      "id": "3.2-subreq-same-origin-strip-headers",
+      "section": "3.2",
+      "level": "MUST",
+      "summary": "Same-origin subrequests strip all sec-fetch-*, Connection-listed, proxy, and 19 hop-by-hop/conditional/body headers.",
+      "specQuote": "**MUST** strip all `sec-fetch-*` headers, any header names listed in the outer `Connection` header (RFC 9110 §7.6.1), proxy headers (`Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`), and the following 19 hop-by-hop, conditional, and body headers: `Connection`, `Content-Encoding`, `Content-Language`, `Content-Length`, `Content-Location`, `Content-Type`, `Expect`, `Host`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Keep-Alive`, `Range`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`.",
+      "status": "partial",
+      "tests": [5],
+      "gap": "Missing Connection-nominated custom headers, Proxy-Authenticate, Connection, Expect, Keep-Alive, TE, Transfer-Encoding, Upgrade, and arbitrary Sec-Fetch-* headers."
+    },
+    {
+      "id": "3.2-subreq-same-origin-set-headers",
+      "section": "3.2",
+      "level": "MUST",
+      "summary": "Same-origin subrequests set Accept, Accept-Encoding: identity, Remix-Version: 1, Remix-Frame: true, Remix-Top-Frame-Src, and Remix-Target (or delete it if unnamed).",
+      "specQuote": "**MUST** set: - `Accept: text/html` - `Accept-Encoding: identity` - `Remix-Version: 1` - `Remix-Frame: true` - `Remix-Top-Frame-Src: <outerDocumentUrl>` - `Remix-Target: <frameName>` (if named; otherwise **MUST** delete `Remix-Target`)",
+      "status": "covered",
+      "tests": [5]
+    },
+    {
+      "id": "3.2-subreq-same-origin-forward-auth",
+      "section": "3.2",
+      "level": "MAY",
+      "summary": "Same-origin subrequests may forward cookies, authorization headers, and application headers.",
+      "specQuote": "**MAY** forward cookies, authorization headers, and application headers.",
+      "status": "covered",
+      "tests": [5]
+    },
+    {
+      "id": "3.2-subreq-csp-nonce-and-abort",
+      "section": "3.2",
+      "level": "SHOULD",
+      "summary": "Same-origin subrequests should propagate the enclosing render's CSP nonce and forward the outer abort/disconnect signal.",
+      "specQuote": "**SHOULD** propagate the enclosing render’s CSP nonce to trusted same-origin subrenders and forward the outer request’s abort/disconnect signal.",
+      "status": "partial",
+      "tests": [30],
+      "gap": "Test 30 never asserts a CSP header or matching nonce on /subframe-hoist, and forwarding the outer request's abort/disconnect signal is untested."
+    },
+    {
+      "id": "3.2-subreq-cross-origin-allowlist",
+      "section": "3.2",
+      "level": "MUST",
+      "summary": "Cross-origin subrequests send only Accept, Accept-Encoding, Remix-Version, Remix-Frame, and optional Remix-Target, stripping Cookie, Authorization, and Remix-Top-Frame-Src.",
+      "specQuote": "**MUST** discard all other headers and send **ONLY**: `Accept`, `Accept-Encoding`, `Remix-Version`, `Remix-Frame`, and (if named) `Remix-Target`. - **MUST NOT** forward `Cookie`, `Authorization`, or `Remix-Top-Frame-Src`",
+      "status": "covered",
+      "tests": [5]
+    },
+    {
+      "id": "3.2-subreq-redirect-following",
+      "section": "3.2",
+      "level": "MUST",
+      "summary": "Subrequests follow 301/302/303/307/308 up to a bounded cap, compare origins by (scheme, host, port), strip headers cross-origin, and never re-attach credentials on bounce-back.",
+      "specQuote": "Servers **MUST** follow redirect statuses `301`, `302`, `303`, `307`, `308` up to a bounded cap (**RECOMMENDED**: 20), comparing origins strictly by `(scheme, host, port)` and re-applying cross-origin header stripping whenever a redirect leaves the outer request’s origin. Once a redirect chain leaves the outer origin, stripped credentials (`Cookie`, `Authorization`, `Remix-Top-Frame-Src`) **MUST NOT** be re-attached even if a later redirect returns to the outer origin.",
+      "status": "partial",
+      "tests": [5],
+      "gap": "Covers cross-origin redirect stripping and bounce-back credential non-reattachment; missing individual 301/302/303/307/308 checks, bounded redirect cap (20), strict (scheme, host, port) origin check, and same-origin -> same-origin redirect credential retention."
+    },
+    {
+      "id": "3.3-content-type-html",
+      "section": "3.3",
+      "level": "REQUIRED",
+      "summary": "Frame responses require Content-Type media type text/html.",
+      "specQuote": "| `Content-Type` | `text/html; charset=utf-8` | **REQUIRED.** Media type **MUST** be `text/html`. |",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Missing named-frame response with omitted Content-Type and 4xx non-HTML response."
+    },
+    {
+      "id": "3.3-remix-version-skew",
+      "section": "3.3",
+      "level": "MUST",
+      "summary": "If Remix-Version is present and not equal to 1, the client aborts soft commit and performs a full browser document navigation.",
+      "specQuote": "If present and not equal to `1`, the client **MUST** abort soft commit and perform a full browser document navigation to the final `response.url`.",
+      "status": "partial",
+      "tests": [1],
+      "gap": "Covers omitted Remix-Version, Remix-Version: 1, and redirect-then-skew on top-frame navigation; missing incompatible Remix-Version on a named-frame response."
+    },
+    {
+      "id": "3.3-remix-target-override",
+      "section": "3.3",
+      "level": "NORMATIVE",
+      "summary": "Remix-Target overrides commit destination; _top commits to the top document and updates browser URL/history.",
+      "specQuote": "Overrides the target frame where the response commits. When `_top`, the client commits to the top document and updates browser URL/history to the final `response.url`.",
+      "status": "partial",
+      "tests": [2, 19],
+      "gap": "Test 2 verifies URL update on _top soft breakout but never asserts browser history (e.g., page.goBack() returning to /forms); _top on GET link/reload and <frameName> retargeting from top-frame nav are untested."
+    },
+    {
+      "id": "3.3-remix-document-reload",
+      "section": "3.3",
+      "level": "NORMATIVE",
+      "summary": "Remix-Document: true skips DOM diffing and performs a full browser document load at final response.url.",
+      "specQuote": "Instructs the client to skip DOM diffing and perform a full browser document load at the final `response.url`.",
+      "status": "partial",
+      "tests": [2],
+      "gap": "Only tested alongside Remix-Target: _top on a named-frame breakout; standalone Remix-Document: true without _top is untested."
+    },
+    {
+      "id": "3.3-vary-headers",
+      "section": "3.3",
+      "level": "MUST",
+      "summary": "Servers include Vary: Remix-Target when HTML varies by target and Vary: Remix-Frame when document vs fragment differs.",
+      "specQuote": "Servers **MUST** include `Remix-Target` when response HTML varies by target, and `Remix-Frame` when full-document vs fragment HTML differs.",
+      "status": "partial",
+      "tests": [4],
+      "gap": "Test 4 verifies Vary response headers and cache isolation, but never checks /__requests to verify the prefetch actually sent Remix-Target: sidebar."
+    },
+    {
+      "id": "3.3-cache-control-etag",
+      "section": "3.3",
+      "level": "NORMATIVE",
+      "summary": "Cache-Control and ETag control authoritative browser HTTP cache policy.",
+      "specQuote": "| `Cache-Control` / `ETag` | Standard HTTP directives | Authoritative browser HTTP cache policy. |",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Verifies ETag/304 conditional revalidation, but does not verify Cache-Control: no-store reload behavior."
+    },
+    {
+      "id": "3.3-csp-header-precedence",
+      "section": "3.3",
+      "level": "NORMATIVE",
+      "summary": "Content-Security-Policy-Report-Only is consulted only when Content-Security-Policy is absent.",
+      "specQuote": "`Content-Security-Policy-Report-Only` is consulted **only** when `Content-Security-Policy` is absent.",
+      "status": "covered",
+      "tests": [27]
+    },
+    {
+      "id": "3.4-status-2xx",
+      "section": "3.4",
+      "level": "NORMATIVE",
+      "summary": "2xx text/html responses commit into target frame, and an empty body clears frame content.",
+      "specQuote": "**`2xx`** with `text/html`: commits into target frame (empty body clears frame content).",
+      "status": "partial",
+      "tests": [1, 3],
+      "gap": "Covers 200 with HTML and empty 200 clearing frame; other 2xx statuses (e.g., 201, 204) are untested."
+    },
+    {
+      "id": "3.4-status-3xx-4xx-html",
+      "section": "3.4",
+      "level": "NORMATIVE",
+      "summary": "3xx and 4xx text/html responses commit into the target frame.",
+      "specQuote": "**`3xx` / `4xx`** with `text/html`: commits into target frame (e.g., `422` validation errors, `404` pages).",
+      "status": "covered",
+      "tests": [3]
+    },
+    {
+      "id": "3.4-status-5xx-and-non-html",
+      "section": "3.4",
+      "level": "MUST",
+      "summary": "Non-HTML responses or any 5xx reject frame resolution, leave live DOM untouched, and dispatch an error event.",
+      "specQuote": "**Non-HTML responses** or **any `5xx`**: **MUST** reject frame resolution, leave live DOM untouched, and dispatch an error event.",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Test 3 does not assert that the 500 fixture actually responded with Content-Type: text/html (so a client missing the 5xx check could pass on Content-Type rejection alone)."
+    },
+    {
+      "id": "3.4-http-redirects",
+      "section": "3.4",
+      "level": "NORMATIVE",
+      "summary": "Followed redirects update frame src to response.url and update browser history when committing to the top frame.",
+      "specQuote": "when `response.redirected` is true, `response.url` becomes the frame’s new `src` (and updates browser history if committing to the top frame).",
+      "status": "partial",
+      "tests": [2, 29],
+      "gap": "Covers named-frame POST 303 and top-frame GET 302; missing named-frame GET redirect and top-frame POST 303."
+    },
+    {
+      "id": "3.4-single-frame-scope",
+      "section": "3.4",
+      "level": "NORMATIVE",
+      "summary": "Each HTTP response updates only one frame plus its own nested streamed templates; out-of-band sibling updates are excluded.",
+      "specQuote": "Each HTTP response updates one frame (plus its own nested streamed `<template data-rmx-frame>` chunks). Out-of-band updates to unrelated sibling frames are excluded from v1.",
+      "status": "partial",
+      "tests": [29],
+      "gap": "Test 29 checks an OOB <template> targeting a pending sibling frame, but not an already-resolved sibling frame."
+    },
+    {
+      "id": "4.1-doc-doctype-and-data-placement",
+      "section": "4.1",
+      "level": "SHOULD",
+      "summary": "Document responses begin with <!DOCTYPE html> and place script[data-rmx-data] before </body>.",
+      "specQuote": "**SHOULD** begin with `<!DOCTYPE html>`.",
+      "status": "covered",
+      "tests": [6]
+    },
+    {
+      "id": "4.1-doc-data-before-body-close",
+      "section": "4.1",
+      "level": "SHOULD",
+      "summary": "Document responses place <script type=\"application/json\" data-rmx-data> before </body> or </html>.",
+      "specQuote": "`<script type=\"application/json\" data-rmx-data>` **SHOULD** appear before `</body>` (or `</html>`).",
+      "status": "covered",
+      "tests": [6]
+    },
+    {
+      "id": "4.1-doc-head-resources",
+      "section": "4.1",
+      "level": "MUST",
+      "summary": "Generated head resources (meta[name=\"rmx-nonce\"], import map, modulepreload, rmx-style) appear inside <head> on documents.",
+      "specQuote": "Generated head resources (`meta[name=\"rmx-nonce\"]`, `script[data-rmx-import-map]`, `link[data-rmx-module-preload]`, `style[data-rmx-style]`) **MUST** appear inside `<head>`.",
+      "status": "partial",
+      "tests": [6],
+      "gap": "Test 6 only checks script[data-rmx-import-map] before </head> on GET /; raw <head> placement of meta[name=\"rmx-nonce\"], link[data-rmx-module-preload], and style[data-rmx-style] is unverified."
+    },
+    {
+      "id": "4.1-fragment-leading-head",
+      "section": "4.1",
+      "level": "MAY",
+      "summary": "Fragment responses may wrap generated head resources in a leading <head>...</head> prefix applied cleanly without leaking into body.",
+      "specQuote": "When a fragment includes generated head resources (`importmap`, `modulepreload`, `style`), the server **MAY** wrap them in a leading `<head>...</head>` prefix before the fragment body.",
+      "status": "partial",
+      "tests": [7],
+      "gap": "Test 7 does not verify that link[data-rmx-module-preload] from leading <head> was actually injected into document.head, does not inspect raw wire prefix, and does not test streaming fragments with leading <head>."
+    },
+    {
+      "id": "4.1-blocking-subframe-head-hoisting",
+      "section": "4.1",
+      "level": "SHOULD",
+      "summary": "Inlined blocking sub-frames hoist import maps and module preloads into the enclosing <head> with re-stamped CSP nonce while leaving styles in place.",
+      "specQuote": "When a server inlines a blocking sub-frame whose HTML begins with `<head>...</head>`, it **SHOULD** hoist any `<script data-rmx-import-map>` and `<link data-rmx-module-preload>` tags into the enclosing render’s `<head>` (re-stamping the enclosing render’s CSP nonce) and leave any remaining head nodes (such as `<style data-rmx-style>`) in place.",
+      "status": "partial",
+      "tests": [30],
+      "gap": "Test 30 never asserts that /subframe-hoist sends a CSP header or that hoisted tags carry the enclosing CSP nonce, and does not assert no stray <head> remains in <body>."
+    },
+    {
+      "id": "4.2-server-flush-markers",
+      "section": "4.2",
+      "level": "SHOULD",
+      "summary": "Streaming responses append <!-- rmx:flush document --> or <!-- rmx:flush fragment --> after each committable shell batch.",
+      "specQuote": "Streaming responses **SHOULD** append a flush marker immediately after each committable shell batch:",
+      "status": "partial",
+      "tests": [6, 12],
+      "gap": "Never verifies in raw HTTP responses that streaming document/fragment fixtures actually emit <!-- rmx:flush document|fragment -->."
+    },
+    {
+      "id": "4.2-flush-marker-pattern",
+      "section": "4.2",
+      "level": "NORMATIVE",
+      "summary": "Clients match flush markers with whitespace-flexible pattern /<!--\\s*rmx:flush\\s+(document|fragment)\\s*-->/.",
+      "specQuote": "Client matching pattern: `/<!--\\s*rmx:flush\\s+(document|fragment)\\s*-->/`.",
+      "status": "uncovered",
+      "tests": [],
+      "gap": "No test emits tight (<!--rmx:flush document-->) or extra-padded flush markers."
+    },
+    {
+      "id": "4.2-split-trailing-flush",
+      "section": "4.2",
+      "level": "MUST",
+      "summary": "Clients split the shell at the trailing flush boundary marker and commit while keeping the stream open for <template> chunks.",
+      "specQuote": "During streaming, the client **MUST** split the shell at the trailing flush boundary marker and commit the shell while keeping the HTTP stream open for subsequent `<template>` chunks.",
+      "status": "partial",
+      "tests": [6, 12],
+      "gap": "Single flush marker is tested; multiple flush markers (splitting at trailing boundary) and chunk-split flush markers over fetch() are untested."
+    },
+    {
+      "id": "4.2-no-raw-flush-splice",
+      "section": "4.2",
+      "level": "MUST NOT",
+      "summary": "Clients never splice flush markers out of raw interior HTML with \"\"; remaining flush comment nodes are removed post-parse.",
+      "specQuote": "Clients **MUST NOT** splice out flush markers with an empty string `\"\"` across raw interior HTML (which can coalesce split tag fragments such as `</st<!-- rmx:flush document -->yle>` into `</style>`); any remaining flush comment nodes **MUST** be removed as DOM comment nodes after HTML parsing.",
+      "status": "partial",
+      "tests": [6, 12, 28],
+      "gap": "Test 28 tests interior flush-marker mXSS survival on initial load and fetch(), but never calls assertNoFlushComments(page) to confirm interior flush comment nodes were removed after parsing."
+    },
+    {
+      "id": "4.2-buffered-layout-inference",
+      "section": "4.2",
+      "level": "MUST",
+      "summary": "Without flush markers, clients infer document vs fragment via /^\\s*(?:<!doctype\\b|<html\\b)/i.",
+      "specQuote": "When no flush marker is present (e.g., buffered responses or comment-stripping proxies), the client **MUST** infer `document` vs `fragment` via `/^\\s*(?:<!doctype\\b|<html\\b)/i`.",
+      "status": "partial",
+      "tests": [7],
+      "gap": "Does not verify raw responses omit flush markers, does not test an <html document without <!DOCTYPE>, and does not test a plain buffered fragment without leading <head>."
+    },
+    {
+      "id": "4.3-comment-whitespace-trim",
+      "section": "4.3",
+      "level": "MUST",
+      "summary": "Comment delimiter readers trim surrounding whitespace on comment payloads except where exact matching is required.",
+      "specQuote": "Readers **MUST** trim surrounding whitespace on comment payloads except where noted:",
+      "status": "covered",
+      "tests": [31]
+    },
+    {
+      "id": "4.3-frame-markers-nestable",
+      "section": "4.3",
+      "level": "NORMATIVE",
+      "summary": "Frame start/end comment delimiters (<!-- rmx:f:<id> --> / <!-- /rmx:f -->) open and close layout-transparent nestable regions.",
+      "specQuote": "| Frame start | `<!-- rmx:f:<id> -->` | Opens a frame region; layout-transparent; nestable as a stack |",
+      "status": "covered",
+      "tests": [6, 8, 9]
+    },
+    {
+      "id": "4.3-template-end-exact",
+      "section": "4.3",
+      "level": "NORMATIVE",
+      "summary": "Template-end delimiter requires exact node.data === 'rmx:template-end' immediately before </template>.",
+      "specQuote": "Exact comment (`node.data === 'rmx:template-end'`) placed immediately before `</template>`",
+      "status": "partial",
+      "tests": [28, 31],
+      "gap": "Test 28 mentions a padded sentinel in a comment, but neither Test 28 nor FIXTURES.md explicitly asserts a whitespace-padded <!-- rmx:template-end --> inside frame content."
+    },
+    {
+      "id": "4.3-portal-markers-excluded",
+      "section": "4.3",
+      "level": "NORMATIVE",
+      "summary": "Live client portal ranges (<!--rmx:portal--> / <!--/rmx:portal-->) are excluded during diff-dom and mixin/frame walks.",
+      "specQuote": "Live client portal ranges; excluded during `diff-dom` and mixin/frame walks",
+      "status": "partial",
+      "tests": [22, 36],
+      "gap": "Excluded during diff-dom (Test 22) and mixin walks (Test 36), but exclusion during frame walks (<!-- rmx:f:... --> inside a portal range) is untested."
+    },
+    {
+      "id": "5.1-blocking-resolved-frame",
+      "section": "5.1",
+      "level": "NORMATIVE",
+      "summary": "Blocking (resolved) frames render inline between frame markers with status: \"resolved\" and activate immediately.",
+      "specQuote": "Adopts inline DOM; activates nested frames & mixins immediately.",
+      "status": "partial",
+      "tests": [6, 7, 8],
+      "gap": "Behavior is covered, but raw wire JSON schema validation of data-rmx-data.f[id] fields ({ status, src, name?, fallback? }) is not checked."
+    },
+    {
+      "id": "5.1-streaming-pending-frame",
+      "section": "5.1",
+      "level": "NORMATIVE",
+      "summary": "Streaming (pending) frames render fallback in the shell and swap in <template data-rmx-frame> when ready.",
+      "specQuote": "Displays fallback; swaps template content in as soon as it arrives.",
+      "status": "covered",
+      "tests": [6, 8, 9, 12]
+    },
+    {
+      "id": "5.1-lazy-frame",
+      "section": "5.1",
+      "level": "NORMATIVE",
+      "summary": "Lazy frames observe fallback element(s) via IntersectionObserver and fetch src on viewport approach (or immediately if element-free).",
+      "specQuote": "Observes fallback element(s) via `IntersectionObserver`; fetches `src` when approaching viewport (or immediately if fallback contains no elements).",
+      "status": "partial",
+      "tests": [10, 32],
+      "gap": "Missing multiple sibling fallback elements, below-the-fold lazy frame inside streamed <template> or after soft navigation, and lazy fetch 5xx error handling."
+    },
+    {
+      "id": "5.2-delimit-template-end-sentinel",
+      "section": "5.2",
+      "level": "MUST",
+      "summary": "Clients delimit streamed chunks on exact <!--rmx:template-end--></template> so nested <template> elements survive intact.",
+      "specQuote": "Clients **MUST** delimit streamed chunks on the exact sentinel `<!--rmx:template-end--></template>` (not the first `</template>`), so valid nested `<template>...</template>` elements inside a streamed frame are preserved intact.",
+      "status": "covered",
+      "tests": [28, 31]
+    },
+    {
+      "id": "5.2-server-neutralize-sentinel",
+      "section": "5.2",
+      "level": "MUST NOT",
+      "summary": "Servers do not mangle nested </template> tags and neutralize literal <!--rmx:template-end--> without naive empty-string deletion.",
+      "specQuote": "Servers **MUST NOT** mangle nested `</template>` tags; servers **MUST** neutralize any literal `<!--rmx:template-end-->` occurring inside untrusted frame content without naive empty-string deletion",
+      "status": "partial",
+      "tests": [28],
+      "gap": "Test 28 asserts post-parse DOM text survival, but never inspects raw wire HTML to verify literal sentinel neutralization on the wire."
+    },
+    {
+      "id": "5.2-observe-template-content",
+      "section": "5.2",
+      "level": "MUST",
+      "summary": "During initial document streaming, clients observe template.content (DocumentFragment) mutations so out-of-order templates deliver immediately.",
+      "specQuote": "During initial document streaming, clients **MUST** observe `template.content` (`DocumentFragment`) mutations (as well as document mutations) so out-of-order templates deliver immediately while the HTTP stream remains open.",
+      "status": "covered",
+      "tests": [8, 31]
+    },
+    {
+      "id": "5.2-nested-streamed-template-contents",
+      "section": "5.2",
+      "level": "MAY",
+      "summary": "Streamed templates may contain nested frames, mixins, data-rmx-data, import maps, module preloads, and rmx-style tags.",
+      "specQuote": "A streamed template **MAY** contain nested `resolved`, `pending`, or `lazy` frames, `data-rmx-mixin` bindings, `<script data-rmx-data>`, `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<style data-rmx-style>`.",
+      "status": "partial",
+      "tests": [8, 9, 27, 32],
+      "gap": "Test 32's title claims preload coverage inside streamed <template>, but it has zero preload assertions; also missing <script data-rmx-import-map> inside streamed <template> over fetch()."
+    },
+    {
+      "id": "5.3-error-template-emit",
+      "section": "5.3",
+      "level": "SHOULD",
+      "summary": "Servers stream <template data-rmx-frame=\"<id>\" data-rmx-error> when a pending frame fails after shell flush.",
+      "specQuote": "If a `pending` frame fails on the server after the shell has flushed, the server **SHOULD** stream:",
+      "status": "covered",
+      "tests": [11, 12]
+    },
+    {
+      "id": "5.3-error-template-swap-and-settle",
+      "section": "5.3",
+      "level": "MUST",
+      "summary": "Non-whitespace data-rmx-error HTML swaps into the frame, empty/whitespace leaves fallback, and both settle the frame and dispatch an error.",
+      "specQuote": "If the template contains non-whitespace HTML, the client **MUST** swap it into the `f1` region; if empty, the client leaves the fallback in place. - In both cases, the client **MUST** mark `f1` settled and dispatch an error event.",
+      "status": "partial",
+      "tests": [11, 12],
+      "gap": "Over fetch() (Test 12), whitespace-only data-rmx-error and fallback removal on non-empty error are not asserted."
+    },
+    {
+      "id": "5.3-unresolved-stream-eof",
+      "section": "5.3",
+      "level": "MUST",
+      "summary": "If a stream or initial load closes with unresolved pending frames from that response, the client stops waiting and dispatches an error.",
+      "specQuote": "If the HTTP stream (or initial document load) closes while any `pending` frame introduced by that response has not received a matching `<template data-rmx-frame=\"<id>\">`, the client **MUST** stop waiting on that frame and dispatch an error event.",
+      "status": "partial",
+      "tests": [11, 12, 32],
+      "gap": "Covers single shell-level pending frame at EOF and response-scoped isolation; missing nested pending frame at EOF, multiple unresolved frames in one response, and post-EOF recovery reload."
+    },
+    {
+      "id": "6.1-multiple-data-tags-removed",
+      "section": "6.1",
+      "level": "MUST",
+      "summary": "Documents and fragments may include multiple script[data-rmx-data] tags and clients remove each consumed element from the DOM.",
+      "specQuote": "A document or fragment **MAY** include multiple `<script type=\"application/json\" data-rmx-data>` tags (e.g., one per shell and one per streamed `<template>`). The client **MUST** remove each consumed `<script data-rmx-data>` element from the DOM.",
+      "status": "covered",
+      "tests": [6, 33]
+    },
+    {
+      "id": "6.1-per-chunk-m-scoping",
+      "section": "6.1",
+      "level": "MUST",
+      "summary": "Clients resolve data-rmx-mixin IDs against each chunk's own m map so streamed IDs never overwrite outer chunk IDs.",
+      "specQuote": "Clients **MUST** resolve `[data-rmx-mixin]` IDs against that chunk’s own parsed `m` map so an `m1` inside a streamed `<template>` **NEVER** overwrites an outer chunk’s `m1`.",
+      "status": "covered",
+      "tests": [9]
+    },
+    {
+      "id": "6.1-json-xss-escaping",
+      "section": "6.1",
+      "level": "MUST",
+      "summary": "Servers escape < inside data-rmx-data JSON as \\u003c to prevent </script>, <script>, or <!-- breakout.",
+      "specQuote": "Servers **MUST** escape `<` inside the JSON payload as `\\u003c` so user data containing `</script>`, `<script>`, or `<!--` cannot break out of the `<script>` element.",
+      "status": "covered",
+      "tests": [28]
+    },
+    {
+      "id": "6.1-plain-json-default-props",
+      "section": "6.1",
+      "level": "MUST",
+      "summary": "Mixin props are plain JSON and omitted props default to {}.",
+      "specQuote": "`props` **MUST** be standard JSON (omitted `props` defaults to `{}`).",
+      "status": "covered",
+      "tests": [33]
+    },
+    {
+      "id": "6.3-mixin-attribute-eager-activation",
+      "section": "6.3",
+      "level": "NORMATIVE",
+      "summary": "Single and whitespace-separated data-rmx-mixin bindings activate eagerly on boot, streamed commit, and reload.",
+      "specQuote": "Activated **eagerly** on initial boot, streamed `<template>` commit, and frame reload commit",
+      "status": "covered",
+      "tests": [6, 8, 13]
+    },
+    {
+      "id": "6.3-parallel-fetch-ordered-setup",
+      "section": "6.3",
+      "level": "MUST",
+      "summary": "Mixin modules fetch in parallel while setup(handle) executes in ancestor-first, left-to-right DOM order.",
+      "specQuote": "Modules **SHOULD** be fetched in parallel, while `setup(handle)` **MUST** execute in **ancestor-first, left-to-right** DOM order.",
+      "status": "partial",
+      "tests": [14, 33],
+      "gap": "Test 33 checks left-to-right order for two mixins on the same element, but not across sibling elements (earlier slow sibling vs later fast sibling)."
+    },
+    {
+      "id": "6.3-cross-chunk-ancestor-gating",
+      "section": "6.3",
+      "level": "MUST",
+      "summary": "Descendants arriving via streamed templates await pending ancestor mixin activation before running setup(handle).",
+      "specQuote": "If an ancestor element has a mixin module still downloading/activating when a descendant arrives (e.g., via a streamed `<template>`), the descendant **MUST** await the ancestor’s activation before running `setup(handle)`",
+      "status": "partial",
+      "tests": [14],
+      "gap": "Test 14 verifies post-release activation of streamed #streamed-team-panel, but never asserts before releasing outer-tabs-js that #streamed-team-panel remained unactivated."
+    },
+    {
+      "id": "6.3-diff-dom-ignores-mixin-attr",
+      "section": "6.3",
+      "level": "MUST",
+      "summary": "diff-dom ignores the ephemeral data-rmx-mixin attribute string during normal attribute diffing.",
+      "specQuote": "`diff-dom` **MUST** ignore the ephemeral `data-rmx-mixin` attribute string during normal attribute diffing.",
+      "status": "covered",
+      "tests": [21]
+    },
+    {
+      "id": "6.3-reconcile-by-identity-occurrence",
+      "section": "6.3",
+      "level": "NORMATIVE",
+      "summary": "Mixins reconcile by (module, export) identity and occurrence order: mutating props in place on match, setting up added, and detaching removed.",
+      "specQuote": "mixins reconcile against the incoming `data-rmx-mixin` descriptors by **`(module, export)` identity + occurrence order** on that element:",
+      "status": "partial",
+      "tests": [21],
+      "gap": "Duplicate (module, export) test does not assert mount-count/non-teardown, and changing duplicate occurrence counts (2 -> 1 or 1 -> 2) is untested."
+    },
+    {
+      "id": "6.3-owned-attrs-merging-restoration",
+      "section": "6.3",
+      "level": "NORMATIVE",
+      "summary": "Mixin-owned attrs(...) merge left-to-right (scalars last-wins; class, style, ARIA token lists additive), survive reloads, and restore base attrs on detach.",
+      "specQuote": "Attributes applied via `attrs(...)` are tracked per host element, merged left-to-right (last-mixin-wins for scalars; additive merging for `class`, `style`, and ARIA token-list attributes such as `aria-describedby`, `aria-labelledby`, `aria-controls`, `aria-owns`), preserved/re-applied across `diff-dom` frame reloads, and restored to server base attributes on detach.",
+      "status": "partial",
+      "tests": [13, 21],
+      "gap": "Missing aria-labelledby/aria-controls/aria-owns merging, reload re-application of style and ARIA token lists, detach restoration of style/ARIA/scalar attrs, and partial detach when 1 of 2 mixins is removed."
+    },
+    {
+      "id": "6.3-on-reentry-and-detach-abort",
+      "section": "6.3",
+      "level": "MUST",
+      "summary": "Re-entering an on() handler aborts the prior invocation's AbortSignal, and detaching removes the listener and aborts any in-flight invocation.",
+      "specQuote": "Re-entering the same handler while a previous invocation is still pending **MUST** abort the prior invocation’s `AbortSignal`, and detaching the mixin **MUST** remove the listener and abort any in-flight invocation.",
+      "status": "partial",
+      "tests": [15],
+      "gap": "Verifies re-entry abort and navigation detach abort, but never detaches a mixin on a surviving element and clicks it to confirm the listener was removed."
+    },
+    {
+      "id": "6.3-mount-client-component",
+      "section": "6.3",
+      "level": "NORMATIVE",
+      "summary": "mount(Component) adopts matching SSR DOM or replaces fallback, preserves subtree via data-rmx-preserve-dom, inherits context/frame, mutates props in place, and disposes on signal.",
+      "specQuote": "Reconciles against existing DOM inside `handle.node` (adopting matching SSR DOM in place when present, or cleanly replacing a server fallback when absent), preserves its subtree across frame reloads via `data-rmx-preserve-dom`, inherits outer `handle.context` and `handle.frame`, updates `handle.props` in place, and disposes on `handle.signal`.",
+      "status": "covered",
+      "tests": [16, 17]
+    },
+    {
+      "id": "7.1-nav-attr-target-src-document",
+      "section": "7.1",
+      "level": "NORMATIVE",
+      "summary": "Declarative data-rmx-target, data-rmx-src, and data-rmx-document work on links and forms.",
+      "specQuote": "| `data-rmx-src` | `<url>` | Overrides fetched frame URL independently of `href`/`action` |",
+      "status": "covered",
+      "tests": [1, 2, 19, 35]
+    },
+    {
+      "id": "7.1-nav-attr-history",
+      "section": "7.1",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-history controls push vs replace history mode on top-frame links and forms.",
+      "specQuote": "| `data-rmx-history` | `push` \\| `replace` | History entry mode for top-frame navigations |",
+      "status": "partial",
+      "tests": [19, 35],
+      "gap": "Explicit data-rmx-history=\"push\" is untested, and Test 35 never asserts history.length or page.goBack() for <form data-rmx-history=\"replace\">."
+    },
+    {
+      "id": "7.1-nav-attr-reset-scroll",
+      "section": "7.1",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-reset-scroll supports after-transition, manual, true, and false modes.",
+      "specQuote": "| `data-rmx-reset-scroll` | `after-transition` \\| `manual` \\| `true` \\| `false` | Scroll reset behavior after commit |",
+      "status": "partial",
+      "tests": [34],
+      "gap": "Not tested on <form>, and Test 34 does not distinguish after-transition timing from true."
+    },
+    {
+      "id": "7.1-nav-attr-reset-focus",
+      "section": "7.1",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-reset-focus supports after-transition, manual, true, and false modes.",
+      "specQuote": "| `data-rmx-reset-focus` | `after-transition` \\| `manual` \\| `true` \\| `false` | Focus reset behavior after commit |",
+      "status": "partial",
+      "tests": [34],
+      "gap": "Test 34 has zero document.activeElement assertions for false, manual, and after-transition, and clicking #nav-reset-true natively blurs #focus-keeper so the true check passes trivially."
+    },
+    {
+      "id": "7.1-nav-attr-prefetch",
+      "section": "7.1",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-prefetch=\"intent\" defers ~100ms on hover/focus and \"viewport\" prefetches via IntersectionObserver.",
+      "specQuote": "| `data-rmx-prefetch` | `intent` \\| `viewport` | Automatic speculative prefetching on `<a>` (`intent`: hover/focus after ~100ms; `viewport`: `IntersectionObserver`) |",
+      "status": "partial",
+      "tests": [20],
+      "gap": "Test 20 uses an already-visible viewport link (never tests below-the-fold deferral until scrolled into view) and does not test ~100ms intent cancellation on quick mouseleave/blur."
+    },
+    {
+      "id": "7.1-interception-boundaries-urls",
+      "section": "7.1",
+      "level": "MUST NOT",
+      "summary": "Clients do not intercept cross-origin href/action/formaction/data-rmx-src or non-HTTP schemes.",
+      "specQuote": "**Interception boundaries**: Clients **MUST NOT** intercept: - Cross-origin `<a href>`, `<form action>`, `<button formaction>`, or `data-rmx-src` URLs (including non-HTTP schemes such as `mailto:`, `tel:`, `javascript:`, `blob:`, `data:`)",
+      "status": "partial",
+      "tests": [23],
+      "gap": "Missing cross-origin <button formaction>, cross-origin <form data-rmx-src>, and tel:/javascript:/blob:/data: schemes."
+    },
+    {
+      "id": "7.1-interception-boundaries-targets-attrs",
+      "section": "7.1",
+      "level": "MUST NOT",
+      "summary": "Clients do not intercept non-_self target/formtarget, <a download>, or <form method=\"dialog\">.",
+      "specQuote": "Links or forms with a non-`_self` `target`/`formtarget` (such as `_blank`, `_parent`, `_top`) - `<a download>` or `<form method=\"dialog\">`",
+      "status": "partial",
+      "tests": [23],
+      "gap": "Missing _parent, _top, and <form target> (only <a target=\"_blank\"> and <button formtarget=\"_blank\"> tested)."
+    },
+    {
+      "id": "7.1-interception-boundaries-events",
+      "section": "7.1",
+      "level": "MUST NOT",
+      "summary": "Clients do not intercept non-primary clicks, modifier clicks, or defaultPrevented events.",
+      "specQuote": "Non-primary clicks (`button !== 0`), modifier clicks (`metaKey`, `ctrlKey`, `shiftKey`, `altKey`), or `defaultPrevented` events",
+      "status": "partial",
+      "tests": [23],
+      "gap": "Test 23 defines prePrevent = false in testClick() but never calls it with prePrevent = true, and never tests defaultPrevented submit events."
+    },
+    {
+      "id": "7.1-interception-boundaries-hash-and-unknown-target",
+      "section": "7.1",
+      "level": "MUST NOT",
+      "summary": "Clients do not intercept same-document hash-only links or links/forms targeting an unknown data-rmx-target.",
+      "specQuote": "Same-document hash-only links (`<a href=\"#section\">`, where origin, pathname, and search match the current URL) - Links or forms targeting an unknown `data-rmx-target` frame name",
+      "status": "partial",
+      "tests": [23],
+      "gap": "Unknown data-rmx-target fallback is tested on <a> only, not <form>."
+    },
+    {
+      "id": "7.1-supersession",
+      "section": "7.1",
+      "level": "MUST",
+      "summary": "Starting a new navigation or reload on a frame aborts any in-flight fetch/stream so stale responses never overwrite newer commits.",
+      "specQuote": "**Supersession**: Starting a new navigation or reload on a frame **MUST** abort any in-flight fetch/stream for that frame so stale responses never overwrite newer commits.",
+      "status": "partial",
+      "tests": [18, 35],
+      "gap": "Test 35 verifies the superseded open stream does not overwrite #sup-body, but does not verify request abort or zero runtime errors."
+    },
+    {
+      "id": "7.2-prefetch-non-ok-non-html",
+      "section": "7.2",
+      "level": "NORMATIVE",
+      "summary": "Non-OK or non-HTML prefetch responses are cancelled silently without affecting navigation.",
+      "specQuote": "Non-OK or non-HTML prefetch responses are cancelled silently without affecting navigation.",
+      "status": "covered",
+      "tests": [20]
+    },
+    {
+      "id": "7.2-prefetch-inert-discovery",
+      "section": "7.2",
+      "level": "NORMATIVE",
+      "summary": "Prefetch parses HTML inside an inert detached <template> to warm allowed external assets via <link rel=\"prefetch\"> and cleans up on load/error.",
+      "specQuote": "HTML is parsed inside an inert detached `<template>` (recursing into nested `<template>` contents) to discover external resources—even when the HTML itself is `Cache-Control: no-store`:",
+      "status": "partial",
+      "tests": [20],
+      "gap": "Missing <script src> with omitted/text/javascript/application/javascript type, modulepreload crossorigin=\"use-credentials\" override, preload as=\"fetch|font|script|style\" + disallowed as + positive matching media, explicit crossOrigin forwarding, skipping already-active <script src>, and processFrame nested frame discovery."
+    },
+    {
+      "id": "7.3-key-and-id-matching",
+      "section": "7.3",
+      "level": "SHOULD",
+      "summary": "diff-dom matches siblings stably by data-rmx-key and falls back to id when present.",
+      "specQuote": "Explicit stable sibling reconciliation key (elements without `data-rmx-key` **SHOULD** also match stably by `id` when present)",
+      "status": "covered",
+      "tests": [21]
+    },
+    {
+      "id": "7.3-preserve-dom",
+      "section": "7.3",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-preserve-dom is checked on current and next elements, skips child diffing (and attr diffing when on next), and still reconciles live mixins.",
+      "specQuote": "Checked on **both live (`current`) and incoming (`next`)** elements. Skips child diffing (and skips attribute diffing when present on `next`). Live mixins on the element still reconcile props.",
+      "status": "covered",
+      "tests": [21]
+    },
+    {
+      "id": "7.3-preserve-attrs",
+      "section": "7.3",
+      "level": "NORMATIVE",
+      "summary": "data-rmx-preserve-attrs lists whitespace-separated attribute names left untouched during attribute diffing.",
+      "specQuote": "Whitespace-separated list of attribute names left untouched during attribute diffing",
+      "status": "covered",
+      "tests": [21]
+    },
+    {
+      "id": "7.3-implicit-live-state",
+      "section": "7.3",
+      "level": "NORMATIVE",
+      "summary": "diff-dom implicitly preserves dirty inputs, textareas, selected options, open details, open dialogs, and open popovers.",
+      "specQuote": "Dirty `<input>` `value` (non-button/hidden/checkbox/radio types) and `checked` - Dirty `<textarea>` `value` - Dirty `<option>` `selected` - Live `<details open>`, `<dialog open>`, and open popovers",
+      "status": "partial",
+      "tests": [22],
+      "gap": "Checks open attribute on #live-modal-dialog instead of matches(':modal'), and does not test server updates to non-dirty text inputs or button-type inputs (button/submit/reset)."
+    },
+    {
+      "id": "7.3-mixin-lifecycle-hooks",
+      "section": "7.3",
+      "level": "NORMATIVE",
+      "summary": "diff-dom dispatches mixin animation/lifecycle hooks: beforeUpdate, commit, beforeRemove with event.persistNode(), and reclaimed.",
+      "specQuote": "mixin animation hooks (`beforeUpdate`, `commit`, `beforeRemove` with `event.persistNode()`, `reclaimed`)",
+      "status": "covered",
+      "tests": [21, 36]
+    },
+    {
+      "id": "8.1-import-map-xss-escape",
+      "section": "8.1",
+      "level": "MUST",
+      "summary": "Servers escape < as \\u003c inside <script data-rmx-import-map> JSON payloads.",
+      "specQuote": "Servers **MUST** escape `<` as `\\u003c` inside `<script data-rmx-import-map>` JSON payloads (same as §6.1).",
+      "status": "partial",
+      "tests": [28],
+      "gap": "Test 28 checks \\u003c substrings against full rawHtml (already satisfied by data-rmx-data) rather than inspecting the <script data-rmx-import-map> tag payload specifically."
+    },
+    {
+      "id": "8.1-import-map-index-and-validate",
+      "section": "8.1",
+      "level": "MUST",
+      "summary": "Clients index authored and managed import maps across imports/scopes/integrity, validate atomically, append non-conflicting deltas, and reload on conflict.",
+      "specQuote": "Clients **MUST** index all authored and managed `script[type=\"importmap\"]` entries across `imports`, `scopes`, and `integrity`. - On subsequent frame/navigation responses, clients **MUST** validate all incoming `script[data-rmx-import-map][type=\"importmap\"]` entries before installing any of them:",
+      "status": "partial",
+      "tests": [24],
+      "gap": "Missing non-conflicting delta scopes and integrity entries and non-conflicting identical re-declarations across navigations."
+    },
+    {
+      "id": "8.1-import-map-csp-nonce-gate",
+      "section": "8.1",
+      "level": "MUST",
+      "summary": "Under a nonce-based CSP, clients ignore incoming managed import maps whose nonce does not match <docNonce>.",
+      "specQuote": "Under a nonce-based CSP, clients **MUST** ignore incoming managed `<script data-rmx-import-map>` tags whose nonce does not match `<docNonce>` (after §8.4 translation).",
+      "status": "partial",
+      "tests": [24],
+      "gap": "Verifies valid-nonce delta installation and implies wrong-nonce conflict map was ignored, but does not verify that a wrong-nonce non-conflicting delta import map is ignored."
+    },
+    {
+      "id": "8.2-module-preloads",
+      "section": "8.2",
+      "level": "NORMATIVE",
+      "summary": "Clients collect/remove link[data-rmx-module-preload][rel~=\"modulepreload\" i][href], deduplicate by resolved URL, apply CSP nonce, and clean up on load/error.",
+      "specQuote": "Clients collect and remove incoming `link[data-rmx-module-preload][rel~=\"modulepreload\" i][href]`, deduplicate by resolved URL, inject into `<head>` with the document module nonce (when authorized under CSP), and remove the `<link>` tag on `load`/`error`.",
+      "status": "partial",
+      "tests": [25],
+      "gap": "Verifies intra-response URL deduplication, but not cross-navigation deduplication of an already-preloaded URL."
+    },
+    {
+      "id": "8.3-stylesheets-head-reconcile",
+      "section": "8.3",
+      "level": "NORMATIVE",
+      "summary": "Standard <link rel=\"stylesheet\"> tags in <head> reconcile on top-frame navigation and warm during prefetch.",
+      "specQuote": "Standard `<link rel=\"stylesheet\">` tags in `<head>` are reconciled on top-frame navigation and warmed during prefetch.",
+      "status": "covered",
+      "tests": [1, 20]
+    },
+    {
+      "id": "8.3-rmx-style-escape-and-adopt",
+      "section": "8.3",
+      "level": "SHOULD",
+      "summary": "Optional <style data-rmx-style> escapes </style and <!-- (preserving range media queries), adopts CSP-authorized sheets into adoptedStyleSheets, pins selectors permanently, and removes the tag.",
+      "specQuote": "Each frame response **SHOULD** include all `data-rmx-style` tags its markup references (self-contained per frame). - Clients adopt rules into `document.adoptedStyleSheets` **only** when the `<style>` element is connected to `document` and `styleEl.sheet` is non-null (confirming CSP authorization), pin adopted selectors permanently, and remove the adopted `<style>` tag.",
+      "status": "partial",
+      "tests": [26],
+      "gap": "Does not verify permanent pinning after soft-navigating to a subsequent page that omits that <style data-rmx-style>."
+    },
+    {
+      "id": "8.4-initial-meta-nonce",
+      "section": "8.4",
+      "level": "MUST",
+      "summary": "Initial CSP documents include <meta name=\"rmx-nonce\" content=\"\" nonce=\"<docNonce>\"> and stamp <docNonce> on generated script, style, and link elements.",
+      "specQuote": "Initial documents rendered under a nonce-based CSP **MUST** include:",
+      "status": "partial",
+      "tests": [27],
+      "gap": "Never inspects raw GET /csp-start wire HTML to assert <meta name=\"rmx-nonce\" content=\"\" nonce=\"doc111\"> or nonce attributes on initial <link> tags."
+    },
+    {
+      "id": "8.4-capture-nonce-once-remove-meta",
+      "section": "8.4",
+      "level": "MUST",
+      "summary": "Clients capture <docNonce> once at boot, never let incoming responses overwrite or establish it, and remove incoming meta[name=\"rmx-nonce\"].",
+      "specQuote": "The client **MUST** capture `<docNonce>` once at boot (incoming responses **MUST NOT** overwrite or establish a new document nonce, and incoming `meta[name=\"rmx-nonce\"]` elements **MUST** be removed).",
+      "status": "partial",
+      "tests": [27],
+      "gap": "Test 27 verifies forged meta[name=\"rmx-nonce\"] is removed from DOM, but does not trigger a follow-up navigation/injection to verify the runtime did not internally capture forged999."
+    },
+    {
+      "id": "8.4-translate-shared-nonce",
+      "section": "8.4",
+      "level": "MUST",
+      "summary": "When effective CSP identifies one shared nonce authorizing both script and style directives, rewrite matching nonces on incoming style/script/link (including inside <template>) to <docNonce>.",
+      "specQuote": "If the effective policy identifies **exactly one** shared `'nonce-<value>'` authorizing both script and style directives and it differs from `<docNonce>`, the client **MUST** rewrite `nonce` attributes equal to `<value>` on incoming `style[nonce]`, `script[nonce]`, and `link[nonce]` elements (recursing into `<template>` contents) to `<docNonce>`.",
+      "status": "partial",
+      "tests": [27],
+      "gap": "Missing positive comma-separated multi-policy intersection (two policies agreeing on one shared nonce) and script[nonce]/link[nonce] translation inside streamed <template> contents."
+    },
+    {
+      "id": "8.4-reject-ambiguous-or-single-directive-nonce",
+      "section": "8.4",
+      "level": "MUST",
+      "summary": "Missing, differing, single-directive-only, or ambiguous CSP nonces are left unchanged to prevent cross-directive escalation.",
+      "specQuote": "Missing, differing, single-directive-only (e.g., `script-src 'none'; style-src 'nonce-x'`), or ambiguous nonces **MUST** be left unchanged so a style nonce cannot escalate into script execution (or vice versa).",
+      "status": "partial",
+      "tests": [27],
+      "gap": "All negative CSP assertions in Test 27 only check style (not.toHaveCSS), never verifying cross-directive isolation for script[nonce] or link[nonce]."
+    },
+    {
+      "id": "9-sanitize-untrusted-user-html",
+      "section": "9",
+      "level": "MUST",
+      "summary": "Applications rendering untrusted user-supplied HTML inside a frame sanitize out all data-rmx-* attributes and rmx:* / /rmx:* comments.",
+      "specQuote": "When rendering untrusted user-supplied HTML (comments, Markdown, rich text) inside a frame, applications **MUST** sanitize out all `data-rmx-*` attributes and `rmx:*` / `/rmx:*` HTML comments",
+      "status": "out-of-scope",
+      "tests": [],
+      "reason": "Application-layer HTML sanitization policy for user-generated content, outside the generic transport/runtime conformance suite."
+    },
+    {
+      "id": "9-subrequest-ssrf-protection",
+      "section": "9",
+      "level": "MUST",
+      "summary": "Servers resolving dynamic <Frame src> URLs via internal subrequests restrict schemes to http:/https: and reject private, loopback, or metadata IP ranges (including redirect targets).",
+      "specQuote": "Servers that resolve dynamic or user-influenced `<Frame src>` URLs via internal HTTP subrequests **MUST** restrict schemes to `http:`/`https:` and validate destinations (and redirect targets) against private, loopback, or metadata IP ranges.",
+      "status": "uncovered",
+      "tests": [],
+      "gap": "No conformance test exercises non-HTTP schemes or private/metadata IP rejection on server-side <Frame src> subrequests or redirect targets."
+    },
+    {
+      "id": "10-remix-3x-legacy-headers",
+      "section": "10",
+      "level": "NORMATIVE",
+      "summary": "Remix 3.x dual-support accepts legacy X-Remix-* headers with Remix-* taking precedence.",
+      "specQuote": "3.x servers accept both (`Remix-*` takes precedence); clients transition cleanly",
+      "status": "out-of-scope",
+      "tests": [],
+      "reason": "Remix 3.x additive migration rule; not required for pure Wire Protocol v1 or non-JS server implementations."
+    },
+    {
+      "id": "10-remix-3x-legacy-data-template-hydration",
+      "section": "10",
+      "level": "NORMATIVE",
+      "summary": "Remix 3.x dual-support reads script#rmx-data, <template id>, and <!-- rmx:h:<id> --> / $rmx* side-by-side.",
+      "specQuote": "3.x client supports both side-by-side so apps migrate one component at a time",
+      "status": "out-of-scope",
+      "tests": [],
+      "reason": "Remix 3.x additive migration rule; not required for pure Wire Protocol v1 or non-JS server implementations."
+    },
+    {
+      "id": "A-manifest-schema",
+      "section": "A",
+      "level": "SHOULD",
+      "summary": "Bundlers emit companion manifest.json with version, importMap, and logical entries for backend SDK interoperability.",
+      "specQuote": "bundlers **SHOULD** emit a `manifest.json` with this schema:",
+      "status": "out-of-scope",
+      "tests": [],
+      "reason": "Build-time bundler-to-server file artifact contract, not a browser HTTP wire endpoint."
+    },
+    {
+      "id": "A-manifest-server-tag-dedup",
+      "section": "A",
+      "level": "NORMATIVE",
+      "summary": "Servers resolving manifest entries emit deduplicated import maps, module preloads, and stylesheets.",
+      "specQuote": "emit deduplicated `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<link rel=\"stylesheet\">` tags.",
+      "status": "uncovered",
+      "tests": [],
+      "gap": "No test inspects initial document raw HTML to verify server-side deduplication of modulepreload and stylesheet tags across multiple entries sharing dependencies."
+    }
+  ]
+}
