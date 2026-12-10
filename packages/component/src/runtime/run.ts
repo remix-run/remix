@@ -286,6 +286,9 @@ interface FrameCommitNavigationState extends FrameCommitNavigation {
   controller: AbortController
   redirecting: boolean
   navigation: NavigationEventInit
+  transition?: NavigationTransition | null
+  redirectTransition?: NavigationTransition | null
+  resolveSuccess: () => void
 }
 
 const frameRedirectNavigationInfoType = 'frame-redirect'
@@ -293,6 +296,7 @@ const frameRedirectCommitNavigations = new WeakMap<
   FrameRedirectNavigationInfo,
   FrameCommitNavigationState
 >()
+const frameRedirectEventSignals = new WeakMap<FrameRedirectNavigationInfo, AbortSignal>()
 
 // Lets the navigation handler tell the WebKit workaround once it has reset scroll.
 const webKitScrollResets = new WeakMap<NavigateEvent, () => void>()
@@ -464,9 +468,34 @@ export function startNavigationListener(
     },
   })
 
+  // Register once at startup so Remix settles event.finished before user navigatesuccess listeners
+  // can start a follow-up navigation that aborts currentCommitNavigation.
+  navigation.addEventListener(
+    'navigatesuccess',
+    () => {
+      let operation = currentCommitNavigation
+      if (!operation) return
+      let transition = navigation.transition
+      if (!operation.redirecting && transition && operation.transition === transition) {
+        operation.resolveSuccess()
+      } else if (
+        operation.redirecting &&
+        transition &&
+        operation.redirectTransition === transition
+      ) {
+        operation.resolveSuccess()
+      }
+    },
+    { signal },
+  )
+
   navigation.addEventListener(
     'navigate',
     (event) => {
+      if (event.defaultPrevented || event.downloadRequest != null) {
+        return
+      }
+
       let from = navigation.currentEntry
       let currentKey = from?.key
       if (pushingFrom !== undefined) {
@@ -497,8 +526,7 @@ export function startNavigationListener(
       }
       if (
         isDocumentReload(event.info) ||
-        (event.hashChange && !needsFrameReload) ||
-        event.downloadRequest != null ||
+        (!redirect && event.hashChange && !needsFrameReload) ||
         !event.canIntercept ||
         !from ||
         // Safari seems to incorrectly set canIntercept to true for sub-domain navigations, so
@@ -511,10 +539,18 @@ export function startNavigationListener(
       }
 
       if (redirect) {
+        frameRedirectEventSignals.set(redirect, event.signal)
         if (redirectCommit) setFrameCommitNavigation(event.signal, redirectCommit)
+        let redirectScroll: NavigationInterceptOptions['scroll'] =
+          redirect.resetScroll !== 'manual' &&
+          (event.hashChange || Boolean(new URL(event.destination.url).hash))
+            ? 'after-transition'
+            : 'manual'
         interceptNavigation(navigation, event, redirect.resetScroll !== 'manual', {
-          async handler() {},
-          scroll: 'manual',
+          async handler() {
+            if (redirectCommit) redirectCommit.redirectTransition = navigation.transition
+          },
+          scroll: redirectScroll,
           focusReset: redirect.resetFocus,
         })
         return
@@ -548,14 +584,31 @@ export function startNavigationListener(
       let source = replacement?.source ?? runtimeNavigation.source
 
       if (event.signal.aborted) return
-      releaseCurrent?.()
+
+      let shouldReplacePush = event.navigationType === 'push' && replaceHistory
+      let usePrecommitReplace =
+        shouldReplacePush &&
+        !replayedSubmission &&
+        typeof Reflect.get(window, 'NavigationPrecommitController') === 'function'
+      if (shouldReplacePush && !replayedSubmission && !usePrecommitReplace && event.cancelable) {
+        // Earlier engines replay the navigation with the original form or link information before
+        // taking ownership of the current navigation state.
+        event.preventDefault()
+        let info = new HistoryReplacement()
+        info.source = source
+        if (runtimeNavigation.getSubmission) {
+          info.submission = { state, frame, getSubmission: runtimeNavigation.getSubmission }
+        }
+        void navigation
+          .navigate(event.destination.url, { history: 'replace', state, info })
+          ?.committed?.catch(() => {})
+        return
+      }
+
+      let willReplaceHistory = event.navigationType === 'replace' || usePrecommitReplace
       let reloadSignal: AbortSignal | undefined
       let started = false
-      let pushesEntry = event.navigationType === 'push' && !replaceHistory
-      if (pushesEntry) pushingFrom = navigation.currentEntry?.key
-      needsFrameReload = true
-      releaseCurrent = release
-      event.signal.addEventListener('abort', release, { once: true })
+      let pushesEntry = event.navigationType === 'push' && !willReplaceHistory
 
       function isCurrent(): boolean {
         return releaseCurrent === release && !event.signal.aborted && !reloadSignal?.aborted
@@ -566,9 +619,6 @@ export function startNavigationListener(
         event.signal.removeEventListener('abort', release)
       }
 
-      // The URL advances before the content. An interrupted or failed load must not save the
-      // outgoing viewport as the pending destination's position.
-      if (scrollPositions) settledEntryKey = undefined
       let savedPosition = isTraverse ? scrollPositions?.get(event.destination.key) : undefined
 
       // WebKit runs a traversal's handlers before moving its history to the destination entry, which
@@ -576,7 +626,8 @@ export function startNavigationListener(
       // of the entry being left.
       let traversalApplied = isTraverse ? afterCurrentTask() : undefined
       let commitNavigation: FrameCommitNavigationState | undefined
-      let completion = Promise.withResolvers<void>()
+      let completion = Promise.withResolvers<AbortSignal>()
+      let resolveSuccess = () => completion.resolve(new AbortController().signal)
 
       let handler = async () => {
         try {
@@ -589,10 +640,11 @@ export function startNavigationListener(
           if (!commitNavigation || commitNavigation.signal.aborted) return
           let operation = commitNavigation
           let transition = navigation.transition
+          operation.transition = transition
           if (transition) {
             void transition.finished.then(
               () => {
-                if (!operation.redirecting) completion.resolve()
+                if (!operation.redirecting) resolveSuccess()
               },
               (error) => {
                 if (!operation.redirecting) completion.reject(error)
@@ -682,13 +734,21 @@ export function startNavigationListener(
               state: { ...state, src: redirectedTo },
               info,
             })
+            void redirected?.committed?.catch(() => {})
             if (redirected?.finished) {
-              void redirected.finished.then(() => completion.resolve(), completion.reject)
+              let redirectSignal = frameRedirectEventSignals.get(info)
+              void redirected.finished.then(resolveSuccess, (error) => {
+                if (!redirectSignal || operation.signal.aborted || isAbortError(error)) {
+                  operation.controller.abort(error)
+                } else {
+                  completion.reject(error)
+                }
+              })
             } else {
-              completion.resolve()
+              resolveSuccess()
             }
           } else if (!transition) {
-            completion.resolve()
+            resolveSuccess()
           }
         } catch (error) {
           if (commitNavigation) completion.reject(error)
@@ -700,33 +760,31 @@ export function startNavigationListener(
 
       let interceptOptions: NavigationInterceptOptions = { handler, scroll, focusReset }
 
-      if (replaceHistory && !replayedSubmission) {
+      if (usePrecommitReplace) {
         // Modern browsers can replace the in-flight entry before committing it.
-        if (typeof Reflect.get(window, 'NavigationPrecommitController') === 'function') {
-          interceptOptions.precommitHandler = (controller) => {
-            controller.redirect(event.destination.url, { history: 'replace' })
-          }
-        } else if (event.cancelable) {
-          // Earlier engines replay the navigation with the original form or link information.
-          event.preventDefault()
-          let info = new HistoryReplacement()
-          info.source = source
-          if (runtimeNavigation.getSubmission) {
-            info.submission = { state, frame, getSubmission: runtimeNavigation.getSubmission }
-          }
-          navigation.navigate(event.destination.url, { history: 'replace', state, info })
-          return
+        interceptOptions.precommitHandler = (controller) => {
+          controller.redirect(event.destination.url, { history: 'replace' })
         }
       }
       interceptNavigation(navigation, event, scroll !== 'manual', interceptOptions)
       if (event.signal.aborted || signal.aborted) return
+
+      releaseCurrent?.()
+      if (pushesEntry) pushingFrom = navigation.currentEntry?.key
+      needsFrameReload = true
+      releaseCurrent = release
+      event.signal.addEventListener('abort', release, { once: true })
+      // The URL advances before the content. An interrupted or failed load must not save the
+      // outgoing viewport as the pending destination's position.
+      if (scrollPositions) settledEntryKey = undefined
+
       let controller = new AbortController()
       // A completed navigation stays successful when another navigation later aborts its controller.
-      let cancel = () => completion.resolve()
+      let cancel = () => completion.resolve(controller.signal)
       controller.signal.addEventListener('abort', cancel, { once: true })
-      let finished = completion.promise.then(() =>
-        controller.signal.aborted ? controller.signal : new AbortController().signal,
-      )
+      let finished = completion.promise
+      let finishedVoid = finished.then(() => {})
+      void finishedVoid.catch(() => {})
       void finished.then(disconnect, disconnect)
       function disconnect() {
         controller.signal.removeEventListener('abort', cancel)
@@ -736,13 +794,14 @@ export function startNavigationListener(
       let operation: FrameCommitNavigationState = {
         controller,
         signal: controller.signal,
-        finished: completion.promise,
+        finished: finishedVoid,
         redirecting: false,
         pendingCommits: 0,
+        resolveSuccess,
         navigation: {
           frameSrc: frame === topFrame ? event.destination.url : state.src,
           to: event.destination.url,
-          navigationType: replaceHistory ? 'replace' : event.navigationType,
+          navigationType: willReplaceHistory ? 'replace' : event.navigationType,
           from,
           frameTarget: frame === topFrame ? undefined : state.target,
           element: source?.element ?? null,
@@ -934,6 +993,12 @@ function resetsScrollToTop(event: NavigateEvent): boolean {
   return (
     (event.navigationType === 'push' || event.navigationType === 'replace') &&
     !new URL(event.destination.url).hash
+  )
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
   )
 }
 
