@@ -123,6 +123,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   #updateVNode: CommittedComponentNode | undefined
   #updateDomParent: ParentNode | undefined
   #tasks: Task[] | undefined
+  #pendingUpdate: Promise<AbortSignal> | undefined
   #updateBound: (() => Promise<AbortSignal>) | undefined
   #queueTaskBound: ((task: Task) => void) | undefined
   #contextObj: Context<C> | undefined
@@ -194,13 +195,16 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
         `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
       )
     }
+    if (this.#pendingUpdate) return this.#pendingUpdate
     let queue = this.#updateQueue
     let vnode = this.#updateVNode
     let domParent = this.#updateDomParent
-    return new Promise((resolve) => {
+    let promise = new Promise<AbortSignal>((resolve) => {
       ;(this.#tasks ??= []).push(resolve)
       queue.enqueue(vnode, domParent)
     })
+    this.#pendingUpdate = promise
+    return promise
   }
 
   setVParent(vParent: VNodeParent): void {
@@ -248,6 +252,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
       console.warn('render called after component was removed, potential application memory leak')
       return null
     }
+    this.#pendingUpdate = undefined
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
@@ -288,11 +293,13 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   remove(): Array<() => void> {
     if (this.#removed) return EMPTY_TASKS
     this.#removed = true
+    this.#pendingUpdate = undefined
     this.#connectedController?.abort()
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
     }
+    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
     return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
   }
 

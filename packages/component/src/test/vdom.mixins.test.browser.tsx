@@ -1515,4 +1515,74 @@ describe('vnode mixins', () => {
     expect(frozenCalls).toBe(4)
     root.dispose()
   })
+
+  it('preserves FIFO insert and remove commit order across batched sibling hosts', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', (event) => {
+        events.push(`insert:${current}:${event.node.tagName}:${event.key ?? ''}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['insert:a:DIV:a', 'insert:b:DIV:b', 'insert:c:DIV:c'])
+
+    events = []
+    root.render(<div />)
+    root.flush()
+
+    expect(events).toEqual(['remove:a', 'remove:b', 'remove:c'])
+    root.dispose()
+  })
+
+  it('coalesces concurrent handle.update() calls on a mixin host and resolves both callers', async () => {
+    let renders = 0
+    let trigger: (() => Promise<AbortSignal>) | undefined
+
+    let counter = createMixin<HTMLDivElement>((handle) => {
+      trigger = handle.update
+      return () => {
+        renders++
+        return <handle.element data-renders={String(renders)} />
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={counter()} />)
+    root.flush()
+
+    expect(renders).toBe(1)
+    invariant(trigger)
+    let first = trigger()
+    let second = trigger()
+    expect(first).toBe(second)
+
+    let [s1, s2] = await Promise.all([first, second])
+    expect(s1).toBe(s2)
+    expect(s1.aborted).toBe(false)
+    expect(renders).toBe(2)
+    expect(container.querySelector('div')?.getAttribute('data-renders')).toBe('2')
+
+    root.dispose()
+    expect(s1.aborted).toBe(true)
+  })
 })
