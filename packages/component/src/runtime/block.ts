@@ -7,6 +7,7 @@ import {
   defaultBlockDriver,
   defaultVdomBridge,
   Fragment,
+  getAbortError,
   invariant,
   isBlockThunk,
   isEmptyChild,
@@ -69,7 +70,6 @@ const UNSET = {}
 const ROOT_SENTINEL: { kind: 'root' } = { kind: 'root' }
 const seenKeysSet = new Set<Key>()
 let soleDynActive = 0
-let refAbortError: DOMException | undefined
 
 function getVdom(): VdomBridge {
   let bridge = defaultVdomBridge
@@ -1022,7 +1022,7 @@ export function _refBind(
       st.d = st.p = st.cb = undefined
       st.m = false
       if (st.c) {
-        st.c.abort((refAbortError ??= new DOMException('', 'AbortError')))
+        st.c.abort(getAbortError())
         st.c = undefined
       }
     },
@@ -1030,7 +1030,7 @@ export function _refBind(
   st.cb = cb
   if (st.d !== el) {
     if (st.c) {
-      st.c.abort((refAbortError ??= new DOMException('', 'AbortError')))
+      st.c.abort(getAbortError())
       st.c = undefined
     }
     st.d = el

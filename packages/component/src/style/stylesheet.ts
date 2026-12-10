@@ -59,91 +59,7 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
   })
 }
 
-function splitCssRules(css: string): string[] {
-  let rules: string[] = []
-  let len = css.length
-  let start = -1
-  let depth = 0
-  let quote = 0
-  let inUnquotedUrl = false
-
-  for (let i = 0; i < len; i++) {
-    let ch = css.charCodeAt(i)
-    if (quote !== 0) {
-      if (ch === 92) i++
-      else if (ch === quote) quote = 0
-      continue
-    }
-    if (inUnquotedUrl) {
-      if (ch === 92) i++
-      else if (ch === 41) inUnquotedUrl = false // ')'
-      continue
-    }
-    if (ch === 92) {
-      // Backslash escape outside quotes
-      if (start === -1) start = i
-      i++
-      continue
-    }
-    if (ch === 47 && css.charCodeAt(i + 1) === 42) {
-      let end = css.indexOf('*/', i + 2)
-      i = end === -1 ? len : end + 1
-      continue
-    }
-    if (start === -1) {
-      if (ch <= 32) continue
-      start = i
-    }
-    if (ch === 34 || ch === 39) {
-      quote = ch
-      continue
-    }
-    // Detect unquoted url(...) token so characters like /*, {, }, ; inside URLs don't split rules.
-    if (
-      ch === 40 && // '('
-      i >= 3 &&
-      (css.charCodeAt(i - 1) | 32) === 108 && // 'l'
-      (css.charCodeAt(i - 2) | 32) === 114 && // 'r'
-      (css.charCodeAt(i - 3) | 32) === 117 // 'u'
-    ) {
-      let prev = i >= 4 ? css.charCodeAt(i - 4) : 0
-      let isIdentChar =
-        (prev >= 65 && prev <= 90) ||
-        (prev >= 97 && prev <= 122) ||
-        (prev >= 48 && prev <= 57) ||
-        prev === 45 ||
-        prev === 95
-      if (!isIdentChar) {
-        let j = i + 1
-        while (j < len && css.charCodeAt(j) <= 32) j++
-        let nextCh = j < len ? css.charCodeAt(j) : 0
-        if (nextCh !== 34 && nextCh !== 39) {
-          inUnquotedUrl = true
-          continue
-        }
-      }
-    }
-    if (ch === 123) {
-      depth++
-    } else if (ch === 125) {
-      if (depth > 0 && --depth === 0) {
-        let rule = css.slice(start, i + 1).trim()
-        if (rule) rules.push(rule)
-        start = -1
-      }
-    } else if (ch === 59 && depth === 0) {
-      let rule = css.slice(start, i + 1).trim()
-      if (rule) rules.push(rule)
-      start = -1
-    }
-  }
-
-  if (start !== -1) {
-    let tail = css.slice(start).trim()
-    if (tail) rules.push(tail)
-  }
-  return rules
-}
+let parserSheet: CSSStyleSheet | undefined
 
 export function createStyleManager(): StyleManager {
   let stylesheet: CSSStyleSheet | null = null
@@ -181,28 +97,14 @@ export function createStyleManager(): StyleManager {
     layerBlock = null
   }
 
-  function insertRulesIntoLayer(
-    className: string,
-    rules: string[],
-    count: number,
-    ignoreSyntaxErrors: boolean,
-  ) {
+  function insertRulesIntoLayer(className: string, rules: CSSRuleList, count: number) {
     let layer = getLayerBlock()
     let start = layer.cssRules.length
     let inserted = 0
     try {
       for (let i = 0; i < rules.length; i++) {
-        try {
-          layer.insertRule(rules[i], start + inserted)
-          inserted++
-        } catch (error) {
-          // Preserve CSS block-level error recovery for client rules (e.g. @starting-style or
-          // vendor @keyframes on older baseline browsers) instead of discarding valid sibling rules.
-          if (ignoreSyntaxErrors && error instanceof DOMException && error.name === 'SyntaxError') {
-            continue
-          }
-          throw error
-        }
+        layer.insertRule(rules[i].cssText, start + inserted)
+        inserted++
       }
     } catch (error) {
       for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
@@ -246,11 +148,11 @@ export function createStyleManager(): StyleManager {
           'name' in singleRule &&
           (singleRule as { name: unknown }).name === REMIX_UI_STYLE_LAYER
         ) {
-          let inner = Array.from(
+          insertRulesIntoLayer(
+            selector,
             (singleRule as unknown as CSSGroupingRule).cssRules,
-            (r) => r.cssText,
+            Infinity,
           )
-          insertRulesIntoLayer(selector, inner, Infinity, false)
         } else {
           addSheetRule(selector, css, Infinity)
         }
@@ -276,7 +178,18 @@ export function createStyleManager(): StyleManager {
     if (entry) {
       entry.count++
     } else {
-      insertRulesIntoLayer(className, splitCssRules(rule), 1, true)
+      let layer = getLayerBlock()
+      let start = layer.cssRules.length
+      try {
+        layer.insertRule(rule, start)
+        ruleMap.set(className, { count: 1, start, length: 1, inLayer: true })
+      } catch {
+        // Fall back to an unadopted stylesheet so the browser's CSS parser splits multi-rule
+        // blocks and preserves block-level error recovery for unrecognized at-rules.
+        let scratch = (parserSheet ??= new CSSStyleSheet())
+        scratch.replaceSync(rule)
+        insertRulesIntoLayer(className, scratch.cssRules, 1)
+      }
     }
   }
 
@@ -405,44 +318,56 @@ export type DirectCssSync = (
   descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
 ) => DirectCssState | undefined
 
+const flatKeys: string[] = []
+
 function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
   if (a === b) return Object.isFrozen(a)
-  let k0: string | undefined
-  let k1: string | undefined
-  let k2: string | undefined
-  let k3: string | undefined
+  let base = depth << 3
   let n = 0
   for (let k in a) {
     if (a[k] === undefined) continue
-    if (n === 0) k0 = k
-    else if (n === 1) k1 = k
-    else if (n === 2) k2 = k
-    else if (n === 3) k3 = k
-    else return false
-    n++
+    if (n === 8) return false
+    flatKeys[base + n++] = k
   }
   let m = 0
   for (let k in b) {
     let bv = b[k]
     if (bv === undefined) continue
-    let expected = m === 0 ? k0 : m === 1 ? k1 : m === 2 ? k2 : m === 3 ? k3 : undefined
-    if (k !== expected) return false
+    if (m === n || k !== flatKeys[base + m]) return false
     let av = a[k]
-    if (av !== bv) {
-      if (
+    if (
+      av !== bv &&
+      !(
         depth === 0 &&
         isStyleObject(av) &&
         isStyleObject(bv) &&
         flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
-      ) {
-        // Nested rule object matches in exact key order.
-      } else {
-        return false
-      }
+      )
+    ) {
+      return false
     }
     m++
   }
   return m === n
+}
+
+export function applyStyleSlot(
+  styles: CSSProps,
+  prevSelector: string,
+  prevGen: number,
+  styleManager: StyleManagerLike | undefined,
+  styleCache: StyleCache,
+  styleGeneration: number,
+): string {
+  let entry = processStyleClass(styles, styleCache)
+  let selector = entry.selector
+  if (styleManager) {
+    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
+    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
+      styleManager.insert(selector, entry.css)
+    }
+  }
+  return selector
 }
 
 export class DirectCssState {
@@ -451,140 +376,83 @@ export class DirectCssState {
   #selector = ''
   #generation = -1
   #style?: CSSProps
-  #selectors?: string[]
-  #generations?: number[]
-  #styles?: Array<CSSProps | undefined>
+  #rest?: DirectCssState[]
+
+  #syncOne(
+    nextStyles: CSSProps,
+    styleManager: StyleManagerLike | undefined,
+    styleCache: StyleCache,
+    styleGeneration: number,
+  ): string {
+    this.styleManager = styleManager
+    if (
+      this.#style !== undefined &&
+      this.#generation === styleGeneration &&
+      flatStyleEqual(this.#style, nextStyles)
+    ) {
+      this.#style = nextStyles
+      return this.#selector
+    }
+    let selector = applyStyleSlot(
+      nextStyles,
+      this.#selector,
+      this.#generation,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+    this.#selector = selector
+    this.#generation = selector ? styleGeneration : -1
+    this.#style = nextStyles
+    return selector
+  }
 
   sync(
     frame: FrameHandle,
     descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
   ): boolean {
-    if (!descriptors) {
-      this.teardown()
-      return false
-    }
     let list = Array.isArray(descriptors) ? descriptors : null
-    let count = list ? list.length : 1
+    let count = !descriptors ? 0 : list ? list.length : 1
     if (count === 0) {
       this.teardown()
       return false
     }
 
-    let runtime = getFrameStyleRuntime(frame)
-    let styleManager = runtime.styleManager
-    let styleCache = runtime.styleCache ?? clientStyleCache
+    let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(frame)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
-    this.styleManager = styleManager
+    let combined = this.#syncOne(
+      list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0],
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
 
-    // Fast path: single css() with inline storage (0 array allocations).
-    if (count === 1 && !this.#selectors) {
-      let nextStyles = list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0]
-      let prevStyles = this.#style
-      if (
-        prevStyles !== undefined &&
-        this.#generation === styleGeneration &&
-        flatStyleEqual(prevStyles, nextStyles)
-      ) {
-        this.#style = nextStyles
-        return true
+    if (count > 1 || this.#rest) {
+      let rest = (this.#rest ??= [])
+      for (let i = 1; i < count; i++) {
+        let slot = (rest[i - 1] ??= new DirectCssState())
+        let selector = slot.#syncOne(list![i].args[0], styleManager, styleCache, styleGeneration)
+        if (selector) combined = combined ? `${combined} ${selector}` : selector
       }
-      let entry = processStyleClass(nextStyles, styleCache)
-      let selector = entry.selector
-      let prevSelector = this.#selector
-      if (styleManager) {
-        if (prevSelector && prevSelector !== selector) {
-          styleManager.remove(prevSelector)
-        }
-        if (selector && (prevSelector !== selector || this.#generation !== styleGeneration)) {
-          styleManager.insert(selector, entry.css)
-        }
-      }
-      this.#selector = selector
-      this.#generation = selector ? styleGeneration : -1
-      this.#style = nextStyles
-      this.className = selector
-      return true
+      for (let i = count - 1; i < rest.length; i++) rest[i].teardown()
+      rest.length = count - 1
+      if (count === 1) this.#rest = undefined
     }
 
-    let selectors = this.#selectors
-    let generations = this.#generations
-    let prevStylesList = this.#styles
-    if (!selectors) {
-      if (this.#selector || this.#style !== undefined) {
-        selectors = this.#selectors = [this.#selector]
-        generations = this.#generations = [this.#generation]
-        prevStylesList = this.#styles = [this.#style]
-      } else {
-        selectors = this.#selectors = []
-        generations = this.#generations = []
-        prevStylesList = this.#styles = []
-      }
-      this.#selector = ''
-      this.#generation = -1
-      this.#style = undefined
-    }
-    let prevLen = selectors.length
-
-    let combined = ''
-    for (let i = 0; i < count; i++) {
-      let nextStyles = list ? list[i].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0]
-      let prevSelector = i < prevLen ? selectors[i] : ''
-      let prevGen = i < prevLen ? generations![i] : -1
-      let prevStyles = i < prevLen ? prevStylesList![i] : undefined
-      let selector: string
-      if (
-        prevStyles !== undefined &&
-        prevGen === styleGeneration &&
-        flatStyleEqual(prevStyles, nextStyles)
-      ) {
-        selector = prevSelector
-        prevStylesList![i] = nextStyles
-      } else {
-        let entry = processStyleClass(nextStyles, styleCache)
-        selector = entry.selector
-        if (styleManager) {
-          if (prevSelector && prevSelector !== selector) {
-            styleManager.remove(prevSelector)
-          }
-          if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
-            styleManager.insert(selector, entry.css)
-          }
-        }
-        selectors[i] = selector
-        generations![i] = selector ? styleGeneration : -1
-        prevStylesList![i] = nextStyles
-      }
-      if (selector) combined = combined ? `${combined} ${selector}` : selector
-    }
-
-    for (let i = count; i < prevLen; i++) {
-      let prevSelector = selectors[i]
-      if (prevSelector) styleManager?.remove(prevSelector)
-    }
-    selectors.length = count
-    generations!.length = count
-    prevStylesList!.length = count
     this.className = combined
     return true
   }
 
   teardown(): void {
-    let styleManager = this.styleManager
-    let selectors = this.#selectors
-    if (selectors) {
-      if (styleManager) {
-        for (let i = 0; i < selectors.length; i++) {
-          if (selectors[i]) styleManager.remove(selectors[i])
-        }
-      }
-      this.#selectors = undefined
-      this.#generations = undefined
-      this.#styles = undefined
-    } else if (this.#selector) {
-      styleManager?.remove(this.#selector)
+    if (this.#selector) {
+      this.styleManager?.remove(this.#selector)
       this.#selector = ''
       this.#generation = -1
       this.#style = undefined
+    }
+    if (this.#rest) {
+      for (let i = 0; i < this.#rest.length; i++) this.#rest[i].teardown()
+      this.#rest = undefined
     }
     this.className = ''
   }

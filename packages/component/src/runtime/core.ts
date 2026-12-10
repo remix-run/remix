@@ -986,14 +986,30 @@ export function patchHostProp(
     return
   }
 
+  if (attr === 'style') {
+    if (typeof value === 'string') {
+      if (!hydrating || dom.getAttribute('style') !== value) {
+        dom.setAttribute('style', value)
+      }
+      return
+    }
+    if (isStyleObject(value)) {
+      if (hydrating && dom.getAttribute('style') === serializeStyleObject(value)) {
+        return
+      }
+      let prevStyle = name === 'style' && isStyleObject(prev) ? prev : undefined
+      if (!prevStyle && name === 'style' && (prev !== undefined || dom.hasAttribute('style'))) {
+        dom.removeAttribute('style')
+      }
+      patchStyleObject(dom, prevStyle, value)
+      return
+    }
+  }
+
   if (isSvg) {
     value = sanitizeUrlAttribute(localTag || dom.localName, attr, value)
   } else if (
-    attr === 'href' ||
-    attr === 'xlink:href' ||
-    attr === 'src' ||
-    attr === 'action' ||
-    attr === 'formaction' ||
+    EXEC_URL_ATTR.has(attr) ||
     (attr === 'data' && (localTag || dom.localName) === 'object')
   ) {
     value = sanitizeUrlValue(value)

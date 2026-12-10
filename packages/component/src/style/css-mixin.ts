@@ -3,10 +3,10 @@ import type { MixinDescriptor, MixinFactory, MixinType } from '../runtime/mixins
 import { DIRECT_CSS, type ElementProps } from '../runtime/vnode.ts'
 import type { FrameHandle } from '../runtime/component.ts'
 import {
+  applyStyleSlot,
   clientStyleCache,
   DirectCssState,
   getFrameStyleRuntime,
-  processStyleClass,
   type CssMixinRuntimeDescriptor,
   type CSSProps,
 } from './stylesheet.ts'
@@ -42,16 +42,16 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
   return (styles, props) => {
     let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(handle.frame)
-    let { selector, css: cssText } = processStyleClass(styles, styleCache)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
-
+    let selector = applyStyleSlot(
+      styles,
+      activeSelector,
+      activeGeneration,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
     if (styleManager) {
-      if (activeSelector && activeSelector !== selector) {
-        styleManager.remove(activeSelector)
-      }
-      if (selector && (activeSelector !== selector || activeGeneration !== styleGeneration)) {
-        styleManager.insert(selector, cssText)
-      }
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
     }
