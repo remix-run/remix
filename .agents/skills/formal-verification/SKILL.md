@@ -21,6 +21,7 @@ Reference implementations:
 - `packages/session/src/lib/session-model.test.ts` (multi-request session rotation, flash & persistence)
 - `packages/data-table/src/lib/database-transaction-model.test.ts` (nested SQL LIFO savepoints & cleanup errors)
 - `packages/component/src/test/frame-reload-model.test.browser.ts` (browser frame reload lifecycle, re-entrancy & disposal)
+- `packages/component/src/test/navigation-model.test.browser.ts` (Navigation API interception, redirects, history replacement & abort lifecycles)
 
 ## When to Use
 
