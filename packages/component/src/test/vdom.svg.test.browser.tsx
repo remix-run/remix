@@ -182,6 +182,7 @@ describe('vnode rendering', () => {
         <svg>
           <foreignObject width="200" height="50">
             <div id="x">Updated</div>
+            <span id="y">Added</span>
           </foreignObject>
         </svg>,
       )
@@ -191,6 +192,7 @@ describe('vnode rendering', () => {
       expect(foreignObject.getAttribute('width')).toBe('200')
       expect(container.querySelector('#x')).toBe(div)
       expect(div.textContent).toBe('Updated')
+      expect(container.querySelector('#y')?.namespaceURI).toBe('http://www.w3.org/1999/xhtml')
     })
 
     it('restores the SVG namespace for svg nested inside foreignObject', () => {
