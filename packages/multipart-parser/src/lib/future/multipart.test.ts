@@ -555,6 +555,23 @@ describe('parseMultipartStream', () => {
     )
   })
 
+  it('enforces maxHeaderSize at every chunk size', async () => {
+    let message = createMultipartMessage(boundary, { field: 'hello' })
+    let maxHeaderSize = 'Content-Disposition: form-data; name=field'.length
+
+    for (let size = 1; size <= message.length; size++) {
+      let chunks = splitChunks(message, size)
+      let parts = await parseAll(chunks, { maxHeaderSize })
+      assert.equal(parts.length, 1)
+      assert.equal(parts[0].name, 'field')
+      assert.equal(parts[0].text, 'hello')
+      await assert.rejects(
+        parseAll(chunks, { maxHeaderSize: maxHeaderSize - 1 }),
+        MaxHeaderSizeExceededError,
+      )
+    }
+  })
+
   it('throws when a header exceeds maxHeaderSize', async () => {
     let message = createMultipartMessage(boundary, {
       field: { filename: 'x'.repeat(200), content: 'value' },

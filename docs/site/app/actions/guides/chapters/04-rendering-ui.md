@@ -309,20 +309,20 @@ Render every page inside one shared component that outputs the complete document
 such as `app/actions/document.tsx`:
 
 ```tsx filename=app/actions/document.tsx
+import type { ScriptEntry } from "remix/assets";
 import type { Handle, RemixNode } from "remix/component";
 import { ImportMap } from "remix/component/server";
-
-import { scriptEntry } from "../assets.ts";
 
 export interface DocumentProps {
   children?: RemixNode;
   head?: RemixNode;
+  scriptEntry: ScriptEntry;
   title?: string;
 }
 
 export function Document(handle: Handle<DocumentProps>) {
   return () => {
-    let { children, head, title = "Albums" } = handle.props;
+    let { children, head, scriptEntry, title = "Albums" } = handle.props;
     let { href, importMap, preloads } = scriptEntry;
 
     return (
@@ -355,7 +355,7 @@ bare module specifier, such as [`remix/component`](/api/component/).
 Put `title`, `meta`, `link`, and `style` elements inside the document's explicit `<head>`, along with
 global stylesheets, module preloads, icons, and the browser entry script. Resolve the
 [entry href and its module graph](/files-and-assets/#load-browser-scripts)
-once in `app/assets.ts` instead of constructing an asset URL in the component.
+through `assets.getScriptEntry(...)` on each request and pass it into `Document`.
 
 The renderer passes this tree to `createHtmlResponse()` from
 [`remix/response/html`](/api/response/html/). That helper preserves an existing doctype or

@@ -1,6 +1,7 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
+  getAbortError,
   invariant,
   isMixinDescriptor,
   isRemixElement,
@@ -14,8 +15,10 @@ import {
 } from '../vnode.ts'
 import {
   findContextFromAncestry,
+  HostAux,
   patchHostProps,
   portalRanges,
+  propagateCleanupUp,
   restoreAncestorSelect,
   syncHostControls,
   type CommittedHostNode,
@@ -292,11 +295,46 @@ type AnyMixinRunner = (
 type AnyMixinRunnerResult = ReturnType<AnyMixinRunner>
 type AnyMixinSetupResult = ReturnType<AnyMixinType> | AnyMixinRunnerResult
 type AnyMixinHandle = MixinHandle<Element, ElementProps>
+const LISTEN_INSERT = 1
+const LISTEN_RECLAIMED = 2
+const LISTEN_REMOVE = 4
+const LISTEN_BEFORE_REMOVE = 8
+const LISTEN_BEFORE_UPDATE = 16
+const LISTEN_COMMIT = 32
+const EVENT_BITS: Record<string, number> = Object.assign(Object.create(null), {
+  insert: LISTEN_INSERT,
+  reclaimed: LISTEN_RECLAIMED,
+  remove: LISTEN_REMOVE,
+  beforeRemove: LISTEN_BEFORE_REMOVE,
+  beforeUpdate: LISTEN_BEFORE_UPDATE,
+  commit: LISTEN_COMMIT,
+})
+
+function getEventBit(type: string): number {
+  return EVENT_BITS[type] ?? 0
+}
+
+const noopRunner: AnyMixinRunner = () => {}
+
+const mixinElementCache = new Map<string, MixinElement<Element, ElementProps>>()
+function getMixinElement(hostType: string): MixinElement<Element, ElementProps> {
+  let cached = mixinElementCache.get(hostType)
+  if (!cached) {
+    cached = ((_: { update(): Promise<AbortSignal> }, __: unknown) => (props: ElementProps) =>
+      jsx(hostType, props, null)) as unknown as MixinElement<Element, ElementProps>
+    cached.__rmxMixinElementType = hostType
+    mixinElementCache.set(hostType, cached)
+  }
+  return cached
+}
+
 type MixinSlot = {
   type: AnyMixinType
   runner: AnyMixinRunner
+  active: boolean
   target?: EventTarget
   controller?: AbortController
+  mask: number
 }
 
 type PersistedMixinRemoval = {
@@ -320,6 +358,7 @@ export interface MixinOptions {
 export interface MixinRuntime {
   readonly driver: MixinDriver
   readonly hasSlots: boolean
+  readonly hasBeforeRemove: boolean
   readonly removed: boolean
   resolve(hostType: string, props: ElementProps): ElementProps
   bind(
@@ -367,16 +406,16 @@ const persistedMixinNodes = new Set<CommittedHostNode>()
 const mixinDriver: MixinDriver = {
   persistedNodes: persistedMixinNodes,
   reclaim(type, key, domParent, vParent) {
-    if (key == null) return null
+    if (key == null || persistedMixinNodes.size === 0) return null
     for (let p of persistedMixinNodes) {
       if (
-        p._persisted?.parent === domParent &&
+        p._aux?.persisted?.parent === domParent &&
         p.type === type &&
         p.key === key &&
         portalRanges?.ownerOf(p._parent) === portalRanges?.ownerOf(vParent)
       ) {
-        p._mix?.cancelRemoval()
-        p._persisted = undefined
+        p._aux.mix?.cancelRemoval()
+        p._aux.persisted = undefined
         persistedMixinNodes.delete(p)
         return p
       }
@@ -384,10 +423,12 @@ const mixinDriver: MixinDriver = {
     return null
   },
   resolve(node, parent, frame, scheduler, state) {
-    state ??= createMixinRuntime(node.type, frame, scheduler, (type: Component | string | symbol) =>
-      typeof type === 'function' ? findContextFromAncestry(parent, type) : undefined,
-    )
-    node._mix = state
+    if (state) {
+      ;(state as HostMixinRuntime).setParent(parent)
+    } else {
+      state = new HostMixinRuntime(node.type, frame, scheduler, parent)
+    }
+    ;(node._aux ??= new HostAux()).mix = state
     return state.resolve(node.type, node.props)
   },
   shouldDispatchInline(node) {
@@ -438,269 +479,407 @@ export function createMixin<
 
 type SchedulerPhaseType = 'beforeUpdate' | 'commit'
 
-function createMixinRuntime(
-  hostType: string,
-  frame: FrameHandle,
-  scheduler: Scheduler,
-  getContext: MixinContext['get'],
-): MixinRuntime {
-  let runners: MixinSlot[] = []
-  let slots = new Set<MixinSlot>()
-  let active: MixinSlot | undefined
-  let boundNode: Element | undefined
-  let boundParent: ParentNode | undefined
-  let boundTarget: CommittedHostNode | undefined
-  let controller: AbortController | undefined
-  let removal: 'active' | 'removing' | 'removed' | PersistedMixinRemoval = 'active'
-  let phases: Set<SchedulerPhaseType> | undefined
+class HostMixinRuntime implements MixinRuntime {
+  readonly driver = mixinDriver
+  readonly frame: FrameHandle
+  readonly element: MixinElement<Element, ElementProps>
+  #scheduler: Scheduler
+  #parent: VNodeParent
+  #runners: MixinSlot[] = []
+  #activeCount = 0
+  #active: MixinSlot | undefined
+  #boundNode: Element | undefined
+  #boundParent: ParentNode | undefined
+  #boundTarget: CommittedHostNode | undefined
+  #controller: AbortController | undefined
+  #removal: 'active' | 'removing' | 'removed' | PersistedMixinRemoval = 'active'
+  #phases: Set<SchedulerPhaseType> | undefined
+  #onPhase: EventListener | undefined
+  #runtimeMask = 0
+  #id: string | undefined
+  #context: MixinContext | undefined
+  #update: (() => Promise<AbortSignal>) | undefined
+  #queueTask: ((task: (node: Element, signal: AbortSignal) => void) => void) | undefined
+  #addListener: AnyMixinHandle['addEventListener'] | undefined
+  #removeListener: AnyMixinHandle['removeEventListener'] | undefined
+  #dispatchEvent: AnyMixinHandle['dispatchEvent'] | undefined
 
-  let element = ((_: { update(): Promise<AbortSignal> }, __: unknown) => (props: ElementProps) =>
-    jsx(hostType, props, null)) as unknown as MixinElement<Element, ElementProps>
-  element.__rmxMixinElementType = hostType
-
-  function dispatch(slot: MixinSlot, type: keyof MixinHandleEventMap<Element>, props?: object) {
-    if (!slots.has(slot)) return
-    let prev = active
-    active = slot
-    slot.target?.dispatchEvent(Object.assign(new Event(type), props))
-    active = prev
+  constructor(hostType: string, frame: FrameHandle, scheduler: Scheduler, parent: VNodeParent) {
+    this.frame = frame
+    this.#scheduler = scheduler
+    this.#parent = parent
+    this.element = getMixinElement(hostType)
   }
 
-  function onPhase(event: Event) {
-    if (boundNode && (event as SchedulerPhaseEvent).parents.some((p) => p.contains(boundNode!))) {
-      for (let slot of slots) dispatch(slot, event.type as SchedulerPhaseType, { node: boundNode })
-    }
+  setParent(parent: VNodeParent): void {
+    this.#parent = parent
   }
 
-  function release(slot: MixinSlot) {
-    slot.controller?.abort()
-    slots.delete(slot)
-    if (slot === active) active = undefined
-    if (!slots.size && phases) {
-      for (let type of phases) {
-        let phase = getPhaseListeners(scheduler)[type]
-        phase.delete(onPhase)
-        if (!phase.size) scheduler.removeEventListener(type, phase)
+  get id(): string {
+    return (this.#id ??= `m${++mixinHandleId}`)
+  }
+
+  get context(): MixinContext {
+    return (this.#context ??= {
+      get: (type: Component | string | symbol) =>
+        typeof type === 'function' ? findContextFromAncestry(this.#parent, type) : undefined,
+    } as MixinContext)
+  }
+
+  get signal(): AbortSignal {
+    invariant(
+      this.#active,
+      'handle.signal is only available during mixin setup, render, or lifecycle callbacks',
+    )
+    return (this.#active.controller ??= new AbortController()).signal
+  }
+
+  get update(): () => Promise<AbortSignal> {
+    return (this.#update ??= () => this.#doUpdate())
+  }
+
+  get queueTask(): (task: (node: Element, signal: AbortSignal) => void) => void {
+    return (this.#queueTask ??= (task) => {
+      this.#scheduler.enqueueTasks([
+        () => {
+          invariant(this.#boundNode)
+          task(this.#boundNode, this.#getLifetime())
+        },
+      ])
+    })
+  }
+
+  get addEventListener(): AnyMixinHandle['addEventListener'] {
+    return (this.#addListener ??= ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: AddEventListenerOptions | boolean,
+    ) => {
+      invariant(this.#active)
+      if (!listener || (typeof options === 'object' && options?.signal?.aborted)) return
+      ;(this.#active.target ??= new EventTarget()).addEventListener(type, listener, options)
+      let bit = getEventBit(type)
+      if (bit) {
+        this.#active.mask |= bit
+        this.#runtimeMask |= bit
+        if (bit === LISTEN_BEFORE_REMOVE && this.#boundTarget) {
+          propagateCleanupUp(this.#boundTarget, 3)
+        }
       }
-      phases = undefined
+      if ((type !== 'beforeUpdate' && type !== 'commit') || this.#phases?.has(type)) return
+      ;(this.#phases ??= new Set()).add(type)
+      this.#onPhase ??= (event: Event) => {
+        if (
+          this.#boundNode &&
+          (event as SchedulerPhaseEvent).parents.some((p) => p.contains(this.#boundNode!))
+        ) {
+          this.dispatchUpdate(event.type as SchedulerPhaseType)
+        }
+      }
+      let phase = getPhaseListeners(this.#scheduler)[type]
+      phase.add(this.#onPhase)
+      if (phase.size === 1) this.#scheduler.addEventListener(type, phase)
+    }) as AnyMixinHandle['addEventListener'])
+  }
+
+  get removeEventListener(): AnyMixinHandle['removeEventListener'] {
+    return (this.#removeListener ??= ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: EventListenerOptions | boolean,
+    ) => {
+      invariant(this.#active)
+      this.#active.target?.removeEventListener(type, listener, options)
+    }) as AnyMixinHandle['removeEventListener'])
+  }
+
+  get dispatchEvent(): AnyMixinHandle['dispatchEvent'] {
+    return (this.#dispatchEvent ??= (event) => {
+      invariant(this.#active)
+      return this.#active.target?.dispatchEvent(event) ?? false
+    })
+  }
+
+  get hasSlots(): boolean {
+    return this.#runners.length !== 0
+  }
+
+  get hasBeforeRemove(): boolean {
+    return (this.#runtimeMask & LISTEN_BEFORE_REMOVE) !== 0
+  }
+
+  get removed(): boolean {
+    return this.#removal === 'removed'
+  }
+
+  #dispatch(slot: MixinSlot, type: keyof MixinHandleEventMap<Element>, props?: object): void {
+    if (!slot.target || !slot.active) return
+    let bit = getEventBit(type)
+    if (bit && !(slot.mask & bit)) return
+    let prev = this.#active
+    this.#active = slot
+    try {
+      slot.target.dispatchEvent(props ? Object.assign(new Event(type), props) : new Event(type))
+    } finally {
+      this.#active = prev
     }
   }
 
-  function removeSlot(slot: MixinSlot) {
-    dispatch(slot, 'remove')
-    release(slot)
+  #unsubscribePhases(): void {
+    if (!this.#phases || !this.#onPhase) return
+    let phaseMap = getPhaseListeners(this.#scheduler)
+    for (let type of this.#phases) {
+      let phase = phaseMap[type]
+      phase.delete(this.#onPhase)
+      if (!phase.size) this.#scheduler.removeEventListener(type, phase)
+    }
+    this.#phases = undefined
   }
 
-  function queueBind(slot: MixinSlot, type: 'insert' | 'reclaimed') {
-    let node = boundNode!
-    let parent = boundParent!
-    let key = boundTarget?.key
-    scheduler.enqueueCommitPhase([() => dispatch(slot, type, { node, parent, key })])
+  #release(slot: MixinSlot): void {
+    if (!slot.active) return
+    slot.active = false
+    slot.controller?.abort()
+    this.#activeCount--
+    if (slot === this.#active) this.#active = undefined
+    if (this.#activeCount === 0) this.#unsubscribePhases()
   }
 
-  function getLifetime() {
-    controller ??= new AbortController()
-    if (removal === 'removed') controller.abort()
-    return controller.signal
+  #removeSlot(slot: MixinSlot): void {
+    this.#dispatch(slot, 'remove')
+    this.#release(slot)
   }
 
-  function prepareRemoval(): Promise<void> | undefined {
-    if (typeof removal === 'object') return removal.done
-    if (removal !== 'active') return
-    removal = 'removing'
+  #queueBind(slot: MixinSlot, type: 'insert' | 'reclaimed'): void {
+    let bit = type === 'insert' ? LISTEN_INSERT : LISTEN_RECLAIMED
+    if (!(slot.mask & bit)) return
+    let node = this.#boundNode!
+    let parent = this.#boundParent!
+    let key = this.#boundTarget?.key
+    this.#scheduler.enqueueCommitPhase([() => this.#dispatch(slot, type, { node, parent, key })])
+  }
+
+  #getLifetime(): AbortSignal {
+    this.#controller ??= new AbortController()
+    if (this.#removal === 'removed') this.#controller.abort()
+    return this.#controller.signal
+  }
+
+  #prepareRemoval(): Promise<void> | undefined {
+    if (typeof this.#removal === 'object') return this.#removal.done
+    if (this.#removal !== 'active') return
+    this.#removal = 'removing'
+    if (!(this.#runtimeMask & LISTEN_BEFORE_REMOVE)) return
     let teardowns: Array<(signal: AbortSignal) => void | Promise<void>> = []
     let persistNode = (fn: (signal: AbortSignal) => void | Promise<void>) => teardowns.push(fn)
-    for (let slot of runners) dispatch(slot, 'beforeRemove', { persistNode })
+    let runners = this.#runners
+    for (let i = 0; i < runners.length; i++) {
+      let slot = runners[i]
+      if (slot.mask & LISTEN_BEFORE_REMOVE) this.#dispatch(slot, 'beforeRemove', { persistNode })
+    }
     if (!teardowns.length) return
     let ac = new AbortController()
     let done = Promise.allSettled(
       teardowns.map((fn) => Promise.resolve().then(() => fn(ac.signal))),
     ).then(() => {})
-    removal = { controller: ac, done }
+    this.#removal = { controller: ac, done }
     return done
   }
 
-  let handle = {
-    id: `m${++mixinHandleId}`,
-    context: { get: getContext },
-    frame,
-    element,
-    get signal() {
-      invariant(
-        active,
-        'handle.signal is only available during mixin setup, render, or lifecycle callbacks',
-      )
-      return (active.controller ??= new AbortController()).signal
-    },
-    update() {
-      if (!boundNode || !boundTarget || removal === 'removed') return Promise.resolve(getLifetime())
-      let node = boundNode
-      let target = boundTarget
-      return new Promise<AbortSignal>((resolve) => {
-        scheduler.enqueueWork([
-          () => {
-            if (removal === 'removed') return resolve(getLifetime())
-            runtime.dispatchUpdate('beforeUpdate')
-            let prev = target._mp
-            let next = mixinDriver.resolve(target, target._parent, frame, scheduler, runtime)
-            let nm = (
-              frame.$runtime as
-                | {
-                    nonceManager?: {
-                      resolveResourceNonce(
-                        type: string,
-                        props: RuntimeHostProps,
-                        parent: VNodeParent,
-                      ): RuntimeHostProps
-                    }
-                  }
-                | undefined
-            )?.nonceManager
-            next = target._mp = nm
-              ? nm.resolveResourceNonce(target.type, next, target._parent)
-              : next
-            patchHostProps(prev, next, node)
-            syncHostControls(target, scheduler)
-            if (node.parentNode) restoreAncestorSelect(node.parentNode)
-            runtime.dispatchUpdate('commit')
-            resolve(getLifetime())
-          },
-        ])
-      })
-    },
-    queueTask(task: (node: Element, signal: AbortSignal) => void) {
-      scheduler.enqueueTasks([
+  #doUpdate(): Promise<AbortSignal> {
+    if (!this.#boundNode || !this.#boundTarget || this.#removal !== 'active') {
+      return Promise.resolve(this.#getLifetime())
+    }
+    let node = this.#boundNode
+    let target = this.#boundTarget
+    return new Promise<AbortSignal>((resolve) => {
+      this.#scheduler.enqueueWork([
         () => {
-          invariant(boundNode)
-          task(boundNode, getLifetime())
+          if (this.#removal !== 'active') return resolve(this.#getLifetime())
+          this.dispatchUpdate('beforeUpdate')
+          let prev = target._mp
+          let next = mixinDriver.resolve(target, target._parent, this.frame, this.#scheduler, this)
+          let nm = (
+            this.frame.$runtime as
+              | {
+                  nonceManager?: {
+                    resolveResourceNonce(
+                      type: string,
+                      props: RuntimeHostProps,
+                      parent: VNodeParent,
+                    ): RuntimeHostProps
+                  }
+                }
+              | undefined
+          )?.nonceManager
+          next = target._mp = nm ? nm.resolveResourceNonce(target.type, next, target._parent) : next
+          patchHostProps(prev, next, node)
+          syncHostControls(target, this.#scheduler)
+          if (node.parentNode) restoreAncestorSelect(node.parentNode)
+          this.dispatchUpdate('commit')
+          resolve(this.#getLifetime())
         },
       ])
-    },
-    addEventListener(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: AddEventListenerOptions | boolean,
-    ) {
-      invariant(active)
-      ;(active.target ??= new EventTarget()).addEventListener(type, listener, options)
-      if (!listener || (type !== 'beforeUpdate' && type !== 'commit') || phases?.has(type)) return
-      ;(phases ??= new Set()).add(type)
-      let phase = getPhaseListeners(scheduler)[type]
-      phase.add(onPhase)
-      if (phase.size === 1) scheduler.addEventListener(type, phase)
-    },
-    removeEventListener(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: EventListenerOptions | boolean,
-    ) {
-      invariant(active)
-      active.target?.removeEventListener(type, listener, options)
-    },
-    dispatchEvent(event: Event) {
-      invariant(active)
-      return active.target?.dispatchEvent(event) ?? false
-    },
-  } as unknown as AnyMixinHandle
+    })
+  }
 
-  let runtime: MixinRuntime = {
-    driver: mixinDriver,
-    get hasSlots() {
-      return runners.length !== 0
-    },
-    get removed() {
-      return removal === 'removed'
-    },
-    resolve(type, props) {
-      let count = 0
-      let mixed = composeMixedProps(type, props, (descriptor, index, mixinProps) => {
-        count = index + 1
-        let slot = runners[index]
-        if (slot?.type !== descriptor.type) {
-          let prev = slot
-          if (prev) scheduler.enqueueCommitPhase([() => removeSlot(prev)])
-          slot = { type: descriptor.type as AnyMixinType, runner: () => element }
-          active = slot
-          slots.add(slot)
-          let setup = descriptor.type(handle, type) as AnyMixinSetupResult
+  resolve(type: string, props: ElementProps): ElementProps {
+    let count = 0
+    let mixed = composeMixedProps(type, props, (descriptor, index, mixinProps) => {
+      count = index + 1
+      let slot = this.#runners[index]
+      let isNew = slot?.type !== descriptor.type
+      if (isNew) {
+        let prev = slot
+        slot = {
+          type: descriptor.type as AnyMixinType,
+          runner: noopRunner,
+          active: true,
+          mask: 0,
+        }
+        this.#active = slot
+        this.#activeCount++
+        try {
+          let setup = descriptor.type(
+            this as unknown as AnyMixinHandle,
+            type,
+          ) as AnyMixinSetupResult
           slot.runner =
             typeof setup === 'function' && !isMixinElementFunction(setup)
               ? (setup as AnyMixinRunner)
               : setup === undefined
-                ? () => element
+                ? noopRunner
                 : () => setup as AnyMixinRunnerResult
-          runners[index] = slot
-          if (boundNode) queueBind(slot, 'insert')
+        } catch (error) {
+          this.#release(slot)
+          throw error
+        } finally {
+          this.#active = undefined
         }
-        active = slot
-        let result = slot.runner(...descriptor.args, mixinProps)
-        active = undefined
-        return result
-      })
-      for (let i = count; i < runners.length; i++) removeSlot(runners[i])
-      runners.length = count
-      return mixed
-    },
-    bind(target, _context, reclaimed = false, parent) {
-      let domParent = parent ?? target._dom.parentNode
-      invariant(domParent, 'Expected mounted host node to have a DOM parent')
-      let prevNode = boundNode
-      boundNode = target._dom
-      boundParent = domParent
-      boundTarget = target
-      if (boundNode !== prevNode) {
-        for (let slot of runners) queueBind(slot, reclaimed ? 'reclaimed' : 'insert')
+        if (prev) this.#scheduler.enqueueCommitPhase([() => this.#removeSlot(prev)])
+        this.#runners[index] = slot
       }
-    },
-    cancelRemoval() {
-      if (typeof removal !== 'object') return
-      removal.controller.abort(new DOMException('', 'AbortError'))
-      removal = 'active'
-    },
-    teardown() {
-      boundNode = boundParent = boundTarget = undefined
-      prepareRemoval()
-      if (typeof removal === 'object') {
-        removal.controller.abort(new DOMException('', 'AbortError'))
-        removal = 'removing'
+      this.#active = slot
+      let result: unknown
+      try {
+        result = slot.runner(...descriptor.args, mixinProps)
+      } finally {
+        this.#active = undefined
       }
-      scheduler.enqueueCommitPhase([
-        () => {
-          for (let slot of runners) dispatch(slot, 'remove')
-          for (let slot of runners) release(slot)
-          runners.length = 0
-          removal = 'removed'
-          controller?.abort()
-        },
-      ])
-    },
-    deferRemoval(node, domParent, context, performRemoval) {
-      if (node._persisted) return true
-      let persisted = prepareRemoval()
-      if (!persisted) return false
-      let token = ++persistedRemovalToken
-      node._persisted = { parent: domParent, token }
-      persistedMixinNodes.add(node)
-      boundNode = boundParent = boundTarget = undefined
-      void persisted
-        .catch(() => {})
-        .finally(() => {
-          if (node._persisted?.token !== token) return
-          node._persisted = undefined
-          persistedMixinNodes.delete(node)
-          performRemoval(node, domParent, context)
-          portalRanges?.finishRemovals(domParent)
-        })
-      return true
-    },
-    dispatchUpdate(type) {
-      if (boundNode && phases?.has(type)) {
-        for (let slot of runners) dispatch(slot, type, { node: boundNode })
-      }
-    },
+      if (isNew && this.#boundNode) this.#queueBind(slot, 'insert')
+      return result
+    })
+    if (count < this.#runners.length) {
+      let stale = this.#runners.slice(count)
+      this.#runners.length = count
+      for (let i = 0; i < stale.length; i++) this.#removeSlot(stale[i])
+    }
+    return mixed
   }
 
-  return runtime
+  bind(
+    target: CommittedHostNode,
+    _context: ReconcileContext,
+    reclaimed = false,
+    parent?: ParentNode,
+  ): void {
+    let domParent = parent ?? target._dom.parentNode
+    invariant(domParent, 'Expected mounted host node to have a DOM parent')
+    let prevNode = this.#boundNode
+    this.#boundNode = target._dom
+    this.#boundParent = domParent
+    this.#boundTarget = target
+    if (this.#boundNode !== prevNode) {
+      let bit = reclaimed ? LISTEN_RECLAIMED : LISTEN_INSERT
+      if (this.#runtimeMask & bit) {
+        let type: 'insert' | 'reclaimed' = reclaimed ? 'reclaimed' : 'insert'
+        let node = this.#boundNode
+        let key = target.key
+        this.#scheduler.enqueueCommitPhase([
+          () => {
+            let runners = this.#runners
+            let payload: { node: Element; parent: ParentNode; key?: Key } | undefined
+            for (let i = 0; i < runners.length; i++) {
+              let slot = runners[i]
+              if (slot.mask & bit) {
+                this.#dispatch(slot, type, (payload ??= { node, parent: domParent, key }))
+              }
+            }
+          },
+        ])
+      }
+    }
+  }
+
+  cancelRemoval(): void {
+    if (typeof this.#removal !== 'object') return
+    this.#removal.controller.abort(getAbortError())
+    this.#removal = 'active'
+  }
+
+  teardown(): void {
+    this.#boundNode = this.#boundParent = this.#boundTarget = undefined
+    this.#prepareRemoval()
+    if (typeof this.#removal === 'object') {
+      this.#removal.controller.abort(getAbortError())
+      this.#removal = 'removing'
+    }
+    this.#scheduler.enqueueCommitPhase([
+      () => {
+        let runners = this.#runners
+        if (this.#runtimeMask & LISTEN_REMOVE) {
+          for (let i = 0; i < runners.length; i++) this.#dispatch(runners[i], 'remove')
+        }
+        for (let i = 0; i < runners.length; i++) this.#release(runners[i])
+        runners.length = 0
+        this.#unsubscribePhases()
+        this.#removal = 'removed'
+        this.#controller?.abort()
+      },
+    ])
+  }
+
+  deferRemoval(
+    node: CommittedHostNode,
+    domParent: ParentNode,
+    context: ReconcileContext,
+    performRemoval: (
+      node: CommittedHostNode,
+      domParent: ParentNode | null,
+      context: ReconcileContext,
+    ) => void,
+  ): boolean {
+    let aux = (node._aux ??= new HostAux())
+    if (aux.persisted) return true
+    let persisted = this.#prepareRemoval()
+    if (!persisted) return false
+    let token = ++persistedRemovalToken
+    aux.persisted = { parent: domParent, token }
+    persistedMixinNodes.add(node)
+    this.#boundNode = this.#boundParent = this.#boundTarget = undefined
+    void persisted
+      .catch(() => {})
+      .finally(() => {
+        if (node._aux?.persisted?.token !== token) return
+        node._aux.persisted = undefined
+        persistedMixinNodes.delete(node)
+        performRemoval(node, domParent, context)
+        portalRanges?.finishRemovals(domParent)
+      })
+    return true
+  }
+
+  dispatchUpdate(type: SchedulerPhaseType): void {
+    let node = this.#boundNode
+    if (!node || !this.#phases?.has(type)) return
+    let bit = type === 'beforeUpdate' ? LISTEN_BEFORE_UPDATE : LISTEN_COMMIT
+    let payload: { node: Element } | undefined
+    let runners = this.#runners
+    for (let i = 0; i < runners.length; i++) {
+      let slot = runners[i]
+      if (slot.mask & bit) this.#dispatch(slot, type, (payload ??= { node }))
+    }
+  }
 }
 
 // EventTarget scans its listeners on add/remove. Share one listener per scheduler phase.
@@ -755,16 +934,59 @@ export function composeMixedProps(
   props: ElementProps,
   runDescriptor: MixDescriptorRunner,
 ): ElementProps {
-  let descriptors = resolveMixDescriptors(props)
-  let composedProps = withoutMix(props)
-  let mixinProps: ElementProps | undefined
+  let rawMix = props.mix
+  if (!rawMix) return rawMix === undefined ? withoutMix(props) : props
 
-  for (let index = 0; index < descriptors.length && index < MAX_MIX_DESCRIPTORS; index++) {
-    mixinProps ??= withoutMixinContentProps(composedProps)
-    let result = runDescriptor(descriptors[index], index, mixinProps)
+  // Fast path: single mixin (JSX normalizes single mixes to a 1-element array).
+  let isArr = Array.isArray(rawMix)
+  let single = isArr
+    ? rawMix.length === 1
+      ? (rawMix[0] as MixDescriptor | undefined)
+      : undefined
+    : (rawMix as MixDescriptor)
+  if (isArr && rawMix.length === 1 && !single) return props
+
+  let descriptors: MixDescriptor[]
+  let descriptorsCopied = true
+  let composedProps: ElementProps
+  let mixinProps: ElementProps | undefined
+  let result: unknown
+  let index = 0
+
+  if (single) {
+    mixinProps = omitMixAndContentProps(props)
+    result = runDescriptor(single, 0, mixinProps)
+    if (!result || isMixinElementFunction(result)) return props
+    if (
+      isRemixElement(result) &&
+      !('mix' in result.props) &&
+      !hasMixinContentProps(result.props) &&
+      (isMixinElementFunction(result.type) ? result.type.__rmxMixinElementType : result.type) ===
+        hostType
+    ) {
+      return { ...props, ...result.props, mix: rawMix }
+    }
+    descriptors = [single]
+    composedProps = hasMixinContentProps(props) ? withoutMix(props) : mixinProps
+  } else {
+    descriptors = resolveMixDescriptors(props)
+    if (descriptors.length === 0) return props
+    descriptorsCopied = descriptors !== rawMix
+    composedProps = withoutMix(props)
+  }
+
+  for (; index < descriptors.length && index < MAX_MIX_DESCRIPTORS; index++) {
+    if (index > 0 || !single) {
+      mixinProps ??= withoutMixinContentProps(composedProps)
+      result = runDescriptor(descriptors[index], index, mixinProps)
+    }
     if (!result || isMixinElementFunction(result)) continue
 
     if (Array.isArray(result) || !isRemixElement(result)) {
+      if (!descriptorsCopied) {
+        descriptors = descriptors.slice()
+        descriptorsCopied = true
+      }
       let previousLength = descriptors.length
       if (!appendMixDescriptors(result, descriptors)) {
         descriptors.length = previousLength
@@ -782,7 +1004,14 @@ export function composeMixedProps(
     }
 
     let nextProps = withoutMixinContentProps(result.props, true)
-    for (let nested of resolveMixDescriptors(nextProps)) descriptors.push(nested)
+    let nested = resolveMixDescriptors(nextProps)
+    if (nested.length > 0) {
+      if (!descriptorsCopied) {
+        descriptors = descriptors.slice()
+        descriptorsCopied = true
+      }
+      for (let i = 0; i < nested.length; i++) descriptors.push(nested[i])
+    }
     composedProps = { ...composedProps, ...withoutMix(nextProps) }
     mixinProps = undefined
   }
@@ -796,11 +1025,43 @@ export function composeMixedProps(
   return composedProps
 }
 
+function hasMixinContentProps(props: ElementProps): boolean {
+  return (
+    'children' in props ||
+    'innerHTML' in props ||
+    'srcDoc' in props ||
+    'srcdoc' in props ||
+    'outerHTML' in props
+  )
+}
+
+function omitMixAndContentProps(props: ElementProps): ElementProps {
+  let {
+    mix: _mix,
+    children: _children,
+    innerHTML: _innerHTML,
+    srcDoc: _srcDoc,
+    srcdoc: _srcdoc,
+    outerHTML: _outerHTML,
+    ...output
+  } = props
+  return output
+}
+
 // JSX creation flattens nested mix arrays before composition.
 function resolveMixDescriptors(props: ElementProps): MixDescriptor[] {
   let mix = props.mix
   if (!mix) return []
-  if (Array.isArray(mix)) return mix.filter(Boolean) as MixDescriptor[]
+  if (Array.isArray(mix)) {
+    let allTruthy = true
+    for (let i = 0; i < mix.length; i++) {
+      if (!mix[i]) {
+        allTruthy = false
+        break
+      }
+    }
+    return allTruthy ? (mix as MixDescriptor[]) : (mix.filter(Boolean) as MixDescriptor[])
+  }
   return [mix] as MixDescriptor[]
 }
 
@@ -811,16 +1072,7 @@ function withoutMix(props: ElementProps): ElementProps {
 }
 
 function withoutMixinContentProps(props: ElementProps, returned = false): ElementProps {
-  if (
-    !(
-      'children' in props ||
-      'innerHTML' in props ||
-      'srcDoc' in props ||
-      'srcdoc' in props ||
-      'outerHTML' in props
-    )
-  )
-    return props
+  if (!hasMixinContentProps(props)) return props
   if (returned) console.error(new Error('mixins must not return children or raw HTML props'))
   let {
     children: _children,

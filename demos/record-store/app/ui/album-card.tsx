@@ -37,7 +37,6 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
     return (
       <div
         data-test-slug={album.slug}
-        data-album-id={album.id}
         mix={css({
           display: 'flex',
           flexDirection: 'column',
@@ -59,7 +58,7 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
             alt={album.title}
             loading={imageLoading}
             mix={[
-              albumCoverTransition(album.id),
+              albumCoverTransition(album.slug),
               css({
                 display: 'block',
                 width: '100%',

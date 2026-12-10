@@ -1,7 +1,7 @@
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
 
-import { scriptEntry } from '../assets.ts'
+import { getScriptEntry } from '../assets.ts'
 import * as styles from './styles.ts'
 
 interface DocumentProps {
@@ -14,7 +14,7 @@ interface DocumentProps {
 /** HTML document shell with explicit localized metadata. */
 export function Document(handle: Handle<DocumentProps>) {
   return () => {
-    let { href, importMap, preloads } = scriptEntry
+    let { href, importMap, preloads } = getScriptEntry()
 
     return (
       <html lang={handle.props.lang} dir={handle.props.dir}>

@@ -74,6 +74,7 @@ function ViewOptions(handle: Handle) {
 
 - [`@remix-run/ui/accordion`](https://github.com/remix-run/remix/blob/main/packages/ui/src/accordion/README.md)
 - [`@remix-run/ui/anchor`](https://github.com/remix-run/remix/blob/main/packages/ui/src/anchor/README.md)
+- [`@remix-run/ui/button`](https://github.com/remix-run/remix/blob/main/packages/ui/src/button/README.md)
 - [`@remix-run/ui/combobox`](https://github.com/remix-run/remix/blob/main/packages/ui/src/combobox/README.md)
 - [`@remix-run/ui/dialog`](https://github.com/remix-run/remix/blob/main/packages/ui/src/dialog/README.md)
 - [`@remix-run/ui/form`](https://github.com/remix-run/remix/blob/main/packages/ui/src/form/README.md)
@@ -84,6 +85,7 @@ function ViewOptions(handle: Handle) {
 - [`@remix-run/ui/tabs`](https://github.com/remix-run/remix/blob/main/packages/ui/src/tabs/README.md)
 - [`@remix-run/ui/toast`](https://github.com/remix-run/remix/blob/main/packages/ui/src/toast/README.md)
 - [`@remix-run/ui/toggle`](https://github.com/remix-run/remix/blob/main/packages/ui/src/toggle/README.md)
+- [`@remix-run/ui/tooltip`](https://github.com/remix-run/remix/blob/main/packages/ui/src/tooltip/README.md)
 
 ## Animation
 

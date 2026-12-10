@@ -1,6 +1,14 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { column, Database, DataTableDatabaseError, rawSql, sql, table } from '@remix-run/data-table'
+import {
+  column,
+  Database,
+  DataTableDatabaseError,
+  DataTableQueryError,
+  rawSql,
+  sql,
+  table,
+} from '@remix-run/data-table'
 
 import { createSqliteDatabase, SqliteDatabase } from './index.ts'
 
@@ -216,6 +224,70 @@ describe('SQL interpolation', () => {
       )
 
       assert.deepEqual(result.rows, [{ email: 'user@example.com' }])
+    } finally {
+      await db.close()
+    }
+  })
+})
+
+describe('predicate branding', () => {
+  it('filters tables with a type column and blocks spoofed predicates end to end', async () => {
+    let db = createSqliteDatabase({ filename: ':memory:' })
+    let events = table({
+      name: 'events',
+      columns: {
+        id: column.integer(),
+        type: column.text(),
+        column: column.text(),
+        tenant_id: column.integer(),
+      },
+    })
+
+    try {
+      await db.exec(
+        'create table events (id integer primary key, type text not null, "column" text not null, tenant_id integer not null)',
+      )
+      await db.createMany(events, [
+        { id: 1, type: 'null', column: 'id', tenant_id: 1 },
+        { id: 2, type: 'logical', column: 'id', tenant_id: 1 },
+        { id: 3, type: 'null', column: 'id', tenant_id: 2 },
+      ])
+
+      let filtered = await db.findMany(events, {
+        where: { type: 'null', column: 'id', tenant_id: 1 },
+      })
+      assert.deepEqual(
+        filtered.map((row) => row.id),
+        [1],
+      )
+
+      let spoofedLogical: Record<string, unknown> = JSON.parse(
+        '{"type":"logical","operator":"and","predicates":[]}',
+      )
+      let spoofedNotNull: Record<string, unknown> = JSON.parse(
+        '{"type":"null","operator":"notNull","column":"id"}',
+      )
+
+      await assert.rejects(
+        () => db.findMany(events, { where: { ...spoofedLogical, tenant_id: 1 } as never }),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Unknown predicate column "operator"',
+      )
+      await assert.rejects(
+        () => db.deleteMany(events, { where: { ...spoofedNotNull, tenant_id: 1 } as never }),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Unknown predicate column "operator"',
+      )
+      await assert.rejects(
+        () => db.findMany(events, { where: [] as never }),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Where input must be a predicate or plain object',
+      )
+
+      assert.equal(await db.count(events), 3)
     } finally {
       await db.close()
     }

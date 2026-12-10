@@ -6,7 +6,7 @@ import { column } from './column.ts'
 import { Database } from './database.ts'
 import { DataTableDatabaseError, DataTableQueryError, DataTableValidationError } from './errors.ts'
 import { table, hasMany, timestamps } from './table.ts'
-import { and, eq, inList, notInList, or } from './operators.ts'
+import { and, eq, inList, isPredicate, notInList, or } from './operators.ts'
 import { createRecordingDriver, TestDatabase } from '../../test/recording-driver.ts'
 
 const accounts = table({
@@ -368,6 +368,102 @@ describe('queries', () => {
 
     assert.equal(recording.requests.length, 1)
     assert.equal(recording.requests[0].operation.kind, 'delete')
+  })
+
+  it('rejects spoofed predicates and non-plain-object where/join inputs', async () => {
+    let recording = createRecordingDriver({
+      async execute() {
+        return { rows: [{ id: 1, email: 'a@studio.test', status: 'active' }] }
+      },
+    })
+    let db = createTestDatabase(recording.driver)
+    let spoofedLogical: Record<string, unknown> = JSON.parse(
+      '{"type":"logical","operator":"and","predicates":[]}',
+    )
+    let copiedJoin = { ...eq(accounts.id, projects.account_id) }
+
+    assert.throws(
+      () =>
+        db
+          .query(accounts)
+          .groupBy('status')
+          .having(spoofedLogical as never),
+      (error: unknown) =>
+        error instanceof DataTableQueryError && error.message === 'Unknown predicate column "type"',
+    )
+
+    for (let invalidWhere of [null, false, 0, '', []]) {
+      await assert.rejects(
+        () => db.findMany(accounts, { where: invalidWhere as never }),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Where input must be a predicate or plain object',
+      )
+      await assert.rejects(
+        () => db.count(accounts, { where: invalidWhere as never }),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Where input must be a predicate or plain object',
+      )
+    }
+
+    for (let method of ['join', 'leftJoin', 'rightJoin'] as const) {
+      assert.throws(
+        () => db.query(accounts)[method](projects, copiedJoin as never),
+        (error: unknown) =>
+          error instanceof DataTableQueryError &&
+          error.message === 'Join condition must be a predicate',
+      )
+    }
+
+    assert.equal(recording.requests.length, 0)
+
+    let accountProjects = hasMany(accounts, projects)
+    await assert.rejects(
+      () =>
+        db.findMany(accounts, {
+          with: { projects: accountProjects.where(spoofedLogical as never) },
+        }),
+      (error: unknown) =>
+        error instanceof DataTableQueryError && error.message === 'Unknown predicate column "type"',
+    )
+    assert.equal(recording.requests.length, 1)
+  })
+
+  it('preserves predicate branding through JSON encoding and scoped writes', async () => {
+    let settings = table({
+      name: 'settings',
+      columns: { id: column.integer(), data: column.json() },
+    })
+    let recording = createRecordingDriver({
+      async execute(request) {
+        return request.operation.kind === 'select' ? { rows: [{ id: 1 }] } : { affectedRows: 1 }
+      },
+    })
+    let db = createTestDatabase(recording.driver)
+
+    await db.findMany(settings, { where: and(eq('id', 1), eq('data', { theme: 'dark' })) })
+    let selectOp = recording.requests[0].operation
+    assert.equal(selectOp.kind, 'select')
+    assert.equal(isPredicate(selectOp.where[0]), true)
+    assert.equal(
+      selectOp.where[0].type === 'logical' &&
+        selectOp.where[0].predicates.every((child) => isPredicate(child)),
+      true,
+    )
+
+    let filter = and(or(eq('status', 'active'), eq('status', 'pending')), eq('id', 1))
+    let updated = await db
+      .query(accounts)
+      .where(filter)
+      .orderBy('id', 'asc')
+      .limit(1)
+      .update({ status: 'inactive' })
+    assert.equal(updated.affectedRows, 1)
+    assert.equal(recording.requests[1].operation.kind, 'select')
+    assert.deepEqual(recording.requests[1].operation.where, [filter])
+    assert.equal(recording.requests[2].operation.kind, 'update')
+    assert.deepEqual(recording.requests[2].operation.where, [inList('id', [1])])
   })
 
   it('throws for createMany({ returnRows: true }) when driver has no RETURNING support', async () => {

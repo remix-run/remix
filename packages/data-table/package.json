@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/data-table",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A typed, relational query toolkit for JavaScript",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -22,6 +22,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./cli": "./src/cli.ts",
+    "./internal/sql-helpers": "./src/internal-sql-helpers.ts",
     "./migrations": "./src/migrations.ts",
     "./migrations/node": "./src/migrations/node.ts",
     "./operators": "./src/operators.ts",
@@ -37,6 +38,10 @@
       "./cli": {
         "types": "./dist/cli.d.ts",
         "default": "./dist/cli.js"
+      },
+      "./internal/sql-helpers": {
+        "types": "./dist/internal-sql-helpers.d.ts",
+        "default": "./dist/internal-sql-helpers.js"
       },
       "./migrations": {
         "types": "./dist/migrations.d.ts",

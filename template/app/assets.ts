@@ -1,5 +1,7 @@
-import { createAssetServer } from 'remix/assets'
+import { createAssetServer, type ScriptEntry } from 'remix/assets'
 import { componentHmr } from 'remix/component-hmr/assets'
+import { getContext } from 'remix/middleware/async-context'
+import { createContextKey, type Middleware } from 'remix/router'
 
 const rootDir = process.cwd()
 const nodeEnv = process.env.NODE_ENV ?? 'development'
@@ -34,5 +36,15 @@ export const assets = createAssetServer({
 })
 
 const entry = 'app/actions/public/entry.ts'
+const scriptEntryKey = createContextKey<ScriptEntry>()
 
-export const scriptEntry = await assets.getScriptEntry(entry)
+export function loadScriptEntry(): Middleware<{ key: typeof scriptEntryKey; value: ScriptEntry }> {
+  return async (context, next) => {
+    context.set(scriptEntryKey, await assets.getScriptEntry(entry))
+    return next()
+  }
+}
+
+export function getScriptEntry(): ScriptEntry {
+  return getContext().get(scriptEntryKey)
+}

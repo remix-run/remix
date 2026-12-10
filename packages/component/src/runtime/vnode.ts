@@ -104,10 +104,12 @@ export type Props<T extends keyof JSX.IntrinsicElements> = NormalizeMixProp<
  */
 export function jsx(type: ElementType, props: ElementProps, key?: any): RemixElement {
   // Assigning the symbol after the literal lets V8 use its fast boilerplate path instead of DefineKeyedOwnProperty.
+  let normalizedProps =
+    props && props.mix === undefined && !('mix' in props) ? props : normalizeElementProps(props)
   let el: Omit<RemixElement, typeof REMIX_ELEMENT> & { [REMIX_ELEMENT]?: true } = {
     $rmx: true,
     key,
-    props: normalizeElementProps(props),
+    props: normalizedProps,
     type,
   }
   el[REMIX_ELEMENT] = true
@@ -117,9 +119,10 @@ export function jsx(type: ElementType, props: ElementProps, key?: any): RemixEle
 export { jsx as jsxDEV, jsx as jsxs }
 
 // Shared across module instances, and enumerable so element spreads retain their identity.
-const REMIX_ELEMENT = Symbol.for('remix.element')
+export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
+export const DIRECT_CSS = Symbol.for('remix.directCss')
 export let defaultMixinDriver: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
@@ -159,8 +162,15 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
+const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
+
+let sharedAbortError: DOMException | undefined
+export function getAbortError(): DOMException {
+  return (sharedAbortError ??= new DOMException('', 'AbortError'))
+}
+
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
-  if (!props) return {}
+  if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
     if (!('mix' in props)) return props

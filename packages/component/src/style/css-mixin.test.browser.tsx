@@ -1,12 +1,11 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { createFrameHandle, createRoot } from '../runtime/vdom.ts'
+import { createRoot } from '../runtime/vdom.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { createMixin } from '../runtime/mixins/mixin.ts'
 import type { MixinBeforeRemoveEvent } from '../runtime/mixins/mixin.ts'
 import { css } from './css-mixin.ts'
 import type { CSSMixinDescriptor } from './css-mixin.ts'
-import { getDefaultStyleManager } from './stylesheet.ts'
 
 describe('css mixin', () => {
   it('styles select elements', () => {
@@ -207,74 +206,28 @@ describe('css mixin', () => {
     container.remove()
   })
 
-  it('drops cached rule text when a client-only rule is released', () => {
-    let styleCache = new Map<string, { selector: string; css: string }>()
-    let frame = createFrameHandle({
-      $runtime: { styleManager: getDefaultStyleManager(), styleCache },
-    })
-    let container = document.createElement('div')
-    document.body.appendChild(container)
-    let root = createRoot(container, { frame })
-
-    root.render(
-      <div
-        mix={css`
-          width: ${11}px;
-        `}
-      />,
-    )
-    root.flush()
-    root.render(
-      <div
-        mix={css`
-          width: ${22}px;
-        `}
-      />,
-    )
-    root.flush()
-    expect(styleCache.size).toBe(1)
-
-    root.render(null)
-    root.flush()
-    expect(styleCache.size).toBe(0)
-
-    root.dispose()
-    container.remove()
-  })
-
-  it('reports a rule the browser rejects and keeps rendering', (t) => {
-    let errorSpy = t.mock.method(console, 'error', () => {})
+  it('applies the valid part of a template that closes its class early', () => {
     let container = document.createElement('div')
     document.body.appendChild(container)
     let root = createRoot(container)
-    let baseline = countAdoptedRules()
 
-    // The interpolated brace closes the class rule early.
+    // The interpolated brace closes the class rule before the template ends.
     root.render(
       <div
         mix={css`
-          color: red;
+          color: rgb(12, 34, 56);
           ${'}'}
         `}
       >
-        Rejected
+        Recovered
       </div>,
     )
     root.flush()
 
     let div = container.querySelector('div')
     invariant(div)
-    expect(div.textContent).toBe('Rejected')
-    expect(div.className).toMatch(/^rmxc-/)
-    expect(countAdoptedRules()).toBe(baseline)
-    expect(errorSpy).toHaveBeenCalledTimes(1)
-    let error = errorSpy.mock.calls[0]?.arguments[0]
-    invariant(error instanceof Error)
-    expect(error.message).toContain('css mixin rule was rejected')
-
-    root.render(null)
-    root.flush()
-    expect(countAdoptedRules()).toBe(baseline)
+    expect(div.textContent).toBe('Recovered')
+    expect(getComputedStyle(div).color).toBe('rgb(12, 34, 56)')
 
     root.dispose()
     container.remove()
@@ -408,13 +361,41 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('updates styles when a style object is mutated in place', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let boxStyle: { color?: string } = { color: 'rgb(255, 0, 0)' }
+
+    root.render(<div mix={[css(boxStyle)]}>Box</div>)
+    root.flush()
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(getComputedStyle(div).color).toBe('rgb(255, 0, 0)')
+
+    boxStyle.color = 'rgb(0, 0, 255)'
+    root.render(<div mix={[css(boxStyle)]}>Box</div>)
+    root.flush()
+    expect(getComputedStyle(div).color).toBe('rgb(0, 0, 255)')
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {
-  return Array.from(document.adoptedStyleSheets).reduce(
-    (count, sheet) => count + sheet.cssRules.length,
-    0,
-  )
+  let count = 0
+  for (let sheet of document.adoptedStyleSheets) {
+    for (let rule of sheet.cssRules) {
+      if ('cssRules' in rule && rule.cssText.startsWith('@layer ')) {
+        count += (rule as CSSGroupingRule).cssRules.length
+      } else {
+        count += 1
+      }
+    }
+  }
+  return count
 }
 
 function ruleTextPresent(text: string): boolean {
