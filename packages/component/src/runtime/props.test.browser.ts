@@ -143,3 +143,63 @@ describe('unsafeHTML brand integrity', () => {
     expect(Object.getOwnPropertySymbols(value)).toEqual([])
   })
 })
+
+describe('patchHostProps direct HTML string attribute fast path', () => {
+  it('sets, updates, and removes data-*, aria-*, role, tabIndex, and id cleanly', () => {
+    let div = document.createElement('div')
+    let initial = {
+      'data-slot': 'tabs-tab',
+      'aria-selected': 'true',
+      role: 'tab',
+      tabIndex: '0',
+      id: 'tab-1',
+    }
+    patchHostProps({}, initial, div)
+    expect(div.getAttribute('data-slot')).toBe('tabs-tab')
+    expect(div.getAttribute('aria-selected')).toBe('true')
+    expect(div.getAttribute('role')).toBe('tab')
+    expect(div.getAttribute('tabindex')).toBe('0')
+    expect(div.tabIndex).toBe(0)
+    expect(div.id).toBe('tab-1')
+
+    let updated = {
+      'data-slot': 'tabs-tab',
+      'aria-selected': 'false',
+      role: 'tab',
+      tabIndex: '-1',
+      id: 'tab-2',
+    }
+    patchHostProps(initial, updated, div)
+    expect(div.getAttribute('aria-selected')).toBe('false')
+    expect(div.getAttribute('tabindex')).toBe('-1')
+    expect(div.tabIndex).toBe(-1)
+    expect(div.id).toBe('tab-2')
+
+    patchHostProps(updated, {}, div)
+    expect(div.hasAttribute('data-slot')).toBe(false)
+    expect(div.hasAttribute('aria-selected')).toBe(false)
+    expect(div.hasAttribute('role')).toBe(false)
+    expect(div.hasAttribute('tabindex')).toBe(false)
+    expect(div.hasAttribute('id')).toBe(false)
+  })
+
+  it('still blocks unsafe data-* attribute names containing delimiters', () => {
+    let div = document.createElement('div')
+    patchHostProps({}, { 'data-bad name': '1', 'data-ok': '2' }, div)
+    expect(div.getAttribute('data-ok')).toBe('2')
+    expect(div.getAttributeNames()).toEqual(['data-ok'])
+  })
+
+  it('sets and removes id on a form even when a child control is named id', () => {
+    let form = document.createElement('form')
+    let input = document.createElement('input')
+    input.name = 'id'
+    form.appendChild(input)
+
+    patchHostProps({}, { id: 'settings-form' }, form)
+    expect(form.getAttribute('id')).toBe('settings-form')
+
+    patchHostProps({ id: 'settings-form' }, {}, form)
+    expect(form.hasAttribute('id')).toBe(false)
+  })
+})

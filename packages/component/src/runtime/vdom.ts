@@ -3353,6 +3353,16 @@ function resolveClassName(props: ElementProps, extra?: string): string | undefin
   return extra ? (cls ? `${cls} ${extra}` : extra) : cls
 }
 
+function isDirectHtmlStringAttr(attr: string): boolean {
+  return (
+    attr.startsWith('data-') ||
+    attr.startsWith('aria-') ||
+    attr === 'role' ||
+    attr === 'tabindex' ||
+    attr === 'id'
+  )
+}
+
 /**
  * Patches DOM attributes and selected properties from old props to new props.
  *
@@ -3412,7 +3422,11 @@ export function patchHostProps(
       if (value != null || isSkippedHostProp(name, select)) continue
       let attr = resolveHostAttr(name, isSvg)
       if (attr !== null) {
-        patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+        if (!isSvg && isDirectHtmlStringAttr(attr)) {
+          dom.removeAttribute(attr)
+        } else {
+          patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+        }
       }
     }
   }
@@ -3424,7 +3438,11 @@ export function patchHostProps(
     if (value === prev || isSkippedHostProp(name, select)) continue
     let attr = resolveHostAttr(name, isSvg)
     if (attr !== null) {
-      patchHostProp(dom, name, attr, value, prev, isSvg, select, hydrating, localTag)
+      if (!hydrating && !isSvg && typeof value === 'string' && isDirectHtmlStringAttr(attr)) {
+        dom.setAttribute(attr, value)
+      } else {
+        patchHostProp(dom, name, attr, value, prev, isSvg, select, hydrating, localTag)
+      }
     }
   }
 

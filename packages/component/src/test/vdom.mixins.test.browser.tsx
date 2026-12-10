@@ -1328,4 +1328,59 @@ describe('vnode mixins', () => {
     expect('mix' in seenProps!).toBe(false)
     root.dispose()
   })
+
+  it('preserves EventTarget semantics for custom mixin lifecycle and dispatched events', () => {
+    let calls: string[] = []
+    let ac = new AbortController()
+    let dispatchedResult: boolean | undefined
+
+    let withEventTargetSemantics = createMixin((handle) => {
+      let duplicate = () => calls.push('dup')
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener(
+        'insert',
+        { handleEvent: () => calls.push('object-listener') },
+        { once: true },
+      )
+      handle.addEventListener('insert', () => calls.push('aborted-before-insert'), {
+        signal: ac.signal,
+      })
+      let removed = () => calls.push('removed')
+      handle.addEventListener('insert', removed)
+      handle.removeEventListener('insert', removed)
+
+      handle.addEventListener('remove', (event) => {
+        calls.push('remove-first')
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener('remove', () => calls.push('remove-skipped'))
+
+      // Test handle.dispatchEvent with a native cancelable Event and stopImmediatePropagation
+      let nativeType = 'custom' as unknown as 'insert'
+      handle.addEventListener(nativeType, (event) => {
+        calls.push('custom-1')
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener(nativeType, () => calls.push('custom-2'))
+      dispatchedResult = handle.dispatchEvent(new Event('custom', { cancelable: true }))
+
+      ac.abort()
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={withEventTargetSemantics()} />)
+    root.flush()
+
+    expect(dispatchedResult).toBe(false)
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener'])
+
+    root.render(null)
+    root.flush()
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener', 'remove-first'])
+    root.dispose()
+  })
 })
