@@ -1221,6 +1221,22 @@ describe('autocomplete', () => {
     expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('lets host aria-autocomplete override the default list and both values', () => {
+    let inline = renderApp(
+      <autocomplete.Context inlinePreview>
+        <input aria-autocomplete="inline" mix={autocomplete.input()} />
+      </autocomplete.Context>,
+    )
+    expect(getInput(inline.container).getAttribute('aria-autocomplete')).toBe('inline')
+
+    let none = renderApp(
+      <autocomplete.Context>
+        <input aria-autocomplete="none" mix={autocomplete.input()} />
+      </autocomplete.Context>,
+    )
+    expect(getInput(none.container).getAttribute('aria-autocomplete')).toBe('none')
+  })
+
   it('throws when autocomplete.PopoverContext or autocomplete.popover() is used without its required ancestor', () => {
     let onError = mock.fn()
     let container = document.createElement('div')
