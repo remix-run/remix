@@ -40,6 +40,35 @@ type SiblingUnit = (NodeSiblingUnit | BoundarySiblingUnit) & {
 
 const REMIX_PRESERVE_DOM_ATTRIBUTE = 'data-rmx-preserve-dom'
 
+// A user can choose the default again. The select's value alone then looks untouched.
+const selectEdits = new WeakMap<HTMLSelectElement, Event | null>()
+
+function hasSelectEdit(select: HTMLSelectElement): boolean {
+  let reset = selectEdits.get(select)
+  return reset === null || reset?.defaultPrevented === true
+}
+
+export function trackSelectEdits(root: ParentNode, signal: AbortSignal): void {
+  root.addEventListener(
+    'input',
+    (event) => {
+      if (event.target instanceof HTMLSelectElement) selectEdits.set(event.target, null)
+    },
+    { capture: true, signal },
+  )
+  Node.prototype.getRootNode.call(root).addEventListener(
+    'reset',
+    (event) => {
+      if (!(event.target instanceof HTMLFormElement)) return
+      for (let select of root.querySelectorAll('select')) {
+        // A later listener can cancel this reset. Check the event when reconciling.
+        if (select.form === event.target && hasSelectEdit(select)) selectEdits.set(select, event)
+      }
+    },
+    { capture: true, signal },
+  )
+}
+
 // Sibling matching has already paired the elements by tag and split marker ranges into units.
 function diffMatchedNode(current: Node, next: Node, context: FrameContext): void {
   if (isElement(current) && isElement(next)) {
@@ -75,19 +104,23 @@ function diffSingleSelect(current: HTMLSelectElement, next: Element, context: Fr
   let selected = current.options.item(current.selectedIndex) ?? undefined
   let value = selected?.value
   // Users cannot pick a disabled option. WebKit's parser can still leave one selected.
-  let edited = selected !== defaultOption(current) && !selected?.matches(':disabled')
+  let edited =
+    hasSelectEdit(current) ||
+    (selected !== defaultOption(current) && !selected?.matches(':disabled'))
   diffElementAttributes(current, next)
   diffElementChildren(current, next, context)
 
-  if (edited) {
-    if (selected && (!current.contains(selected) || selected.value !== value)) {
-      selected =
-        Array.from(current.options).find((option) => option.value === value) ??
-        defaultOption(current)
+  if (!edited) {
+    selected = defaultOption(current)
+  } else if (selected && (!current.contains(selected) || selected.value !== value)) {
+    selected = Array.from(current.options).find((option) => option.value === value)
+    if (!selected) {
+      selectEdits.delete(current)
+      selected = defaultOption(current)
     }
-    let index = selected?.index ?? -1
-    if (current.selectedIndex !== index) current.selectedIndex = index
   }
+  let index = selected?.index ?? -1
+  if (current.selectedIndex !== index) current.selectedIndex = index
 }
 
 export function diffElementAttributes(current: Element, next: Element): void {
@@ -115,29 +148,8 @@ export function diffElementAttributes(current: Element, next: Element): void {
     let nextVal = readAttribute(next, name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
-      let radio = name === 'checked' ? getEditedRadioPeer(current) : undefined
       current.setAttribute(name, nextVal == null ? '' : String(nextVal))
-      if (radio && !radio.checked) radio.checked = true
     }
-  }
-}
-
-// Checking a radio can uncheck another one, even outside the subtree being diffed.
-function getEditedRadioPeer(element: Element): HTMLInputElement | undefined {
-  if (
-    !(element instanceof HTMLInputElement) ||
-    element.type !== 'radio' ||
-    !element.name ||
-    element.checked
-  )
-    return
-  let root = element.getRootNode()
-  if (!(root instanceof Document || root instanceof DocumentFragment || root instanceof Element))
-    return
-  for (let radio of root.querySelectorAll<HTMLInputElement>(
-    'input[type="radio"]:checked:not([checked])',
-  )) {
-    if (radio.name === element.name && radio.form === element.form) return radio
   }
 }
 
@@ -177,17 +189,69 @@ function diffElementChildren(current: Element, next: Element, context: FrameCont
       return true
     })
   }
-  diffNodes(currentChildren, Array.from(next.childNodes), context, current, regionTailRef)
+  diffSiblingNodes(currentChildren, Array.from(next.childNodes), context, current, regionTailRef)
 }
 
-export function diffNodes(
+export function diffNodes(currentNodes: Node[], nextNodes: Node[], context: FrameContext): void {
+  let parent = currentNodes[0]?.parentNode ?? context.regionParent
+  invariant(parent, 'Parent node not found')
+  let root = Node.prototype.getRootNode.call(parent)
+  let editedRadios = []
+  // Inserting a checked descendant can displace a choice even outside this frame.
+  if (
+    (root instanceof Document || root instanceof DocumentFragment || root instanceof Element) &&
+    (nextNodes.some(canChangeRadioGroup) || currentNodes.some(canChangeRadioGroup))
+  ) {
+    for (let radio of root.querySelectorAll<HTMLInputElement>('input[type="radio"]:checked')) {
+      if (!radio.name) continue
+      if (radio.defaultChecked) {
+        // Input clones inherit dirty checkedness. An untouched clone follows its default.
+        let clone = radio.cloneNode()
+        if (!(clone instanceof HTMLInputElement)) continue
+        clone.defaultChecked = false
+        if (!clone.checked) continue
+      }
+      editedRadios.push({ radio, name: radio.name, form: radio.form, value: radio.value })
+    }
+  }
+  diffSiblingNodes(
+    currentNodes,
+    nextNodes,
+    context,
+    parent,
+    context.regionTailRef ?? currentNodes.at(-1)?.nextSibling ?? null,
+  )
+  for (let { radio, name, form, value } of editedRadios) {
+    if (
+      !radio.checked &&
+      radio.type === 'radio' &&
+      radio.name === name &&
+      radio.form === form &&
+      radio.value === value &&
+      radio.getRootNode() === root
+    ) {
+      radio.checked = true
+    }
+  }
+}
+
+function canChangeRadioGroup(node: Node): boolean {
+  if (!isElement(node)) return false
+  // Changing an ID can change the form owner of a radio elsewhere in the tree.
+  let selector = 'input[type="radio"], [id]'
+  return (
+    Element.prototype.matches.call(node, selector) ||
+    Element.prototype.querySelector.call(node, selector) !== null
+  )
+}
+
+function diffSiblingNodes(
   currentNodes: Node[],
   nextNodes: Node[],
   context: FrameContext,
-  parent = currentNodes[0]?.parentNode ?? context.regionParent,
-  regionTailRef = context.regionTailRef ?? currentNodes.at(-1)?.nextSibling ?? null,
+  parent: ParentNode,
+  regionTailRef: ChildNode | null,
 ): void {
-  invariant(parent, 'Parent node not found')
   let currentUnits = parseSiblingUnits(excludePortalRanges(currentNodes, parent), context, false)
   let nextUnits = parseSiblingUnits(nextNodes, context, true)
   matchSiblingUnits(currentUnits, nextUnits, isDocumentHead(parent))
@@ -240,10 +304,12 @@ export function diffNodes(
         )
         context.reconciliationTracker?.waitFor(render)
       } else if (!frame?.isDisplayingResolvedContent()) {
-        diffNodes(
+        diffSiblingNodes(
           collectNodeRange(currentUnit.start.nextSibling, currentUnit.end),
           nextNodes.slice(nextUnit.startIndex + 1, nextUnit.endIndex),
-          { ...context, regionParent: parent, regionTailRef: currentUnit.end },
+          context,
+          parent,
+          currentUnit.end,
         )
       }
     }

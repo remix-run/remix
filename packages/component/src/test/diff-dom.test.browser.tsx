@@ -1056,6 +1056,50 @@ describe('diffNodes', () => {
       expect(a.checked).toBe(true)
     })
 
+    it('keeps an edited radio checked when a frame inserts a checked sibling', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<input type="radio" name="side" value="A" checked>' +
+        '<input type="radio" name="side" value="B"><div><span>Choices</span></div>'
+      let b = form.querySelector<HTMLInputElement>('input[value="B"]')
+      let region = form.querySelector('div')
+      invariant(b && region)
+      b.click()
+
+      diffDom(
+        region,
+        '<span>Choices</span><label><input type="radio" name="side" value="C" checked></label>',
+      )
+
+      expect(new FormData(form).get('side')).toBe('B')
+      form.reset()
+      expect(new FormData(form).get('side')).toBe('C')
+    })
+
+    it('keeps a radio edit back to its default when an earlier sibling becomes checked', () => {
+      let form = document.createElement('form')
+      function radios(checked: string) {
+        return ['C', 'B', 'A']
+          .map(
+            (value) =>
+              `<input type="radio" name="side" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = radios('A')
+      let [, b, a] = form.querySelectorAll('input')
+      b.click()
+      a.click()
+
+      diffDom(form, radios('C'))
+
+      expect(new FormData(form).get('side')).toBe('A')
+      form.reset()
+      expect(new FormData(form).get('side')).toBe('C')
+      diffDom(form, radios('B'))
+      expect(new FormData(form).get('side')).toBe('B')
+    })
+
     it('preserves current input value when incoming html changes value', () => {
       let container = document.createElement('div')
       container.innerHTML = '<input value="server">'
@@ -1501,6 +1545,15 @@ describe('diffNodes', () => {
       diffDom(container, `<select>${group}<option>B</option><option selected>C</option></select>`)
 
       expect(select.value).toBe('C')
+    })
+
+    it('submits the new implicit default when the first option becomes disabled', () => {
+      let form = document.createElement('form')
+      form.innerHTML = '<select name="side"><option>A</option><option>B</option></select>'
+
+      diffDom(form, '<select name="side"><option disabled>A</option><option>B</option></select>')
+
+      expect(new FormData(form).get('side')).toBe('B')
     })
 
     it('keeps an edited selection by value when the options reorder', () => {

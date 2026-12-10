@@ -3081,6 +3081,37 @@ describe('form navigation', () => {
     expect(Object.fromEntries(new URL(window.location.href).searchParams)).toEqual(secondAlbum)
   })
 
+  it('preserves a select edit back to its default until the form resets', async (t) => {
+    function markup(selected: string) {
+      let options = ['A', 'B', 'C'].map(
+        (value) => `<option${value === selected ? ' selected' : ''}>${value}</option>`,
+      )
+      return `<form><select name="side">${options.join('')}</select></form>`
+    }
+
+    document.body.innerHTML = markup('A')
+    let app = run({ loadModule: mock.fn() })
+    t.after(() => app.dispose())
+    await app.ready()
+    let select = document.querySelector('select')
+    let form = select?.form
+    if (!select || !form) throw new Error('Expected a select in a form')
+    select.value = 'B'
+    select.dispatchEvent(new Event('input', { bubbles: true }))
+    select.value = 'A'
+    select.dispatchEvent(new Event('input', { bubbles: true }))
+
+    form.addEventListener('reset', (event) => event.preventDefault(), { once: true })
+    form.reset()
+    await app.frames.top.replace(`<html><head></head><body>${markup('C')}</body></html>`)
+    expect(new FormData(form).get('side')).toBe('A')
+
+    form.reset()
+    expect(new FormData(form).get('side')).toBe('C')
+    await app.frames.top.replace(`<html><head></head><body>${markup('B')}</body></html>`)
+    expect(new FormData(form).get('side')).toBe('B')
+  })
+
   it('reloads GET form navigations like link navigations', async () => {
     let reload = mock.fn(async (_options?: ResolveFrameOptions) => ({
       signal: new AbortController().signal,
