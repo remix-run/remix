@@ -2,8 +2,17 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { email, max, maxLength, min, minLength, url } from './checks.ts'
-import { number, string } from './schema.ts'
-import type { Issue, ValidationResult } from './schema.ts'
+import * as s from '../index.ts'
+import { defaulted, number, object, optional, string } from '../index.ts'
+import { getSchemaMetadata } from '../experimental.ts'
+import type { InferOutput, Issue, Schema, ValidationResult } from './schema.ts'
+
+type Equal<left, right> =
+  (<value>() => value extends left ? 1 : 2) extends <value>() => value extends right ? 1 : 2
+    ? true
+    : false
+
+function expectType<condition extends true>(_value?: condition): void {}
 
 function assertSuccess<output>(
   result: ValidationResult<output>,
@@ -70,5 +79,68 @@ describe('checks', () => {
     assertSuccess(ok)
     assertFailure(low)
     assertFailure(high)
+  })
+})
+
+describe('getSchemaMetadata', () => {
+  it('exposes original object fields through experimental metadata only', () => {
+    let fields = { name: string().pipe(minLength(2)), age: number() }
+    let schema = object(fields)
+    let metadata = getSchemaMetadata(schema)
+    assert.equal(metadata.shape, fields)
+    assert.equal(metadata.shape.name, fields.name)
+    assert.equal(Object.hasOwn(schema, 'shape'), false)
+    assert.equal(Object.hasOwn(schema, '~shape'), false)
+    assert.equal('getSchemaMetadata' in s, false)
+    let plainSchema: Schema<unknown, { name: string; age: number }> = schema
+    expectType<Equal<InferOutput<typeof schema>, { name: string; age: number }>>()
+    expectType<Equal<typeof metadata.shape.name, Schema<unknown, string>>>()
+    expectType<Equal<typeof metadata.shape.age, Schema<unknown, number>>>()
+    expectType<Equal<typeof plainSchema, Schema<unknown, { name: string; age: number }>>>()
+    assert.deepEqual(getSchemaMetadata(metadata.shape.name).checks, [
+      { code: 'string.min_length', values: { min: 2 } },
+    ])
+  })
+  it('exposes domain check metadata without HTML attributes', () => {
+    let metadata = getSchemaMetadata(string().pipe(minLength(2), maxLength(50)))
+    expectType<Equal<typeof metadata.shape, Record<string, Schema<any, any>> | undefined>>()
+    assert.deepEqual(metadata.checks, [
+      { code: 'string.min_length', values: { min: 2 } },
+      { code: 'string.max_length', values: { max: 50 } },
+    ])
+    assert.equal(metadata.acceptsUndefined, undefined)
+  })
+
+  it('preserves metadata through optional schemas and refinements', () => {
+    let schema = optional(string().pipe(minLength(2)))
+      .refine((value) => value !== 'admin')
+      .transform((value) => value?.trim())
+    let metadata = getSchemaMetadata(schema)
+    assert.equal(metadata.acceptsUndefined, true)
+    assert.deepEqual(metadata.checks, [{ code: 'string.min_length', values: { min: 2 } }])
+    let transformed = optional(
+      string()
+        .pipe(minLength(2))
+        .transform((value) => value.repeat(2))
+        .pipe(maxLength(10)),
+    ).refine((value) => value !== 'admin')
+    let transformedMetadata = getSchemaMetadata(transformed)
+    assert.deepEqual(transformedMetadata.checks, [
+      { code: 'string.min_length', values: { min: 2 } },
+      { code: 'string.max_length', values: { max: 10 } },
+    ])
+    assert.deepEqual(transformedMetadata.inputChecks, [
+      { code: 'string.min_length', values: { min: 2 } },
+    ])
+  })
+
+  it('inspects defaulted schemas without evaluating their defaults', () => {
+    let calls = 0
+    let schema = defaulted(string(), () => {
+      calls++
+      return 'guest'
+    })
+    assert.equal(getSchemaMetadata(schema).acceptsUndefined, true)
+    assert.equal(calls, 0)
   })
 })

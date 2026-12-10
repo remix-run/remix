@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
 
+import { parseSync } from 'oxc-parser'
 import { rewriteMarkdownLinkDestinations } from 'remix-docs-shared/markdown/parser'
 import { readRemixManifest } from './manifest.ts'
 
@@ -33,7 +34,7 @@ export function getRemixReadmeMappings(): RemixReadmeCopy[] {
     }
   }
 
-  let cliReadmePath = findReadmeForSpecifier(cliPackageName, packageJsonByName)
+  let cliReadmePath = findReadmePath('cli')
   if (cliReadmePath) {
     mappings.push({
       remixPath: 'remix/cli',
@@ -82,16 +83,20 @@ export function rewriteLinksToRemixReadmes(
   let readmePaths = getReadmePathsByUrlPath(mappings)
 
   return rewriteMarkdownLinkDestinations(markdown, (href) => {
-    let url = parseUrl(href)
+    // Guides link to API pages on the same docs site with root-relative paths like `/api/router/`.
+    let isRootRelative = href.startsWith('/') && !href.startsWith('//')
+    let url = isRootRelative ? parseUrl(href, 'https://docs.remix.run') : parseUrl(href)
     if (!url || url.protocol !== 'https:' || url.port) return
 
     let readmePath: string | undefined
-    if (url.hostname === 'api.remix.run') {
-      readmePath = readmePaths.api.get(withoutTrailingSlash(url.pathname))
+    if (url.hostname === 'docs.remix.run') {
+      let apiPath = url.pathname.replace(/^\/api(?=\/)/, '')
+      readmePath = readmePaths.api.get(withoutTrailingSlash(apiPath))
     } else if (url.hostname === 'github.com') {
       readmePath = readmePaths.github.get(withoutTrailingSlash(url.pathname))
     }
-    if (!readmePath) return
+    // A README's link to its own API docs stays external rather than pointing at itself.
+    if (!readmePath || path.resolve(readmePath) === path.resolve(outputPath)) return
 
     let relativePath = toPosixPath(path.relative(path.dirname(outputPath), readmePath))
     let localHref = relativePath.startsWith('.') ? relativePath : `./${relativePath}`
@@ -107,7 +112,8 @@ function getReadmePathsByUrlPath(mappings: RemixReadmeCopy[]): {
   let github = new Map<string, string>()
 
   for (let mapping of mappings) {
-    api.set(`/api/${mapping.remixPath}/overview`, mapping.remixReadmePath)
+    // API docs URLs drop the `remix/` scope: `remix/router` is at `/api/router/`.
+    api.set(`/${mapping.remixPath.replace(/^remix\//, '')}`, mapping.remixReadmePath)
 
     let sourcePath = toPosixPath(path.relative(packagesDir, mapping.sourceReadmePath))
     let readmePath = `packages/${sourcePath}`
@@ -121,9 +127,9 @@ function getReadmePathsByUrlPath(mappings: RemixReadmeCopy[]): {
   return { api, github }
 }
 
-function parseUrl(href: string): URL | undefined {
+function parseUrl(href: string, base?: string): URL | undefined {
   try {
-    return new URL(href)
+    return new URL(href, base)
   } catch {
     return undefined
   }
@@ -138,20 +144,19 @@ async function removeRemixReadmes(): Promise<void> {
   await Promise.all(readmePaths.map((readmePath) => fsp.rm(readmePath, { force: true })))
 }
 
-export function findReadmeForSpecifier(
-  specifier: string,
-  packageJsonByName = readPackageJsonByName(),
-): string | undefined {
-  let { packageName, packageDirName, subPath } = parseSpecifier(specifier)
+export function isPrivateModule(entryPath: string): boolean {
+  if (!isFile(entryPath)) return false
 
-  if (!subPath) {
-    return findReadmePath(packageDirName)
-  }
+  let source = fs.readFileSync(entryPath, 'utf-8')
+  if (!source.includes('@module') || !source.includes('@private')) return false
 
-  let packageJson = packageJsonByName.get(packageName)
-  let exportConfig = packageJson?.exports?.[`./${subPath}`]
-  let sourceEntryPath = getSourceEntryPath(exportConfig)
-  return sourceEntryPath ? findReadmePath(packageDirName, sourceEntryPath) : undefined
+  return parseSync(entryPath, source).comments.some(
+    (comment) =>
+      comment.type === 'Block' &&
+      comment.value.startsWith('*') &&
+      /^\s*\*\s*@module(?:\s|$)/m.test(comment.value) &&
+      /^\s*\*\s*@private(?:\s|$)/m.test(comment.value),
+  )
 }
 
 function getRemixReadmeMapping(
@@ -159,15 +164,18 @@ function getRemixReadmeMapping(
   specifier: string,
   packageJsonByName: Map<string, PackageJson>,
 ): RemixReadmeCopy | undefined {
-  let sourceReadmePath = findReadmeForSpecifier(specifier, packageJsonByName)
-
-  if (!sourceReadmePath) {
-    let { packageName } = parseSpecifier(specifier)
-    sourceReadmePath = findReadmeForSpecifier(packageName, packageJsonByName)
+  let { packageName, packageDirName, subPath } = parseSpecifier(specifier)
+  let exportConfig = packageJsonByName.get(packageName)?.exports?.[subPath ? `./${subPath}` : '.']
+  let sourceEntryPath = getSourceEntryPath(exportConfig)
+  if (sourceEntryPath && isPrivateModule(path.join(packagesDir, packageDirName, sourceEntryPath))) {
+    return undefined
   }
 
+  let subpathReadme =
+    subPath && sourceEntryPath ? findReadmePath(packageDirName, sourceEntryPath) : undefined
+  let sourceReadmePath = subpathReadme ?? findReadmePath(packageDirName)
   if (!sourceReadmePath) {
-    return undefined
+    throw new Error(`Could not find README documentation for ${remixPath}`)
   }
 
   return {

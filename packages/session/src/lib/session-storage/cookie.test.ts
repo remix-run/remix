@@ -182,4 +182,20 @@ describe('cookie session storage', () => {
       /Session ID [\w-]+ was regenerated, but the old session cannot be deleted when using cookie storage/,
     )
   })
+
+  it('does not log a warning when a regenerated session is destroyed', async (t) => {
+    let consoleWarn = t.mock.method(console, 'warn', () => {})
+    let storage = createCookieSessionStorage()
+
+    let initial = await storage.read(null)
+    initial.set('user', 'alice')
+    let cookie = await storage.save(initial)
+
+    let session = await storage.read(cookie)
+    session.regenerateId(false)
+    session.destroy()
+
+    assert.equal(await storage.save(session), '')
+    assert.equal(consoleWarn.mock.calls.length, 0)
+  })
 })

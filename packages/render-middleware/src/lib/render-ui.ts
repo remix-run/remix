@@ -1,6 +1,6 @@
 import type { AssetServer } from '@remix-run/assets'
+import { CspNonce, getCspNonce, inheritCspNonce } from '@remix-run/csp-middleware'
 import type { Middleware, RequestContext } from '@remix-run/fetch-router'
-import { createHtmlResponse } from '@remix-run/response/html'
 import {
   renderToStream,
   type ImportMapData,
@@ -12,12 +12,19 @@ import { renderWith, type Renderer } from './render.ts'
 type RenderRequestContext = Pick<RequestContext, 'headers' | 'request' | 'router' | 'url'>
 type RemixNode = Parameters<typeof renderToStream>[0]
 
+const DOCTYPE_BYTES = new TextEncoder().encode('<!DOCTYPE html>')
+const DOCTYPE_SNIFF_BYTES = 64
+const DEFAULT_HTML_HEADERS = { 'Content-Type': 'text/html; charset=UTF-8' }
 const FRAME_HEADER = 'X-Remix-Frame'
 const FRAME_TARGET_HEADER = 'X-Remix-Target'
 const TOP_FRAME_SRC_HEADER = 'X-Remix-Top-Frame-Src'
-// Internal subrequest errors are reported by the enclosing render. Browser frame requests
-// use the same headers, so identify internal requests by object identity instead.
+// Internal subrequests report errors through the enclosing render.
+// Browser frame requests use the same headers, so identify internal requests by object identity.
 const internalFrameRequests = new WeakSet<Request>()
+// Keyed by stream so responses rebuilt with `new Response(response.body, response)` keep waiting.
+const pendingShells = new WeakMap<ReadableStream<Uint8Array>, Promise<void>>()
+// Tracks requests that called render() so non-HTML routes skip touching response.body.
+const renderedRequests = new WeakSet<Request>()
 const MAX_FRAME_REDIRECTS = 20
 const FRAME_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const FRAME_REQUEST_HEADERS_TO_REMOVE = [
@@ -70,26 +77,111 @@ export type RenderFunction = (node: RemixNode, init?: ResponseInit) => Response
 export function render(
   options: RenderOptions = {},
 ): Middleware<{ key: typeof Renderer; value: RenderFunction; property: 'render' }> {
-  return renderWith((context) => {
+  let installRenderer = renderWith((context) => {
     let request = context.request
-    let topFrameSrc = getTopFrameSrc(request)
-    let onError = internalFrameRequests.has(request) ? () => {} : options.onError
+    let nonce = getCspNonce(context)
+    // Child routes may render without installing CSP middleware themselves.
+    if (nonce !== undefined) context.set(CspNonce, nonce)
 
     return function render(node: RemixNode, init?: ResponseInit): Response {
-      let stream = renderToStream(node, {
-        frameSrc: request.url,
-        topFrameSrc,
-        signal: request.signal,
-        onError,
-        resolveFrame: (src, target, frameContext) =>
-          resolveFrame(context, src, target, frameContext),
-        resolveClientEntry: (entryId, component) =>
-          resolveClientEntry(options.assets, entryId, component),
-      })
+      let { stream, shell } = trackShell(
+        renderToStream(node, {
+          frameSrc: request.url,
+          topFrameSrc: getTopFrameSrc(request),
+          signal: request.signal,
+          onError: internalFrameRequests.has(request) ? () => {} : options.onError,
+          nonce: getCspNonce(context),
+          resolveFrame: (src, target, frameContext) =>
+            resolveFrame(context, src, target, frameContext),
+          resolveClientEntry: (entryId, component) =>
+            resolveClientEntry(options.assets, entryId, component),
+        }),
+      )
 
-      return createHtmlResponse(stream, init)
+      let response: Response
+      if (init?.headers == null) {
+        response = new Response(
+          stream,
+          init ? { ...init, headers: DEFAULT_HTML_HEADERS } : { headers: DEFAULT_HTML_HEADERS },
+        )
+      } else {
+        let headers = new Headers(init.headers)
+        if (!headers.has('Content-Type')) {
+          headers.set('Content-Type', 'text/html; charset=UTF-8')
+        }
+        response = new Response(stream, { ...init, headers })
+      }
+
+      renderedRequests.add(request)
+      if (response.body != null) pendingShells.set(response.body, shell)
+      return response
     }
   })
+
+  function waitForShell(request: Request, response: Response): Response | Promise<Response> {
+    if (!renderedRequests.has(request) || response.body == null) {
+      return response
+    }
+    let pending = pendingShells.get(response.body)
+    return pending ? pending.then(() => response) : response
+  }
+
+  return (context, next) => {
+    let result = installRenderer(context, next)
+    return result instanceof Response
+      ? waitForShell(context.request, result)
+      : result.then((response) => waitForShell(context.request, response))
+  }
+}
+
+function startsWithDoctypeBytes(bytes: Uint8Array): boolean {
+  let decoder = new TextDecoder()
+  let prefix = decoder.decode(bytes.subarray(0, DOCTYPE_SNIFF_BYTES), { stream: true })
+  if (bytes.length > DOCTYPE_SNIFF_BYTES && prefix.trimStart().length < '<!doctype html'.length) {
+    prefix += decoder.decode(bytes.subarray(DOCTYPE_SNIFF_BYTES), { stream: true })
+  }
+  return /^\s*<!doctype html/i.test(prefix)
+}
+
+// The first chunk from renderToStream() contains the whole shell, so shell render errors reject
+// the first read. Prepending DOCTYPE here avoids a second wrapper stream from createHtmlResponse().
+function trackShell(source: ReadableStream<Uint8Array>): {
+  stream: ReadableStream<Uint8Array>
+  shell: Promise<void>
+} {
+  let reader = source.getReader()
+  let firstRead: Promise<ReadableStreamReadResult<Uint8Array>> | undefined = reader.read()
+  let shell = firstRead.then(() => {})
+  // Responses that never reach the middleware still error through their body.
+  shell.catch(() => {})
+
+  let stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let isFirst = firstRead !== undefined
+      let read = firstRead ?? reader.read()
+      firstRead = undefined
+      let result = await read
+      if (result.done) {
+        if (isFirst) controller.enqueue(DOCTYPE_BYTES.slice())
+        controller.close()
+        return
+      }
+      if (isFirst && !startsWithDoctypeBytes(result.value)) {
+        let combined = new Uint8Array(DOCTYPE_BYTES.byteLength + result.value.byteLength)
+        combined.set(DOCTYPE_BYTES, 0)
+        combined.set(result.value, DOCTYPE_BYTES.byteLength)
+        controller.enqueue(combined)
+      } else {
+        controller.enqueue(result.value)
+      }
+    },
+    cancel(reason) {
+      // Absorb rejections when inner middleware cancels an already-errored shell body to replace it.
+      return reader.cancel(reason).catch(() => {})
+    },
+  })
+
+  return { stream, shell }
 }
 
 function getTopFrameSrc(request: Request): string {
@@ -107,7 +199,7 @@ async function resolveFrame(
   let topFrameSrc = frameContext?.topFrameSrc ?? getTopFrameSrc(context.request)
   let frameUrl = new URL(src, currentFrameSrc)
   let headers = createFrameRequestHeaders(context.headers, target, topFrameSrc)
-  let response = await followFrameRedirects(context, frameUrl, headers)
+  let response = await followFrameRedirects(context, frameUrl, headers, frameContext?.nonce)
 
   if (!isHtmlResponse(response)) {
     throw new Error('Frame response must be HTML')
@@ -155,6 +247,7 @@ async function followFrameRedirects(
   context: RenderRequestContext,
   initialUrl: URL,
   headers: Headers,
+  nonce: string | undefined,
 ): Promise<Response> {
   let url = initialUrl
 
@@ -169,6 +262,7 @@ async function followFrameRedirects(
       signal: context.request.signal,
     })
     internalFrameRequests.add(request)
+    if (nonce !== undefined) inheritCspNonce(request, nonce)
     let response = await context.router.fetch(request)
     let location = response.headers.get('Location')
 
@@ -197,11 +291,13 @@ function createCrossOriginFrameHeaders(headers: Headers): Headers {
   return crossOriginHeaders
 }
 
-async function resolveClientEntry(
+function resolveClientEntry(
   assets: Pick<AssetServer, 'getScriptEntry'> | undefined,
   entryId: string,
   component: { readonly name: string },
-): Promise<{ href: string; importMap?: ImportMapData; exportName: string; preloads?: string[] }> {
+):
+  | { href: string; importMap?: ImportMapData; exportName: string; preloads?: string[] }
+  | Promise<{ href: string; importMap?: ImportMapData; exportName: string; preloads?: string[] }> {
   let hashIndex = entryId.lastIndexOf('#')
   let sourceId = hashIndex === -1 ? entryId : entryId.slice(0, hashIndex)
   let explicitExportName = hashIndex === -1 ? '' : entryId.slice(hashIndex + 1)
@@ -215,9 +311,12 @@ async function resolveClientEntry(
     }
     if (!exportName) throw createMissingExportNameError(entryId, true)
 
-    let { href, importMap, preloads } = await assets.getScriptEntry(sourceId)
-
-    return { href, importMap, exportName, preloads }
+    return assets.getScriptEntry(sourceId).then(({ href, importMap, preloads }) => ({
+      href,
+      importMap,
+      exportName,
+      preloads,
+    }))
   }
 
   if (!exportName) throw createMissingExportNameError(entryId, assets != null)

@@ -6,7 +6,11 @@ export interface MatcherLimits {
   /** Maximum combined size of all patterns, measured in UTF-8 bytes. Defaults to 16,777,216. */
   maxMatcherSize: number
 
-  /** Maximum aggregate work performed by one URL match. Defaults to 1,000,000. */
+  /**
+   * Maximum aggregate work performed by one URL match. Defaults to 1,000,000.
+   *
+   * @deprecated Match work budgeting uses a built-in default and will no longer be configurable in a future major release. Rely on the default limit instead of passing `limits.maxMatchWork`.
+   */
   maxMatchWork: number
 }
 
@@ -50,18 +54,17 @@ export type MatchWorkBudget = {
   actual: number
 }
 
-export function createMatchWorkBudget(maximum: number): MatchWorkBudget {
-  return { maximum, actual: 0 }
-}
-
 export function consumeMatchWork(budget: MatchWorkBudget, count: number): void {
   let actual = budget.actual + count
-  if (!Number.isSafeInteger(actual)) actual = Number.MAX_SAFE_INTEGER
-  checkMatcherLimit('maxMatchWork', budget.maximum, actual)
+  if (actual > budget.maximum) {
+    if (!Number.isSafeInteger(actual)) actual = Number.MAX_SAFE_INTEGER
+    throw new MatcherResourceError({ limit: 'maxMatchWork', maximum: budget.maximum, actual })
+  }
   budget.actual = actual
 }
 
 export function resolveMatcherLimits(limits?: Partial<MatcherLimits>): MatcherLimits {
+  if (limits === undefined) return defaultMatcherLimits
   let result = { ...defaultMatcherLimits, ...limits }
   for (let [limit, maximum] of Object.entries(result)) {
     if (!Number.isSafeInteger(maximum) || maximum < 0) {

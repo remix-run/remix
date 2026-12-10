@@ -2,6 +2,61 @@
 
 This is the changelog for [`assets`](https://github.com/remix-run/remix/tree/main/packages/assets). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.4
+
+### Patch Changes
+
+- Fix full-page HMR reloads in WebKit rendering stale JavaScript when a module had been preloaded. With HMR enabled, the asset server now sends `Vary: *` on compiled JavaScript responses to WebKit so the browser always requests current modules. This can add a request for a preloaded dependency, and because the Cache API rejects responses with `Vary: *`, a service worker can't cache these development scripts in WebKit. ([#12392](https://github.com/remix-run/remix/pull/12392))
+
+- Account for injected HMR setup code in source maps for modules that use `import.meta.hot`. ([#12402](https://github.com/remix-run/remix/pull/12402))
+
+- Improve compilation throughput, warm response latency, and memory usage across scripts, styles, and cached file transforms. Cold `getScriptEntry()` and `getPreloads()` calls now compute the optimized module graph once and resolve/emit dependencies concurrently, warm `getScriptEntry()` calls avoid `structuredClone`, watch mode no longer clears the `oxc-resolver` cache on every module with a bare import, and active browser HMR channels no longer spawn a second `chokidar` watcher. ([#12469](https://github.com/remix-run/remix/pull/12469))
+
+  Reduce memory retention by releasing intermediate transform state after emit when `watch` is `false`, bounding emitted script and style caches with an LRU byte limit, skipping duplicate `.map` assets when `sourceMaps` is `'inline'`, and avoiding redundant body hashing on `createFsFileCache()` hits. Asset responses now include `Content-Length` on `200` and `HEAD` responses and `Cache-Control` on `304` responses.
+
+- Fix asset source maps attributing explicitly unmapped generated code to preceding authored source locations after loader transforms or minification. ([#12397](https://github.com/remix-run/remix/pull/12397))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`file-storage@1.0.2`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.2)
+  - [`headers@1.1.2`](https://github.com/remix-run/remix/releases/tag/headers@1.1.2)
+  - [`mime@1.0.1`](https://github.com/remix-run/remix/releases/tag/mime@1.0.1)
+
+## v1.0.3
+
+### Patch Changes
+
+- Fix CSS `@import` resolution failing with a raw `ENOTDIR` error when an import path passes through a file, such as `@import "./theme.css/dark.css"`. These imports now report `IMPORT_RESOLUTION_FAILED`, matching script imports and other missing CSS imports. ([#12282](https://github.com/remix-run/remix/pull/12282))
+
+- Fix barrel file import optimisation downloading unused modules in nested import graphs. Imports added to preserve execution order could bring back an entire barrel that a nested import had already been optimised to bypass. These imports now request only the implementation modules needed to preserve that order. ([#12296](https://github.com/remix-run/remix/pull/12296))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.1`](https://github.com/remix-run/remix/releases/tag/headers@1.1.1)
+
+## v1.0.2
+
+### Patch Changes
+
+- Fix browser HMR updates introducing new imports being blocked by nonce-based Content Security Policies. New import maps retain the startup managed import map's nonce, falling back to the document render nonce. ([#12098](https://github.com/remix-run/remix/pull/12098))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`file-storage@1.0.1`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.1)
+  - [`headers@1.1.0`](https://github.com/remix-run/remix/releases/tag/headers@1.1.0)
+
+## v1.0.1
+
+### Patch Changes
+
+- Reduce server rendering work by caching `getScriptEntry()` metadata between calls. A warm lookup now takes about 3 µs instead of 210 µs and no longer touches the filesystem. Watched file changes and browser HMR events clear the cache, failed requests can be retried, and each caller receives a separate copy of the metadata. ([#12005](https://github.com/remix-run/remix/pull/12005))
+
+- Ensure script entries requested after an HMR update use current cache-busting URLs. ([#11980](https://github.com/remix-run/remix/pull/11980))
+
+- Avoid competing frame refreshes when a browser HMR update requires a full page reload. Server updates now wait for pending browser updates before refreshing server-rendered content. ([#11930](https://github.com/remix-run/remix/pull/11930))
+
+- Reduce rebuild work in watch mode. When a watched script changes, modules that import it are no longer transformed again because their own source did not change, and barrel file import analysis reuses its results for unchanged modules instead of parsing them again. In a benchmark that edits a widely imported module, each edit now runs about 2 transforms instead of 38 and rebuilds in 21 ms instead of 30 ms. ([#12010](https://github.com/remix-run/remix/pull/12010))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.0.1`](https://github.com/remix-run/remix/releases/tag/headers@1.0.1)
+
 ## v1.0.0
 
 ### Major Changes

@@ -114,6 +114,34 @@ describe('openLazyFile', () => {
     assert.equal(new TextDecoder().decode(combined), 'streaming content')
   })
 
+  it('closes the file when a stream is canceled after a partial read', async (t) => {
+    let filePath = createTestFile('large.txt', 'x'.repeat(1024 * 1024))
+    let destroy = t.mock.method(fs.ReadStream.prototype, 'destroy')
+
+    let reader = openLazyFile(filePath).stream().getReader()
+    await reader.read()
+    await reader.cancel()
+
+    let streams = new Set(destroy.mock.calls.map((call) => call.result as fs.ReadStream))
+    assert.equal(streams.size, 1)
+    let [readStream] = streams
+    assert.equal(readStream.path, filePath)
+    assert.equal(readStream.closed, true)
+  })
+
+  it('does not open the file until the stream is read', async (t) => {
+    let filePath = createTestFile('test.txt', 'hello world')
+    let construct = t.mock.method(fs.ReadStream.prototype, '_construct')
+
+    let reader = openLazyFile(filePath).stream().getReader()
+    assert.equal(construct.mock.callCount(), 0)
+
+    let { value } = await reader.read()
+    assert.equal(construct.mock.callCount(), 1)
+    assert.equal(new TextDecoder().decode(value), 'hello world')
+    assert.equal((await reader.read()).done, true)
+  })
+
   it('handles empty files', async () => {
     let filePath = createTestFile('empty.txt', '')
 

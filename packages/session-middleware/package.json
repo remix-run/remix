@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/session-middleware",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "description": "Middleware for managing sessions with cookie-based storage",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -52,7 +52,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

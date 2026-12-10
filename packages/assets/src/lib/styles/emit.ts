@@ -4,16 +4,11 @@ import {
   createAssetServerCompilationError,
   isAssetServerCompilationError,
 } from '../compilation-error.ts'
-import { formatFingerprintedPathname, hashContent } from '../fingerprint.ts'
+import { createEmittedAsset, formatFingerprintedPathname } from '../fingerprint.ts'
+import type { EmittedAsset } from '../fingerprint.ts'
 import { composeSourceMaps } from '../source-maps.ts'
 import type { AssetServerCompilationError } from '../compilation-error.ts'
 import type { ResolvedStyle } from './resolve.ts'
-
-export type EmittedAsset = {
-  content: string
-  etag: string
-  fingerprint: string
-}
 
 export type EmittedStyle = {
   code: EmittedAsset
@@ -48,18 +43,17 @@ export async function emitResolvedStyle(
   try {
     let rewriteResult = await rewriteDependencies(resolvedStyle, options)
     let finalCode = rewriteResult.code
-    let sourceMap = rewriteResult.sourceMap
-      ? await createEmittedAsset(rewriteResult.sourceMap)
-      : null
+    let sourceMap: EmittedAsset | null = null
 
     if (rewriteResult.sourceMap) {
       if (options.sourceMaps === 'inline') {
         let encoded = Buffer.from(rewriteResult.sourceMap).toString('base64')
         finalCode += `\n/*# sourceMappingURL=data:application/json;base64,${encoded} */`
       } else if (options.sourceMaps === 'external') {
+        sourceMap = await createEmittedAsset(rewriteResult.sourceMap)
         finalCode += `\n/*# sourceMappingURL=${formatFingerprintedPathname(
           resolvedStyle.stableUrlPathname,
-          options.fingerprintAssets && sourceMap ? sourceMap.fingerprint : null,
+          options.fingerprintAssets ? sourceMap.fingerprint : null,
         )}.map */`
       }
     }
@@ -101,10 +95,8 @@ async function rewriteDependencies(
     }
   }
 
-  let rewrittenSource = new MagicString(resolvedStyle.rawCode)
-
-  for (let dependency of resolvedStyle.dependencies) {
-    let replacement =
+  let replacementResults = await Promise.allSettled(
+    resolvedStyle.dependencies.map(async (dependency) =>
       dependency.kind === 'external'
         ? dependency.replacement
         : dependency.kind === 'style'
@@ -114,7 +106,25 @@ async function rewriteDependencies(
                 transform: dependency.requestTransform,
               }),
               dependency.suffix,
-            )
+            ),
+    ),
+  )
+
+  let rewrittenSource = new MagicString(resolvedStyle.rawCode)
+  let rewrittenPlaceholders = new Set<string>()
+
+  for (let index = 0; index < resolvedStyle.dependencies.length; index++) {
+    let dependency = resolvedStyle.dependencies[index]
+    let replacementResult = replacementResults[index]
+    if (replacementResult.status === 'rejected') {
+      throw replacementResult.reason
+    }
+
+    if (rewrittenPlaceholders.has(dependency.placeholder)) {
+      continue
+    }
+    rewrittenPlaceholders.add(dependency.placeholder)
+
     let start = resolvedStyle.rawCode.indexOf(dependency.placeholder)
     if (start < 0) {
       throw createAssetServerCompilationError(
@@ -125,7 +135,17 @@ async function rewriteDependencies(
       )
     }
 
-    rewrittenSource.overwrite(start, start + dependency.placeholder.length, replacement)
+    while (start >= 0) {
+      rewrittenSource.overwrite(
+        start,
+        start + dependency.placeholder.length,
+        replacementResult.value,
+      )
+      start = resolvedStyle.rawCode.indexOf(
+        dependency.placeholder,
+        start + dependency.placeholder.length,
+      )
+    }
   }
 
   return {
@@ -191,15 +211,6 @@ async function getServedFileUrl(
     }
 
     throw error
-  }
-}
-
-async function createEmittedAsset(content: string): Promise<EmittedAsset> {
-  let fingerprint = await hashContent(content)
-  return {
-    content,
-    etag: `W/"${fingerprint}"`,
-    fingerprint,
   }
 }
 

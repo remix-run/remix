@@ -2,6 +2,47 @@
 
 This is the changelog for [`response`](https://github.com/remix-run/remix/tree/main/packages/response). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.4
+
+### Patch Changes
+
+- Fix `compressStream()`, used by `compressResponse()` and the `compression()` middleware, buffering the entire compressed response in memory when the client reads slowly. Compression now pauses the source stream until the client catches up. Cancelling a compressed response after its source stream finished also no longer throws a `TypeError`. ([#12426](https://github.com/remix-run/remix/pull/12426))
+
+- Combine prepended DOCTYPE bytes into the first chunk of streamed `createHtmlResponse()` responses, forward stream cancellation to the underlying reader, and avoid unnecessary `Headers` and `TextEncoder` allocations. ([#12463](https://github.com/remix-run/remix/pull/12463))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.2`](https://github.com/remix-run/remix/releases/tag/headers@1.1.2)
+  - [`mime@1.0.1`](https://github.com/remix-run/remix/releases/tag/mime@1.0.1)
+
+## v1.0.3
+
+### Patch Changes
+
+- Fix `compressResponse()` returning `406 Not Acceptable` when the client lists only encodings the server does not support, such as `Accept-Encoding: gzip` with `encodings: ['br']`. An unlisted `identity` encoding is acceptable, so the response is now sent uncompressed. Responses are still rejected when the client refuses `identity` with `identity;q=0` or `*;q=0`. ([#12297](https://github.com/remix-run/remix/pull/12297))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.1`](https://github.com/remix-run/remix/releases/tag/headers@1.1.1)
+
+## v1.0.2
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.0`](https://github.com/remix-run/remix/releases/tag/headers@1.1.0)
+
+## v1.0.1
+
+### Patch Changes
+
+- `createFileResponse()` now ignores valid range requests on empty files and returns `416 Range Not Satisfiable` for zero-length suffix ranges on nonempty files, avoiding invalid partial responses. ([#12043](https://github.com/remix-run/remix/pull/12043))
+
+- Reduce memory use when streaming HTML by checking a short prefix for a doctype instead of decoding the whole first chunk. Leading whitespace and declarations that cross the prefix boundary continue to work. ([#12016](https://github.com/remix-run/remix/pull/12016))
+
+- `createFileResponse()` now ignores unsupported `Range` units and returns the full file instead of interpreting those ranges as byte ranges. ([#12045](https://github.com/remix-run/remix/pull/12045))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.0.1`](https://github.com/remix-run/remix/releases/tag/headers@1.0.1)
+
 ## v1.0.0
 
 ### Major Changes

@@ -1,5 +1,5 @@
 import * as fs from 'node:fs'
-import * as fsp from 'node:fs/promises'
+import fsp from 'node:fs/promises'
 import * as path from 'node:path'
 
 import { createSession, type SessionData } from '../session.ts'
@@ -55,13 +55,67 @@ export function createFsSessionStorage(
   }
 
   async function deleteFile(id: string): Promise<void> {
+    let file = await getFilePath(id)
+    await queueFileMutation(file, () =>
+      retryFileInUse(async () => {
+        try {
+          await fsp.unlink(file)
+        } catch (error) {
+          if (!isNoEntityError(error)) {
+            throw error
+          }
+        }
+      }),
+    )
+  }
+
+  // Writing in place lets overlapping saves of one session interleave into invalid JSON, and lets
+  // reads see a truncated file. Renaming a complete file over the old one replaces it in one step.
+  async function writeFileAtomically(file: string, content: string): Promise<void> {
+    let mode = await readFileMode(file)
+    // The same directory keeps the rename on one filesystem, where it is atomic.
+    let tempFile = `${file}.${crypto.randomUUID()}.tmp`
+    let handle = await fsp.open(tempFile, 'wx', mode)
+
     try {
-      await fsp.unlink(await getFilePath(id))
+      try {
+        // Restore the existing mode even if the process umask has changed since the last write.
+        if (mode !== undefined) await handle.chmod(mode)
+        await handle.writeFile(content, 'utf-8')
+      } finally {
+        await handle.close()
+      }
+      await replaceFile(tempFile, file)
     } catch (error) {
-      if (!isNoEntityError(error)) {
-        throw error
+      await fsp.rm(tempFile, { force: true }).catch(() => {})
+      throw error
+    }
+  }
+
+  // Windows refuses to replace or delete a file while it is open, and a visitor's overlapping
+  // requests can access their session file with reads, replaces, and deletes. So in this process
+  // each replace or delete waits for earlier mutations of that file, and reads that start meanwhile
+  // wait for pending mutations. Reads already open when a mutation starts close within milliseconds,
+  // which its retries outlast.
+  let pendingMutations = new Map<string, Promise<void>>()
+
+  function queueFileMutation(file: string, mutation: () => Promise<void>): Promise<void> {
+    let operation = (pendingMutations.get(file) ?? Promise.resolve()).then(mutation)
+    let settled = operation.then(release, release)
+    pendingMutations.set(file, settled)
+    return operation
+
+    function release() {
+      if (pendingMutations.get(file) === settled) {
+        pendingMutations.delete(file)
       }
     }
+  }
+
+  function replaceFile(source: string, destination: string): Promise<void> {
+    return queueFileMutation(destination, () =>
+      retryFileInUse(() => fsp.rename(source, destination)),
+    )
   }
 
   return {
@@ -71,14 +125,18 @@ export function createFsSessionStorage(
       if (id) {
         try {
           let file = await getFilePath(id)
+          await pendingMutations.get(file)
           let content = await fsp.readFile(file, 'utf-8')
           let data = JSON.parse(content) as SessionData
           return createSession(id, data)
         } catch (error) {
-          if (!isNoEntityError(error)) {
+          // A crash during a save, or an earlier version's overlapping saves, can leave a file
+          // that isn't valid JSON. Its data is gone, so treat it as missing rather than failing
+          // every request that sends this cookie.
+          if (!isNoEntityError(error) && !(error instanceof SyntaxError)) {
             throw error
           }
-          // File doesn't exist, fall through to create new session
+          // Fall through to create new session
         }
       }
 
@@ -96,13 +154,42 @@ export function createFsSessionStorage(
       if (session.dirty) {
         let file = await getFilePath(session.id)
         await fsp.mkdir(path.dirname(file), { recursive: true })
-        await fsp.writeFile(file, JSON.stringify(session.data), 'utf-8')
+        await writeFileAtomically(file, JSON.stringify(session.data))
         return session.id
       }
 
       return null
     },
   }
+}
+
+// On Windows, a replace or delete can still meet a file that another handle has open, such as a
+// virus scanner's or another process's, so it retries for about a second before failing the save.
+async function retryFileInUse(operation: () => Promise<void>): Promise<void> {
+  for (let delay = 10; ; delay *= 2) {
+    try {
+      return await operation()
+    } catch (error) {
+      if (process.platform !== 'win32' || delay > 640 || !isFileInUseError(error)) {
+        throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
+async function readFileMode(file: string): Promise<number | undefined> {
+  try {
+    return (await fsp.stat(file)).mode & 0o777
+  } catch (error) {
+    if (isNoEntityError(error)) return undefined
+    throw error
+  }
+}
+
+function isFileInUseError(error: unknown): boolean {
+  let code = error instanceof Error && 'code' in error ? error.code : undefined
+  return code === 'EACCES' || code === 'EBUSY' || code === 'EPERM'
 }
 
 function isNoEntityError(error: unknown): error is NodeJS.ErrnoException & { code: 'ENOENT' } {

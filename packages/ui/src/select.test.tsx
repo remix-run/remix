@@ -1,14 +1,14 @@
 import { expect } from '@remix-run/assert'
-import { afterEach, beforeEach, describe, it, mock, type FakeTimers } from '@remix-run/test'
+import { afterEach, beforeEach, describe, it, mock } from '@remix-run/test'
 
 import { createRoot, on, type Handle, type Props, type RemixNode } from '@remix-run/component'
 
 import * as popover from '@remix-run/ui/popover'
 import { onSelectChange, SelectChangeEvent } from './select.tsx'
 import * as select from './select.tsx'
+import { holdAnimationFrames } from './test/animation-frames.ts'
+import { settle } from './test/settle.ts'
 
-const flashDurationMs = 60
-const defaultLabelSwapDelayMs = 75
 let roots: ReturnType<typeof createRoot>[] = []
 const unsetDefaultValue = undefined
 
@@ -30,31 +30,24 @@ function TestSelect(
     defaultLabel: string
     defaultValue?: string | null
     id?: string
-    labelSwapDelayMs?: number
     mix?: Props<'button'>['mix']
     name?: string
     type?: 'button' | 'submit' | 'reset'
   }>,
 ): () => RemixNode {
   return () => {
-    let { children, defaultLabel, defaultValue, id, labelSwapDelayMs, mix, name, type } =
-      handle.props
+    let { children, defaultLabel, defaultValue, id, mix, name, type } = handle.props
 
     return (
-      <select.Context
-        defaultLabel={defaultLabel}
-        defaultValue={defaultValue}
-        labelSwapDelayMs={labelSwapDelayMs}
-        name={name}
-      >
+      <select.Context defaultLabel={defaultLabel} defaultValue={defaultValue} name={name}>
         <button id={id} type={type ?? 'button'} mix={[select.trigger(), mix]}>
           <SelectLabel />
         </button>
-        <popover.Context>
+        <select.PopoverContext>
           <div mix={select.popover()}>
             <div mix={select.list()}>{children}</div>
           </div>
-        </popover.Context>
+        </select.PopoverContext>
         {name && <input mix={select.hiddenInput()} />}
       </select.Context>
     )
@@ -62,13 +55,7 @@ function TestSelect(
 }
 
 function TestOption(
-  handle: Handle<{
-    children?: RemixNode
-    disabled?: boolean
-    label: string
-    textValue?: select.SelectOptionProps['textValue']
-    value: string
-  }>,
+  handle: Handle<Props<'div'> & Parameters<typeof select.option>[0]>,
 ): () => RemixNode {
   return () => {
     let { children, disabled, label, textValue, value } = handle.props
@@ -110,7 +97,7 @@ function getTrigger(container: HTMLElement) {
 }
 
 function getSurface(container: HTMLElement) {
-  return container.querySelector('[popover]') as HTMLElement
+  return container.querySelector('[data-popover]') as HTMLElement
 }
 
 function getHiddenInput(container: HTMLElement) {
@@ -135,25 +122,6 @@ function key(target: HTMLElement, key: string) {
   target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }))
 }
 
-async function settle(root: ReturnType<typeof createRoot>) {
-  await Promise.resolve()
-  root.flush()
-  await Promise.resolve()
-  root.flush()
-}
-
-async function settleFrames(root: ReturnType<typeof createRoot>) {
-  await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        resolve()
-      })
-    })
-  })
-
-  await settle(root)
-}
-
 async function openSelect(
   container: HTMLElement,
   root: ReturnType<typeof createRoot>,
@@ -167,28 +135,18 @@ async function openSelect(
     click(trigger)
   }
 
-  await settleFrames(root)
+  await settle(root)
 }
 
 async function finishCloseTransition(surface: HTMLElement) {
-  await Promise.resolve()
   surface.dispatchEvent(new TransitionEvent('transitionrun', { propertyName: 'opacity' }))
   surface.dispatchEvent(new TransitionEvent('transitionend', { propertyName: 'opacity' }))
-  await Promise.resolve()
 }
 
-let timers!: FakeTimers
 let scrollIntoViewSpy: ReturnType<typeof mock.method>
 
-async function finishSelectUpdate(
-  surface: HTMLElement,
-  root: ReturnType<typeof createRoot>,
-  labelSwapDelayMs = defaultLabelSwapDelayMs,
-) {
-  await timers.advanceAsync(flashDurationMs)
+async function finishSelectUpdate(surface: HTMLElement, root: ReturnType<typeof createRoot>) {
   await finishCloseTransition(surface)
-  await settle(root)
-  await timers.advanceAsync(labelSwapDelayMs)
   await settle(root)
 }
 
@@ -226,7 +184,8 @@ describe('Select', () => {
     expect(react.getAttribute('aria-selected')).toBe('true')
   })
 
-  it('supports lower-level composition while keeping defaultLabel before selection settles', async (t) => {
+  it('shows the chosen label when options are rendered by a nested component', async (t) => {
+    holdAnimationFrames(t)
     function SelectValue(handle: Handle) {
       let context = handle.context.get(select.Context)
 
@@ -247,13 +206,13 @@ describe('Select', () => {
         <button type="button" mix={select.trigger()}>
           <SelectValue />
         </button>
-        <popover.Context>
+        <select.PopoverContext>
           <div mix={select.popover()}>
             <div mix={select.list()}>
               <Indirection />
             </div>
           </div>
-        </popover.Context>
+        </select.PopoverContext>
       </select.Context>,
     )
     let trigger = getTrigger(container)
@@ -263,86 +222,60 @@ describe('Select', () => {
 
     await openSelect(container, root)
 
-    timers = t.useFakeTimers()
-
     let feature = getOptionByText(container, 'Feature')
     click(feature)
     await settle(root)
 
-    expect(feature.getAttribute('data-select-flash')).toBe('true')
-    expect(trigger.textContent).toContain('Select a type')
+    expect(trigger.textContent).toContain('Feature')
 
     await finishSelectUpdate(surface, root)
 
     expect(trigger.textContent).toContain('Feature')
   })
 
-  it('commits Option.label to the trigger after the flash, close transition, and label delay', async (t) => {
-    let { container, root } = renderApp(renderSelect())
+  it('shows the chosen label before the popup finishes closing', async (t) => {
+    holdAnimationFrames(t)
+    let changes: SelectChangeEvent[] = []
+    let { container, root } = renderApp(
+      <form>
+        <div
+          mix={onSelectChange((event) => {
+            changes.push(event)
+          })}
+        >
+          {renderSelect({ name: 'framework' })}
+        </div>
+      </form>,
+    )
+    let form = container.querySelector('form') as HTMLFormElement
     let trigger = getTrigger(container)
     let surface = getSurface(container)
+    let hiddenInput = getHiddenInput(container)
 
     expect(trigger.textContent).toContain('Select a framework')
-    expect(surface.matches(':popover-open')).toBe(false)
+    expect(surface.matches('[data-open]')).toBe(false)
 
     await openSelect(container, root)
-
-    timers = t.useFakeTimers()
 
     let react = getOptionByText(container, 'React')
     click(react)
     await settle(root)
 
-    expect(react.getAttribute('data-select-flash')).toBe('true')
-    expect(trigger.textContent).toContain('Select a framework')
-    expect(surface.matches(':popover-open')).toBe(true)
+    expect(surface.matches('[data-open]')).toBe(false)
+    expect(trigger.textContent).toContain('React framework')
+    expect(trigger.textContent).not.toContain('React Router framework')
+    expect(trigger.getAttribute('aria-describedby')).toBe(react.id)
+    expect(hiddenInput.value).toBe('react')
+    expect(new FormData(form).get('framework')).toBe('react')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.label).toBe('React framework')
+    expect(changes[0]?.value).toBe('react')
 
     await finishSelectUpdate(surface, root)
 
     expect(trigger.textContent).toContain('React framework')
-    expect(trigger.textContent).not.toContain('React Router framework')
-    expect(trigger.getAttribute('aria-describedby')).toBe(react.id)
-    expect(surface.matches(':popover-open')).toBe(false)
-  })
-
-  it('supports a custom label swap delay on the primitive context', async (t) => {
-    let { container, root } = renderApp(
-      <TestSelect
-        defaultLabel="Select a framework"
-        defaultValue={unsetDefaultValue}
-        labelSwapDelayMs={100}
-      >
-        <TestOption label="Remix framework" value="remix">
-          Remix
-        </TestOption>
-        <TestOption label="React framework" value="react">
-          React
-        </TestOption>
-      </TestSelect>,
-    )
-    let trigger = getTrigger(container)
-    let surface = getSurface(container)
-
-    await openSelect(container, root)
-
-    timers = t.useFakeTimers()
-
-    let react = getOptionByText(container, 'React')
-    click(react)
-    await settle(root)
-    await timers.advanceAsync(flashDurationMs)
-    await finishCloseTransition(surface)
-    await settle(root)
-
-    await timers.advanceAsync(99)
-    await settle(root)
-
-    expect(trigger.textContent).toContain('Select a framework')
-
-    await timers.advanceAsync(1)
-    await settle(root)
-
-    expect(trigger.textContent).toContain('React framework')
+    expect(surface.matches('[data-open]')).toBe(false)
+    expect(changes).toHaveLength(1)
   })
 
   it('opens on click, syncs min-width, moves focus into the list, and restores focus on escape', async () => {
@@ -366,18 +299,18 @@ describe('Select', () => {
     expect(trigger.getAttribute('aria-controls')).toBe(list.id)
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(surface.style.minWidth).toBe('212px')
-    expect(surface.matches(':popover-open')).toBe(true)
+    expect(surface.matches('[data-open]')).toBe(true)
     expect(document.activeElement).toBe(list)
 
     key(list, 'Escape')
-    await settleFrames(root)
+    await settle(root)
 
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
-    expect(surface.matches(':popover-open')).toBe(false)
+    expect(surface.matches('[data-open]')).toBe(false)
     expect(document.activeElement).toBe(trigger)
   })
 
-  it('lets an outer popover focus the Select trigger with popover.focusOnShow()', async () => {
+  it('lets an outer popover focus the select trigger with popover.focusOnShow()', async () => {
     function OuterPopoverWithSelect(handle: Handle) {
       let open = false
 
@@ -397,27 +330,29 @@ describe('Select', () => {
             Open filters
           </button>
 
-          <div
-            id="outer-surface"
-            mix={popover.surface({
-              open,
-              onHide() {
-                open = false
-                void handle.update()
-              },
-            })}
-          >
-            <TestSelect
-              id="grouping"
-              defaultLabel="No grouping"
-              defaultValue="none"
-              mix={popover.focusOnShow()}
+          <popover.SurfaceContext>
+            <div
+              id="outer-surface"
+              mix={popover.surface({
+                open,
+                onHide() {
+                  open = false
+                  void handle.update()
+                },
+              })}
             >
-              <TestOption label="No grouping" value="none" />
-              <TestOption label="Status" value="status" />
-              <TestOption label="Priority" value="priority" />
-            </TestSelect>
-          </div>
+              <TestSelect
+                id="grouping"
+                defaultLabel="No grouping"
+                defaultValue="none"
+                mix={popover.focusOnShow()}
+              >
+                <TestOption label="No grouping" value="none" />
+                <TestOption label="Status" value="status" />
+                <TestOption label="Priority" value="priority" />
+              </TestSelect>
+            </div>
+          </popover.SurfaceContext>
         </popover.Context>
       )
     }
@@ -428,7 +363,7 @@ describe('Select', () => {
 
     outerTrigger.focus()
     click(outerTrigger)
-    await settleFrames(root)
+    await settle(root)
 
     expect(document.activeElement).toBe(selectTrigger)
   })
@@ -453,7 +388,7 @@ describe('Select', () => {
     key(trigger, 'r')
     await settle(root)
 
-    expect(surface.matches(':popover-open')).toBe(false)
+    expect(surface.matches('[data-open]')).toBe(false)
     expect(trigger.textContent).toContain('Remix framework')
     expect(trigger.getAttribute('aria-describedby')).toBe(remix.id)
     expect(remix.getAttribute('aria-selected')).toBe('true')
@@ -508,7 +443,7 @@ describe('Select', () => {
     expect(staging.getAttribute('data-highlighted')).toBe('true')
 
     key(list, 'Escape')
-    await settleFrames(root)
+    await settle(root)
 
     expect(document.activeElement).toBe(trigger)
 
@@ -522,6 +457,7 @@ describe('Select', () => {
   })
 
   it('participates in formdata with hidden input', async (t) => {
+    holdAnimationFrames(t)
     let { container, root } = renderApp(
       <form>
         <TestSelect defaultLabel="Select a framework" name="framework" type="button">
@@ -546,8 +482,6 @@ describe('Select', () => {
 
     await openSelect(container, root)
 
-    timers = t.useFakeTimers()
-
     let react = getOptionByText(container, 'React')
     click(react)
     await settle(root)
@@ -559,6 +493,7 @@ describe('Select', () => {
     expect(formData.get('framework')).toBe('react')
   })
   it('dispatches change event', async (t) => {
+    holdAnimationFrames(t)
     let changes: SelectChangeEvent[] = []
     let { container, root } = renderApp(
       <div
@@ -574,8 +509,6 @@ describe('Select', () => {
 
     await openSelect(container, root)
 
-    timers = t.useFakeTimers()
-
     let react = getOptionByText(container, 'React')
     click(react)
     await settle(root)
@@ -587,6 +520,65 @@ describe('Select', () => {
     expect(changes[0]?.optionId).toBe(react.id)
     expect(changes[0]?.value).toBe('react')
     expect(changes[0]?.target).toBe(trigger)
+  })
+
+  it('lets change handlers read the new form value before the popup finishes closing', async (t) => {
+    let snapshots: Array<{ value: FormDataEntryValue | null; label: string | null }> = []
+    let { container, root } = renderApp(
+      <form
+        mix={onSelectChange((event) => {
+          snapshots.push({
+            value: new FormData(event.currentTarget).get('framework'),
+            label: event.currentTarget.querySelector('button')?.textContent ?? null,
+          })
+        })}
+      >
+        {renderSelect({ name: 'framework' })}
+      </form>,
+    )
+    await openSelect(container, root)
+    let surface = getSurface(container)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('open'))
+    let animation = surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    click(getOptionByText(container, 'React'))
+    await settle(root)
+    await t.waitFor(() => expect(surface.getAttribute('data-state')).toBe('closed'))
+
+    expect(snapshots).toEqual([{ value: 'react', label: 'React framework' }])
+    expect(surface.hasAttribute('data-open')).toBe(true)
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(surface.hasAttribute('data-open')).toBe(false))
+    expect(snapshots).toHaveLength(1)
+  })
+
+  it('does not fire a change event when the selected option is chosen again', async (t) => {
+    holdAnimationFrames(t)
+    let changes: SelectChangeEvent[] = []
+    let { container, root } = renderApp(
+      <div
+        mix={onSelectChange((event) => {
+          changes.push(event)
+        })}
+      >
+        {renderSelect({ defaultValue: 'react' })}
+      </div>,
+    )
+    let trigger = getTrigger(container)
+    let surface = getSurface(container)
+
+    await openSelect(container, root)
+
+    click(getOptionByText(container, 'React'))
+    await settle(root)
+    await finishSelectUpdate(surface, root)
+
+    expect(trigger.textContent).toContain('React framework')
+    expect(surface.matches('[data-open]')).toBe(false)
+    expect(changes).toHaveLength(0)
   })
   it.todo('arrow down/up selects first last when there is no selection')
   it.todo('aria-activedescendant is correctly on open')

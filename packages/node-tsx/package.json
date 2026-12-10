@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/node-tsx",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Run Node.js with TypeScript and JSX syntax support",
   "author": "Michael Jackson <mjjackson@gmail.com>",
   "license": "MIT",
@@ -47,7 +47,7 @@
     "build": "tsc -p tsconfig.build.json",
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
-    "test": "node --disable-warning=ExperimentalWarning --test './src/**/*.test.ts'",
+    "test": "node --disable-warning=ExperimentalWarning --test-reporter=../../scripts/node-test-reporter.ts --test './src/**/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

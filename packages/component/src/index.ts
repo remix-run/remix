@@ -1,9 +1,11 @@
 /// <reference types="dom-navigation" preserve="true" />
 
 // -- Roots --
-export { run } from './runtime/run.ts'
+export { defaultResolveFrame, run } from './runtime/run.ts'
+export type { DefaultResolveFrameOverrides } from './runtime/run.ts'
+export type { FrameCommit, FrameCommitContext } from './runtime/frame.ts'
 export type { AppRuntime, AppRuntimeEventMap, RunInit } from './runtime/run.ts'
-export type { ComponentErrorEvent } from './runtime/error-event.ts'
+export type { ComponentErrorEvent, FrameReloadStartEvent } from './runtime/component.ts'
 
 export { createRoot, createRangeRoot, createScheduler } from './runtime/vdom.ts'
 export type {
@@ -25,7 +27,11 @@ export type {
 } from './runtime/client-entries.ts'
 
 // -- Components --
-export { Fragment, Frame } from './runtime/component.ts'
+export { Fragment, TypedEventTarget, unsafeHTML } from './runtime/vnode.ts'
+export type { UnsafeHTML } from './runtime/vnode.ts'
+export { Portal } from './runtime/portal.ts'
+export { Frame } from './runtime/frame.ts'
+export type { PortalProps } from './runtime/component.ts'
 export type {
   Task,
   Handle,
@@ -36,7 +42,7 @@ export type {
   FrameReloadOptions,
   FrameProps,
 } from './runtime/component.ts'
-export type { LoadModule, ResolveFrame, ResolveFrameOptions } from './runtime/frame.ts'
+export type { LoadModule, ResolveFrame, ResolveFrameOptions } from './runtime/frame-runtime.ts'
 export { spaResponse } from './runtime/spa-response.ts'
 
 // -- Elements/JSX/Props --
@@ -48,20 +54,18 @@ export type {
   Renderable,
   RemixNode,
   Props,
-} from './runtime/jsx.ts'
+} from './runtime/vnode.ts'
 export type { HostProps, LayoutAnimationConfig } from './runtime/dom.ts'
-export { unsafeHTML } from './runtime/unsafe-html.ts'
-export type { UnsafeHTML } from './runtime/unsafe-html.ts'
 export { createMixin } from './runtime/mixins/mixin.ts'
 export type {
   MixinDescriptor,
   MixinFactory,
   MixinHandle,
+  MixinOptions,
   MixinType,
   MixInput,
   MixValue,
 } from './runtime/mixins/mixin.ts'
-export { TypedEventTarget } from './runtime/typed-event-target.ts'
 export type { Dispatched } from './runtime/event-types.ts'
 export { on } from './runtime/mixins/on-mixin.ts'
 export { link } from './runtime/mixins/link-mixin.ts'
@@ -73,4 +77,17 @@ export type { CSSMixinDescriptor } from './style/css-mixin.ts'
 
 // -- Navigation --
 export { navigate } from './runtime/navigation.ts'
-export type { NavigationOptions } from './runtime/navigation.ts'
+export type { NavigationEvent, NavigationOptions } from './runtime/navigation.ts'
+export { updateUrl } from './runtime/update-url.ts'
+export type { UpdateUrlOptions } from './runtime/update-url.ts'
+export { defaultPrefetch, prefetch } from './runtime/prefetch.ts'
+export type {
+  DefaultPrefetchOverrides,
+  PrefetchAnchorOptions,
+  PrefetchFrame,
+  PrefetchFrameOptions,
+  ProcessFrameContext,
+  PrefetchFrameReference,
+  PrefetchOptions,
+  PrefetchReferences,
+} from './runtime/prefetch.ts'

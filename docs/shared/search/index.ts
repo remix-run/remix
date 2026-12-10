@@ -1,3 +1,3 @@
-export { PagefindElements } from './pagefind-elements.tsx'
-export type { PagefindElementsProps } from './pagefind-elements.tsx'
+/// <reference path="./pagefind.d.ts" />
+
 export { shouldLoadPagefind } from './should-load-pagefind.ts'

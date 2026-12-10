@@ -2,6 +2,463 @@
 
 This is the changelog for [`remix`](https://github.com/remix-run/remix/tree/main/packages/remix). It follows [semantic versioning](https://semver.org/).
 
+## v3.4.0
+
+### Minor Changes
+
+- Render children into the document body or a custom container with the new `Portal` component from `remix/component`. In server-rendered apps, portals must be nested within a client entry to render their content. Standalone `createRoot()` apps that don't use `Portal` or `Frame` don't download its renderer. ([#12344](https://github.com/remix-run/remix/pull/12344))
+
+- Deprecated `remix/data-table/sql-helpers`. Custom adapters can continue importing from this path until Data Table removes it in its next major release. The new `@remix-run/data-table/internal/sql-helpers` entry point is reserved for the built-in adapters. ([#12497](https://github.com/remix-run/remix/pull/12497))
+
+- `remix/router` now treats `request.signal` cooperatively. When a request aborts, the router stops running middleware and handlers and rejects with the abort reason, but it waits for work already in progress instead of rejecting immediately. Pass `context.request.signal` to work that should stop when the client disconnects, such as `fetch()` calls and database queries. See the [`@remix-run/fetch-router` changelog](https://github.com/remix-run/remix/blob/main/packages/fetch-router/CHANGELOG.md) for details. ([#12446](https://github.com/remix-run/remix/pull/12446))
+
+- Start Node.js HTTP and HTTPS servers with graceful shutdown and connection draining using `serve()` from `remix/node-fetch-server`, modeled after `Bun.serve()`. Call `server.stop()` to wait for in-flight requests to finish while closing idle and speculative connections, or `server.stop(true)` to close all active connections immediately. ([#12491](https://github.com/remix-run/remix/pull/12491))
+
+- Deprecated `limits.maxMatchWork` in `MatcherOptions` (`MatcherLimits.maxMatchWork`) from `remix/route-pattern`. Rely on the built-in match work safeguard instead of configuring `maxMatchWork`; passing it continues to work in `3.x` and will be removed in a future major release. ([#12499](https://github.com/remix-run/remix/pull/12499))
+
+### Patch Changes
+
+- `remix` now declares Bun 1.4.3 as its minimum supported Bun version in `engines`. Upgrade Bun to 1.4.3 or later before updating if you run Remix on Bun. ([#12367](https://github.com/remix-run/remix/pull/12367))
+
+- Updates to apps created with `remix new`: ([#12499](https://github.com/remix-run/remix/pull/12499))
+  - `server.ts` now uses `serve()` from `remix/node-fetch-server`, closing idle and speculative connections immediately on `SIGINT` or `SIGTERM` and draining active production requests for up to 30 seconds before shutting down.
+  - `hmr.ts` reports HMR port conflicts without starting the app server, avoiding secondary `EPIPE` errors.
+  - The starter welcome page moves inline SVGs into `public/`, simplifies the starter CSS and `PromptButton` component, clarifies `AGENTS.md`, and updates the bundled Remix agent skill with modern browser UI guidance.
+
+  See the [`@remix-run/cli` changelog](https://github.com/remix-run/remix/blob/main/packages/cli/CHANGELOG.md) for details and the `hmr.ts` diff to apply the port-conflict fix to an existing app.
+
+- Rendering, hydration, and navigation fixes in `remix/component`: ([#12441](https://github.com/remix-run/remix/pull/12441))
+  - Client navigations send the page being left as the `Referer`, so servers that redirect back after a form post return to the right page. Links with an explicit `referrerpolicy` and links or forms with `rel="noreferrer"` use native document navigation.
+  - Frame form submissions keep the submit button's name and value when the button is disabled or removed during submission, including in Firefox.
+  - Back and Forward restore scroll positions more reliably in Safari and Firefox when the destination takes time to load.
+  - Reordering elements keeps focus, iframe documents, CSS animations, and open dialogs and popovers intact in browsers that support `moveBefore()`. Custom elements that define `connectedMoveCallback()` receive it for these moves, and frame reloads that reorder surviving client entries or nested frames preserve input focus and selection.
+  - `clientEntry()` components passed as props or children to another `clientEntry()` now hydrate as independent client boundaries, keep their state and event handlers across outer updates and frame reloads, and load dynamically when rendered later on the client (such as inside closed dialogs or portals).
+  - Components nested inside `clientEntry()` props can now read context from a provider in the same props or from `handle.context.set()` on the client entry itself during server rendering.
+  - `css()` emits descriptor and definition at-rules (`@property`, `@font-face`, `@counter-style`, `@font-palette-values`, `@page`, `@position-try`) outside the generated class instead of dropping them, and renders object-valued nested selector keys that do not start with `&`, `@`, `:`, `.`, or `[` (such as `h2` or `'ul:hover &'`) as nested rules instead of `[object Object]`.
+  - Controls disabled in server HTML with `disabled=""` stay disabled after hydration, and an element that replaces a hydrated empty string renders in the right position.
+  - Inputs that render again with `value={undefined}` or `checked={undefined}` keep what the visitor typed or toggled.
+  - Streamed child frames show their content as soon as it arrives, and a frame waiting for preloads no longer stays on its server HTML when a sibling finishes first.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for the complete list.
+
+- Client hydration and rendering in `remix/component` are faster, with no changes to app code. In our 4x CPU-throttled Chromium benchmarks, hydration is 2.1x–2.8x faster and client list and dashboard updates do 15%–30% less scripting work while preserving mismatch patching and DOM behavior. See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details. ([#12465](https://github.com/remix-run/remix/pull/12465))
+
+- The `remix/component` browser runtime is smaller, with no changes to app code. In our measurements, a minimal `createRoot()` app is about 40% smaller minified and gzipped, and an app that hydrates with `run()` is about 10% smaller. Standalone roots and navigation helpers such as `navigate()` only load the code for the features they import, apps served unbundled by `remix/assets` make fewer module requests, and list, frame, and hydration updates do less work. See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details. ([#12441](https://github.com/remix-run/remix/pull/12441))
+
+- Server rendering with `remix/component/server` (`renderToString()` and `renderToStream()`), `remix/middleware/render`, and `remix/response/html` is faster and uses less memory, with no changes to app code. In our benchmarks on Node 24, `renderToString()` throughput improves 2.4x–6.7x and `renderToStream()` improves 1.1x–5.4x while producing identical HTML output, and streamed HTML responses avoid extra wrapper streams and forward stream cancellation to the underlying reader. See the [`@remix-run/component`](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md), [`@remix-run/render-middleware`](https://github.com/remix-run/remix/blob/main/packages/render-middleware/CHANGELOG.md), and [`@remix-run/response`](https://github.com/remix-run/remix/blob/main/packages/response/CHANGELOG.md) changelogs for details. ([#12457](https://github.com/remix-run/remix/pull/12457))
+
+- SVG `xlinkHref` and `xlink:href` props in `remix/component` now render as the SVG2 `href` attribute instead of the namespaced `xlink:href` attribute. Other xlink props, such as `xlinkTitle`, are unchanged. Update any CSS selectors, tests, or scripts that look for `xlink:href` in rendered SVG. ([#12441](https://github.com/remix-run/remix/pull/12441))
+
+- Development and asset pipeline improvements in `remix/assets`, `remix/component-hmr`, and `remix/node-hmr`: ([#12441](https://github.com/remix-run/remix/pull/12441))
+  - `remix/assets` compiles scripts and styles faster, bounds emitted script and style caches and releases intermediate state when `watch` is `false`, avoids spawning a duplicate file watcher under active browser HMR, and includes `Content-Length` on `200`/`HEAD` responses and `Cache-Control` on `304` responses.
+  - Full-page HMR reloads in WebKit no longer render stale JavaScript after a module was preloaded, and idle browser HMR streams in `remix/node-hmr` send heartbeats every 30 seconds so HTTP clients and proxies do not time them out.
+  - Component HMR handles default and destructured parameters, nested declarations, assignments during render, and components that share a variable declaration with other exports. Editing the setup of a component without retained setup bindings or parameters no longer runs its setup twice, and failed edits that throw or reject a top-level `await` keep the last working component implementation.
+  - Source maps account for injected HMR setup code and component HMR transforms, and explicitly unmapped generated code no longer points at the preceding authored source after loader transforms or minification.
+
+  See the [`@remix-run/assets`](https://github.com/remix-run/remix/blob/main/packages/assets/CHANGELOG.md), [`@remix-run/component-hmr`](https://github.com/remix-run/remix/blob/main/packages/component-hmr/CHANGELOG.md), and [`@remix-run/node-hmr`](https://github.com/remix-run/remix/blob/main/packages/node-hmr/CHANGELOG.md) changelogs for details.
+
+- Other fixes and improvements: ([#12441](https://github.com/remix-run/remix/pull/12441))
+  - `compressResponse()` from `remix/response/compress` and the `compression()` middleware from `remix/middleware/compression` no longer buffer the entire compressed response in memory when the client reads slowly.
+  - `detectMimeType()` and `detectContentType()` from `remix/mime` no longer throw for extensions that match inherited object properties, such as `file.constructor`.
+  - `object()` and `record()` from `remix/data-schema` no longer omit keys that passed validation from their results, and exporting `object()` schemas without an explicit type annotation no longer fails TypeScript declaration emit (`TS2883` / `TS4023`).
+  - `LazyBlob` and `LazyFile` from `remix/lazy-file` can be read in supported browsers without native `ReadableStream` async iteration, including Chrome and Edge 123 and Safari 17.5.
+  - `createFetchProxy()` from `remix/fetch-proxy` removes connection-specific headers (including fields named by `Connection`) from upstream responses, and `remix/node-fetch-server` omits connection-specific headers on HTTP/2 responses while logging write failures and closing affected responses when an error response cannot be sent.
+  - `remix/multipart-parser` speeds up boundary search on Bun and runtimes without `Buffer`, reduces per-upload setup work, speeds up parsing when part headers span multiple chunks, and handles headers at `maxHeaderSize` consistently across chunk boundaries.
+
+- `SuperHeaders` from `remix/headers` no longer wraps parsed header values in a `Proxy`, improving read and mutation throughput and returning real class instances for collection headers (`Accept`, `AcceptEncoding`, `AcceptLanguage`, `Cookie`, and `Vary`). Mutations that relied on `Proxy` traps—`delete` and `Object.defineProperty()` on typed fields, direct bracket-index assignment or `.length` truncation on list accessors (`setCookie`, `ifMatch.tags`, `ifNoneMatch.tags`, `range.ranges`), and own-property enumeration (`Object.keys()`, object spread, `JSON.stringify()`) on `SuperHeaders` property wrappers—are no longer intercepted. Assign `undefined` to clear typed fields and use standard array methods on list accessors: ([#12499](https://github.com/remix-run/remix/pull/12499))
+
+  ```diff
+  -delete headers.contentType.charset
+  -headers.setCookie[1] = { name: 'lang', value: 'en' }
+  +headers.contentType.charset = undefined
+  +headers.setCookie.splice(1, 1, { name: 'lang', value: 'en' })
+  ```
+
+  See the [`@remix-run/headers` changelog](https://github.com/remix-run/remix/blob/main/packages/headers/CHANGELOG.md) for details.
+
+- The installed `node_modules/remix/INDEX.md` guide table now lists each guide's `##` section headings with line ranges so readers and coding agents can jump directly to the relevant section of a guide. ([#12478](https://github.com/remix-run/remix/pull/12478))
+
+- Stricter handling of untrusted input. Each of these rejects values that were previously accepted: ([#12441](https://github.com/remix-run/remix/pull/12441))
+  - `remix/node-fetch-server` responds with `400 Bad Request` to requests with a literal backslash in the URL path. Percent-encoded backslashes are still accepted.
+  - `createHref()` from `remix/route-pattern/href`, and the `href()` method of routes from `remix/routes`, throw a `CreateHrefError` when a pathname variable produces a standalone `.` or `..` segment, which could otherwise resolve to a different route.
+  - `bigint()` from `remix/data-schema/coerce` fails validation for strings longer than 4,096 characters.
+
+- Stop `loadModule()` from `remix/node-tsx/load-module` and `remix test --coverage` from printing a `module.register()` deprecation warning (`DEP0205`) on Node.js 26. Both now register synchronous in-thread hooks with `module.registerHooks()`. See the [`@remix-run/node-tsx`](https://github.com/remix-run/remix/blob/main/packages/node-tsx/CHANGELOG.md) and [`@remix-run/test`](https://github.com/remix-run/remix/blob/main/packages/test/CHANGELOG.md) changelogs for details. ([#12466](https://github.com/remix-run/remix/pull/12466))
+
+- Request and response handling in `remix/node-fetch-server` (`createRequestListener()`, `createRequest()`, and `sendResponse()`) has higher throughput and lower per-request overhead. As part of this change, `sendResponse()` no longer releases its reader lock on the consumed `response.body` stream, bodyless HTTP/1.x requests (`Content-Length: 0` or neither `Content-Length` nor `Transfer-Encoding`) now leave `request.body` as `null` instead of an empty stream, and `createRequestListener()` always constructs and passes a `Request` to zero-argument or rest-parameter handlers while routing their errors through `onError`. See the [`@remix-run/node-fetch-server` changelog](https://github.com/remix-run/remix/blob/main/packages/node-fetch-server/CHANGELOG.md) for details. ([#12466](https://github.com/remix-run/remix/pull/12466))
+
+- `remix/router` dispatches requests significantly faster, especially for static routes and middleware chains, and `remix/route-pattern` matches large route tables 20 to 60 times faster, builds matchers 5 to 9 times faster, and generates hrefs up to nearly twice as fast in our benchmarks. Routing behavior is unchanged. See the [`@remix-run/fetch-router`](https://github.com/remix-run/remix/blob/main/packages/fetch-router/CHANGELOG.md) and [`@remix-run/route-pattern`](https://github.com/remix-run/remix/blob/main/packages/route-pattern/CHANGELOG.md) changelogs for details. ([#12441](https://github.com/remix-run/remix/pull/12441))
+
+- Browser tests in `remix/test` run faster by reusing compiled scripts across test files. Firefox runs each test file in a top-level window so Back and Forward navigations behave as they do in the browser, and WebKit runs recover from the browser's history quota instead of failing later test files. See the [`@remix-run/test` changelog](https://github.com/remix-run/remix/blob/main/packages/test/CHANGELOG.md) for details. ([#12441](https://github.com/remix-run/remix/pull/12441))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.4`](https://github.com/remix-run/remix/releases/tag/assets@1.0.4)
+  - [`async-context-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/async-context-middleware@1.0.2)
+  - [`auth@1.0.3`](https://github.com/remix-run/remix/releases/tag/auth@1.0.3)
+  - [`auth-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/auth-middleware@1.0.3)
+  - [`cli@1.0.4`](https://github.com/remix-run/remix/releases/tag/cli@1.0.4)
+  - [`component@1.4.0`](https://github.com/remix-run/remix/releases/tag/component@1.4.0)
+  - [`component-hmr@1.0.3`](https://github.com/remix-run/remix/releases/tag/component-hmr@1.0.3)
+  - [`compression-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.4)
+  - [`cookie@1.0.4`](https://github.com/remix-run/remix/releases/tag/cookie@1.0.4)
+  - [`cop-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/cop-middleware@1.0.2)
+  - [`cors-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.4)
+  - [`csp-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.2)
+  - [`csrf-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/csrf-middleware@1.0.3)
+  - [`data-schema@1.0.2`](https://github.com/remix-run/remix/releases/tag/data-schema@1.0.2)
+  - [`data-table@1.2.0`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.0)
+  - [`data-table-mysql@1.1.1`](https://github.com/remix-run/remix/releases/tag/data-table-mysql@1.1.1)
+  - [`data-table-postgres@1.0.2`](https://github.com/remix-run/remix/releases/tag/data-table-postgres@1.0.2)
+  - [`data-table-sqlite@1.1.1`](https://github.com/remix-run/remix/releases/tag/data-table-sqlite@1.1.1)
+  - [`fetch-proxy@1.0.4`](https://github.com/remix-run/remix/releases/tag/fetch-proxy@1.0.4)
+  - [`fetch-router@1.1.0`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.0)
+  - [`file-storage@1.0.2`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.2)
+  - [`file-storage-s3@1.1.2`](https://github.com/remix-run/remix/releases/tag/file-storage-s3@1.1.2)
+  - [`form-data-middleware@1.1.3`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.3)
+  - [`form-data-parser@1.1.3`](https://github.com/remix-run/remix/releases/tag/form-data-parser@1.1.3)
+  - [`fs@1.0.1`](https://github.com/remix-run/remix/releases/tag/fs@1.0.1)
+  - [`headers@1.1.2`](https://github.com/remix-run/remix/releases/tag/headers@1.1.2)
+  - [`lazy-file@5.0.9`](https://github.com/remix-run/remix/releases/tag/lazy-file@5.0.9)
+  - [`logger-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/logger-middleware@1.0.2)
+  - [`method-override-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/method-override-middleware@1.0.2)
+  - [`mime@1.0.1`](https://github.com/remix-run/remix/releases/tag/mime@1.0.1)
+  - [`multipart-parser@1.1.3`](https://github.com/remix-run/remix/releases/tag/multipart-parser@1.1.3)
+  - [`node-fetch-server@1.1.0`](https://github.com/remix-run/remix/releases/tag/node-fetch-server@1.1.0)
+  - [`node-hmr@1.0.2`](https://github.com/remix-run/remix/releases/tag/node-hmr@1.0.2)
+  - [`node-tsx@1.0.1`](https://github.com/remix-run/remix/releases/tag/node-tsx@1.0.1)
+  - [`render-middleware@1.1.2`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.2)
+  - [`response@1.0.4`](https://github.com/remix-run/remix/releases/tag/response@1.0.4)
+  - [`route-pattern@1.1.0`](https://github.com/remix-run/remix/releases/tag/route-pattern@1.1.0)
+  - [`session-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.4)
+  - [`spa@1.0.4`](https://github.com/remix-run/remix/releases/tag/spa@1.0.4)
+  - [`static-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.4)
+  - [`test@1.2.1`](https://github.com/remix-run/remix/releases/tag/test@1.2.1)
+
+## v3.3.0
+
+### Minor Changes
+
+- Customize frame fetching and rendering with `defaultResolveFrame` from `remix/component`. Its `{ fetch, commit }` overrides let apps manage cached responses and animate navigations, including followed redirects. Resolvers receive the original `navigationType` and `from` history entry; `commit` receives the resolved destination, and `commitFrame()` waits for rendering and navigation completion. See the record store demo for [traversal caching](https://github.com/remix-run/remix/tree/main/demos/record-store#frames) and [album cover transitions](https://github.com/remix-run/remix/tree/main/demos/record-store#ui). ([#12249](https://github.com/remix-run/remix/pull/12249))
+
+- Follow frame navigations with `rmx:navigation` from `remix/component`: listen on a source link or form for contextual pending UI, or on `window` in capture mode for links, forms, programmatic navigation, and Back/Forward. The event exposes the initiating `element` (null without a source), optional submission details, initial browser destination `to`, requested `frameSrc`, and named `frameTarget`, and one completion promise through redirects, scroll, and focus. ([#12183](https://github.com/remix-run/remix/pull/12183))
+
+- Load below-the-fold content as it approaches the viewport with `<Frame loading="lazy" fallback={<p>Loading…</p>} />` from `remix/component`. Lazy loading observes elements rendered by the fallback. Lazy frames render their fallback on the server and load in the browser, while eager loading remains the default. ([#12229](https://github.com/remix-run/remix/pull/12229))
+
+- Follow frame reloads with `FrameReloadStartEvent` from `remix/component`, carrying request and origin details aligned with `frame.reload()`. Its `element` is an `HTMLAnchorElement`, `HTMLAreaElement`, `SVGAElement`, `HTMLFormElement`, or `null`. Its `finished` promise follows the `Promise<AbortSignal>` contract of `frame.reload()`, and descendant frames track their own completion. ([#12183](https://github.com/remix-run/remix/pull/12183))
+
+- Multiple selects in `remix/component` accept arrays in `value` and `defaultValue`. Use `value={[]}` to clear the current selection, or `defaultValue={[]}` to start with nothing selected. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- Pass anchors to `prefetch()` from `remix/component` to use their navigation destinations and cancel stale prefetches when links change or disconnect. See [Prefetching](https://github.com/remix-run/remix/blob/main/packages/component/README.md#prefetching) for usage. ([#12277](https://github.com/remix-run/remix/pull/12277))
+
+- Customize prefetching with `defaultPrefetch` from `remix/component`, including nested frame selection by loading mode. See [Prefetching](https://github.com/remix-run/remix/blob/main/packages/component/README.md#prefetching) for usage. ([#12277](https://github.com/remix-run/remix/pull/12277))
+
+- Reflect locally rendered state in the URL with `updateUrl()` from `remix/component`, without fetching, rendering, or changing scroll and focus. Replace the current entry or push a new one. ([#12110](https://github.com/remix-run/remix/pull/12110))
+
+- `remix/data-table` query builder rows now have the same JavaScript shape on every adapter: `json()` columns are serialized on write and parsed on read, `boolean()` columns read as `true` or `false`, and `timestamp()` columns read as `Date` objects. Arrays interpolated into `sql` expand into `in` lists. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for details. ([#12337](https://github.com/remix-run/remix/pull/12337))
+
+- `remix/data-table/sql-helpers` now includes shared SQL clause compilers, such as `compilePredicate()` and `compileWhereClause()`, for building custom `data-table` adapters. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for details. ([#12276](https://github.com/remix-run/remix/pull/12276))
+
+- `t.useFakeTimers()` from `remix/test` now also fakes `Date`, `performance.now()`, `setImmediate()`, and `AbortSignal.timeout()`, starting at the Unix epoch unless you pass a `now` option, so wall-clock code can be tested by advancing the fake clock. ([#12203](https://github.com/remix-run/remix/pull/12203))
+
+- Added mocking support for data properties, getters, and setters in `remix/test` (`t.mock.property()`, `t.mock.getter()`, and `t.mock.setter()`), with automatic restoration after test cleanup. Exported `MockTracker` as the shared type for standalone and test-context mocks. ([#12225](https://github.com/remix-run/remix/pull/12225))
+
+- Added `TestFn` and `TestMeta` exports from `remix/test` for reusable test callbacks and metadata. ([#12226](https://github.com/remix-run/remix/pull/12226))
+
+- Add new `t.waitFor()` API to wait for asynchronous state in tests using `remix/test`. ([#12224](https://github.com/remix-run/remix/pull/12224))
+
+### Patch Changes
+
+- Fix `remix/assets` CSS `@import` resolution failing with a raw `ENOTDIR` error when an import path passes through a file, such as `@import "./theme.css/dark.css"`. These imports now report `IMPORT_RESOLUTION_FAILED`, matching script imports and other missing CSS imports. ([#12282](https://github.com/remix-run/remix/pull/12282))
+
+- Apps created with `remix new` on Windows can run `npm run dev` and `npm start` again. The generated scripts used `cross-env-shell`, which failed with `ERR_INVALID_MODULE_SPECIFIER` on Windows. See the [`@remix-run/cli` changelog](https://github.com/remix-run/remix/blob/main/packages/cli/CHANGELOG.md) to update the scripts in an existing app. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- Fixes for frames and client navigation in `remix/component`: ([#12274](https://github.com/remix-run/remix/pull/12274))
+  - A client-rendered `<Frame>` keeps showing its current content when its `src` changes while nested frames or client entries are still loading. Previously it could remount and flash its `fallback` before the new source resolved.
+  - `reloadStart` and `reloadComplete` frame events fire as one pair per reload. Re-entering `frame.reload()`, or a reload that took over one inherited from an ancestor frame, previously dispatched unmatched or early events.
+  - Safari restores the saved scroll position on back and forward navigations when the destination's frames render immediately, instead of keeping the position of the page being left.
+  - Server-rendered frames keep multibyte characters intact when `resolveFrame` returns a stream that splits a UTF-8 character across chunks. Previously those characters were replaced with `U+FFFD`.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details.
+
+- Form controls in `remix/component` keep what visitors do before they hydrate. Text typed and checkboxes or radios toggled before a control's client entry hydrates are no longer overwritten by the server-rendered `value` or `checked`. Instead, the edit is replayed as `input` and `change` events once the handlers attach. Replayed events have `event.isTrusted` set to `false` and run at hydration time, so a handler that submits a form, saves a draft, or starts a request does so as soon as the control hydrates. Values the browser restores into a form, such as on reload or a Back/Forward navigation not served from the back/forward cache, count as edits too. Add `autocomplete="off"` to a control to opt it out of browser form restoration. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+  `<select>` initialization now follows the same precedence on the server, on client mount, and during hydration: `value`, then the initial `defaultValue`, then option `selected`.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details.
+
+- Navigation, focus, and prefetching fixes in `remix/component`: ([#12338](https://github.com/remix-run/remix/pull/12338))
+  - A link click, form submission, or `navigate()` call that interrupts a navigation before its page renders now replaces that navigation's history entry, so Back returns to the page the visitor saw. Links and GET forms with `data-rmx-history="replace"` also replace the entry before their navigation commits in browsers that support it.
+  - Focus stays where it was when a frame navigation fails, such as a form submission whose response is a 5xx page. Previously focus moved to `<body>`.
+  - Viewport prefetching waits 150ms after scrolling stops and pauses while the document is hidden. Links that are visible without a scroll, such as on page load, still prefetch right away. Default prefetching also waits for idle time before parsing downloaded HTML.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details.
+
+- `createScheduler()` from `remix/component` no longer accepts its unused third `styles` argument. Passing it had no effect, so runtime behavior is unchanged, but TypeScript calls with three arguments now fail to type-check. Call `createScheduler(document, errorTarget)` instead. See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details. ([#12310](https://github.com/remix-run/remix/pull/12310))
+
+- Rendering fixes and improvements in `remix/component`: ([#12338](https://github.com/remix-run/remix/pull/12338))
+  - List updates no longer put DOM in the wrong place, remove siblings, or throw `NotFoundError` when a keyed `<Fragment>` gains children, a component switches from `null` to DOM while siblings move, or a trailing `<Fragment>` loses its children. New keyed children are inserted once at their final position, so custom elements no longer run `connectedCallback` twice.
+  - Mixins that listen for `beforeUpdate` or `commit`, such as `animateLayout()` from `@remix-run/ui`, now scale linearly with the number of mounted elements instead of quadratically.
+  - The browser runtime loads fewer modules: pages that hydrate with `run()` load 23 component modules instead of 35, and `updateUrl()` and `spaResponse` load only in apps that import them.
+  - `clientEntry()` no longer fails with "Type instantiation is excessively deep and possibly infinite" for props that mix `SerializableObject` with other serializable values, such as a `FormSubmission`.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details.
+
+- Fix `remix/data-table/mysql` upserts with a separate `update` object writing values into the wrong columns. ([#12276](https://github.com/remix-run/remix/pull/12276))
+
+- `remix/data-table/sqlite` binds `Date` parameters as UTC strings in SQLite's `current_timestamp` format. Previously, writing a `timestamp()` column, including the default `created_at` and `updated_at` values, could fail or shift the remaining parameters in Node.js. See the [`data-table-sqlite` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table-sqlite/CHANGELOG.md) for details. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- Every `remix/data-table` adapter now binds each query parameter as exactly one value. In raw SQL, serialize JSON with `JSON.stringify()` and write one placeholder per `IN` list item; the query builder serializes `json()` column values for you. See the [`data-table`](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md), [`data-table-mysql`](https://github.com/remix-run/remix/blob/main/packages/data-table-mysql/CHANGELOG.md), and [`data-table-sqlite`](https://github.com/remix-run/remix/blob/main/packages/data-table-sqlite/CHANGELOG.md) changelogs for adapter-specific changes. ([#12335](https://github.com/remix-run/remix/pull/12335))
+
+- Nested `sql` composition in `remix/data-table` now requires fragments created by `sql` or `rawSql` from the same loaded copy of the package. Other statement objects are passed as parameter values. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for migration examples. ([#12332](https://github.com/remix-run/remix/pull/12332))
+
+- Development fixes: ([#12338](https://github.com/remix-run/remix/pull/12338))
+  - Barrel file import optimization in `remix/assets` no longer downloads unused modules in nested import graphs.
+  - HMR with `remix/component-hmr` no longer throws a `ReferenceError` when a component's setup creates a callback that uses a setup variable declared after it.
+  - Under `t.useFakeTimers()` in `remix/test`, `clearTimeout()` and `clearInterval()` cancel real timers created before fake timers were enabled, timer callbacks receive extra arguments, timer handles in Node support `unref()` and `refresh()`, and test and hook timeouts no longer stall.
+
+- Fix `remix/headers` `Accept`, `Accept-Encoding` and `Accept-Language` weights when several header entries match a value. `getWeight()`, `accepts()` and `getPreferred()` now prefer an exact entry, then the most specific matching range, as RFC 9110 requires. Previously the highest-weighted match won, so `Accept-Encoding: gzip;q=0, *` reported `gzip` as acceptable and `Accept-Language: en;q=0, en-US` reported `en` as acceptable. ([#12297](https://github.com/remix-run/remix/pull/12297))
+
+  `Accept-Language` ranges now match by full subtag prefix, so `zh-Hant-TW` no longer matches `zh-Hant-CN`.
+
+  `AcceptEncoding#accepts('identity')` now returns `false` when the header refuses `identity` with `identity;q=0`, or with `*;q=0` and no `identity` entry. It still returns `true` when `identity` is not mentioned.
+
+- `Vary` from `remix/headers` keeps header names as they were first given, so `compression()` and `cors()` no longer rewrite `Vary: Cookie` to `Vary: cookie`. Safari only varies its cache on cookies when the name is spelled `Cookie`, so the lowercased value could let it reuse a private response for a different session. `Vary: *` is also preserved instead of becoming an invalid value like `Vary: *, Accept-Encoding`, and `CacheControl.from()` no longer drops directives whose names aren't lowercase, such as `No-Store`. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- The rendering, interactivity, and animation guides keep single-use `css()` styles beside their elements and explain when to name shared styles or variant maps. ([#12193](https://github.com/remix-run/remix/pull/12193))
+
+- `remix/node-fetch-server` now validates the request host for every handler. Hosts with a path, query, fragment, userinfo, whitespace, or control characters, from the `host` option, a trusted forwarding header, HTTP/2 `:authority`, or `Host`, make `createRequest()` throw and make `createRequestListener()` respond with `400 Bad Request` unless `onError` returns a response. An invalid trusted `X-Forwarded-Host` is now rejected instead of falling back to `Host`. See the [`@remix-run/node-fetch-server` changelog](https://github.com/remix-run/remix/blob/main/packages/node-fetch-server/CHANGELOG.md) for details. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- Fixes for dev servers using `remix/node-hmr`: ([#12198](https://github.com/remix-run/remix/pull/12198))
+  - Requests no longer hang and file changes are no longer missed after some hot updates and restarts, and file watcher errors are logged instead of crashing the server.
+  - Changing files while the previous server process is still shutting down no longer starts an extra server process that keeps running in the background.
+
+  See the [`@remix-run/node-hmr` changelog](https://github.com/remix-run/remix/blob/main/packages/node-hmr/CHANGELOG.md) for the specific cases.
+
+- Validate native form submissions with `remix/data-schema/experimental/form`, including restorable values and grouped errors on failure while omitting sensitive values and files. Inspect schemas and reuse typed fields through `getSchemaMetadata()` from `remix/data-schema/experimental`. These experimental exports may change or be removed in patch releases. ([#12206](https://github.com/remix-run/remix/pull/12206))
+
+- `context.render()` from `remix/middleware/render` no longer responds with `200` when a component throws while rendering the page shell. The middleware now waits for the first chunk of HTML, so shell errors reject `router.fetch()` for `GET` and `HEAD` requests and the server can respond with a `500`. ([#12338](https://github.com/remix-run/remix/pull/12338))
+
+- Fix `remix/response/compress` `compressResponse()` returning `406 Not Acceptable` when the client lists only encodings the server does not support, such as `Accept-Encoding: gzip` with `encodings: ['br']`. An unlisted `identity` encoding is acceptable, so the response is now sent uncompressed. Responses are still rejected when the client refuses `identity` with `identity;q=0` or `*;q=0`. ([#12297](https://github.com/remix-run/remix/pull/12297))
+
+- Fixes for `remix/router`: ([#12338](https://github.com/remix-run/remix/pull/12338))
+  - Responses that resolve after their request was aborted have their bodies cancelled, so streaming work behind them, such as rendering a frame, stops.
+  - Router middleware sees the full `GET` response when a `GET` route serves a `HEAD` request. The body is now stripped after middleware runs.
+  - Inline `{ middleware, handler }` controller actions type their handler with their own action middleware.
+  - `RouterContext` and `MiddlewareContext` keep the types of the other middleware when the array contains a conditional entry like `...(isDev ? [logger()] : [])`.
+
+  See the [`@remix-run/fetch-router` changelog](https://github.com/remix-run/remix/blob/main/packages/fetch-router/CHANGELOG.md) for details.
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.3`](https://github.com/remix-run/remix/releases/tag/assets@1.0.3)
+  - [`async-context-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/async-context-middleware@1.0.1)
+  - [`auth@1.0.2`](https://github.com/remix-run/remix/releases/tag/auth@1.0.2)
+  - [`auth-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/auth-middleware@1.0.2)
+  - [`cli@1.0.3`](https://github.com/remix-run/remix/releases/tag/cli@1.0.3)
+  - [`component@1.3.0`](https://github.com/remix-run/remix/releases/tag/component@1.3.0)
+  - [`component-hmr@1.0.2`](https://github.com/remix-run/remix/releases/tag/component-hmr@1.0.2)
+  - [`compression-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.3)
+  - [`cookie@1.0.3`](https://github.com/remix-run/remix/releases/tag/cookie@1.0.3)
+  - [`cop-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/cop-middleware@1.0.1)
+  - [`cors-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.3)
+  - [`csp-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.1)
+  - [`csrf-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/csrf-middleware@1.0.2)
+  - [`data-schema@1.0.1`](https://github.com/remix-run/remix/releases/tag/data-schema@1.0.1)
+  - [`data-table@1.1.0`](https://github.com/remix-run/remix/releases/tag/data-table@1.1.0)
+  - [`data-table-mysql@1.1.0`](https://github.com/remix-run/remix/releases/tag/data-table-mysql@1.1.0)
+  - [`data-table-postgres@1.0.1`](https://github.com/remix-run/remix/releases/tag/data-table-postgres@1.0.1)
+  - [`data-table-sqlite@1.1.0`](https://github.com/remix-run/remix/releases/tag/data-table-sqlite@1.1.0)
+  - [`fetch-proxy@1.0.3`](https://github.com/remix-run/remix/releases/tag/fetch-proxy@1.0.3)
+  - [`fetch-router@1.0.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.0.1)
+  - [`form-data-middleware@1.1.2`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.2)
+  - [`form-data-parser@1.1.2`](https://github.com/remix-run/remix/releases/tag/form-data-parser@1.1.2)
+  - [`headers@1.1.1`](https://github.com/remix-run/remix/releases/tag/headers@1.1.1)
+  - [`logger-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/logger-middleware@1.0.1)
+  - [`method-override-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/method-override-middleware@1.0.1)
+  - [`multipart-parser@1.1.2`](https://github.com/remix-run/remix/releases/tag/multipart-parser@1.1.2)
+  - [`multiple-import-maps-polyfill@1.0.2`](https://github.com/remix-run/remix/releases/tag/multiple-import-maps-polyfill@1.0.2)
+  - [`node-fetch-server@1.0.1`](https://github.com/remix-run/remix/releases/tag/node-fetch-server@1.0.1)
+  - [`node-hmr@1.0.1`](https://github.com/remix-run/remix/releases/tag/node-hmr@1.0.1)
+  - [`render-middleware@1.1.1`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.1)
+  - [`response@1.0.3`](https://github.com/remix-run/remix/releases/tag/response@1.0.3)
+  - [`session-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.3)
+  - [`spa@1.0.3`](https://github.com/remix-run/remix/releases/tag/spa@1.0.3)
+  - [`static-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.3)
+  - [`test@1.2.0`](https://github.com/remix-run/remix/releases/tag/test@1.2.0)
+
+## v3.2.0
+
+### Minor Changes
+
+- Protect apps with a nonce-based Content Security Policy using `csp()` from `remix/middleware/csp`. Add it before `render()` and it generates a nonce for each request along with a matching policy. Generated import maps, module preloads, and `css()` styles receive the nonce automatically, and authored tags can read it with `getCspNonce(context)`: ([#12098](https://github.com/remix-run/remix/pull/12098))
+
+  ```ts
+  import { createRouter } from 'remix/router'
+  import { csp } from 'remix/middleware/csp'
+  import { render } from 'remix/middleware/render'
+
+  let router = createRouter({
+    middleware: [
+      csp({
+        policy: ({ nonce }) => ({
+          scriptSrc: [`'nonce-${nonce}'`],
+          styleSrc: [`'nonce-${nonce}'`],
+        }),
+      }),
+      render(),
+    ],
+  })
+  ```
+
+  Frames rendered on the server share the document's nonce, and client navigation keeps it across frame and island updates. HMR updates that add imports and `remix/multiple-import-maps-polyfill` also work under a strict policy, including one without `'unsafe-eval'`. The middleware supports report-only policies and reporting endpoints; see the [CSP middleware docs](https://github.com/remix-run/remix/tree/main/packages/csp-middleware#usage) for setup.
+
+  Custom integrations can pass `nonce` to `renderToStream()` or `renderToString()` from `remix/component/server` and build policies with `ContentSecurityPolicy` from `remix/headers/content-security-policy`.
+
+- Added `package.json` `exports`: ([#12098](https://github.com/remix-run/remix/pull/12098))
+  - `remix/headers/content-security-policy` to re-export APIs from `@remix-run/headers/content-security-policy`
+  - `remix/middleware/csp` to re-export APIs from `@remix-run/csp-middleware`
+
+- Mocks and method spies in `remix/test` can now swap their implementation with `mockImplementation()` or `mockImplementationOnce()`, clear recorded calls with `resetCalls()`, report `callCount()`, and `restore()` the original function. Mocks created with `t.mock` are restored even when a test or its cleanup fails. ([#12097](https://github.com/remix-run/remix/pull/12097))
+
+### Patch Changes
+
+- Apps created with `remix new` now fingerprint assets in production, close the asset server on shutdown, and run their `package.json` scripts in Windows command shells. See the [`@remix-run/cli` changelog](https://github.com/remix-run/remix/blob/main/packages/cli/CHANGELOG.md) to apply the same setup to an existing app. ([#12192](https://github.com/remix-run/remix/pull/12192))
+
+- Adding or removing `clientEntry` during HMR now restarts the app server, so fresh server responses no longer use stale hydration boundaries. ([#11982](https://github.com/remix-run/remix/pull/11982))
+
+- `clientEntry` props in `remix/component` hydrate more reliably. JSX elements styled with `css()` in props no longer fail hydration with `Invalid mix prop`, and plain data that contains keys Remix uses for serialization, such as `$rmx`, now reaches the client entry unchanged. Only elements created with JSX or `createElement()` render; objects that merely look like elements, such as ones parsed from JSON, now throw `Invalid child node`, so data from a database or API can't inject markup. ([#12192](https://github.com/remix-run/remix/pull/12192))
+
+- `css()` and the `style` prop in `remix/component` now serialize property names and numbers the way browsers expect, and `css()` rerenders take about half as long in our benchmarks. Some existing output changes: ([#12192](https://github.com/remix-run/remix/pull/12192))
+  - Numbers stay unitless for properties that accept bare numbers. `flex: 2` is now a grow factor instead of `2px`, and `tabSize`, `animation`, and `borderImage` numbers take their unitless meaning. Use strings such as `'4px'` or `'200ms'` when you want units.
+  - Custom properties keep their casing, so `'--gapSize'` no longer becomes `--gap-size`.
+  - Vendor-prefixed keys get their leading dash, so `webkitLineClamp` renders as `-webkit-line-clamp`.
+  - Styles that list the same properties in a different order no longer share a class, and generated `rmxc-*` class names change. Update tests or selectors that hard-code them.
+
+  See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for migration examples.
+
+- Fixes for client navigation and rendering in `remix/component`: ([#12192](https://github.com/remix-run/remix/pull/12192))
+  - Navigations no longer flash unstyled content when page-specific `<head>` links are added or removed, because keyed stylesheets stay in place instead of being moved and reloaded.
+  - Safari restores the full scroll position on back and forward navigation.
+  - Boolean `aria-*` and `data-*` values render as `"true"` and `"false"` on the server, matching the browser. Previously `aria-current={true}` rendered as a bare attribute, which assistive technology reads as `"false"`. `data-rmx-document={false}` and `data-rmx-preserve-dom={false}` now omit the attribute in the browser instead of turning those features on.
+  - Doctype-looking text inside scripts, styles, textareas, attributes, and comments is preserved when the browser parses frame HTML.
+
+- The `remix/component` browser runtime is about 10% smaller when minified. Apps that render with `createRoot()` or `createRangeRoot()` and never use `<Frame>` no longer load the frame runtime at all, which roughly halves their component JavaScript. ([#12192](https://github.com/remix-run/remix/pull/12192))
+
+- A failed upload stream no longer corrupts an existing file stored with `remix/file-storage/fs`. The API and disk format are unchanged; see the [filesystem storage documentation](https://github.com/remix-run/remix/tree/main/packages/file-storage#replacement-writes) for failure behavior and filesystem requirements. ([#11909](https://github.com/remix-run/remix/pull/11909))
+
+- The guides installed with `remix` are revised as standalone chapters, including a complete Files and Assets chapter and expanded component coverage in Rendering UI. Their links now point to the consolidated docs site, and the Motion link in the animation examples is fixed. ([#12077](https://github.com/remix-run/remix/pull/12077))
+
+- `remix/session-storage/fs` no longer corrupts a session file when overlapping requests save the same session. Session files that were already corrupted now start a fresh session instead of throwing on every request. ([#12192](https://github.com/remix-run/remix/pull/12192))
+
+- Browser tests in `remix/test` no longer fail with syntax errors when they dynamically import modules, and WebKit runs no longer stall until the progress timeout. ([#12192](https://github.com/remix-run/remix/pull/12192))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.2`](https://github.com/remix-run/remix/releases/tag/assets@1.0.2)
+  - [`auth@1.0.1`](https://github.com/remix-run/remix/releases/tag/auth@1.0.1)
+  - [`auth-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/auth-middleware@1.0.1)
+  - [`cli@1.0.2`](https://github.com/remix-run/remix/releases/tag/cli@1.0.2)
+  - [`component@1.2.0`](https://github.com/remix-run/remix/releases/tag/component@1.2.0)
+  - [`component-hmr@1.0.1`](https://github.com/remix-run/remix/releases/tag/component-hmr@1.0.1)
+  - [`compression-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.2)
+  - [`cookie@1.0.2`](https://github.com/remix-run/remix/releases/tag/cookie@1.0.2)
+  - [`cors-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.2)
+  - [`csp-middleware@1.0.0`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.0)
+  - [`csrf-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/csrf-middleware@1.0.1)
+  - [`fetch-proxy@1.0.2`](https://github.com/remix-run/remix/releases/tag/fetch-proxy@1.0.2)
+  - [`file-storage@1.0.1`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.1)
+  - [`file-storage-s3@1.1.1`](https://github.com/remix-run/remix/releases/tag/file-storage-s3@1.1.1)
+  - [`form-data-middleware@1.1.1`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.1)
+  - [`form-data-parser@1.1.1`](https://github.com/remix-run/remix/releases/tag/form-data-parser@1.1.1)
+  - [`headers@1.1.0`](https://github.com/remix-run/remix/releases/tag/headers@1.1.0)
+  - [`multipart-parser@1.1.1`](https://github.com/remix-run/remix/releases/tag/multipart-parser@1.1.1)
+  - [`multiple-import-maps-polyfill@1.0.1`](https://github.com/remix-run/remix/releases/tag/multiple-import-maps-polyfill@1.0.1)
+  - [`render-middleware@1.1.0`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.0)
+  - [`response@1.0.2`](https://github.com/remix-run/remix/releases/tag/response@1.0.2)
+  - [`session@1.0.1`](https://github.com/remix-run/remix/releases/tag/session@1.0.1)
+  - [`session-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.2)
+  - [`session-storage-memcache@1.0.1`](https://github.com/remix-run/remix/releases/tag/session-storage-memcache@1.0.1)
+  - [`session-storage-redis@1.0.1`](https://github.com/remix-run/remix/releases/tag/session-storage-redis@1.0.1)
+  - [`spa@1.0.2`](https://github.com/remix-run/remix/releases/tag/spa@1.0.2)
+  - [`static-middleware@1.0.2`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.2)
+  - [`test@1.1.0`](https://github.com/remix-run/remix/releases/tag/test@1.1.0)
+
+## v3.1.0
+
+### Minor Changes
+
+- Mixins created through `remix/component` can use `createMixin(setup, { ssr: false })` to skip setup and render on the server while keeping browser behavior and hydration. Server rendering remains enabled by default. The option is intended for behavior that does not contribute to the server HTML. ([#12019](https://github.com/remix-run/remix/pull/12019))
+
+- Server rendering with `remix/component` is about twice as fast as in 3.0 and uses less memory, with no code changes. Rendering a 48-product listing page with `renderToString()` takes 244 µs instead of 513 µs (Node.js 24.18 on an Apple M5 Pro, median of 5 fresh-process runs, identical HTML output). Under sustained HTTP load on a 24-product store page, assembling each response with a single join lowers the server's resident memory after load from 793 MiB to 527 MiB (see #12006, #12016, #12018, and #12020). ([#12074](https://github.com/remix-run/remix/pull/12074))
+
+  Apps that render client entries also benefit from `getScriptEntry()` caching in `remix/assets`: a warm lookup takes about 3 µs instead of 210 µs (see #12005). See the [`@remix-run/component`](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) and [`@remix-run/assets`](https://github.com/remix-run/remix/blob/main/packages/assets/CHANGELOG.md) changelogs for details.
+
+- Use `frame.reload({ src, method, encType, body })` from `remix/component` to reload another source or submit data and render the response without changing browser history. `FormData` follows GET query and POST encoding defaults, with multipart and plain-text encodings available. ([#11938](https://github.com/remix-run/remix/pull/11938))
+
+- Prefetch frame HTML and assets with `data-rmx-prefetch="intent"`, `data-rmx-prefetch="viewport"`, or the imperative `prefetch()` API from `remix/component`. Both link modes support named frames and source overrides, respect Save-Data, and skip `slow-2g`/`2g` connections. See the [prefetching guide](https://github.com/remix-run/remix/blob/main/packages/component/docs/frames.md#prefetching) for usage, customization, and caching behavior. ([#12004](https://github.com/remix-run/remix/pull/12004))
+
+- Opt out of automatic focus resets during intercepted navigation with `resetFocus: 'manual'` in `navigate()` and `link()`, or `data-rmx-reset-focus="manual"` on links, forms, and submit buttons. Scroll and focus controls in `remix/component` now accept the Navigation API values `"after-transition"` (the default) and `"manual"`; existing boolean values remain supported. ([#11939](https://github.com/remix-run/remix/pull/11939))
+
+- `remix/file-storage/s3` now streams files to S3 with multipart uploads in `storage.set()`, so large files no longer need to fit in memory. A new `partSize` option controls the size of each part. See the [`@remix-run/file-storage-s3` changelog](https://github.com/remix-run/remix/blob/main/packages/file-storage-s3/CHANGELOG.md) for details. ([#12070](https://github.com/remix-run/remix/pull/12070))
+
+- Add `remix/multipart-parser/future`, `remix/form-data-parser/future`, and `remix/middleware/form-data/future`, which stream multipart parts and file uploads instead of buffering them in memory. Future APIs are not stable and may change in any release, but they are a good indication of where these packages will land in Remix's next major release. ([#12030](https://github.com/remix-run/remix/pull/12030))
+
+  In our benchmarks, parsing a request with a 100 MiB file upload takes 37 ms instead of 68 ms, the upload handler is called after 0.2 ms instead of 45 ms, and peak memory grows by 29 MiB instead of 396 MiB. Small forms perform the same as before. See the [`@remix-run/form-data-parser` changelog](https://github.com/remix-run/remix/blob/main/packages/form-data-parser/CHANGELOG.md) for the full comparison.
+
+  To try it in an app, import `formData()` from the `/future` entrypoint. Its options are the same as the stable middleware:
+
+  ```diff
+  -import { formData } from 'remix/middleware/form-data'
+  +import { formData } from 'remix/middleware/form-data/future'
+
+   export const router = createRouter({
+     middleware: [
+       formData({
+         async uploadHandler(upload) {
+           let key = crypto.randomUUID()
+           await storage.set(key, upload)
+           return key
+         },
+       }),
+     ],
+   })
+  ```
+
+  Each upload streams from the request body, so read it inside `uploadHandler` (for example by passing it to `storage.set()`). It can be read only once, `upload.size` is not available until it has been read, and `upload.slice()` is not supported. Uploads the handler returns unread are read into a regular `File`. Paired with the new streaming `set()` in `remix/file-storage/s3`, large uploads go straight to S3 without being held in memory.
+
+  If your app handles file uploads, please give these entrypoints a try and tell us how it goes in [GitHub Discussions](https://github.com/remix-run/remix/discussions). We'd especially like to hear about anything that breaks, behaves unexpectedly, or feels awkward, since that feedback will shape the next major release.
+
+- The `remix/*` entrypoints now preserve default exports from their underlying packages, including the callable assertion helper from `remix/assert` and `SuperHeaders` from `remix/headers`. ([#12061](https://github.com/remix-run/remix/pull/12061))
+
+  Added `package.json` `exports`:
+  - `remix/form-data-parser/future` to re-export APIs from `@remix-run/form-data-parser/future`
+  - `remix/middleware/form-data/future` to re-export APIs from `@remix-run/form-data-middleware/future`
+  - `remix/multipart-parser/future` to re-export APIs from `@remix-run/multipart-parser/future`
+
+### Patch Changes
+
+- Ensure client entries requested after an HMR update use current cache-busting URLs. ([#11980](https://github.com/remix-run/remix/pull/11980))
+
+- Include `unsafeHTML()` guidance in `remix/component` raw HTML prop errors (`innerHTML`, `srcDoc`, and `srcdoc`) and clarify that `outerHTML` is not supported on host elements. ([#11988](https://github.com/remix-run/remix/pull/11988))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.1`](https://github.com/remix-run/remix/releases/tag/assets@1.0.1)
+  - [`cli@1.0.1`](https://github.com/remix-run/remix/releases/tag/cli@1.0.1)
+  - [`component@1.1.0`](https://github.com/remix-run/remix/releases/tag/component@1.1.0)
+  - [`compression-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.1)
+  - [`cookie@1.0.1`](https://github.com/remix-run/remix/releases/tag/cookie@1.0.1)
+  - [`cors-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.1)
+  - [`fetch-proxy@1.0.1`](https://github.com/remix-run/remix/releases/tag/fetch-proxy@1.0.1)
+  - [`file-storage-s3@1.1.0`](https://github.com/remix-run/remix/releases/tag/file-storage-s3@1.1.0)
+  - [`form-data-middleware@1.1.0`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.0)
+  - [`form-data-parser@1.1.0`](https://github.com/remix-run/remix/releases/tag/form-data-parser@1.1.0)
+  - [`headers@1.0.1`](https://github.com/remix-run/remix/releases/tag/headers@1.0.1)
+  - [`multipart-parser@1.1.0`](https://github.com/remix-run/remix/releases/tag/multipart-parser@1.1.0)
+  - [`render-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.0.1)
+  - [`response@1.0.1`](https://github.com/remix-run/remix/releases/tag/response@1.0.1)
+  - [`session-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.1)
+  - [`spa@1.0.1`](https://github.com/remix-run/remix/releases/tag/spa@1.0.1)
+  - [`static-middleware@1.0.1`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.1)
+  - [`tar-parser@1.0.1`](https://github.com/remix-run/remix/releases/tag/tar-parser@1.0.1)
+
 ## v3.0.0
 
 ### Major Changes

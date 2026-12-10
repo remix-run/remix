@@ -4,24 +4,38 @@ import { parse } from './html-parser.ts'
 
 const SCRIPT_FILE_EXT = /\.(?:tsx?|jsx|mts)$/
 const SCRIPT_EXT_IN_PATH = /\.(?:tsx?|jsx|mts)(?=[?#]|$)/
-const SCRIPT_EXT_IN_JS_IMPORT = /\.(?:tsx?|jsx|mts)(?=["'?#])/g
+const SCRIPT_EXT_IN_JS_IMPORT = /\.(?:tsx?|jsx|mts)(?=["'`?#])/g
 
 export async function writeResult(
   outputDir: string,
   pathname: string,
   filepath: string,
   response: Response,
+  createdDirs?: Map<string, Promise<unknown>>,
 ) {
   if (response.status === 204) {
     console.warn(`Skipped ${pathname}: 204 No Content`)
     return
   }
 
-  let outputFilepath = SCRIPT_FILE_EXT.test(filepath)
-    ? filepath.replace(SCRIPT_FILE_EXT, '.js')
-    : filepath
+  // Crawled paths are URL-encoded (e.g. `.pnpm/pkg%402.0.0`), but static hosts decode request
+  // paths before looking up files, so write files using their decoded names.
+  let decodedFilepath = decodeURIComponent(filepath)
+  let outputFilepath = SCRIPT_FILE_EXT.test(decodedFilepath)
+    ? decodedFilepath.replace(SCRIPT_FILE_EXT, '.js')
+    : decodedFilepath
   let outputPath = path.join(outputDir, outputFilepath)
-  await fs.mkdir(path.dirname(outputPath), { recursive: true })
+  let dir = path.dirname(outputPath)
+  if (createdDirs) {
+    let pending = createdDirs.get(dir)
+    if (!pending) {
+      pending = fs.mkdir(dir, { recursive: true })
+      createdDirs.set(dir, pending)
+    }
+    await pending
+  } else {
+    await fs.mkdir(dir, { recursive: true })
+  }
 
   let contentType = response.headers.get('Content-Type')
 
@@ -30,7 +44,7 @@ export async function writeResult(
     // Update script references for static HTML hosting.
     let updated = rewriteExtensionsToJs(html)
     await fs.writeFile(outputPath, updated, 'utf-8')
-  } else if (SCRIPT_FILE_EXT.test(filepath)) {
+  } else if (SCRIPT_FILE_EXT.test(decodedFilepath)) {
     let content = await response.text()
     // Write all script files to disk as JS files
     await fs.writeFile(outputPath, content.replace(SCRIPT_EXT_IN_JS_IMPORT, '.js'), 'utf-8')

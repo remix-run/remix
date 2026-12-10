@@ -2,6 +2,65 @@
 
 This is the changelog for [`headers`](https://github.com/remix-run/remix/tree/main/packages/headers). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.2
+
+### Patch Changes
+
+- Replace the internal `Proxy` wrapper in `SuperHeaders` with direct mutation tracking on typed header accessors. Collection headers (`Accept`, `AcceptEncoding`, `AcceptLanguage`, `Cookie`, and `Vary`) now return the real header instances directly with preserved `this` identity, and property-style and list accessors avoid per-access `Proxy`, `WeakMap`, and bound-function overhead. ([#12495](https://github.com/remix-run/remix/pull/12495))
+
+  Because `SuperHeaders` no longer wraps parsed values in a `Proxy`, mutations that previously relied on `Proxy` traps—`delete` and `Object.defineProperty()` on typed header fields, direct bracket-index assignment (`arr[i] = ...`) or `.length` truncation on list accessors (`headers.setCookie`, `headers.ifMatch.tags`, `headers.ifNoneMatch.tags`, `headers.range.ranges`), and own-property enumeration (`Object.keys()`, object spread, `JSON.stringify()`) on `SuperHeaders` property wrappers—are no longer intercepted (standalone header classes such as `new ContentType()` and `new IfRange()` are unchanged). Assign `undefined` to clear typed fields and use standard array methods to update list accessors:
+
+  ```diff
+  -delete headers.contentType.charset
+  -headers.setCookie[1] = { name: 'lang', value: 'en' }
+  +headers.contentType.charset = undefined
+  +headers.setCookie.splice(1, 1, { name: 'lang', value: 'en' })
+  ```
+
+## v1.1.1
+
+### Patch Changes
+
+- Fix `Accept`, `Accept-Encoding` and `Accept-Language` weights when several header entries match a value. `getWeight()`, `accepts()` and `getPreferred()` now prefer an exact entry, then the most specific matching range, as RFC 9110 requires. Previously the highest-weighted match won, so `Accept-Encoding: gzip;q=0, *` reported `gzip` as acceptable and `Accept-Language: en;q=0, en-US` reported `en` as acceptable. ([#12297](https://github.com/remix-run/remix/pull/12297))
+
+  `Accept-Language` ranges now match by full subtag prefix, so `zh-Hant-TW` no longer matches `zh-Hant-CN`.
+
+  `AcceptEncoding#accepts('identity')` now returns `false` when the header refuses `identity` with `identity;q=0`, or with `*;q=0` and no `identity` entry. It still returns `true` when `identity` is not mentioned.
+
+- `CacheControl.from()` no longer drops directives whose names aren't lowercase, such as `No-Store` or `MAX-AGE=60`. ([#12237](https://github.com/remix-run/remix/pull/12237))
+
+- `Vary` keeps header names as they were first given instead of lowercasing them, so `compression()` and `cors()` no longer rewrite `Vary: Cookie` to `Vary: cookie`. Safari only varies its cache on cookies when the name is spelled `Cookie`, so the lowercased value could let it reuse a private response for a different session. ([#12271](https://github.com/remix-run/remix/pull/12271))
+
+- `Vary` treats `*` as varying on everything, so `compression()` and `cors()` no longer turn `Vary: *` into an invalid value like `Vary: *, Accept-Encoding`. ([#12273](https://github.com/remix-run/remix/pull/12273))
+
+## v1.1.0
+
+### Minor Changes
+
+- Build, parse, and edit a single policy with `ContentSecurityPolicy`, exported from the package root and `content-security-policy` subpath. Initializers use camel-cased directives, source token arrays, and a single endpoint string for `reportTo`; `get`, `set`, and `delete` use hyphenated names. ([#12098](https://github.com/remix-run/remix/pull/12098))
+
+  Parsing preserves the first duplicate directive and rejects policy lists. `report-to` requires exactly one HTTP token. Existing `SuperHeaders` CSP accessors retain their string API.
+
+## v1.0.1
+
+### Patch Changes
+
+- `ContentRange` now rejects ranges whose end precedes their start or reaches a known resource size, including ranges made invalid by field mutation. Initializers with an incomplete pair of bounds continue to serialize as unsatisfied ranges. ([#12040](https://github.com/remix-run/remix/pull/12040))
+
+- `IfNoneMatch#matches()` now treats strong and weak entity tags with the same opaque tag as equivalent, as required for `If-None-Match` cache validation by RFC 9110. ([#12048](https://github.com/remix-run/remix/pull/12048))
+
+- Fix `IfRange.matches()` incorrectly matching dates against `ETag` or accepting malformed nonempty values as entity tags. HTTP dates now compare only against `Last-Modified`, and ETags must be valid quoted strong tags. Empty and absent values retain their existing unconditional matching behavior. ([#12049](https://github.com/remix-run/remix/pull/12049))
+
+- Ignore malformed lines rejected by the Web `Headers` API while parsing raw header strings, preserving valid surrounding headers. ([#12027](https://github.com/remix-run/remix/pull/12027))
+
+- Preserve valid `Range` header serialization for decimal bounds above JavaScript's maximum safe integer while retaining equivalent range semantics for supported resource sizes. ([#12025](https://github.com/remix-run/remix/pull/12025))
+
+- Return only satisfiable byte ranges from `Range.normalize()`, excluding zero-length suffixes and members outside the resource bounds. ([#12023](https://github.com/remix-run/remix/pull/12023))
+
+- Preserve backslashes in serialized header parameter values, such as `ContentDisposition` filenames, so they round-trip without data loss. ([#12002](https://github.com/remix-run/remix/pull/12002))
+
+- `SuperHeaders` numeric accessors now return `null` instead of `NaN` when the raw header value has no parseable integer prefix. ([#12046](https://github.com/remix-run/remix/pull/12046))
+
 ## v1.0.0
 
 ### Major Changes

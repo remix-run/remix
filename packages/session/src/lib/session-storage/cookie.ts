@@ -24,6 +24,10 @@ export function createCookieSessionStorage(): SessionStorage {
       return createSession()
     },
     async save(session) {
+      if (session.destroyed) {
+        return ''
+      }
+
       if (session.deleteId) {
         console.warn(
           `Session ID ${session.deleteId} was regenerated, but the old session cannot ` +
@@ -31,9 +35,6 @@ export function createCookieSessionStorage(): SessionStorage {
         )
       }
 
-      if (session.destroyed) {
-        return ''
-      }
       if (session.dirty) {
         return JSON.stringify({ i: session.id, d: session.data })
       }

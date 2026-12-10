@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { parseSync } from 'oxc-parser'
+import type { Statement } from 'oxc-parser'
 import picomatch from 'picomatch'
 
 import type { ImportRewrite, ResolvedImport, ResolvedModule } from './resolve.ts'
@@ -43,20 +44,87 @@ type ExportResolution = {
   importedName: string
 }
 
-type SideEffects = boolean | readonly string[] | null
+type SideEffects = boolean | readonly ((relativePath: string) => boolean)[] | null
 
-export function createBarrelFileImportOptimizer(): (
-  graph: ReadonlyMap<string, ResolvedModule>,
-) => Map<string, ResolvedModule> {
-  let analysisCache = new WeakMap<ResolvedModule, ExportAnalysis>()
+type ExportAnalysisCache = {
+  analyses: WeakMap<ResolvedModule, ExportAnalysis>
+  statements: Map<string, ModuleStatements>
+}
 
-  return function optimizeBarrelFileImports(
+type ModuleStatements = {
+  canBeBarrelFile: boolean
+  rawCode: string
+  statements: ImportExportStatement[]
+}
+
+type ImportExportStatement = Extract<
+  Statement,
+  { type: 'ExportAllDeclaration' | 'ExportNamedDeclaration' | 'ImportDeclaration' }
+>
+
+const emptyExportAnalysis: ExportAnalysis = {
+  explicit: new Map(),
+  importDeclarations: [],
+  isBarrelFile: false,
+  stars: [],
+}
+
+export type BarrelFileImportOptimizer = {
+  clear(): void
+  clearSideEffects(): void
+  invalidate(identityPath: string): void
+  optimize(graph: ReadonlyMap<string, ResolvedModule>): Map<string, ResolvedModule>
+}
+
+export function createBarrelFileImportOptimizer(): BarrelFileImportOptimizer {
+  let analysisCache: ExportAnalysisCache = { analyses: new WeakMap(), statements: new Map() }
+  let sideEffectsCache = new Map<string, SideEffects>()
+
+  return {
+    clear() {
+      analysisCache.statements.clear()
+      sideEffectsCache.clear()
+    },
+    clearSideEffects() {
+      sideEffectsCache.clear()
+    },
+    invalidate(identityPath) {
+      analysisCache.statements.delete(identityPath)
+    },
+    optimize: optimizeBarrelFileImports,
+  }
+
+  function optimizeBarrelFileImports(
     graph: ReadonlyMap<string, ResolvedModule>,
   ): Map<string, ResolvedModule> {
-    let sideEffectsCache = new Map<string, SideEffects>()
-    let rewrittenGraph = new Map<string, ResolvedModule>()
+    let rewrittenGraph = new Map(graph)
+    let modules: ResolvedModule[] = []
+    let visited = new Set<string>()
 
-    for (let module of graph.values()) {
+    for (let root of graph.values()) {
+      let pending = [{ module: root, expanded: false }]
+      while (pending.length > 0) {
+        let current = pending.pop()
+        if (!current) continue
+        let { module, expanded } = current
+        if (expanded) {
+          modules.push(module)
+          continue
+        }
+        if (visited.has(module.identityPath)) continue
+        visited.add(module.identityPath)
+        pending.push({ module, expanded: true })
+        for (let depPath of module.staticDeps.toReversed()) {
+          let dependency = graph.get(depPath)
+          if (dependency) pending.push({ module: dependency, expanded: false })
+        }
+      }
+    }
+
+    // Rewrite dependencies first so retained modules reflect their emitted requests. Cycle and
+    // side-effect checks still use the source graph. A rewritten import cannot be in the importer's
+    // static cycle, so its targets and their rewritten dependencies have already been processed.
+    for (let module of modules) {
       let analysis = getExportAnalysis(module, analysisCache)
       let importRewrites: ImportRewrite[] = []
       let replacedImports = new Set<ResolvedImport>()
@@ -114,6 +182,7 @@ export function createBarrelFileImportOptimizer(): (
           importedModule.identityPath,
           targetPaths,
           graph,
+          rewrittenGraph,
         )
 
         let [firstDeclaration, ...remainingDeclarations] = group.declarations
@@ -244,8 +313,9 @@ function getReplacementImportPaths(
   barrelFilePath: string,
   targetPaths: readonly string[],
   graph: ReadonlyMap<string, ResolvedModule>,
+  rewrittenGraph: ReadonlyMap<string, ResolvedModule>,
 ): string[] {
-  let retained = getStaticallyReachableModules(targetPaths, graph)
+  let retained = getStaticallyReachableModules(targetPaths, rewrittenGraph)
   let replacementImports: string[] = []
   let requested = new Set<string>()
   let evaluated = new Set<string>()
@@ -256,7 +326,7 @@ function getReplacementImportPaths(
     while (queue.length > 0) {
       let currentPath = queue.pop()
       if (!currentPath || evaluated.has(currentPath)) continue
-      let module = graph.get(currentPath)
+      let module = rewrittenGraph.get(currentPath)
       if (!module) continue
       evaluated.add(currentPath)
       queue.push(...module.staticDeps)
@@ -352,17 +422,7 @@ function isSideEffectFree(module: ResolvedModule, cache: Map<string, SideEffects
 
   let packageRoot = path.dirname(packageJsonPath)
   let relativePath = path.relative(packageRoot, module.resolvedPath).replaceAll('\\', '/')
-  return !sideEffects.some((pattern) => {
-    let normalizedPattern = pattern.startsWith('./') ? pattern.slice(2) : pattern
-    try {
-      return picomatch.isMatch(relativePath, normalizedPattern, {
-        basename: !pattern.replaceAll('\\', '/').includes('/'),
-        dot: true,
-      })
-    } catch {
-      return true
-    }
-  })
+  return !sideEffects.some((matcher) => matcher(relativePath))
 }
 
 function readSideEffects(packageJsonPath: string): SideEffects {
@@ -381,31 +441,42 @@ function readSideEffects(packageJsonPath: string): SideEffects {
       Array.isArray(sideEffects) &&
       sideEffects.every((pattern): pattern is string => typeof pattern === 'string')
     ) {
-      return sideEffects
+      return sideEffects.map((pattern) => {
+        let normalizedPattern = pattern.startsWith('./') ? pattern.slice(2) : pattern
+        try {
+          let matcher = picomatch(normalizedPattern, {
+            basename: !pattern.replaceAll('\\', '/').includes('/'),
+            dot: true,
+          })
+          return (relativePath: string) => matcher(relativePath)
+        } catch {
+          return () => true
+        }
+      })
     }
   } catch {}
   return null
 }
 
-function getExportAnalysis(
-  module: ResolvedModule,
-  cache: WeakMap<ResolvedModule, ExportAnalysis>,
-): ExportAnalysis {
-  let cached = cache.get(module)
+function getExportAnalysis(module: ResolvedModule, cache: ExportAnalysisCache): ExportAnalysis {
+  let cached = cache.analyses.get(module)
   if (cached) return cached
 
-  let parseResult = parseSync(module.resolvedPath, module.rawCode, {
-    lang: 'js',
-    sourceType: 'module',
-  })
+  // Without static imports a module has no import declarations to rewrite and cannot re-export.
+  if (!module.imports.some((imported) => !imported.dynamic)) {
+    cache.analyses.set(module, emptyExportAnalysis)
+    return emptyExportAnalysis
+  }
+
+  let moduleStatements = getModuleStatements(module, cache.statements)
   let explicit = new Map<string, Reexport>()
   let importDeclarations: ImportDeclaration[] = []
   let importedLocals = new Map<string, Reexport>()
   let reexportedLocals = new Set<string>()
   let stars: string[] = []
-  let isBarrelFile = parseResult.errors.length === 0 && parseResult.program.body.length > 0
+  let isBarrelFile = moduleStatements.canBeBarrelFile
 
-  for (let statement of parseResult.program.body) {
+  for (let statement of moduleStatements.statements) {
     if (statement.type === 'ImportDeclaration') {
       let imported = findResolvedImport(
         module.imports,
@@ -536,8 +607,41 @@ function getExportAnalysis(
   }
 
   let analysis = { explicit, importDeclarations, isBarrelFile, stars }
-  cache.set(module, analysis)
+  cache.analyses.set(module, analysis)
   return analysis
+}
+
+// Re-resolving a module creates a new ResolvedModule, so statements are cached by file and code to
+// avoid parsing unchanged modules again. Only module-level import and export statements are
+// retained because any other statement means the module is not a barrel file.
+function getModuleStatements(
+  module: ResolvedModule,
+  cache: Map<string, ModuleStatements>,
+): ModuleStatements {
+  let cached = cache.get(module.identityPath)
+  if (cached && cached.rawCode === module.rawCode) return cached
+
+  let parseResult = parseSync(module.resolvedPath, module.rawCode, {
+    lang: 'js',
+    sourceType: 'module',
+  })
+  let canBeBarrelFile = parseResult.errors.length === 0 && parseResult.program.body.length > 0
+  let statements: ImportExportStatement[] = []
+  for (let statement of parseResult.program.body) {
+    if (
+      statement.type === 'ImportDeclaration' ||
+      statement.type === 'ExportAllDeclaration' ||
+      (statement.type === 'ExportNamedDeclaration' && statement.declaration === null)
+    ) {
+      statements.push(statement)
+    } else {
+      canBeBarrelFile = false
+    }
+  }
+
+  let moduleStatements = { canBeBarrelFile, rawCode: module.rawCode, statements }
+  cache.set(module.identityPath, moduleStatements)
+  return moduleStatements
 }
 
 function findResolvedImport(
@@ -554,7 +658,7 @@ function resolveExport(
   identityPath: string,
   exportedName: string,
   graph: ReadonlyMap<string, ResolvedModule>,
-  cache: WeakMap<ResolvedModule, ExportAnalysis>,
+  cache: ExportAnalysisCache,
   seen: Set<string>,
 ): ExportResolution | null {
   let key = `${identityPath}\0${exportedName}`
