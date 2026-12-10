@@ -201,5 +201,10 @@ describe('patchHostProps direct HTML string attribute fast path', () => {
 
     patchHostProps({ id: 'settings-form' }, {}, form)
     expect(form.hasAttribute('id')).toBe(false)
+
+    // Hydrating mismatch on the slow path also sets the attribute instead of assigning the shadowed form property.
+    form.setAttribute('id', 'stale-form')
+    patchHostProps({}, { id: 'hydrated-form' }, form, false, true)
+    expect(form.getAttribute('id')).toBe('hydrated-form')
   })
 })

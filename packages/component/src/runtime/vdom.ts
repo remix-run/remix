@@ -3277,6 +3277,7 @@ const ATTR_FALLBACK = new Set([
   'rowSpan',
   'colSpan',
   'role',
+  'id',
   'popover',
   'translate',
 ])

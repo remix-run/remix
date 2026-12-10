@@ -340,24 +340,63 @@ type MixinListenerEntry = {
 // without allocating native DOM `Event` wrappers on every host mount/unmount.
 class MixinLifecycleEvent {
   readonly type: string
-  readonly bubbles = false
-  readonly cancelable = false
-  defaultPrevented = false
-  stoppedImmediate = false
+  #stoppedImmediate = false
 
   constructor(type: string, props?: object) {
     this.type = type
     if (props) Object.assign(this, props)
   }
 
-  preventDefault(): void {
-    this.defaultPrevented = true
+  get bubbles(): boolean {
+    return false
   }
+
+  get cancelable(): boolean {
+    return false
+  }
+
+  get composed(): boolean {
+    return false
+  }
+
+  get defaultPrevented(): boolean {
+    return false
+  }
+
+  get isTrusted(): boolean {
+    return false
+  }
+
+  get eventPhase(): number {
+    return 0
+  }
+
+  get target(): EventTarget | null {
+    return null
+  }
+
+  get currentTarget(): EventTarget | null {
+    return null
+  }
+
+  get timeStamp(): number {
+    return performance.now()
+  }
+
+  composedPath(): EventTarget[] {
+    return []
+  }
+
+  preventDefault(): void {}
 
   stopPropagation(): void {}
 
   stopImmediatePropagation(): void {
-    this.stoppedImmediate = true
+    this.#stoppedImmediate = true
+  }
+
+  static isStoppedImmediate(event: MixinLifecycleEvent): boolean {
+    return event.#stoppedImmediate
   }
 }
 
@@ -434,11 +473,16 @@ class MixinEventTarget {
     }
   }
 
+  has(type: string): boolean {
+    return this.#listeners[type] !== undefined
+  }
+
   dispatchEvent(event: Event | MixinLifecycleEvent): boolean {
     let existing = this.#listeners[event.type]
     if (!existing) return !event.defaultPrevented
     if (!Array.isArray(existing)) {
       if (existing.once) {
+        existing.removed = true
         existing.signalCleanup?.()
         this.#listeners[event.type] = undefined
       }
@@ -452,15 +496,22 @@ class MixinEventTarget {
         if (entry.removed) continue
         if (entry.once) this.removeEventListener(event.type, entry.listener, entry.capture)
         invokeMixinListener(entry.listener, event as unknown as Event)
-        if (event.stoppedImmediate) break
+        if (MixinLifecycleEvent.isStoppedImmediate(event)) break
       }
       return !event.defaultPrevented
     }
     let stopped = false
+    let hadOwnStop = Object.hasOwn(event, 'stopImmediatePropagation')
     let originalStop = event.stopImmediatePropagation
-    event.stopImmediatePropagation = function () {
-      stopped = true
-      originalStop.call(this)
+    let patched = false
+    try {
+      event.stopImmediatePropagation = function () {
+        stopped = true
+        originalStop.call(this)
+      }
+      patched = true
+    } catch {
+      // Frozen or non-writable event object
     }
     try {
       for (let i = 0; i < snapshot.length; i++) {
@@ -471,7 +522,10 @@ class MixinEventTarget {
         if (stopped) break
       }
     } finally {
-      event.stopImmediatePropagation = originalStop
+      if (patched) {
+        if (hadOwnStop) event.stopImmediatePropagation = originalStop
+        else delete (event as { stopImmediatePropagation?: unknown }).stopImmediatePropagation
+      }
     }
     return !event.defaultPrevented
   }
@@ -495,8 +549,12 @@ class MixinEventTarget {
 }
 
 function invokeMixinListener(listener: EventListenerOrEventListenerObject, event: Event): void {
-  if (typeof listener === 'function') listener(event)
-  else listener.handleEvent(event)
+  try {
+    if (typeof listener === 'function') listener(event)
+    else listener.handleEvent(event)
+  } catch (error) {
+    reportError(error)
+  }
 }
 
 type MixinSlot = {
@@ -767,7 +825,7 @@ class HostMixinRuntime implements MixinRuntime {
   get dispatchEvent(): AnyMixinHandle['dispatchEvent'] {
     return (this.#dispatchEvent ??= (event) => {
       invariant(this.#active)
-      return this.#active.target?.dispatchEvent(event) ?? false
+      return this.#active.target?.dispatchEvent(event) ?? !event.defaultPrevented
     })
   }
 
@@ -784,7 +842,7 @@ class HostMixinRuntime implements MixinRuntime {
   }
 
   #dispatch(slot: MixinSlot, type: keyof MixinHandleEventMap<Element>, props?: object): void {
-    if (!slot.target || !slot.active) return
+    if (!slot.active || !slot.target?.has(type)) return
     let bit = getEventBit(type)
     if (bit && !(slot.mask & bit)) return
     let prev = this.#active

@@ -1383,4 +1383,136 @@ describe('vnode mixins', () => {
     expect(calls).toEqual(['custom-1', 'dup', 'object-listener', 'remove-first'])
     root.dispose()
   })
+
+  it('isolates listener errors and still completes sibling listeners and teardown cleanup', () => {
+    let calls: string[] = []
+    let reported: unknown[] = []
+    let firstSignal: AbortSignal | undefined
+    let secondSignal: AbortSignal | undefined
+    let onWindowError = (event: ErrorEvent) => {
+      event.preventDefault()
+      reported.push(event.error)
+    }
+    window.addEventListener('error', onWindowError)
+
+    try {
+      let firstMixin = createMixin((handle) => {
+        firstSignal = handle.signal
+        handle.addEventListener('insert', () => {
+          calls.push('first-insert-throws')
+          throw new Error('insert boom')
+        })
+        handle.addEventListener('insert', () => calls.push('first-insert-sibling'))
+        handle.addEventListener('remove', () => {
+          calls.push('first-remove-throws')
+          throw new Error('remove boom')
+        })
+        handle.addEventListener('remove', () => calls.push('first-remove-sibling'))
+        return () => handle.element
+      })
+
+      let secondMixin = createMixin((handle) => {
+        secondSignal = handle.signal
+        handle.addEventListener('insert', () => calls.push('second-insert'))
+        handle.addEventListener('remove', () => calls.push('second-remove'))
+        return () => handle.element
+      })
+
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      root.render(<div mix={[firstMixin(), secondMixin()]} />)
+      root.flush()
+
+      expect(calls).toEqual(['first-insert-throws', 'first-insert-sibling', 'second-insert'])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom'])
+
+      root.render(null)
+      root.flush()
+
+      expect(calls).toEqual([
+        'first-insert-throws',
+        'first-insert-sibling',
+        'second-insert',
+        'first-remove-throws',
+        'first-remove-sibling',
+        'second-remove',
+      ])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom', 'remove boom'])
+      expect(firstSignal?.aborted).toBe(true)
+      expect(secondSignal?.aborted).toBe(true)
+      root.dispose()
+    } finally {
+      window.removeEventListener('error', onWindowError)
+    }
+  })
+
+  it('handles edge cases in dispatchEvent, non-cancelable lifecycle events, and re-entrant once listeners', () => {
+    let results: Record<string, unknown> = {}
+    let onceCalls = 0
+    let frozenCalls = 0
+
+    let edgeCases = createMixin((handle) => {
+      // dispatchEvent before any listeners are registered returns !event.defaultPrevented
+      results.noListenersFresh = handle.dispatchEvent(new Event('empty'))
+      let canceled = new Event('empty', { cancelable: true })
+      canceled.preventDefault()
+      results.noListenersPrevented = handle.dispatchEvent(canceled)
+
+      // Lifecycle events are non-cancelable and do not leak internal own properties
+      handle.addEventListener('insert', (event) => {
+        event.preventDefault()
+        results.insertCancelable = event.cancelable
+        results.insertDefaultPrevented = event.defaultPrevented
+        results.insertOwnKeys = Object.keys(event)
+      })
+
+      // Re-entrant dispatch does not fire a { once: true } listener twice when the list shrinks to 1
+      let reentrant = 'reentrant' as unknown as 'insert'
+      let first = () => {
+        handle.removeEventListener(reentrant, first)
+        handle.dispatchEvent(new Event('reentrant'))
+      }
+      handle.addEventListener(reentrant, first)
+      handle.addEventListener(
+        reentrant,
+        () => {
+          onceCalls++
+        },
+        { once: true },
+      )
+      handle.dispatchEvent(new Event('reentrant'))
+
+      // Native Event dispatch does not leave own stopImmediatePropagation property and handles frozen events
+      let nativeType = 'native-clean' as unknown as 'insert'
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      let cleanEvent = new Event('native-clean')
+      handle.dispatchEvent(cleanEvent)
+      results.hasOwnStopAfterDispatch = Object.hasOwn(cleanEvent, 'stopImmediatePropagation')
+
+      let frozenEvent = Object.freeze(new Event('native-clean'))
+      handle.dispatchEvent(frozenEvent)
+
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={edgeCases()} />)
+    root.flush()
+
+    expect(results.noListenersFresh).toBe(true)
+    expect(results.noListenersPrevented).toBe(false)
+    expect(results.insertCancelable).toBe(false)
+    expect(results.insertDefaultPrevented).toBe(false)
+    expect(results.insertOwnKeys).not.toContain('stoppedImmediate')
+    expect(onceCalls).toBe(1)
+    expect(results.hasOwnStopAfterDispatch).toBe(false)
+    expect(frozenCalls).toBe(4)
+    root.dispose()
+  })
 })
