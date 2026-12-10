@@ -22,7 +22,13 @@ import { createRouter } from './router.ts'
 type LayerIndex = 0 | 1 | 2
 type MiddlewareIndex = 0 | 1
 type LayerState = 'not_entered' | 'running_pre' | 'awaiting_next' | 'running_post' | 'settled'
-type ResponseStatus = 'live' | 'cancelled' | 'returned' | 'replaced'
+type ResponseStatus =
+  | 'live'
+  | 'cancelled_abort'
+  | 'cancelled_app'
+  | 'cancelled_head'
+  | 'returned'
+  | 'replaced'
 
 type Outcome =
   | { kind: 'Pending' }
@@ -105,10 +111,14 @@ function setResponseStatus(
   return { ...responses, [id]: status }
 }
 
+function isCancelledStatus(status: ResponseStatus): boolean {
+  return status === 'cancelled_abort' || status === 'cancelled_app' || status === 'cancelled_head'
+}
+
 function noAbandonedResponseOnAbort(state: Readonly<CooperativeAbortState>): boolean {
   if (!state.aborted || state.routerOutcome.kind === 'Pending') return true
   return Object.values(state.responses).every(
-    (status) => status === 'cancelled' || status === 'replaced',
+    (status) => isCancelledStatus(status) || status === 'replaced',
   )
 }
 
@@ -216,7 +226,7 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
         {
           let respId = state.nextRespId
           let outcome: Outcome = state.aborted ? ERR_ABORT : { kind: 'Ok', respId }
-          let respStatus: ResponseStatus = state.aborted ? 'cancelled' : 'live'
+          let respStatus: ResponseStatus = state.aborted ? 'cancelled_abort' : 'live'
           transitions.push({
             action: { type: 'middlewareShortCircuitResponse', layer },
             next: {
@@ -291,7 +301,7 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
               : outcomeForError(state.aborted, down)
           let responses =
             down.kind === 'Ok' && state.aborted
-              ? setResponseStatus(state.responses, down.respId, 'cancelled')
+              ? setResponseStatus(state.responses, down.respId, 'cancelled_abort')
               : state.responses
           transitions.push({
             action: { type: 'middlewarePassThrough', layer },
@@ -314,7 +324,7 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
               : outcomeForError(state.aborted, down)
           let responses =
             down.kind === 'Ok' && state.aborted
-              ? setResponseStatus(state.responses, down.respId, 'cancelled')
+              ? setResponseStatus(state.responses, down.respId, 'cancelled_abort')
               : state.responses
           transitions.push({
             action: { type: 'middlewareReturnVoidPost', layer },
@@ -331,10 +341,14 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
         {
           let respId = state.nextRespId
           let outcome: Outcome = state.aborted ? ERR_ABORT : { kind: 'Ok', respId }
-          let respStatus: ResponseStatus = state.aborted ? 'cancelled' : 'live'
+          let respStatus: ResponseStatus = state.aborted ? 'cancelled_abort' : 'live'
           let withReplaced =
             down.kind === 'Ok'
-              ? setResponseStatus(state.responses, down.respId, 'replaced')
+              ? setResponseStatus(
+                  state.responses,
+                  down.respId,
+                  state.aborted ? 'cancelled_abort' : 'replaced',
+                )
               : state.responses
           transitions.push({
             action: { type: 'middlewareReplaceResponse', layer },
@@ -353,7 +367,11 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
           let outcome = outcomeForError(state.aborted, ERR_APP)
           let responses =
             down.kind === 'Ok'
-              ? setResponseStatus(state.responses, down.respId, 'cancelled')
+              ? setResponseStatus(
+                  state.responses,
+                  down.respId,
+                  state.aborted ? 'cancelled_abort' : 'cancelled_app',
+                )
               : state.responses
           transitions.push({
             action: { type: 'middlewareThrowPost', layer },
@@ -373,7 +391,7 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
       {
         let respId = state.nextRespId
         let outcome: Outcome = state.aborted ? ERR_ABORT : { kind: 'Ok', respId }
-        let respStatus: ResponseStatus = state.aborted ? 'cancelled' : 'live'
+        let respStatus: ResponseStatus = state.aborted ? 'cancelled_abort' : 'live'
         transitions.push({
           action: { type: 'handlerReturnResponse' },
           next: {
@@ -422,7 +440,7 @@ const cooperativeAbortModel: Model<CooperativeAbortState, CooperativeAbortAction
           ? setResponseStatus(
               state.responses,
               top.respId,
-              state.headFallbackActive ? 'cancelled' : 'returned',
+              state.headFallbackActive ? 'cancelled_head' : 'returned',
             )
           : state.responses
       transitions.push({
@@ -830,16 +848,19 @@ async function replayModelTrace(
         for (let [rawId, expectedStatus] of Object.entries(state.responses)) {
           let id = Number(rawId)
           assert.ok(createdRespIds.has(id), `${ctx}: missing tracked response ${id}`)
-          if (expectedStatus === 'cancelled') {
+          if (isCancelledStatus(expectedStatus)) {
             let reason = await cancelledSignals.get(id)!.promise
-            if (state.aborted && finalResult.ok === false && finalResult.error === ABORT_REASON) {
-              // If cancelled due to an earlier non-aborted throw, reason is APP_ERROR;
-              // otherwise reason is ABORT_REASON.
-              assert.ok(
-                reason === ABORT_REASON || reason === APP_ERROR,
-                `${ctx}: unexpected cancel reason for response ${id}`,
-              )
-            }
+            let expectedReason =
+              expectedStatus === 'cancelled_abort'
+                ? ABORT_REASON
+                : expectedStatus === 'cancelled_app'
+                  ? APP_ERROR
+                  : undefined
+            assert.equal(
+              reason,
+              expectedReason,
+              `${ctx}: cancel reason mismatch for response ${id}`,
+            )
           } else {
             assert.equal(
               cancelledReasons.has(id),

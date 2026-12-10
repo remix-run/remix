@@ -109,6 +109,27 @@ export type NextFunction = () => Promise<Response>
 
 const noop = () => {}
 
+// Cancels a downstream response left behind when middleware throws or aborts after calling next()
+function cancelAbandonedResponse(
+  promise: Promise<Response> | undefined,
+  reason: unknown,
+  excluded?: unknown,
+): void {
+  if (promise === undefined) return
+  void promise
+    .then((response) => {
+      if (
+        response instanceof Response &&
+        response !== excluded &&
+        response.body !== null &&
+        !response.body.locked
+      ) {
+        return response.body.cancel(reason)
+      }
+    })
+    .catch(noop)
+}
+
 export function runMiddleware(
   middleware: AnyMiddleware[],
   context: RequestContext<any, any>,
@@ -128,16 +149,6 @@ export function runMiddleware(
         throw getRejectionReason(signal, error)
       },
     )
-  }
-
-  // Cancels a downstream response left behind when middleware throws after calling next()
-  function cancelAbandonedResponse(promise: Promise<Response> | undefined, reason: unknown): void {
-    if (promise === undefined) return
-    void promise.then((response) => {
-      if (response instanceof Response) {
-        response.body?.cancel(reason).catch(() => {})
-      }
-    }, noop)
   }
 
   function dispatch(i: number): Response | Promise<Response> {
@@ -185,11 +196,15 @@ export function runMiddleware(
     try {
       result = fn(context, next)
     } catch (error) {
-      cancelAbandonedResponse(nextPromise, getRejectionReason(signal, error))
-      throw error
+      let reason = getRejectionReason(signal, error)
+      cancelAbandonedResponse(nextPromise, reason, signal.aborted ? undefined : error)
+      throw reason
     }
 
     if (result instanceof Response) {
+      if (signal.aborted) {
+        cancelAbandonedResponse(nextPromise, signal.reason, result)
+      }
       throwIfRequestAborted(signal, result)
       return result
     }
@@ -200,14 +215,27 @@ export function runMiddleware(
       return signal.aborted ? settleAndCheckAbort(nextPromise) : nextPromise
     }
 
-    if (
-      result instanceof Promise ||
-      (result != null && typeof (result as PromiseLike<Response>).then === 'function')
-    ) {
+    let then: unknown
+    if (result instanceof Promise) {
+      then = result.then
+    } else if (result != null) {
+      try {
+        then = (result as PromiseLike<Response>).then
+      } catch (error) {
+        let reason = getRejectionReason(signal, error)
+        cancelAbandonedResponse(nextPromise, reason, signal.aborted ? undefined : error)
+        throw reason
+      }
+    }
+
+    if (typeof then === 'function') {
       let promise = result instanceof Promise ? result : Promise.resolve(result)
       return promise.then(
         (response) => {
           if (response instanceof Response) {
+            if (signal.aborted) {
+              cancelAbandonedResponse(nextPromise, signal.reason, response)
+            }
             throwIfRequestAborted(signal, response)
             return response
           }
@@ -219,7 +247,7 @@ export function runMiddleware(
         },
         (error) => {
           let reason = getRejectionReason(signal, error)
-          cancelAbandonedResponse(nextPromise, reason)
+          cancelAbandonedResponse(nextPromise, reason, signal.aborted ? undefined : error)
           throw reason
         },
       )

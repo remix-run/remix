@@ -708,6 +708,147 @@ describe('abort signal support', () => {
     assert.equal(await cancelled, reason)
   })
 
+  it('cancels the downstream response with the thrown error when middleware throws on a non-aborted request', async () => {
+    let error = new Error('Post-processing failed')
+    let { response, cancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          throw error
+        },
+      ],
+    })
+    router.get('/', () => response)
+
+    await assert.rejects(router.fetch('https://remix.run'), error)
+    assert.equal(await cancelled, error)
+  })
+
+  it('cancels a late-arriving downstream response when middleware throws while next() is still pending', async () => {
+    let error = new Error('Immediate failure')
+    let deferred = Promise.withResolvers<Response>()
+    let { response, cancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        (_, next) => {
+          void next()
+          throw error
+        },
+      ],
+    })
+    router.get('/', () => deferred.promise)
+
+    await assert.rejects(router.fetch('https://remix.run'), error)
+    deferred.resolve(response)
+    assert.equal(await cancelled, error)
+  })
+
+  it('does not cancel a Response thrown to an outer error boundary on a non-aborted request', async () => {
+    let router = createRouter({
+      middleware: [
+        async (_, next) => {
+          try {
+            return await next()
+          } catch (error) {
+            if (error instanceof Response) return error
+            throw error
+          }
+        },
+        async (_, next) => {
+          let response = await next()
+          if (!response.ok) throw response
+          return response
+        },
+      ],
+    })
+    router.get('/', () => new Response('Not Found', { status: 404 }))
+
+    let response = await router.fetch('https://remix.run')
+    assert.equal(response.status, 404)
+    assert.equal(await response.text(), 'Not Found')
+  })
+
+  it('cancels an abandoned downstream response when middleware returns a replacement response on an aborted request', async () => {
+    let controller = new AbortController()
+    let reason = new Error('Client disconnected')
+    let { response: downstream, cancelled: downstreamCancelled } = createStreamingResponse()
+    let { response: replacement, cancelled: replacementCancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          controller.abort(reason)
+          return replacement
+        },
+      ],
+    })
+    router.get('/', () => downstream)
+
+    await assert.rejects(router.fetch('https://remix.run', { signal: controller.signal }), reason)
+    assert.equal(await replacementCancelled, reason)
+    assert.equal(await downstreamCancelled, reason)
+  })
+
+  it('handles locked bodies and throwing body getters without unhandled rejections when middleware throws', async () => {
+    let error = new Error('Boom')
+    let { response } = createStreamingResponse()
+    let reader = response.body!.getReader()
+
+    let lockedRouter = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          throw error
+        },
+      ],
+    })
+    lockedRouter.get('/', () => response)
+    await assert.rejects(lockedRouter.fetch('https://remix.run'), error)
+    reader.releaseLock()
+    await response.body!.cancel()
+
+    class ThrowingBodyResponse extends Response {
+      override get body(): ReadableStream<Uint8Array<ArrayBuffer>> | null {
+        throw new TypeError('Invalid headers')
+      }
+    }
+
+    let throwingBodyRouter = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          throw error
+        },
+      ],
+    })
+    throwingBodyRouter.get('/', () => new ThrowingBodyResponse('ok'))
+    await assert.rejects(throwingBodyRouter.fetch('https://remix.run'), error)
+    await Promise.resolve()
+  })
+
+  it('cancels the first downstream response when middleware calls next() twice and lets the second call reject', async () => {
+    let { response, cancelled } = createStreamingResponse()
+
+    let router = createRouter({
+      middleware: [
+        async (_, next) => {
+          await next()
+          return await next()
+        },
+      ],
+    })
+    router.get('/', () => response)
+
+    await assert.rejects(router.fetch('https://remix.run'), /next\(\) called multiple times/)
+    let reason = await cancelled
+    assert.ok(reason instanceof Error)
+    assert.match(reason.message, /next\(\) called multiple times/)
+  })
+
   it('does not add abort listeners to the request signal', async () => {
     let directRouter = createRouter()
     directRouter.get('/direct', async () => new Response('direct'))
