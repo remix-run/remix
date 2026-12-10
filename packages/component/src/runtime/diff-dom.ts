@@ -74,7 +74,8 @@ function diffSingleSelect(current: HTMLSelectElement, next: Element, context: Fr
   // A new selected attribute can deselect a sibling even when the user picked it.
   let selected = current.options.item(current.selectedIndex) ?? undefined
   let value = selected?.value
-  let edited = selected !== defaultOption(current)
+  // Users cannot pick a disabled option. WebKit's parser can still leave one selected.
+  let edited = selected !== defaultOption(current) && !selected?.matches(':disabled')
   diffElementAttributes(current, next)
   diffElementChildren(current, next, context)
 

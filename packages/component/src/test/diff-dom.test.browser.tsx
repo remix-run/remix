@@ -1496,7 +1496,7 @@ describe('diffNodes', () => {
       container.innerHTML = `<select>${group}<option>B</option><option>C</option></select>`
       let select = container.querySelector('select')
       invariant(select)
-      expect(select.value).toBe('B')
+      // Chromium and Firefox select B here. WebKit's parser leaves the disabled A selected.
 
       diffDom(container, `<select>${group}<option>B</option><option selected>C</option></select>`)
 
