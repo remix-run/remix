@@ -116,8 +116,7 @@ export interface DefaultResolveFrameOverrides {
   commit?: FrameCommit
 }
 
-// Custom resolvers can delegate here, and a navigation can also fail while rendering a nested frame.
-// The request signal identifies the GET that failed.
+// Only the navigation's own failed GET can trigger a document retry.
 const serverErrorGetRequests = new WeakMap<Error, AbortSignal>()
 
 /**
@@ -142,13 +141,13 @@ export async function defaultResolveFrame(
 ): Promise<Response> {
   let { method, formData } = options ?? {}
   let request: RequestInit = { body: undefined, method, signal: options?.signal }
+  // A custom resolver can spread the options and replace the fetch signal with a composite signal.
+  let navigationSignal =
+    options && navigationRequest in options && options[navigationRequest] instanceof AbortSignal
+      ? options[navigationRequest]
+      : undefined
   // The Navigation API commits the destination before fetching. Keep the referrer of the page being left.
-  if (
-    options &&
-    navigationRequest in options &&
-    options[navigationRequest] === true &&
-    options.from?.url
-  ) {
+  if (navigationSignal && options?.from?.url) {
     request.referrer = options.from.url
   }
   if (formData && !['get', 'head'].includes((method ?? 'get').toLowerCase())) {
@@ -174,8 +173,9 @@ export async function defaultResolveFrame(
     let error = new Error(
       `Failed to resolve frame: ${response.status} ${response.statusText}`.trimEnd(),
     )
-    if (response.status >= 500 && options?.signal && (method ?? 'get').toLowerCase() === 'get') {
-      serverErrorGetRequests.set(error, options.signal)
+    let requestSignal = navigationSignal ?? options?.signal
+    if (response.status >= 500 && requestSignal && (method ?? 'get').toLowerCase() === 'get') {
+      serverErrorGetRequests.set(error, requestSignal)
     }
     throw error
   }
@@ -781,7 +781,8 @@ export function startNavigationListener(
             navigation.addEventListener(
               'navigate',
               (next) => {
-                if (!next.destination.sameDocument) takeovers.push(next)
+                if (next.downloadRequest == null && !next.destination.sameDocument)
+                  takeovers.push(next)
               },
               { signal: AbortSignal.any([signal, watch.signal]) },
             )

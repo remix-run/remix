@@ -1248,6 +1248,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       let { element: _, submitter: __, form: ___, ...resolveOptions } = options ?? {}
       let resolution = await init.resolveFrame(frame.src, {
         ...resolveOptions,
+        ...(resolveOptions[navigationRequest] && { [navigationRequest]: controller.signal }),
         signal: controller.signal,
         target: frameName,
       })

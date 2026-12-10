@@ -3346,12 +3346,50 @@ describe('failed top-frame GET navigation', () => {
     expect(reload).toHaveBeenCalledTimes(1)
   })
 
+  it('retries when a custom resolver composes the navigation signal for a delegated GET', async (t) => {
+    let reload = stubGlobalMethod(t, 'navigation', 'reload', () => {})
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame(src, options) {
+        if (!options?.signal) throw new Error('Expected the frame request signal')
+        return defaultResolveFrame(
+          src,
+          { ...options, signal: AbortSignal.any([options.signal, t.signal]) },
+          { fetch: async () => new Response(null, { status: 503 }) },
+        )
+      },
+    })
+    t.after(() => app.dispose())
+    await app.ready()
+
+    await expect(navigate(location.href, { history: 'replace' })).rejects.toThrow(
+      'Failed to resolve frame: 503',
+    )
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves the failure to a navigation started before the transition settles', async (t) => {
     let { failure, transition, reload } = await failNavigation(t)
     dispatchNextNavigation({ sameDocument: false, url: new URL('/elsewhere', location.href).href })
 
     await transition.fail(failure)
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('retries when an error listener starts a download', async (t) => {
+    let { failure, transition, reload } = await failNavigation(t)
+    let link = document.createElement('a')
+    link.href = '/report.csv'
+    navigation.dispatchEvent(
+      createAnchorNavigateEvent(link, {
+        intercept: mock.fn(),
+        destinationUrl: link.href,
+        downloadRequest: '',
+      }),
+    )
+
+    await transition.fail(failure)
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it('retries after a canceled navigation or a same-URL history update', async (t) => {
