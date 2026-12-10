@@ -149,7 +149,8 @@ function listenToRequestBody(
   function cleanup(keepErrorListener: boolean): void {
     req.removeListener('data', handlers.onData)
     req.removeListener('end', onEnd)
-    if (!keepErrorListener) req.removeListener('error', onError)
+    req.removeListener('error', onError)
+    if (keepErrorListener) req.on('error', absorbError)
     req.removeListener('aborted', onAborted)
     req.removeListener('close', onClose)
   }
@@ -223,6 +224,7 @@ export class FastIncomingMessage extends http.IncomingMessage {
     return (
       this.#directBody === null &&
       !this.#directEnded &&
+      !this._dumped &&
       !this.complete &&
       !this.readableEnded &&
       !this.destroyed &&
@@ -283,7 +285,7 @@ export class FastIncomingMessage extends http.IncomingMessage {
   emit(event: string | symbol, ...args: unknown[]): boolean {
     let direct = this.#directBody
     if (direct !== null) {
-      if (event === 'aborted' || (event === 'close' && !this.#directEnded)) {
+      if (event === 'aborted' || event === 'close') {
         this.#failDirect(direct, null)
       } else if (event === 'error') {
         this.#failDirect(direct, args[0] instanceof Error ? args[0] : null)
@@ -442,24 +444,28 @@ class RequestBodySource implements UnderlyingDefaultSource<Uint8Array> {
       this.#close()
       return
     }
-    let pausedDuringSetup = false
     if (this.#stopListening === undefined) {
       let req = this.req
+      let pausedDuringSetup = false
+      let settingUp = true
       this.#stopListening = listenToRequestBody(req, {
         onData: (chunk) => {
           if (this.#controller == null) return
           let buf = toBufferChunk(chunk, req)
           this.#controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength))
           if (this.#controller.desiredSize != null && this.#controller.desiredSize <= 0) {
-            pausedDuringSetup = true
+            if (settingUp) pausedDuringSetup = true
             req.pause()
           }
         },
         onEnd: () => this.#close(),
         onAbort: (error) => this.#abort(error),
       })
-    }
-    if (!this.#bodyClosed && !pausedDuringSetup) {
+      settingUp = false
+      if (!this.#bodyClosed && !pausedDuringSetup) {
+        req.resume()
+      }
+    } else {
       this.req.resume()
     }
   }

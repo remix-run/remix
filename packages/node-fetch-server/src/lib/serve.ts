@@ -5,6 +5,7 @@ import type * as tls from 'node:tls'
 
 import type { FetchHandler } from './fetch-handler.ts'
 import { FastIncomingMessage } from './node-request.ts'
+import { isNodeResponseClosed } from './request-abort.ts'
 import type { RequestListenerOptions } from './request-listener.ts'
 import { createInternalRequestListener } from './request-listener.ts'
 
@@ -183,6 +184,14 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
     }
   }
 
+  function finishRequest(): void {
+    pendingRequests--
+    if (stopPromise !== undefined && !stopped) {
+      server.closeIdleConnections()
+      maybeResolveStop()
+    }
+  }
+
   let tlsOptions = options.tls
   let isHttps = tlsOptions !== undefined
   let server: http.Server | https.Server
@@ -201,14 +210,7 @@ export function serve(options: ServeOptions): Promise<FetchServer> {
         pendingRequests++
       },
       onRequestEnd(res, closed) {
-        let finishRequest = () => {
-          pendingRequests--
-          if (stopPromise !== undefined && !stopped) {
-            server.closeIdleConnections()
-            maybeResolveStop()
-          }
-        }
-        if (closed || res.writableFinished || res.destroyed || res.closed) {
+        if (closed || res.writableFinished || isNodeResponseClosed(res)) {
           finishRequest()
         } else {
           res.once('close', finishRequest)

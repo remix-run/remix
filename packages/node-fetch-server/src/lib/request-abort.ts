@@ -60,7 +60,7 @@ export class RequestLifecycle {
       this.#finished = true
     })
     res.once('close', () => this.close())
-    if (res.destroyed || res.closed) {
+    if (isNodeResponseClosed(res)) {
       this.close()
     }
   }
@@ -82,8 +82,8 @@ export class RequestLifecycle {
   }
 
   isAbortError(error: unknown): boolean {
-    if (isRequestAbortReason(error)) return true
     if (!this.#aborted) return false
+    if (isRequestAbortReason(error)) return true
     if (this.#controller !== undefined) return error === this.#controller.signal.reason
     return this.#hasAbortReason && error === this.#abortReason
   }
@@ -112,6 +112,12 @@ export class RequestLifecycle {
       onEnd(res, this.#closed)
     }
   }
+}
+
+export function isNodeResponseClosed(res: NodeServerResponse): boolean {
+  if (res.destroyed || res.closed) return true
+  let h2Stream = (res as http2.Http2ServerResponse).stream
+  return h2Stream !== undefined && (h2Stream.destroyed || h2Stream.closed)
 }
 
 export function isRequestAlreadyAborted(req: NodeServerRequest): boolean {

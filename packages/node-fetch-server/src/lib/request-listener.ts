@@ -12,7 +12,7 @@ import {
 import type { ClientAddress, ErrorHandler, FetchHandler } from './fetch-handler.ts'
 import { createNodeRequest } from './node-request.ts'
 import type { NodeServerRequest, NodeServerResponse } from './request-abort.ts'
-import { RequestLifecycle } from './request-abort.ts'
+import { isNodeResponseClosed, RequestLifecycle } from './request-abort.ts'
 
 const nonAsciiRE = /[^\x00-\x7f]/
 
@@ -150,7 +150,7 @@ export function createInternalRequestListener(
       return sendErrorResponse(res, onError, error, lifecycle)
     }
 
-    if (res.destroyed || res.closed) {
+    if (isNodeResponseClosed(res)) {
       lifecycle.close()
     }
 
@@ -187,7 +187,7 @@ export function createInternalRequestListener(
 }
 
 function isResponseClosed(res: NodeServerResponse, lifecycle: RequestLifecycle): boolean {
-  return lifecycle.closed || res.destroyed || res.closed
+  return lifecycle.closed || isNodeResponseClosed(res)
 }
 
 async function sendErrorResponse(
@@ -281,7 +281,14 @@ async function handleResponseSendError(
   if (hasResponseStarted(res)) {
     destroyResponse(res, error)
     lifecycle.complete()
-    void createErrorResponse(onError, error).then(cancelUnconsumedResponseBody)
+    void Promise.resolve()
+      .then(() => onError(error))
+      .then((response) => {
+        if (response != null) cancelUnconsumedResponseBody(response)
+      })
+      .catch((errorHandlerError) => {
+        console.error(`There was an error in the error handler: ${errorHandlerError}`)
+      })
     return
   }
   await sendErrorResponse(res, onError, error, lifecycle)
@@ -322,7 +329,7 @@ function hasResponseStarted(res: NodeServerResponse): boolean {
 }
 
 function destroyResponse(res: NodeServerResponse, error: unknown): void {
-  if (res.destroyed) return
+  if (isNodeResponseClosed(res)) return
   if (error instanceof Error) {
     res.destroy(error)
   } else {
@@ -848,7 +855,7 @@ async function finishDrainedResponse(
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
   await waitForDrainOrClose(res)
-  if (!(lifecycle?.closed ?? false) && !res.destroyed) {
+  if (!(lifecycle?.closed ?? false) && !isNodeResponseClosed(res)) {
     res.end()
     lifecycle?.complete()
   } else {
@@ -867,13 +874,16 @@ function startResponseWrite(
   }
 
   let contentLength = writeResponseHead(res, response)
-  if (response.body == null || res.req.method === 'HEAD') {
-    cancelUnconsumedResponseBody(response)
+  let body = response.body
+  if (body == null || res.req.method === 'HEAD') {
+    if (body != null && typeof body.cancel === 'function' && !body.locked) {
+      void body.cancel().catch(() => undefined)
+    }
     res.end()
     lifecycle?.complete()
     return undefined
   }
-  return { kind: 'stream', body: response.body, contentLength }
+  return { kind: 'stream', body, contentLength }
 }
 
 async function writeResponse(
@@ -881,7 +891,7 @@ async function writeResponse(
   response: Response,
   lifecycle?: RequestLifecycle,
 ): Promise<void> {
-  if (res.destroyed || (lifecycle?.closed ?? false)) {
+  if (isNodeResponseClosed(res) || (lifecycle?.closed ?? false)) {
     cancelUnconsumedResponseBody(response)
     lifecycle?.close()
     return
@@ -1196,7 +1206,7 @@ async function writeResponseBody(
   contentLength?: number,
 ): Promise<void> {
   let reader = body.getReader()
-  let responseClosed = (lifecycle?.closed ?? false) || res.destroyed
+  let responseClosed = (lifecycle?.closed ?? false) || isNodeResponseClosed(res)
   let cancelBody: (() => void) | undefined
 
   if (lifecycle !== undefined) {
@@ -1218,7 +1228,7 @@ async function writeResponseBody(
     res.once('close', cancelBody)
   }
 
-  let isClosed = () => (lifecycle?.closed ?? responseClosed) || res.destroyed
+  let isClosed = () => (lifecycle?.closed ?? responseClosed) || isNodeResponseClosed(res)
   let streamDone = false
   let streamErrored = false
 
@@ -1277,7 +1287,7 @@ async function writeResponseBody(
   } finally {
     if (lifecycle !== undefined) {
       lifecycle.responseReader = undefined
-      if (res.destroyed && !lifecycle.closed) {
+      if (isNodeResponseClosed(res) && !lifecycle.closed) {
         lifecycle.close()
       }
     } else if (cancelBody !== undefined) {
@@ -1295,7 +1305,7 @@ async function writeResponseBody(
 }
 
 async function waitForDrainOrClose(res: NodeServerResponse): Promise<void> {
-  if (res.destroyed) return
+  if (isNodeResponseClosed(res)) return
 
   await new Promise<void>((resolve) => {
     function cleanup(): void {

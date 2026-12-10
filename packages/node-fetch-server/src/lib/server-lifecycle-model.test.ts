@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type * as http from 'node:http'
+import * as http2 from 'node:http2'
 import * as net from 'node:net'
 import * as stream from 'node:stream'
 import { describe, it } from 'node:test'
@@ -51,9 +52,19 @@ interface RequestLifecycleState {
   resClosed: boolean
   signalAborted: boolean
   onErrorCalls: number
+  onEndNotified: boolean
   onEndCalls: number
   writeHeadCalls: number
   endCalls: number
+}
+
+function withEndNotified(state: RequestLifecycleState): {
+  onEndNotified: true
+  onEndCalls: number
+} {
+  return state.onEndNotified
+    ? { onEndNotified: true, onEndCalls: state.onEndCalls }
+    : { onEndNotified: true, onEndCalls: state.onEndCalls + 1 }
 }
 
 type RequestLifecycleAction =
@@ -101,6 +112,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
       resClosed: false,
       signalAborted: false,
       onErrorCalls: 0,
+      onEndNotified: false,
       onEndCalls: 0,
       writeHeadCalls: 0,
       endCalls: 0,
@@ -144,7 +156,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
               resEnded: true,
               writeHeadCalls: state.writeHeadCalls + 1,
               endCalls: state.endCalls + 1,
-              onEndCalls: state.onEndCalls + 1,
+              ...withEndNotified(state),
             },
           })
         }
@@ -159,7 +171,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
             ...state,
             resClosed: true,
             signalAborted: true,
-            onEndCalls: 1,
+            ...withEndNotified(state),
           },
         })
       }
@@ -171,7 +183,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           next: {
             ...state,
             phase: 'done',
-            onEndCalls: 1,
+            ...withEndNotified(state),
           },
         })
       }
@@ -181,7 +193,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
         action: { type: 'resolveBuffered' },
         next:
           state.resClosed || state.signalAborted
-            ? { ...state, phase: 'done', onEndCalls: 1 }
+            ? { ...state, phase: 'done', ...withEndNotified(state) }
             : {
                 ...state,
                 phase: 'done',
@@ -189,7 +201,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
                 resEnded: true,
                 writeHeadCalls: state.writeHeadCalls + 1,
                 endCalls: state.endCalls + 1,
-                onEndCalls: 1,
+                ...withEndNotified(state),
               },
       })
 
@@ -202,7 +214,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
               ...state,
               phase: 'done',
               resStream: 'cancelled',
-              onEndCalls: 1,
+              ...withEndNotified(state),
             },
           })
         } else if (state.method === 'HEAD') {
@@ -216,7 +228,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
               resEnded: true,
               writeHeadCalls: state.writeHeadCalls + 1,
               endCalls: state.endCalls + 1,
-              onEndCalls: 1,
+              ...withEndNotified(state),
             },
           })
         } else if (state.method === 'GET') {
@@ -275,7 +287,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
             resStream: 'cancelled',
             resDestroyed: true,
             onErrorCalls: state.onErrorCalls + 1,
-            onEndCalls: 1,
+            ...withEndNotified(state),
           },
         })
       }
@@ -288,7 +300,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resStream: 'finished',
           resEnded: true,
           endCalls: state.endCalls + 1,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
 
@@ -300,7 +312,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resStream: 'errored',
           resDestroyed: true,
           onErrorCalls: state.onErrorCalls + 1,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
 
@@ -312,7 +324,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resStream: 'cancelled',
           resClosed: true,
           signalAborted: true,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
 
@@ -325,7 +337,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resDestroyed: true,
           resClosed: true,
           signalAborted: true,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
     } else if (state.phase === 'draining') {
@@ -341,7 +353,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resStream: 'cancelled',
           resClosed: true,
           signalAborted: true,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
       transitions.push({
@@ -353,7 +365,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           resDestroyed: true,
           resClosed: true,
           signalAborted: true,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
     } else if (state.phase === 'error_handler_running') {
@@ -364,7 +376,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
             ...state,
             resClosed: true,
             signalAborted: true,
-            onEndCalls: 1,
+            ...withEndNotified(state),
           },
         })
       }
@@ -373,7 +385,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
         action: { type: 'onErrorResolveBuffered' },
         next:
           state.resClosed || state.signalAborted || state.headersSent
-            ? { ...state, phase: 'done', onEndCalls: 1 }
+            ? { ...state, phase: 'done', ...withEndNotified(state) }
             : {
                 ...state,
                 phase: 'done',
@@ -381,7 +393,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
                 resEnded: true,
                 writeHeadCalls: state.writeHeadCalls + 1,
                 endCalls: state.endCalls + 1,
-                onEndCalls: 1,
+                ...withEndNotified(state),
               },
       })
 
@@ -393,7 +405,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
                 ...state,
                 phase: 'done',
                 errorStream: 'cancelled',
-                onEndCalls: 1,
+                ...withEndNotified(state),
               }
             : {
                 ...state,
@@ -408,7 +420,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
         action: { type: 'onErrorThrow' },
         next:
           state.resClosed || state.signalAborted || state.headersSent
-            ? { ...state, phase: 'done', onEndCalls: 1 }
+            ? { ...state, phase: 'done', ...withEndNotified(state) }
             : {
                 ...state,
                 phase: 'done',
@@ -416,7 +428,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
                 resEnded: true,
                 writeHeadCalls: state.writeHeadCalls + 1,
                 endCalls: state.endCalls + 1,
-                onEndCalls: 1,
+                ...withEndNotified(state),
               },
       })
     } else if (state.phase === 'error_streaming') {
@@ -428,7 +440,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           errorStream: 'finished',
           resEnded: true,
           endCalls: state.endCalls + 1,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
       transitions.push({
@@ -439,7 +451,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
           errorStream: 'cancelled',
           resClosed: true,
           signalAborted: true,
-          onEndCalls: 1,
+          ...withEndNotified(state),
         },
       })
     } else if (state.phase === 'done' && state.resEnded && !state.resClosed) {
@@ -488,7 +500,7 @@ const requestLifecycleModel: Model<RequestLifecycleState, RequestLifecycleAction
 // ============================================================================
 
 type ConnSlotState = 'absent' | 'speculative' | 'active_req' | 'idle_keepalive' | 'closed'
-type ServerState = 'listening' | 'draining' | 'force_stopping' | 'stopped'
+type ServerState = 'listening' | 'draining' | 'stopped'
 
 interface ServeShutdownState {
   server: ServerState
@@ -513,10 +525,7 @@ function setSlot(
 }
 
 function maybeStop(state: ServeShutdownState): ServeShutdownState {
-  if (
-    (state.server === 'draining' || state.server === 'force_stopping') &&
-    state.conns.every((c) => c === 'absent' || c === 'closed')
-  ) {
+  if (state.server === 'draining' && state.conns.every((c) => c === 'absent' || c === 'closed')) {
     return { ...state, server: 'stopped' }
   }
   return state
@@ -638,7 +647,7 @@ const serveShutdownModel: Model<ServeShutdownState, ServeShutdownAction> = {
   liveness: {
     stopEventuallyCompletes: {
       kind: 'leadsTo',
-      when: (state) => state.server === 'draining' || state.server === 'force_stopping',
+      when: (state) => state.server === 'draining',
       eventually: (state) => state.server === 'stopped' && state.pendingRequests === 0,
     },
   },
@@ -1118,6 +1127,7 @@ async function replayServeShutdownTrace(
     socket: net.Socket
     closed: PromiseWithResolvers<void>
     responseDone?: PromiseWithResolvers<void>
+    serverResClosed?: PromiseWithResolvers<void>
     reqEntered?: PromiseWithResolvers<void>
     reqAborted?: PromiseWithResolvers<void>
     reqRelease?: PromiseWithResolvers<Response>
@@ -1135,6 +1145,17 @@ async function replayServeShutdownTrace(
       handle.reqEntered!.resolve()
       return handle.reqRelease!.promise
     },
+  })
+
+  // Track server-side res 'close' per slot so finishRequest waits for pendingRequests to decrement
+  // deterministically even when the client read callback fires before server socket write completion.
+  server.server.on('request', (req, res) => {
+    let slot = Number(new URL(req.url ?? '/', 'http://localhost').searchParams.get('slot')) as 0 | 1
+    let handle = slots[slot]
+    if (handle?.serverResClosed !== undefined) {
+      let gate = handle.serverResClosed
+      res.once('close', () => gate.resolve())
+    }
   })
 
   let stopPromise: Promise<void> | undefined
@@ -1169,6 +1190,7 @@ async function replayServeShutdownTrace(
           handle.reqAborted = Promise.withResolvers<void>()
           handle.reqRelease = Promise.withResolvers<Response>()
           handle.responseDone = Promise.withResolvers<void>()
+          handle.serverResClosed = Promise.withResolvers<void>()
           let received = ''
           let onData = (chunk: Buffer) => {
             received += chunk.toString('utf8')
@@ -1188,7 +1210,7 @@ async function replayServeShutdownTrace(
         case 'finishRequest': {
           let handle = slots[action.slot]!
           handle.reqRelease!.resolve(new FastResponse('ok'))
-          await handle.responseDone!.promise
+          await Promise.all([handle.responseDone!.promise, handle.serverResClosed!.promise])
           if (state.conns[action.slot] === 'closed') {
             await handle.closed.promise
           }
@@ -1480,6 +1502,7 @@ describe('node-fetch-server formal models', () => {
     t.after(() => server.stop(true))
 
     let socket = net.connect({ port: server.port, host: '127.0.0.1' })
+    socket.on('error', () => {})
     t.after(() => socket.destroy())
     let responseReceived = Promise.withResolvers<string>()
     let buf = ''
@@ -1498,5 +1521,182 @@ describe('node-fetch-server formal models', () => {
     let outcome = await bodyReadSettled.promise
     assert.equal(outcome.ok, false)
     assert.equal((outcome.error as { name?: string })?.name, 'AbortError')
+  })
+
+  it('handles already-closed HTTP/2 responses in sendResponse() and createRequestListener() without hanging or leaking streams', async (t) => {
+    let closedStreamChecked = Promise.withResolvers<void>()
+    let sendResponseDone = Promise.withResolvers<void>()
+    let listenerDone = Promise.withResolvers<void>()
+    let signalWasAborted = false
+    let bodyStream = createControlledStream()
+    let listenerStream = createControlledStream()
+
+    let h2Server = http2.createServer((req, res) => {
+      let path = req.url ?? '/'
+      res.once('close', () => {
+        if (path === '/send') {
+          void sendResponse(res, new Response(bodyStream.stream)).then(() =>
+            sendResponseDone.resolve(),
+          )
+        } else if (path === '/listener') {
+          let listener = createRequestListener((request) => {
+            signalWasAborted = request.signal.aborted
+            return new Response(listenerStream.stream)
+          })
+          void Promise.resolve(
+            listener(req as unknown as http.IncomingMessage, res as unknown as http.ServerResponse),
+          ).then(() => listenerDone.resolve())
+        }
+        closedStreamChecked.resolve()
+      })
+    })
+    await new Promise<void>((resolve) => h2Server.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise<void>((resolve) => h2Server.close(() => resolve())))
+
+    let port = (h2Server.address() as net.AddressInfo).port
+    let client = http2.connect(`http://127.0.0.1:${port}`)
+    t.after(() => client.destroy())
+
+    // 1. sendResponse() on an already-closed HTTP/2 stream must cancel the stream without pulling
+    let h2Req1 = client.request({ ':path': '/send', ':method': 'GET' })
+    h2Req1.on('error', () => {})
+    h2Req1.end()
+    h2Req1.close(http2.constants.NGHTTP2_CANCEL)
+    await sendResponseDone.promise
+    await bodyStream.cancelled.promise
+    assert.equal(bodyStream.isCancelled(), true)
+    assert.equal(bodyStream.isPulled(), false)
+
+    // 2. createRequestListener() on an already-closed HTTP/2 stream must see request.signal.aborted
+    let h2Req2 = client.request({ ':path': '/listener', ':method': 'GET' })
+    h2Req2.on('error', () => {})
+    h2Req2.end()
+    h2Req2.close(http2.constants.NGHTTP2_CANCEL)
+    await listenerDone.promise
+    await listenerStream.cancelled.promise
+    assert.equal(signalWasAborted, true)
+    assert.equal(listenerStream.isCancelled(), true)
+    assert.equal(listenerStream.isPulled(), false)
+  })
+
+  it('does not swallow another request abort error on a healthy connection or deadlock serve().stop()', async (t) => {
+    let req1Aborted = Promise.withResolvers<unknown>()
+    let req1Entered = Promise.withResolvers<void>()
+    let onErrorCalls = 0
+
+    let server = await serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      onError() {
+        onErrorCalls++
+        return new Response('shared error', { status: 500 })
+      },
+      async fetch(request) {
+        let pathname = new URL(request.url).pathname
+        if (pathname === '/first') {
+          req1Entered.resolve()
+          try {
+            await request.text()
+            return new Response('unexpected')
+          } catch (error) {
+            req1Aborted.resolve(error)
+            throw error
+          }
+        }
+        // Reject a healthy second request with the first request's abort error
+        throw await req1Aborted.promise
+      },
+    })
+    t.after(() => server.stop(true))
+
+    let s1 = net.connect({ port: server.port, host: '127.0.0.1' })
+    s1.on('error', () => {})
+    await new Promise<void>((resolve) => s1.once('connect', resolve))
+    s1.write('POST /first HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\nhi')
+    await req1Entered.promise
+    s1.destroy()
+
+    let res2 = await fetch(`${server.url.origin}/second`)
+    assert.equal(res2.status, 500)
+    assert.equal(await res2.text(), 'shared error')
+    assert.equal(onErrorCalls, 1)
+
+    // Graceful stop must complete cleanly with zero pendingRequests
+    await server.stop(false)
+    assert.equal(server.pendingRequests, 0)
+  })
+
+  it('closes lifecycle when a buffered FastResponse drain is interrupted and cancels single-chunk Content-Length streams on end() throw', async () => {
+    let socket = new net.Socket()
+    try {
+      // 1. Sync FastResponse hitting backpressure drain -> res.destroy() aborts signal & notifies onEnd
+      let req1 = new FastIncomingMessage(socket)
+      req1.httpVersionMajor = 1
+      req1.method = 'GET'
+      req1.url = '/'
+      req1.headers = { host: 'localhost' }
+      let res1 = createHarnessRes(req1)
+      res1.writableHighWaterMark = 2
+      res1.nextWriteReturn = false
+
+      let capturedSignal!: AbortSignal
+      let onEndCalls = 0
+      let listener1 = createInternalRequestListener(
+        (request) => {
+          capturedSignal = request.signal
+          return new FastResponse('buffered-body')
+        },
+        undefined,
+        {
+          onRequestEnd() {
+            onEndCalls++
+          },
+        },
+      )
+
+      let drainDone = Promise.resolve(listener1(req1, res1 as unknown as http.ServerResponse))
+      await res1.writeInvoked.promise
+      res1.destroy()
+      res1.emit('drain')
+      await drainDone
+      assert.equal(capturedSignal.aborted, true)
+      assert.equal(onEndCalls, 1)
+      assert.equal(res1.endCalls, 0)
+
+      // 2. Single-chunk Content-Length fast path where res.end(chunk) throws must cancel the stream
+      let req2 = new FastIncomingMessage(socket)
+      req2.httpVersionMajor = 1
+      req2.method = 'GET'
+      req2.url = '/'
+      req2.headers = { host: 'localhost' }
+      let res2 = createHarnessRes(req2)
+      res2.end = function () {
+        throw new Error('end boom')
+      }
+      let singleChunkStream = createControlledStream()
+      let onErrorCalled = Promise.withResolvers<void>()
+      let listener2 = createRequestListener(
+        () =>
+          new Response(singleChunkStream.stream, {
+            headers: { 'Content-Length': '3' },
+          }),
+        {
+          onError() {
+            onErrorCalled.resolve()
+          },
+        },
+      )
+
+      let done2 = Promise.resolve(listener2(req2, res2 as unknown as http.ServerResponse))
+      await singleChunkStream.pullEntered.promise
+      singleChunkStream.enqueue(new Uint8Array([1, 2, 3]))
+      await done2
+      await onErrorCalled.promise
+      await singleChunkStream.cancelled.promise
+      assert.equal(singleChunkStream.isCancelled(), true)
+      assert.equal(res2.destroyCalls, 1)
+    } finally {
+      socket.destroy()
+    }
   })
 })
