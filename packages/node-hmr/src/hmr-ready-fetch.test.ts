@@ -4,6 +4,26 @@ import { describe, it } from '@remix-run/test'
 import { createHmrReadyFetch, type NodeHmrRunner } from './index.ts'
 
 describe('createHmrReadyFetch', () => {
+  it('returns runner.fetch responses immediately without waiting for runner.ready', async () => {
+    let ready = createDeferred()
+    let fetchCount = 0
+    let runner = {
+      ...createMockRunner({ ready: () => ready.promise }),
+      fetch(request: Request) {
+        return new URL(request.url).pathname === '/__remix_hmr' ? new Response('sse') : null
+      },
+    }
+    let fetch = createHmrReadyFetch(runner, () => {
+      fetchCount += 1
+      return new Response('app')
+    })
+
+    let response = await fetch(new Request('https://remix.run/__remix_hmr'))
+
+    assert.equal(await response.text(), 'sse')
+    assert.equal(fetchCount, 0)
+  })
+
   it('waits for the runner to be ready before fetching', async () => {
     let ready = createDeferred()
     let runner = createMockRunner({ ready: () => ready.promise })

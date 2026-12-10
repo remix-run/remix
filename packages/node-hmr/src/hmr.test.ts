@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import { createHmrReadyFetch, run } from './index.ts'
 import { createHmrSupervisor, getSupervisorWatchEvents } from './lib/runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -1515,6 +1516,150 @@ describe('node-hmr', () => {
       assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
     },
   )
+
+  it('serves same-origin browser HMR events via supervisor.fetch when mode is fetch', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
+    })
+    let watchFile = path.join(fixture.path, 'app.css')
+    let otherWatchFile = path.join(fixture.path, 'other.css')
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: otherWatchFile,
+        WATCH_FILE: watchFile,
+      },
+    })
+    let closed = supervisor.start()
+
+    assert.ok(supervisor.fetch)
+    let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
+    assert.ok(response)
+    assert.equal(supervisor.fetch(new Request('https://remix.run/')), null)
+    let reader = response.body!.getReader()
+    let decoder = new TextDecoder()
+    let buffer = ''
+
+    async function readNextDataEvent(label: string): Promise<Record<string, unknown>> {
+      return await withFailureBound(
+        (async () => {
+          while (true) {
+            let end = buffer.indexOf('\n\n')
+            if (end !== -1) {
+              let frame = buffer.slice(0, end)
+              buffer = buffer.slice(end + 2)
+              if (frame.startsWith('data: ')) {
+                return JSON.parse(frame.slice('data: '.length))
+              }
+              continue
+            }
+            let { done, value } = await reader.read()
+            if (done) throw new Error('Browser HMR stream closed unexpectedly')
+            buffer += decoder.decode(value, { stream: true })
+          }
+        })(),
+        () => `Timed out waiting for browser HMR event (${label})`,
+      )
+    }
+
+    try {
+      await supervisor.ready()
+      let channelUrl = await fs.readFile(hmrUrlFile, 'utf-8')
+      assert.equal(channelUrl, '/__hmr')
+
+      await writeFileAtomically(watchFile, 'body { color: green; }')
+      let browserUpdate = await readNextDataEvent('browser:update')
+      assert.deepEqual(browserUpdate, {
+        data: {
+          'test/browser@1': {
+            details: [null, true, { version: 1 }],
+            path: '/app.css',
+            timestamp: 1,
+          },
+        },
+        type: 'browser:update',
+      })
+
+      await writeFileAtomically(
+        fixture.entryPath,
+        `${getBrowserHmrServerSource()}\n// trigger restart\n`,
+      )
+      let serverUpdate = await readNextDataEvent('server:update')
+      assert.deepEqual(serverUpdate, { type: 'server:update' })
+
+      // Verify createHmrReadyFetch serves the fetch-mode SSE endpoint without calling appFetch.
+      let appFetchCount = 0
+      let readyFetch = createHmrReadyFetch(
+        {
+          close: () => supervisor.stop(),
+          fetch: supervisor.fetch,
+          get generation() {
+            return supervisor.generation
+          },
+          ready: () => supervisor.ready(),
+        },
+        () => {
+          appFetchCount += 1
+          return new Response('app')
+        },
+      )
+      let sseViaReadyFetch = await readyFetch(new Request('https://remix.run/__hmr'))
+      assert.equal(sseViaReadyFetch.status, 200)
+      assert.equal(appFetchCount, 0)
+      await sseViaReadyFetch.body!.cancel()
+
+      await supervisor.stop()
+      await closed
+      let done = await reader.read()
+      assert.equal(done.done, true)
+    } finally {
+      await reader.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('advertises publicUrl for standalone browser HMR channels and rejects blank publicUrl', async () => {
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { pathname: 'hmr' } }),
+      /Invalid browser HMR channel pathname/,
+    )
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { publicUrl: '   ' } }),
+      /Invalid browser HMR channel publicUrl/,
+    )
+
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
+    })
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { port: 0, publicUrl: '/public-hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: path.join(fixture.path, 'other.css'),
+        WATCH_FILE: path.join(fixture.path, 'app.css'),
+      },
+    })
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      assert.equal(await fs.readFile(hmrUrlFile, 'utf-8'), '/public-hmr')
+      assert.equal(supervisor.fetch, undefined)
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
 
   it('removes fixture files after shutdown', async () => {
     let fixture = await createFixture({

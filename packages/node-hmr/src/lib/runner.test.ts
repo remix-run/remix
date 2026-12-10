@@ -9,6 +9,7 @@ import {
   buildChildProcessEnv,
   buildChildProcessArgs,
   createBrowserHmrEventChannel,
+  createBrowserHmrFetchChannel,
   createFileChangeEventDeduper,
   getBrowserHmrFileEventsForWatchedFiles,
   getWatchedDirectoriesForFiles,
@@ -104,6 +105,167 @@ describe('createBrowserHmrEventChannel', () => {
       await (closed ?? channel.close())
     }
   })
+
+  it('advertises publicUrl when configured', async () => {
+    let channel = await createBrowserHmrEventChannel({
+      port: 0,
+      publicUrl: '/hmr',
+    })
+
+    try {
+      assert.equal(channel.url, '/hmr')
+    } finally {
+      await channel.close()
+    }
+  })
+})
+
+describe('createBrowserHmrFetchChannel', () => {
+  it('returns null for non-matching paths and non-GET requests', () => {
+    let channel = createBrowserHmrFetchChannel({ pathname: '/__hmr' })
+
+    try {
+      assert.equal(channel.url, '/__hmr')
+      assert.equal(channel.fetch(new Request('https://remix.run/')), null)
+      assert.equal(channel.fetch(new Request('https://remix.run/hmr')), null)
+      assert.equal(channel.fetch(new Request('https://remix.run/__hmr', { method: 'POST' })), null)
+      assert.equal(channel.fetch(new Request('https://remix.run/__hmr', { method: 'HEAD' })), null)
+    } finally {
+      channel.close()
+    }
+  })
+
+  it('sends comments every 30 seconds while preserving update delivery', async (t) => {
+    let timers = t.useFakeTimers()
+    let channel = createBrowserHmrFetchChannel()
+    assert.equal(channel.url, '/__remix_hmr')
+    let response = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    assert.ok(response)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Type'), 'text/event-stream; charset=utf-8')
+    assert.equal(response.headers.get('Cache-Control'), 'no-cache')
+    assert.equal(response.headers.get('X-Accel-Buffering'), 'no')
+
+    let frames = readResponseEventFrames(response)
+
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+
+      timers.advance(29_999)
+      channel.send({ type: 'browser:reload' })
+      assert.equal((await frames.next()).value, 'data: {"type":"browser:reload"}')
+
+      timers.advance(1)
+      channel.send({ type: 'browser:update', data: { version: 1 } })
+      assert.equal((await frames.next()).value, ': heartbeat')
+      assert.equal(
+        (await frames.next()).value,
+        'data: {"type":"browser:update","data":{"version":1}}',
+      )
+
+      timers.advance(30_000)
+      assert.equal((await frames.next()).value, ': heartbeat')
+    } finally {
+      await frames.return(undefined)
+      channel.close()
+    }
+  })
+
+  it('clears a disconnected client timer on cancel or abort without affecting other clients', async (t) => {
+    let timers = t.useFakeTimers()
+    let setInterval = t.mock.method(globalThis, 'setInterval')
+    let clearInterval = t.mock.method(globalThis, 'clearInterval')
+    let channel = createBrowserHmrFetchChannel()
+    let abortController = new AbortController()
+    let first = channel.fetch(
+      new Request('https://remix.run/__remix_hmr', { signal: abortController.signal }),
+    )
+    let second = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    let third = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    assert.ok(first)
+    assert.ok(second)
+    assert.ok(third)
+
+    let firstFrames = readResponseEventFrames(first)
+    let secondFrames = readResponseEventFrames(second)
+    let thirdFrames = readResponseEventFrames(third)
+
+    try {
+      assert.equal((await firstFrames.next()).value, ': connected')
+      assert.equal((await secondFrames.next()).value, ': connected')
+      assert.equal((await thirdFrames.next()).value, ': connected')
+      let firstTimer = setInterval.mock.calls[0].result
+      let secondTimer = setInterval.mock.calls[1].result
+      let thirdTimer = setInterval.mock.calls[2].result
+      assert.ok(firstTimer)
+      assert.ok(secondTimer)
+      assert.ok(thirdTimer)
+      assert.equal(firstTimer.hasRef(), false)
+      assert.equal(secondTimer.hasRef(), false)
+      assert.equal(thirdTimer.hasRef(), false)
+
+      abortController.abort()
+      assert.deepEqual(await firstFrames.next(), { value: undefined, done: true })
+      assert.equal(clearInterval.mock.calls.length, 1)
+      assert.equal(clearInterval.mock.calls[0].arguments[0], firstTimer)
+
+      await secondFrames.return(undefined)
+      assert.equal(clearInterval.mock.calls.length, 2)
+      assert.equal(clearInterval.mock.calls[1].arguments[0], secondTimer)
+
+      timers.advance(30_000)
+      assert.equal((await thirdFrames.next()).value, ': heartbeat')
+    } finally {
+      await firstFrames.return(undefined)
+      await secondFrames.return(undefined)
+      await thirdFrames.return(undefined)
+      channel.close()
+    }
+  })
+
+  it('clears client timers and closes streams when the channel closes', async (t) => {
+    let timers = t.useFakeTimers()
+    let setInterval = t.mock.method(globalThis, 'setInterval')
+    let clearInterval = t.mock.method(globalThis, 'clearInterval')
+    let channel = createBrowserHmrFetchChannel()
+    let response = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    assert.ok(response)
+    let frames = readResponseEventFrames(response)
+
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+      let heartbeat = setInterval.mock.calls[0].result
+      assert.ok(heartbeat)
+
+      channel.close()
+      assert.ok(clearInterval.mock.calls.some((call) => call.arguments[0] === heartbeat))
+      timers.advance(60_000)
+      assert.deepEqual(await frames.next(), { value: undefined, done: true })
+
+      let postClose = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+      assert.ok(postClose)
+      assert.equal(postClose.status, 204)
+      assert.equal(postClose.body, null)
+    } finally {
+      await frames.return(undefined)
+      channel.close()
+    }
+  })
+
+  it('advertises publicUrl when configured', () => {
+    let channel = createBrowserHmrFetchChannel({
+      pathname: '/hmr',
+      publicUrl: '/app/hmr',
+    })
+
+    try {
+      assert.equal(channel.url, '/app/hmr')
+      assert.ok(channel.fetch(new Request('https://remix.run/hmr')))
+      assert.equal(channel.fetch(new Request('https://remix.run/app/hmr')), null)
+    } finally {
+      channel.close()
+    }
+  })
 })
 
 async function connectEventStream(url: string): Promise<IncomingMessage> {
@@ -122,6 +284,28 @@ async function* readEventFrames(response: IncomingMessage): AsyncGenerator<strin
       yield buffer.slice(0, end)
       buffer = buffer.slice(end + 2)
     }
+  }
+}
+
+async function* readResponseEventFrames(response: Response): AsyncGenerator<string> {
+  assert.ok(response.body)
+  let reader = response.body.getReader()
+  let decoder = new TextDecoder()
+  let buffer = ''
+
+  try {
+    while (true) {
+      let { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let end: number
+      while ((end = buffer.indexOf('\n\n')) !== -1) {
+        yield buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+      }
+    }
+  } finally {
+    await reader.cancel()
   }
 }
 

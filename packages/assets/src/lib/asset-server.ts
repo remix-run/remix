@@ -59,7 +59,7 @@ interface AssetServerWatchOptions {
  * server closes.
  */
 export interface BrowserHmrChannel {
-  /** Absolute EventSource URL that receives the browser HMR events produced by this channel. */
+  /** EventSource URL or path that receives the browser HMR events produced by this channel. */
   readonly url: string
   /** Releases the channel and all file-watching resources it owns. */
   close(): void
