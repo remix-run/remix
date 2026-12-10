@@ -17,7 +17,8 @@ import {
   sanitizeUrlAttribute,
   serializeStyleObject,
   shouldStringifyBooleanAttribute,
-} from '../runtime/vdom.ts'
+  toInlineStyleValue,
+} from '../runtime/core.ts'
 import { DOCUMENT_NONCE_META_NAME } from '../runtime/nonce.ts'
 import {
   appendFlushMarker,
@@ -31,15 +32,17 @@ import {
   stripFlushMarkers,
 } from '../runtime/stream-protocol.ts'
 import { composeMixedProps } from '../runtime/mixins/mixin.ts'
-import { REMIX_UI_STYLE_LAYER } from '../style/stylesheet.ts'
+import { processStyleClass, REMIX_UI_STYLE_LAYER, type CSSProps } from '../style/stylesheet.ts'
 import { cssMixinType } from '../style/css-mixin.ts'
 import {
+  COMPILED_SSR,
   Fragment,
   FRAME_NODE,
   invariant,
   isMixinDescriptor,
   isRemixElement,
   jsx,
+  normalizeElementProps,
   normalizeUnsafeHTMLProps,
   Portal,
   type ElementFunction,
@@ -771,38 +774,39 @@ function buildSegment(node: RemixNode, context: RenderContext, output: SsrBuffer
   }
 
   if (isRemixElement(node)) {
-    let type = node.type
-    let props = node.props
+    buildElementByType(node.type, node.props, node.key, context, output, node)
+  }
+}
 
-    if (typeof type === 'string') {
-      if (type === 'html') {
-        context.flushKind = 'document'
-      }
-
-      if (type === 'head') {
-        buildHeadElementSegment(type, props, context, output)
-      } else {
-        buildElementSegment(type, props, context, output)
-      }
-      return
-    }
-
-    if (type === Fragment) {
-      let children = props.children
-      if (children != null) buildSegment(children, context, output)
-      return
-    }
-
-    if (isElementFunction(type)) {
-      if (type === ImportMap) {
-        pushSegment(output, buildImportMapSegment(props, context))
-      } else if (isFrameComponent(type)) {
-        pushSegment(output, buildFrameSegment(node, context))
-      } else if (isEntry(type)) {
-        buildEntrySegment(node, type, props, context, output)
-      } else {
-        buildComponentSegment(type, props, context, undefined, output)
-      }
+function buildElementByType(
+  type: ElementType,
+  props: ElementProps,
+  key: Key | undefined,
+  context: RenderContext,
+  output: SsrBuffer,
+  existingNode?: RemixElement,
+): void {
+  if (typeof type === 'string') {
+    if (type === 'html') context.flushKind = 'document'
+    if (type === 'head') buildHeadElementSegment(type, props, context, output)
+    else buildElementSegment(type, props, context, output)
+    return
+  }
+  if (type === Fragment) {
+    let children = props.children
+    if (children != null) buildSegment(children, context, output)
+    return
+  }
+  if (isElementFunction(type)) {
+    if (type === ImportMap) {
+      pushSegment(output, buildImportMapSegment(props, context))
+    } else if (isFrameComponent(type)) {
+      pushSegment(output, buildFrameSegment(existingNode ?? jsx(type, props, key), context))
+    } else if (isEntry(type)) {
+      let el = existingNode ?? jsx(type, props, key)
+      buildEntrySegment(el, type, el.props, context, output)
+    } else {
+      buildComponentSegment(type, props, context, undefined, output)
     }
   }
 }
@@ -1216,44 +1220,12 @@ function renderAttributes(
     }
 
     if (key === 'style') {
-      if (typeof value === 'object') {
-        attrs += ` style="${escapeHtml(serializeStyleObject(value))}"`
-      } else if (typeof value === 'boolean') {
-        if (value) attrs += ' style'
-      } else {
-        attrs += ` style="${escapeHtml(String(value))}"`
-      }
+      attrs += _ssrStyleAttr(value)
       continue
     }
 
     if (excludedProps !== undefined && excludedProps.has(key)) continue
-
-    let attrName: string
-    let isUrl: boolean
-    let isBoolish: boolean
-    if (!isSvg) {
-      let meta = getHtmlAttrMeta(key)
-      if (meta.skip) continue
-      attrName = meta.name
-      isUrl = meta.isUrl
-      isBoolish = meta.isBoolish
-    } else {
-      if (SSR_OMITTED_PROPS.has(key) || !isAllowedHostPropName(key)) continue
-      attrName = normalizeAttributeName(key, true)
-      isUrl = EXEC_URL_ATTR.has(attrName.toLowerCase())
-      isBoolish = shouldStringifyBooleanAttribute(attrName)
-    }
-
-    if (typeof value === 'boolean') {
-      if (isBoolish) {
-        attrs += ` ${attrName}="${value}"`
-      } else if (value) {
-        attrs += ` ${attrName}`
-      }
-    } else {
-      let safeValue = fastSanitizeUrl(tag, attrName, isUrl, value)
-      attrs += ` ${attrName}="${escapeHtml(String(safeValue))}"`
-    }
+    attrs += _ssrAttr(tag, key, value, isSvg)
   }
 
   if (deferredClass !== undefined) {
@@ -1383,9 +1355,10 @@ class SsrComponentHandle implements Handle<ElementProps, unknown> {
     props: ElementProps,
     renderContext: RenderContext,
     explicitId: string | undefined,
+    ownedProps = false,
   ) {
     this.#type = type
-    this.props = { ...props }
+    this.props = ownedProps ? props : { ...props }
     this.#parent = renderContext.parentHandle
     this.#renderContext = renderContext
     this.#id = explicitId
@@ -1451,19 +1424,27 @@ class SsrComponentHandle implements Handle<ElementProps, unknown> {
     return undefined
   }
 
-  renderOnce(): RemixNode {
+  setupOnce(): RenderFn {
     let result = (this.#type as unknown as (h: SsrComponentHandle) => unknown)(this)
     if (typeof result !== 'function') {
       throw new Error(
         `${this.#type.name || 'Anonymous'} must return a render function, received ${typeof result}`,
       )
     }
+    return result as RenderFn
+  }
+
+  invokeRender<t>(fn: () => t): t {
     this.#phase = 'render'
     try {
-      return (result as RenderFn)()
+      return fn()
     } finally {
       this.#phase = 'idle'
     }
+  }
+
+  renderOnce(): RemixNode {
+    return this.invokeRender(this.setupOnce())
   }
 
   queueTask(): void {}
@@ -1483,13 +1464,28 @@ function buildComponentSegment(
   context: RenderContext,
   componentId: string | undefined,
   output: SsrBuffer,
+  ownedProps = false,
 ): SsrComponentHandle {
-  let handle = new SsrComponentHandle(type, props, context, componentId)
-  let renderedNode = handle.renderOnce()
+  let handle = new SsrComponentHandle(type, props, context, componentId, ownedProps)
+  let renderFn = handle.setupOnce()
   let previousParent = context.parentHandle
+  let compiled = (renderFn as CompiledSsrRenderFn)[COMPILED_SSR]
+  if (typeof compiled === 'function') {
+    context.parentHandle = handle
+    try {
+      handle.invokeRender(() => compiled(context, output))
+    } finally {
+      context.parentHandle = previousParent
+    }
+    return handle
+  }
+  let renderedNode = handle.invokeRender(renderFn)
   context.parentHandle = handle
-  buildSegment(renderedNode, context, output)
-  context.parentHandle = previousParent
+  try {
+    buildSegment(renderedNode, context, output)
+  } finally {
+    context.parentHandle = previousParent
+  }
   return handle
 }
 
@@ -2062,7 +2058,10 @@ function collectStyleTags(context: RenderContext): string {
   if (!styleCache || styleCache.size === 0) return ''
 
   let tags: string[] = []
+  let seen = new Set<string>()
   for (let { selector, css } of styleCache.values()) {
+    if (!selector || seen.has(selector)) continue
+    seen.add(selector)
     let tag = renderStyleTag(selector, css, context.nonce)
     if (tag) tags.push(tag)
   }
@@ -2500,4 +2499,97 @@ export async function renderToString(
     finalizeManagedImportMap(context)
   }
   return finalizeHtml(root, context)
+}
+
+// -- Compiled Zero-VDOM SSR Helpers --
+
+type CompiledSsrFn = (ctx: RenderContext, out: SsrBuffer) => void
+type CompiledSsrRenderFn = RenderFn & { [COMPILED_SSR]?: CompiledSsrFn }
+
+export function _ssrCompiled(fn: CompiledSsrFn, fallback?: RenderFn): RenderFn {
+  let out = (fallback ??
+    (() => {
+      throw new Error(
+        'Compiled SSR component requires a fallback render function to serialize VNodes',
+      )
+    })) as CompiledSsrRenderFn
+  out[COMPILED_SSR] = fn
+  return out
+}
+
+export function _ssrNode(ctx: RenderContext, out: SsrBuffer, value: unknown): void {
+  buildSegment(value as RemixNode, ctx, out)
+}
+
+export function _ssrComp(
+  ctx: RenderContext,
+  out: SsrBuffer,
+  type: ElementType,
+  props: ElementProps,
+  key?: Key,
+): void {
+  let normalized = 'mix' in props ? normalizeElementProps(props) : props
+  buildElementByType(type, normalized, key, ctx, out)
+}
+
+export function _ssrAttr(tag: string, name: string, value: unknown, isSvg = false): string {
+  if (value == null) return ''
+  let attrName: string
+  let isUrl: boolean
+  let isBoolish: boolean
+  if (!isSvg) {
+    let meta = getHtmlAttrMeta(name)
+    if (meta.skip) return ''
+    ;({ name: attrName, isUrl, isBoolish } = meta)
+  } else {
+    if (SSR_OMITTED_PROPS.has(name) || !isAllowedHostPropName(name)) return ''
+    attrName = normalizeAttributeName(name, true)
+    isUrl = EXEC_URL_ATTR.has(attrName.toLowerCase())
+    isBoolish = shouldStringifyBooleanAttribute(attrName)
+  }
+  if (typeof value === 'boolean') {
+    return isBoolish ? ` ${attrName}="${value}"` : value ? ` ${attrName}` : ''
+  }
+  return ` ${attrName}="${escapeHtml(String(fastSanitizeUrl(tag, attrName, isUrl, value)))}"`
+}
+
+export function _ssrClass(staticClass: string, dynClass: unknown, cssClass?: string): string {
+  let merged = mergeClassValues(staticClass || undefined, dynClass)
+  if (cssClass) merged = mergeClassValues(merged, cssClass)
+  return merged == null ? '' : appendClassAttribute('', merged)
+}
+
+export function _ssrStyleAttr(value: unknown): string {
+  if (value == null) return ''
+  if (typeof value === 'object') {
+    return ` style="${escapeHtml(serializeStyleObject(value as Record<string, unknown>))}"`
+  }
+  return typeof value === 'boolean'
+    ? value
+      ? ' style'
+      : ''
+    : ` style="${escapeHtml(String(value))}"`
+}
+
+export function _ssrStyleMix(staticPrefix: string, ...args: unknown[]): string {
+  let out = staticPrefix
+  for (let i = 0; i < args.length; i += 2) {
+    let prop = args[i] as string
+    let cssValue = toInlineStyleValue(prop, args[i + 1])
+    if (cssValue !== undefined) out += `${out ? ' ' : ''}${prop}: ${cssValue};`
+  }
+  return ` style="${escapeHtml(out)}"`
+}
+
+export const _ssrCssDyn = (ctx: RenderContext, styles: CSSProps): string =>
+  processStyleClass(styles, (ctx.styleCache ??= new Map())).selector
+
+export function _ssrCssPick(
+  ctx: RenderContext,
+  pair: readonly [string, string] | undefined | null | false,
+): string {
+  if (!pair || !pair[0]) return ''
+  let cache = (ctx.styleCache ??= new Map())
+  if (!cache.has(pair[0])) cache.set(pair[0], { selector: pair[0], css: pair[1] })
+  return pair[0]
 }

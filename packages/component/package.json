@@ -29,9 +29,17 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./block-runtime": {
+      "types": "./src/block-runtime.ts",
+      "default": "./src/block-runtime.ts"
+    },
     "./dev/refresh": {
       "types": "./src/dev/refresh.ts",
       "default": "./src/dev/refresh.ts"
+    },
+    "./internal/compiler-helpers": {
+      "types": "./src/internal-compiler-helpers.ts",
+      "default": "./src/internal-compiler-helpers.ts"
     },
     "./jsx-dev-runtime": {
       "types": "./src/jsx-runtime.ts",
@@ -45,6 +53,10 @@
       "types": "./src/server.ts",
       "default": "./src/server.ts"
     },
+    "./ssr-runtime": {
+      "types": "./src/ssr-runtime.ts",
+      "default": "./src/ssr-runtime.ts"
+    },
     "./test": {
       "types": "./src/test.ts",
       "default": "./src/test.ts"
@@ -57,9 +69,17 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       },
+      "./block-runtime": {
+        "types": "./dist/block-runtime.d.ts",
+        "default": "./dist/block-runtime.js"
+      },
       "./dev/refresh": {
         "types": "./dist/dev/refresh.d.ts",
         "default": "./dist/dev/refresh.js"
+      },
+      "./internal/compiler-helpers": {
+        "types": "./dist/internal-compiler-helpers.d.ts",
+        "default": "./dist/internal-compiler-helpers.js"
       },
       "./jsx-dev-runtime": {
         "types": "./dist/jsx-runtime.d.ts",
@@ -72,6 +92,10 @@
       "./server": {
         "types": "./dist/server.d.ts",
         "default": "./dist/server.js"
+      },
+      "./ssr-runtime": {
+        "types": "./dist/ssr-runtime.d.ts",
+        "default": "./dist/ssr-runtime.js"
       },
       "./test": {
         "types": "./dist/test.d.ts",

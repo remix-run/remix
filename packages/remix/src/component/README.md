@@ -1877,6 +1877,7 @@ DOM events bubble through the destination's ancestors. Inherited styles, form ow
 - [`assets`](../assets/README.md) - Serves and builds client entry modules, import maps, and preloads
 - [`spa`](../spa/README.md) - Browser-only routing on the component runtime
 - [`multiple-import-maps-polyfill`](../multiple-import-maps-polyfill/README.md) - Loads client entries that depend on import maps added at runtime
+- [`component-compiler`](../component-compiler/README.md) - Zero-VDOM Oxc compiler and module loaders for components
 - [`component-hmr`](../component-hmr/README.md) - Hot module replacement for components
 - [`ui`](https://github.com/remix-run/remix/tree/main/packages/ui) - Accessible primitives and animation mixins built on this runtime
 

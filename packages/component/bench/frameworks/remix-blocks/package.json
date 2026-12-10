@@ -1,0 +1,17 @@
+{
+  "name": "component-benchmark-remix-blocks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:prod": "NODE_ENV=production node build.ts",
+    "build": "node build.ts"
+  },
+  "dependencies": {
+    "@remix-run/component": "workspace:^",
+    "@remix-run/component-compiler": "workspace:^",
+    "esbuild": "^0.27.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}

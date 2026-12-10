@@ -1,5 +1,8 @@
 import type * as dom from './dom.d.ts'
 import type { FragmentProps, Handle, PortalProps, RenderFn } from './component.ts'
+import type { VdomBridge } from './core.ts'
+import type { BlockDriver } from './vdom.ts'
+import type { MixinDriver } from './mixins/mixin.ts'
 
 export type ElementFunction = ((...args: never[]) => unknown) & { readonly name?: string }
 
@@ -123,7 +126,12 @@ export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
 export const DIRECT_CSS = Symbol.for('remix.directCss')
-export let defaultMixinDriver: unknown
+export const COMPILED_RENDER = Symbol.for('remix.compiledRender')
+export const COMPILED_SSR = Symbol.for('remix.compiledSsr')
+export const BLOCK_THUNK = Symbol.for('remix.blockThunk')
+export let defaultMixinDriver: MixinDriver | undefined
+export let defaultBlockDriver: BlockDriver | undefined
+export let defaultVdomBridge: VdomBridge | undefined
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
 export type ComponentStalenessCheck = (type: Function) => boolean
@@ -134,8 +142,16 @@ export function setComponentStalenessCheck(check: ComponentStalenessCheck): void
   componentStalenessCheck = check
 }
 
-export function setDefaultMixinDriver(driver: unknown): void {
+export function setDefaultMixinDriver(driver: MixinDriver): void {
   defaultMixinDriver = driver
+}
+
+export function setDefaultBlockDriver(driver: BlockDriver): void {
+  defaultBlockDriver = driver
+}
+
+export function setDefaultVdomBridge(bridge: VdomBridge): void {
+  defaultVdomBridge = bridge
 }
 
 export function setActiveSchedulerUpdateParents(parents: ParentNode[] | undefined): void {
@@ -162,14 +178,14 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
-const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
+const EMPTY_ELEMENT_PROPS: ElementProps = /* @__PURE__ */ Object.freeze({})
 
 let sharedAbortError: DOMException | undefined
 export function getAbortError(): DOMException {
   return (sharedAbortError ??= new DOMException('', 'AbortError'))
 }
 
-function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
+export function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
   if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
@@ -213,11 +229,20 @@ export function normalizeChildren(children: readonly RemixNode[]): RemixNode[] {
   return children as RemixNode[]
 }
 
+export function isBlockThunk(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<PropertyKey, unknown>)[BLOCK_THUNK] === true
+  )
+}
+
 export function isRemixNode(value: unknown): value is RemixNode {
   return (
     isEmptyChild(value) ||
     isPrimitiveChild(value) ||
     isRemixElement(value) ||
+    isBlockThunk(value) ||
     (Array.isArray(value) && value.every(isRemixNode))
   )
 }

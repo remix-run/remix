@@ -900,7 +900,12 @@ function createTestClientEntry<component extends (handle: unknown) => unknown>(
   return Object.assign(component, { $entry: true as const, $entryId: entryId })
 }
 
-export async function createHmrTestServer(fixture: HmrFixture): Promise<HmrTestServer> {
+export async function createHmrTestServer(
+  fixture: HmrFixture,
+  options?: {
+    loaders?: NonNullable<Parameters<typeof createAssetServer>[0]['scripts']>['loaders']
+  },
+): Promise<HmrTestServer> {
   let appDir = path.relative(workspaceDir, path.join(fixture.rootDir, 'app'))
   let npmDir = path.relative(workspaceDir, path.join(fixture.rootDir, 'node_modules'))
   let hmrEventStream: ReturnType<typeof createTestHmrEventStream> | undefined
@@ -947,7 +952,7 @@ export async function createHmrTestServer(fixture: HmrFixture): Promise<HmrTestS
       onError() {},
       rootDir: workspaceDir,
       scripts: {
-        loaders: [componentHmr()],
+        loaders: options?.loaders ?? [componentHmr()],
       },
       watch: {
         poll: true,

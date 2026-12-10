@@ -1877,6 +1877,7 @@ DOM events bubble through the destination's ancestors. Inherited styles, form ow
 - [`assets`](https://github.com/remix-run/remix/tree/main/packages/assets) - Serves and builds client entry modules, import maps, and preloads
 - [`spa`](https://github.com/remix-run/remix/tree/main/packages/spa) - Browser-only routing on the component runtime
 - [`multiple-import-maps-polyfill`](https://github.com/remix-run/remix/tree/main/packages/multiple-import-maps-polyfill) - Loads client entries that depend on import maps added at runtime
+- [`component-compiler`](https://github.com/remix-run/remix/tree/main/packages/component-compiler) - Zero-VDOM Oxc compiler and module loaders for components
 - [`component-hmr`](https://github.com/remix-run/remix/tree/main/packages/component-hmr) - Hot module replacement for components
 - [`ui`](https://github.com/remix-run/remix/tree/main/packages/ui) - Accessible primitives and animation mixins built on this runtime
 

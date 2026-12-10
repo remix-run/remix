@@ -1,0 +1,1 @@
+Preserve compiled render metadata across HMR render wrappers so `componentHmr()` and `componentCompiler()` work together in either loader order, including hot edits that switch a component between compiled blocks and uncompiled VDOM renders.

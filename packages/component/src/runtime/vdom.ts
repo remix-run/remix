@@ -19,13 +19,18 @@ import type {
 } from './component.ts'
 import type { ClientEntryBoundaryRuntime, FrameMountState, ResolveFrame } from './frame-runtime.ts'
 import {
+  BLOCK_THUNK,
+  COMPILED_RENDER,
   componentStalenessCheck,
+  defaultBlockDriver,
   defaultMixinDriver,
+  defaultVdomBridge,
   DIRECT_CSS,
   DIRECT_EVENT,
   Fragment,
   FRAME_NODE,
   invariant,
+  isBlockThunk,
   isEmptyChild,
   isMixinDescriptor,
   isPrimitiveChild,
@@ -39,7 +44,7 @@ import {
   PORTAL_NODE,
   REMIX_ELEMENT,
   roots,
-  setActiveSchedulerUpdateParents,
+  setDefaultVdomBridge,
   TypedEventTarget,
   type ElementFunction,
   type ElementProps,
@@ -54,24 +59,41 @@ import type {
   CssMixinRuntimeDescriptor,
   DirectCssState,
   DirectCssSync,
-} from '../style/css-mixin.ts'
-import type { StyleManager } from '../style/stylesheet.ts'
+  StyleManager,
+} from '../style/stylesheet.ts'
 
-const SVG_NS = 'http://www.w3.org/2000/svg'
+import {
+  ComponentInstance,
+  createComponentErrorEvent,
+  createControlledStateForElement,
+  createFrameHandle,
+  createScheduler,
+  detectHydrateEdit,
+  EMPTY_PROPS,
+  enqueueHydrateEditReplay,
+  excludePortalRanges,
+  getDeepActiveElement,
+  getFrameFrames,
+  getStableIndexes,
+  hasFocusedDescendant,
+  hasServerContent,
+  isElementNode,
+  nextHydrationNode,
+  patchHostProp,
+  placeNodeBefore,
+  portalRanges,
+  resolveHostAttr,
+  restoreAncestorSelect,
+  ROOT_VNODE,
+  setSelectDefaultValue,
+  setSelectValue,
+  SVG_NS,
+  syncProps,
+  type ControlledState,
+  type VdomBridge,
+} from './core.ts'
 
-function registerRoot(root: VirtualRoot): void {
-  roots.add(root)
-}
-
-function unregisterRoot(root: VirtualRoot): void {
-  roots.delete(root)
-}
-
-// -- Component runtime & handle helpers --
-
-export function createComponentErrorEvent(error: unknown): ComponentErrorEvent {
-  return new ErrorEvent('error', { error }) as ComponentErrorEvent
-}
+export * from './core.ts'
 
 export function getComponentError(event: Event): unknown {
   return (event as { error?: unknown }).error
@@ -102,275 +124,6 @@ export function createComponent<C = NoContext>(config: ComponentConfig): Compone
     config.signal,
   )
 }
-
-class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
-  frame: FrameHandle
-  props: ElementProps = {}
-  #type: ElementFunction
-  #id: string | undefined
-  #vParent: VNodeParent | undefined
-  #getContextOverride: ((type: ElementFunction) => unknown) | undefined
-  #framesOverride: Handle['frames'] | undefined
-  #signalOverride: AbortSignal | undefined
-  #connectedController: AbortController | undefined
-  #contextValue: C | undefined
-  #hasContext = false
-  #renderController: AbortController | undefined
-  #renderFn: RenderFn | undefined
-  #removed = false
-  #phase: 0 | 1 | 2 = 0 // 0=idle, 1=setup, 2=render
-  #updateQueue: UpdateQueue | undefined
-  #updateVNode: CommittedComponentNode | undefined
-  #updateDomParent: ParentNode | undefined
-  #tasks: Task[] | undefined
-  #updateBound: (() => Promise<AbortSignal>) | undefined
-  #queueTaskBound: ((task: Task) => void) | undefined
-  #contextObj: Context<C> | undefined
-  #hasSyncedProps = false
-
-  constructor(
-    type: ElementFunction,
-    frame: FrameHandle,
-    vParent?: VNodeParent,
-    id?: string,
-    getContextOverride?: (type: ElementFunction) => unknown,
-    framesOverride?: Handle['frames'],
-    signalOverride?: AbortSignal,
-  ) {
-    this.#type = type
-    this.frame = frame
-    this.#vParent = vParent
-    this.#id = id
-    this.#getContextOverride = getContextOverride
-    this.#framesOverride = framesOverride
-    this.#signalOverride = signalOverride
-  }
-
-  get id(): string {
-    return (this.#id ??= `c${++idCounter}`)
-  }
-
-  get frames(): Handle['frames'] {
-    return this.#framesOverride ?? getFrameFrames(this.frame)
-  }
-
-  get context(): Context<C> {
-    return (this.#contextObj ??= {
-      set: (value: C) => this.setContextValue(value),
-      get: (type: ElementType | symbol): any =>
-        typeof type === 'function' ? this.lookupContext(type as ElementFunction) : undefined,
-    })
-  }
-
-  get signal(): AbortSignal {
-    return this.#signalOverride ?? (this.#connectedController ??= new AbortController()).signal
-  }
-
-  get update(): () => Promise<AbortSignal> {
-    return (this.#updateBound ??= () => this.#doUpdate())
-  }
-
-  get queueTask(): (task: Task) => void {
-    return (this.#queueTaskBound ??= (task: Task) => {
-      ;(this.#tasks ??= []).push(task)
-    })
-  }
-
-  #doUpdate(): Promise<AbortSignal> {
-    if (this.#removed) return Promise.resolve((sharedAbortedSignal ??= AbortSignal.abort()))
-    let name = this.#type.name || 'Anonymous'
-    if (this.#phase === 1) {
-      console.warn(
-        `Ignored handle.update() while ${name} is running its setup function. The initial render includes setup changes.`,
-      )
-      return new Promise((resolve) => (this.#tasks ??= []).push(resolve))
-    }
-    if (this.#phase !== 0 || !this.#updateQueue || !this.#updateVNode || !this.#updateDomParent) {
-      let when =
-        this.#phase !== 0
-          ? `while ${name} is running its render function`
-          : `before ${name}'s initial render commits`
-      throw new Error(
-        `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
-      )
-    }
-    let queue = this.#updateQueue
-    let vnode = this.#updateVNode
-    let domParent = this.#updateDomParent
-    return new Promise((resolve) => {
-      ;(this.#tasks ??= []).push(resolve)
-      queue.enqueue(vnode, domParent)
-    })
-  }
-
-  setVParent(vParent: VNodeParent): void {
-    this.#vParent = vParent
-  }
-
-  setContextValue(value: C): void {
-    this.#contextValue = value
-    this.#hasContext = true
-  }
-
-  hasContextValue(): boolean {
-    return this.#hasContext
-  }
-
-  lookupContext(type: ElementFunction): unknown {
-    if (this.#getContextOverride) return this.#getContextOverride(type)
-    return this.#vParent ? findContextFromAncestry(this.#vParent, type) : undefined
-  }
-
-  #dequeueTasks(signal?: AbortSignal): Array<() => void> {
-    let tasks = this.#tasks
-    if (!tasks || tasks.length === 0) return EMPTY_TASKS
-    if (signal === undefined) {
-      for (let i = 0; i < tasks.length; i++) {
-        if (tasks[i].length >= 1) {
-          this.#renderController ??= new AbortController()
-          break
-        }
-      }
-    }
-    let resolved =
-      signal ?? this.#renderController?.signal ?? (sharedAbortedSignal ??= AbortSignal.abort())
-    let out = new Array<() => void>(tasks.length)
-    for (let i = 0; i < tasks.length; i++) {
-      let task = tasks[i]
-      out[i] = () => task(resolved)
-    }
-    tasks.length = 0
-    return out
-  }
-
-  renderValue(nextProps: ElementProps): RemixNode {
-    if (this.#removed) {
-      console.warn('render called after component was removed, potential application memory leak')
-      return null
-    }
-    if (this.#renderController) {
-      this.#renderController.abort()
-      this.#renderController = undefined
-    }
-    syncProps(this.props, nextProps, !this.#hasSyncedProps)
-    this.#hasSyncedProps = true
-
-    let element: RemixNode
-    try {
-      if (!this.#renderFn) {
-        this.#phase = 1
-        let result = (this.#type as unknown as (h: Handle<ElementProps, C>) => unknown)(
-          this as unknown as Handle<ElementProps, C>,
-        )
-        if (typeof result !== 'function') {
-          throw new Error(
-            `${this.#type.name || 'Anonymous'} must return a render function, received ${typeof result}`,
-          )
-        }
-        this.#renderFn = result as RenderFn
-      }
-      this.#phase = 2
-      element = this.#renderFn()
-    } finally {
-      this.#phase = 0
-    }
-    return element
-  }
-
-  flushTasks(): Array<() => void> {
-    return this.#dequeueTasks()
-  }
-
-  render(nextProps: ElementProps): [RemixNode, Array<() => void>] {
-    return [this.renderValue(nextProps), this.flushTasks()]
-  }
-
-  remove(): Array<() => void> {
-    if (this.#removed) return EMPTY_TASKS
-    this.#removed = true
-    this.#connectedController?.abort()
-    if (this.#renderController) {
-      this.#renderController.abort()
-      this.#renderController = undefined
-    }
-    return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
-  }
-
-  setScheduleUpdate(queue: UpdateQueue, vnode: object, domParent: ParentNode): void {
-    this.#updateQueue = queue
-    this.#updateVNode = vnode as CommittedComponentNode
-    this.#updateDomParent = domParent
-  }
-
-  getContextValue(): C | undefined {
-    return this.#contextValue
-  }
-
-  isRemoved(): boolean {
-    return this.#removed
-  }
-}
-
-// Shared empty result and aborted signal so the common no-task removal path
-// (large subtree teardowns dispose many components at once) allocates nothing.
-const EMPTY_TASKS: Array<() => void> = []
-let sharedAbortedSignal: AbortSignal | undefined
-
-function syncProps(target: ElementProps, next: ElementProps, isInitial = false): void {
-  if (!isInitial) {
-    for (let key in target) {
-      if (!Object.hasOwn(next, key)) {
-        delete target[key]
-      }
-    }
-  }
-
-  for (let key in next) {
-    if (key === '__proto__') {
-      Object.defineProperty(target, key, {
-        value: next[key],
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      })
-    } else {
-      target[key] = next[key]
-    }
-  }
-}
-
-/**
- * Creates a frame handle with default no-op implementations for testing and internal wiring.
- *
- * @param def Partial frame-handle implementation to merge with the defaults.
- * @returns A frame handle object.
- */
-export function createFrameHandle(
-  def?: Partial<{
-    src: string
-    replace: FrameHandle['replace']
-    reload: FrameHandle['reload']
-    $runtime: FrameHandle['$runtime']
-  }>,
-): FrameHandle {
-  return Object.assign(
-    new TypedEventTarget<FrameHandleEventMap>(),
-    {
-      src: '/',
-      replace: notImplemented('replace not implemented'),
-      reload: notImplemented('reload not implemented'),
-    },
-    def,
-  )
-}
-
-function notImplemented(msg: string) {
-  return (): never => {
-    throw new Error(msg)
-  }
-}
-
-// -- Virtual roots & scheduler --
 
 /**
  * Events emitted by virtual roots.
@@ -425,6 +178,14 @@ export type VirtualRootOptions = {
   }
 }
 
+function registerRoot(root: VirtualRoot): void {
+  roots.add(root)
+}
+
+function unregisterRoot(root: VirtualRoot): void {
+  roots.delete(root)
+}
+
 /**
  * Creates a virtual root bounded by two DOM nodes.
  *
@@ -468,13 +229,6 @@ export function createRoot(container: HTMLElement, options: VirtualRootOptions =
   return createVirtualRoot(container, start, options, undefined, undefined, undefined, styleRoot)
 }
 
-function hasServerContent(container: HTMLElement): boolean {
-  // Templates serialize their content fragment. For ordinary elements, a child tag
-  // proves there is markup without serializing the entire subtree.
-  if (container.localName !== 'template' && container.firstElementChild) return true
-  return container.innerHTML.trim() !== ''
-}
-
 function createVirtualRoot(
   parent: ParentNode,
   hydrationStart: Node | null,
@@ -484,6 +238,7 @@ function createVirtualRoot(
   pendingHydrationId?: string,
   styleRoot?: HTMLElement,
 ): VirtualRoot {
+  if (!defaultVdomBridge) setDefaultVdomBridge(vdomBridge)
   let vroot: CommittedVNode | null = null
   let currentElement: RemixNode | undefined
   let styles = options.styleManager
@@ -607,6 +362,7 @@ export function missingFrameRuntime(): never {
 }
 
 type EmptyFn = () => void
+type CommitTarget = { flushBind(): void }
 type SchedulerPhaseType = 'beforeUpdate' | 'commit'
 type SchedulerPhaseListener = EventListenerOrEventListenerObject | null
 
@@ -617,6 +373,7 @@ export interface Scheduler {
   enqueue(vnode: CommittedComponentNode, domParent: ParentNode): void
   enqueueWork(newTasks: EmptyFn[]): void
   enqueueCommitPhase(newTasks: EmptyFn[]): void
+  enqueueCommitTarget(target: CommitTarget): void
   enqueueTasks(newTasks: EmptyFn[]): void
   addEventListener(
     type: SchedulerPhaseType,
@@ -631,179 +388,11 @@ export interface Scheduler {
   dequeue(): void
 }
 
-const CASCADING_UPDATE_LIMIT = 50
-
 export type SchedulerPhaseEvent = Event & {
   parents: ParentNode[]
 }
 
-/**
- * Creates the DOM update scheduler used by the component runtime.
- *
- * @param doc Document associated with the rendered tree.
- * @param rootTarget Event target that receives runtime errors.
- * @returns A scheduler instance.
- */
-export function createScheduler(doc: Document, rootTarget: EventTarget): Scheduler {
-  void doc
-  let scheduled = new Map<CommittedComponentNode, ParentNode>()
-  let workTasks: EmptyFn[] = []
-  let commitPhaseTasks: EmptyFn[] = []
-  let postCommitTasks: EmptyFn[] = []
-  let flushState = 0 // 0=idle, 1=scheduled, 2=flushing
-  let cascading:
-    | {
-        total: number
-        byNode: WeakMap<CommittedComponentNode, number>
-        byName: Map<string, number>
-      }
-    | undefined
-  let phaseEvents: EventTarget | undefined
-
-  function dispatchError(error: unknown) {
-    console.error(error)
-    rootTarget.dispatchEvent(createComponentErrorEvent(error))
-  }
-
-  function formatCounts(counts: Map<string, number>) {
-    return Array.from(counts, ([name, count]) => `${name} x${count}`).join(', ')
-  }
-
-  function trackCascadingUpdate(vnode: CommittedComponentNode): boolean {
-    if (!cascading) {
-      cascading = { total: 0, byNode: new WeakMap(), byName: new Map() }
-      setTimeout(() => {
-        cascading = undefined
-      }, 0)
-    }
-    let name = vnode.type.name || 'Anonymous'
-    let nodeCount = (cascading.byNode.get(vnode) ?? 0) + 1
-    cascading.byNode.set(vnode, nodeCount)
-    cascading.byName.set(name, (cascading.byName.get(name) ?? 0) + 1)
-
-    if (++cascading.total === CASCADING_UPDATE_LIMIT) {
-      console.warn(
-        `${cascading.total} cascading component updates detected in one event loop turn. Consider reducing hydration regions. Components: ${formatCounts(cascading.byName)}`,
-      )
-    }
-    if (nodeCount > CASCADING_UPDATE_LIMIT) {
-      dispatchError(
-        new Error(
-          `handle.update() infinite loop detected in ${name} after ${nodeCount} cascading updates. Components: ${formatCounts(cascading.byName)}`,
-        ),
-      )
-      return false
-    }
-    return true
-  }
-
-  function flushQueue(queue: EmptyFn[]) {
-    if (queue.length === 0) return
-    let index = 0
-    try {
-      while (index < queue.length) {
-        let task = queue[index++]
-        try {
-          task()
-        } catch (error) {
-          dispatchError(error)
-        }
-      }
-    } finally {
-      if (index < queue.length) queue.splice(0, index)
-      else queue.length = 0
-    }
-  }
-
-  function dispatchPhase(type: SchedulerPhaseType, parents: ParentNode[]) {
-    phaseEvents?.dispatchEvent(Object.assign(new Event(type), { parents }))
-  }
-
-  function flush() {
-    if (flushState === 2) return
-    flushState = 2
-    try {
-      while (
-        scheduled.size ||
-        workTasks.length ||
-        commitPhaseTasks.length ||
-        postCommitTasks.length
-      ) {
-        let batch = scheduled
-        scheduled = new Map()
-
-        let updateParents = batch.size ? Array.from(new Set(batch.values())) : []
-        setActiveSchedulerUpdateParents(updateParents)
-        dispatchPhase('beforeUpdate', updateParents)
-
-        for (let [vnode, domParent] of batch) {
-          let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-            if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-              skipped = true
-              break
-            }
-          }
-          if (skipped) continue
-          if (!trackCascadingUpdate(vnode)) return
-          try {
-            let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
-            if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
-            restoreAncestorSelect(domParent)
-          } catch (error) {
-            dispatchError(error)
-          }
-        }
-
-        flushQueue(workTasks)
-        setActiveSchedulerUpdateParents(undefined)
-
-        flushQueue(commitPhaseTasks)
-        dispatchPhase('commit', updateParents)
-        flushQueue(postCommitTasks)
-      }
-    } finally {
-      setActiveSchedulerUpdateParents(undefined)
-      flushState = 0
-    }
-  }
-
-  function scheduleFlush() {
-    if (flushState) return
-    flushState = 1
-    queueMicrotask(flush)
-  }
-
-  return {
-    enqueue(vnode, domParent) {
-      scheduled.set(vnode, domParent)
-      scheduleFlush()
-    },
-    enqueueWork(tasks) {
-      workTasks.push(...tasks)
-      scheduleFlush()
-    },
-    enqueueCommitPhase(tasks) {
-      commitPhaseTasks.push(...tasks)
-      scheduleFlush()
-    },
-    enqueueTasks(tasks) {
-      postCommitTasks.push(...tasks)
-      scheduleFlush()
-    },
-    addEventListener(type, listener, options) {
-      ;(phaseEvents ??= new EventTarget()).addEventListener(type, listener, options)
-    },
-    removeEventListener(type, listener, options) {
-      phaseEvents?.removeEventListener(type, listener, options)
-    },
-    dequeue: flush,
-  }
-}
-
 // -- Reconciler --
-
-export const ROOT_VNODE = Symbol('ROOT_VNODE')
 
 export type VNodeKind =
   | 'root'
@@ -815,6 +404,7 @@ export type VNodeKind =
   | 'client-entry'
   | 'frame'
   | 'portal'
+  | 'block'
 
 export type RuntimeElementProps = { [name: string]: unknown }
 
@@ -903,11 +493,6 @@ export type CommittedNonRenderNode = CommittedNodeBase<'empty', false>
 export type CommittedTextNode = CommittedNodeBase<'text', null> & { _text: string; _dom: Text }
 export type HostPersistenceState = { parent: ParentNode; token: number }
 
-type ControlledState = {
-  update(type: string, props: RuntimeHostProps): void
-  dispose(detach: boolean): void
-}
-
 export type CommittedHostNode = CommittedNodeBase<'host', string> &
   HostMixState & {
     props: RuntimeHostProps
@@ -949,6 +534,35 @@ export type CommittedPortalNode = CommittedNodeBase<'portal', PortalComponent> &
   _removed?: boolean
 }
 
+export type CommittedBlockNode = CommittedNodeBase<'block', unknown> & {
+  _slot: unknown
+  _dispose(detach: boolean): void
+  _edge(last: boolean): Node | null
+  _move(parent: ParentNode, anchor: Node | null, checkFocus: boolean): void
+}
+
+export type BlockDriver = {
+  renderCompiledComponent(
+    currContent: CommittedVNode | null,
+    next: CommittedComponentNode,
+    handle: ComponentInstance,
+    compiledFn: (slot: unknown) => void,
+    domParent: ParentNode,
+    context: ReconcileContext,
+    anchor: Node | null | undefined,
+    cursor: HydrationCursor | undefined,
+  ): CommittedBlockNode
+  reconcileThunk(
+    curr: CommittedVNode | null,
+    thunk: unknown,
+    domParent: ParentNode,
+    vParent: VNodeParent,
+    context: ReconcileContext,
+    anchor: Node | null | undefined,
+    cursor: HydrationCursor | undefined,
+  ): CommittedBlockNode
+}
+
 export type CommittedVNode =
   | CommittedNonRenderNode
   | CommittedTextNode
@@ -958,6 +572,7 @@ export type CommittedVNode =
   | CommittedClientEntryNode
   | CommittedFrameNode
   | CommittedPortalNode
+  | CommittedBlockNode
 
 export type RootVNode = {
   kind: 'root'
@@ -970,6 +585,7 @@ export type RootVNode = {
   _rangeEnd?: Node
   _hid?: string
   _nonces?: ResourceNonces
+  _blockParent?: { kind: string; _parent?: any } | null
 }
 
 export interface ReconcileContext {
@@ -1029,36 +645,6 @@ type OptionalFrameRuntime = {
 const EMPTY_DIRECT_EVENTS: OnMixinDescriptor[] = []
 const EMPTY_CHILDREN: CommittedVNode[] = []
 const EMPTY_VNODE_INPUTS: VNodeInput[] = []
-const EMPTY_PROPS: RuntimeHostProps = {}
-const controlledSelectValues = new WeakMap<HTMLSelectElement, unknown>()
-let controlledSelectCount = 0
-const frameFramesCache = new WeakMap<FrameHandle, Handle['frames']>()
-
-function getFrameFrames(frame: FrameHandle): Handle['frames'] {
-  let cached = frameFramesCache.get(frame)
-  if (cached) return cached
-  cached = {
-    get top() {
-      return (frame.$runtime as OptionalFrameRuntime | undefined)?.topFrame ?? frame
-    },
-    get(name) {
-      return (frame.$runtime as OptionalFrameRuntime | undefined)?.registry?.get(name)
-    },
-  }
-  frameFramesCache.set(frame, cached)
-  return cached
-}
-
-let idCounter = 0
-export let portalRanges: PortalRanges | undefined
-
-export function setPortalRanges(ranges: PortalRanges): PortalRanges {
-  return (portalRanges = ranges)
-}
-
-export function excludePortalRanges(nodes: Node[], parent?: Node): Node[] {
-  return portalRanges?.exclude(nodes, parent) ?? nodes
-}
 
 export function insertDomNode(dom: Node, domParent: ParentNode, anchor?: Node): void {
   domParent.insertBefore(dom, anchor ?? null)
@@ -1186,76 +772,7 @@ export function parseHostProps(props: RuntimeElementProps): RuntimeHostProps {
 }
 
 function createControlledState(node: CommittedHostNode, scheduler: Scheduler): ControlledState {
-  let element = node._dom
-  let select = element instanceof HTMLSelectElement ? element : null
-  let version: number | null = 0
-  let value: unknown
-  let checked: unknown
-
-  let listener = {
-    handleEvent(event: Event) {
-      if (version === null || (event.type === 'input' && (checked !== undefined || select))) return
-      let v = ++version
-      queueMicrotask(() => {
-        if (v !== version) return
-        let el = element as Element & Record<string, unknown>
-        if (value !== undefined && 'value' in el && el.value !== value) {
-          if (select) setSelectValue(select, value)
-          else el.value = value ?? ''
-        }
-        if (checked !== undefined && 'checked' in el && el.checked !== checked) {
-          el.checked = checked === '' ? true : (checked ?? '')
-        }
-      })
-    },
-  }
-
-  scheduler.enqueueTasks([
-    () => {
-      if (version === null) return
-      element.addEventListener('input', listener)
-      element.addEventListener('change', listener)
-    },
-  ])
-
-  return {
-    update(type, props) {
-      if (version === null) return
-      value = type !== 'progress' && 'value' in element ? props.value : undefined
-      checked = 'checked' in element ? props.checked : undefined
-      version++
-      if (select) {
-        if (value === undefined) {
-          if (controlledSelectValues.delete(select)) controlledSelectCount--
-        } else {
-          if (!controlledSelectValues.has(select)) controlledSelectCount++
-          controlledSelectValues.set(select, value)
-          setSelectValue(select, value)
-        }
-      }
-    },
-    dispose(detach) {
-      if (detach) {
-        element.removeEventListener('input', listener)
-        element.removeEventListener('change', listener)
-      }
-      version = null
-      if (select && controlledSelectValues.delete(select)) controlledSelectCount--
-    },
-  }
-}
-
-function isElementNode(node: Node | null | undefined): node is Element {
-  return node != null && node.nodeType === 1
-}
-
-export function restoreAncestorSelect(parent: ParentNode): void {
-  if (controlledSelectCount === 0) return
-  let select = isElementNode(parent) ? parent.closest('select') : null
-  if (select instanceof HTMLSelectElement) {
-    let value = controlledSelectValues.get(select)
-    if (value !== undefined) setSelectValue(select, value)
-  }
+  return createControlledStateForElement(node._dom, scheduler)
 }
 
 function setDirectEv(
@@ -1443,7 +960,7 @@ function failInvalidNode(hostChild: boolean): never {
 }
 
 function validateRawRoot(node: unknown, hostChild = false): void {
-  if (isEmptyChild(node) || isPrimitiveChild(node)) return
+  if (isEmptyChild(node) || isPrimitiveChild(node) || isBlockThunk(node)) return
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) validateRawRoot(node[i], hostChild)
     return
@@ -1808,6 +1325,13 @@ function reconcileRaw(
         cursor,
         hostChild,
       )
+    }
+
+    if (isBlockThunk(raw)) {
+      let driver = defaultBlockDriver as BlockDriver | undefined
+      invariant(driver, 'Compiled block runtime is not loaded')
+      if (curr && curr.kind !== 'block') break replaceNode
+      return driver.reconcileThunk(curr, raw, domParent, vParent, context, fragmentEnd, cursor)
     }
 
     if (isRemixElement(raw)) {
@@ -2201,20 +1725,7 @@ function reconcileRawHost(
       if (lowerTag === 'option' && dom instanceof HTMLOptionElement) {
         patchTargetProps = { ...resolved, selected: undefined }
       }
-      if (
-        lowerTag === 'input' &&
-        dom instanceof HTMLInputElement &&
-        (dom.type === 'checkbox' || dom.type === 'radio')
-      ) {
-        if (dom.checked !== dom.defaultChecked) editedBeforeHydration = 'checked'
-      } else if (
-        (dom instanceof HTMLInputElement || dom instanceof HTMLTextAreaElement) &&
-        dom.value !== dom.defaultValue
-      ) {
-        let pristine = dom.cloneNode() as HTMLInputElement | HTMLTextAreaElement
-        pristine.value = dom.defaultValue
-        if (pristine.value !== dom.value) editedBeforeHydration = 'value'
-      }
+      editedBeforeHydration = detectHydrateEdit(dom, lowerTag)
       if (editedBeforeHydration) {
         patchTargetProps = { ...patchTargetProps, [editedBeforeHydration]: undefined }
       }
@@ -2310,26 +1821,7 @@ function reconcileRawHost(
       }
     }
 
-    if (editedBeforeHydration) {
-      let el = dom
-      scheduler.enqueueTasks([
-        () => {
-          if (
-            !el.isConnected ||
-            (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
-          )
-            return
-          el.dispatchEvent(new Event('input', { bubbles: true }))
-          if (
-            el.ownerDocument.activeElement !== el ||
-            (el instanceof HTMLInputElement &&
-              /^(?:checkbox|radio|range|color|file)$/.test(el.type))
-          ) {
-            el.dispatchEvent(new Event('change', { bubbles: true }))
-          }
-        },
-      ])
-    }
+    if (editedBeforeHydration) enqueueHydrateEditReplay(dom, scheduler)
 
     let cleanup = targetHead ? CLEANUP_HAS_WORK | CLEANUP_NO_BULK : CLEANUP_NONE
     if (aux) {
@@ -2417,38 +1909,6 @@ function removeDomRange(start: Node, end: Node, domParent: ParentNode): void {
   }
 }
 
-function nextHydrationNode(
-  cursor: Node | null,
-  preserveClientEntry: boolean,
-  anchor?: Node,
-): Node | null {
-  while (cursor && cursor !== anchor) {
-    if (cursor.nodeType === 8) {
-      let portalEnd = portalRanges?.ends.get(cursor)
-      if (portalEnd) {
-        cursor = portalEnd.nextSibling
-        continue
-      }
-      let data = (cursor as Comment).data.trim()
-      if (data.startsWith('rmx:f:') || (preserveClientEntry && data.startsWith('rmx:h:'))) {
-        return cursor
-      }
-      cursor = cursor.nextSibling
-      continue
-    }
-    if (
-      cursor.nodeType === 1 &&
-      (cursor as Element).localName === 'style' &&
-      (cursor as Element).hasAttribute('data-rmx-style')
-    ) {
-      cursor = cursor.nextSibling
-      continue
-    }
-    break
-  }
-  return cursor === anchor ? null : cursor
-}
-
 export function renderComponent(
   currContent: CommittedVNode | null,
   next: MountingComponentNode | CommittedComponentNode,
@@ -2466,7 +1926,43 @@ export function renderComponent(
   let element: RemixNode
   let tasks: Array<() => void>
   if (handle instanceof ComponentInstance) {
-    element = handle.renderValue(next.props)
+    let fn = handle.ensureSetup(next.props)
+    if ((fn as { [COMPILED_RENDER]?: boolean })[COMPILED_RENDER]) {
+      let driver = defaultBlockDriver
+      invariant(driver, 'Compiled block runtime is not loaded')
+      let syncCtx = () => {
+        let parentCtx = next._parent._ctx
+        if (handle.hasContextValue()) {
+          if (!next._ctx || next._ctx === parentCtx) {
+            next._ctx = new Map(parentCtx).set(next.type, handle)
+          } else {
+            next._ctx.set(next.type, handle)
+          }
+        } else {
+          next._ctx = parentCtx
+        }
+      }
+      syncCtx()
+      let committed = next as CommittedComponentNode
+      committed._content = driver.renderCompiledComponent(
+        currContent,
+        committed,
+        handle,
+        fn as unknown as (slot: unknown) => void,
+        domParent,
+        context,
+        anchor,
+        cursor,
+      )
+      syncCtx()
+      committed._cleanup =
+        CLEANUP_HAS_WORK | (committed._content._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK)
+      handle.setScheduleUpdate(scheduler, committed, domParent)
+      let compiledTasks = handle.flushTasks()
+      if (compiledTasks.length > 0) scheduler.enqueueTasks(compiledTasks)
+      return committed
+    }
+    element = handle.renderValue()
     tasks = handle.flushTasks()
     let parentCtx = next._parent._ctx
     if (handle.hasContextValue() || parentCtx?.has(next.type)) {
@@ -2567,6 +2063,9 @@ export function remove(
       node.type[FRAME_NODE].dispose(node)
       if (domParent) removeDomRange(node._rangeStart, node._rangeEnd, domParent)
       return
+    case 'block':
+      node._dispose(domParent !== null)
+      return
   }
 }
 
@@ -2598,11 +2097,14 @@ function performHostNodeRemoval(
 }
 
 function getRawKey(raw: unknown): Key | undefined {
-  return isRemixElement(raw) ? raw.key : undefined
+  if (isRemixElement(raw)) return raw.key
+  if (isBlockThunk(raw)) return (raw as { key?: Key }).key
+  return undefined
 }
 
 function getRawType(raw: unknown): CommittedVNode['type'] | undefined {
   if (isRemixElement(raw)) return raw.type as CommittedVNode['type']
+  if (isBlockThunk(raw)) return (raw as { def: unknown }).def
   if (isEmptyChild(raw)) return false
   if (isPrimitiveChild(raw)) return null
   if (Array.isArray(raw)) return Fragment
@@ -3062,9 +2564,7 @@ function patchKeyedRawChildren(
 
   stableCursor = stableIndexes.length - 1
   let placementAnchor: Node | null = anchor ?? null
-  let focused = getDeepActiveElement(domParent.getRootNode())
-  let body = domParent.ownerDocument?.body
-  let checkFocus = !!(focused && focused !== body && domParent.contains(focused))
+  let checkFocus = hasFocusedDescendant(domParent)
   for (let i = newLen - 1; i >= 0; i--) {
     let nextNode = result[i]
     if (stableIndexes[stableCursor] === i) stableCursor--
@@ -3074,40 +2574,16 @@ function patchKeyedRawChildren(
   return result
 }
 
-// Return positions of the longest increasing subsequence of reusable old indexes.
-export function getStableIndexes(
-  matches: ArrayLike<number>,
-  hasAnchor?: (oldIndex: number) => boolean,
-): number[] {
-  let predecessors: number[] = []
-  let tails: number[] = []
-  for (let i = 0; i < matches.length; i++) {
-    let value = matches[i]
-    if (value < 0 || (hasAnchor && !hasAnchor(value))) continue
-    let high = tails.length
-    let low = high > 1 && matches[tails[high - 1]] < value ? high : 0
-    while (low < high) {
-      let mid = (low + high) >> 1
-      if (matches[tails[mid]] < value) low = mid + 1
-      else high = mid
-    }
-    if (low) predecessors[i] = tails[low - 1]
-    tails[low] = i
-  }
-  let cursor = tails[tails.length - 1]
-  for (let i = tails.length - 1; i >= 0; i--) {
-    tails[i] = cursor
-    cursor = predecessors[cursor]
-  }
-  return tails
-}
-
-function placeVNode(
+export function placeVNode(
   node: CommittedVNode,
   domParent: ParentNode,
   anchor: Node | null,
   checkFocus = true,
 ): void {
+  if (node.kind === 'block') {
+    node._move(domParent, anchor, checkFocus)
+    return
+  }
   let first = findEdgeDomNode(node, false)
   let last = first && first.parentNode === domParent ? findEdgeDomNode(node, true) : null
   if (!first || !last || last.nextSibling === anchor) return
@@ -3136,96 +2612,13 @@ function placeVNode(
   }
 }
 
-function getDeepActiveElement(root: Node): Element | null {
-  let active = 'activeElement' in root ? (root as Document | ShadowRoot).activeElement : null
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
-  return active
-}
-
-export function placeNodeBefore(
-  parent: ParentNode,
-  node: Node,
-  before: Node | null,
-  checkFocus = true,
-): void {
-  if (node.parentNode !== parent) {
-    parent.insertBefore(node, before)
-    return
-  }
-
-  let useMoveBefore =
-    node.nodeType === Node.ELEMENT_NODE &&
-    parent.nodeType !== Node.DOCUMENT_NODE &&
-    typeof parent.moveBefore === 'function'
-
-  if (!checkFocus) {
-    if (useMoveBefore) parent.moveBefore(node, before)
-    else parent.insertBefore(node, before)
-    return
-  }
-
-  // Only snapshot focus, selection, and scroll when the moved node contains the active element.
-  // Even when moveBefore() is used, some engines (e.g. Firefox on <textarea>) can still drop focus,
-  // so verify activeElement after the move and restore only if focus was actually lost.
-  let root = parent.getRootNode()
-  let focused = getDeepActiveElement(root)
-  let body = parent.ownerDocument?.body
-  if (!focused || focused === body || !node.contains(focused)) {
-    if (useMoveBefore) parent.moveBefore(node, before)
-    else parent.insertBefore(node, before)
-    return
-  }
-
-  // Duck-type selection and focus so iframe documents and focusable SVG elements work cross-realm.
-  let control =
-    'selectionStart' in focused && 'selectionEnd' in focused
-      ? (focused as HTMLInputElement | HTMLTextAreaElement)
-      : null
-  let start: number | null | undefined
-  let end: number | null | undefined
-  let direction: 'forward' | 'backward' | 'none' | null | undefined
-  if (control) {
-    try {
-      start = control.selectionStart
-      end = control.selectionEnd
-      direction = control.selectionDirection
-    } catch {}
-  }
-
-  let positions: [Element, number, number][] = []
-  for (let p: Element | null = focused; p; p = p.parentElement) {
-    positions.push([p, p.scrollLeft, p.scrollTop])
-  }
-
-  if (useMoveBefore) parent.moveBefore(node, before)
-  else parent.insertBefore(node, before)
-
-  if (getDeepActiveElement(root) !== focused && focused.isConnected) {
-    if (control && start != null && end != null) {
-      try {
-        if (typeof control.setSelectionRange === 'function') {
-          control.setSelectionRange(start, end, direction ?? undefined)
-        } else {
-          control.selectionStart = start
-          control.selectionEnd = end
-        }
-      } catch {
-        // The input type can change during this render.
-      }
-    }
-    if ('focus' in focused && typeof (focused as HTMLElement).focus === 'function') {
-      ;(focused as HTMLElement).focus()
-    }
-    for (let [ancestor, left, top] of positions) {
-      ancestor.scrollLeft = left
-      ancestor.scrollTop = top
-    }
-  }
-}
-
-function findEdgeDomNode(node: CommittedVNode | null | undefined, last: boolean): Node | null {
+export function findEdgeDomNode(
+  node: CommittedVNode | null | undefined,
+  last: boolean,
+): Node | null {
   if (!node) return null
   if (node.kind === 'text' || node.kind === 'host') return node._dom
+  if (node.kind === 'block') return node._edge(last)
   if (node.kind === 'component' && '_content' in node) return findEdgeDomNode(node._content, last)
   if (node.kind === 'client-entry' || node.kind === 'frame') {
     return last ? node._rangeEnd : node._rangeStart
@@ -3240,7 +2633,7 @@ function findEdgeDomNode(node: CommittedVNode | null | undefined, last: boolean)
   return null
 }
 
-function findNextSiblingDomAnchor(
+export function findNextSiblingDomAnchor(
   curr: CommittedVNode | MountingComponentNode,
   fragmentEnd?: Node | null,
 ): Node | null {
@@ -3260,79 +2653,6 @@ function findNextSiblingDomAnchor(
     return vParent._rangeEnd ?? fragmentEnd ?? null
   }
   return fragmentEnd ?? null
-}
-
-// -- Host props & styles --
-
-const XML_NS = 'http://www.w3.org/XML/1998/namespace'
-const XLINK_NS = 'http://www.w3.org/1999/xlink'
-const ATTR_FALLBACK = new Set([
-  'width',
-  'height',
-  'href',
-  'list',
-  'form',
-  'tabIndex',
-  'download',
-  'rowSpan',
-  'colSpan',
-  'role',
-  'popover',
-  'translate',
-])
-const BOOLEANISH_ATTR = new Set([
-  'accent',
-  'accentunder',
-  'autoReverse',
-  'contenteditable',
-  'displaystyle',
-  'draggable',
-  'externalResourcesRequired',
-  'fence',
-  'focusable',
-  'largeop',
-  'movablelimits',
-  'preserveAlpha',
-  'separator',
-  'spellcheck',
-  'stretchy',
-  'symmetric',
-])
-const UNSAFE_PROP = /^on|[\0\t\n\f\r "'/>=]/i
-export const EXEC_URL_ATTR = new Set(['href', 'src', 'action', 'formaction', 'xlink:href'])
-const BLOCKED_JS_URL =
-  "javascript:throw new Error('Remix has blocked a javascript: URL as a security precaution.')"
-const VENDOR_STYLE_PREFIX = /^(?:-?(?:webkit|moz|ms|o)-|(?:[Ww]ebkit|[Mm]oz|[Mm]s|[Oo])(?=[A-Z]))/
-// Properties whose grammar accepts a standalone number, including shorthands and number/length unions.
-const NUMERIC_CSS_PROP =
-  /^(?:animation(?:iterationcount)?|aspectratio|basepalette|bookmarklevel|(?:borderimage|mask(?:border|boximage))(?:outset|slice|width)?|box(?:flex(?:group)?|ordinalgroup)|column(?:s|count|span)|flex(?:grow|linecount|negative|order|positive|shrink)?|floatdefer|font(?:sizeadjust|weight)|forcebrokenimageicon|grid(?:area|(?:column|row)(?:end|span|start)?)|hyphenatelimit(?:chars|lines)|initialletter|line(?:clamp|height)|mathdepth|maxlines|(?:fill|flood|stop|stroke)?opacity|order|orphans|readingorder|scale|shapeimagethreshold|tabsize|voicebalance|widows|zindex|zoom|stroke(?:dash(?:array|offset)|miterlimit|width))$/i
-
-const htmlAttrCache = new Map<string, string | null>()
-const svgAttrCache = new Map<string, string | null>()
-const unitlessCssCache = new Map<string, boolean>()
-const BLOCKED_STYLE_PROPS = new Set([
-  'cssText',
-  'length',
-  'parentRule',
-  'item',
-  'getPropertyValue',
-  'getPropertyPriority',
-  'getPropertyCSSValue',
-  'setProperty',
-  'removeProperty',
-])
-
-function resolveHostAttr(name: string, isSvg: boolean): string | null {
-  let cache = isSvg ? svgAttrCache : htmlAttrCache
-  let cached = cache.get(name)
-  if (cached !== undefined) return cached
-  let resolved = isAllowedHostPropName(name)
-    ? name === 'style'
-      ? 'style'
-      : normalizeAttributeName(name, isSvg)
-    : null
-  if (cache.size < 512) cache.set(name, resolved)
-  return resolved
 }
 
 function isSkippedHostProp(name: string, select: HTMLSelectElement | null): boolean {
@@ -3433,412 +2753,23 @@ export function patchHostProps(
   }
 }
 
-function canUseProperty(
-  dom: Element,
-  name: string,
-  isSvg: boolean,
-  attr: string,
-): dom is Element & Record<string, unknown> {
-  return !isSvg && name in dom && !ATTR_FALLBACK.has(name) && !BOOLEANISH_ATTR.has(attr)
-}
-
-// The HTML parser places `xml:*` and `xlink:*` attributes in their namespaces. Match it for
-// elements created in the browser.
-function getSvgAttributeNamespace(attr: string, isSvg: boolean): string | null {
-  if (!isSvg) return null
-  if (attr.startsWith('xml:')) return XML_NS
-  return attr.startsWith('xlink:') ? XLINK_NS : null
-}
-
-function removeHostAttribute(dom: Element, attr: string, isSvg: boolean): void {
-  let ns = getSvgAttributeNamespace(attr, isSvg)
-  if (ns) dom.removeAttributeNS(ns, attr.slice(attr.indexOf(':') + 1))
-  else dom.removeAttribute(attr)
-}
-
-function isHydrationPropertyProp(localName: string, name: string): boolean {
-  if (
-    localName.includes('-') ||
-    name === 'textContent' ||
-    name === 'innerText' ||
-    name === 'scrollTop' ||
-    name === 'scrollLeft'
-  ) {
-    return true
-  }
-  if (
-    localName === 'input' ||
-    localName === 'textarea' ||
-    localName === 'select' ||
-    localName === 'option' ||
-    localName === 'output'
-  ) {
-    return (
-      name === 'value' ||
-      name === 'checked' ||
-      name === 'indeterminate' ||
-      name === 'defaultValue' ||
-      name === 'defaultChecked' ||
-      name === 'selected' ||
-      name === 'selectedIndex' ||
-      name === 'multiple'
-    )
-  }
-  if (localName === 'audio' || localName === 'video') {
-    return (
-      name === 'volume' ||
-      name === 'muted' ||
-      name === 'playbackRate' ||
-      name === 'defaultPlaybackRate' ||
-      name === 'currentTime' ||
-      name === 'srcObject'
-    )
-  }
-  return false
-}
-
-function patchHostProp(
-  dom: Element,
-  name: string,
-  attr: string,
-  value: unknown,
-  prev: unknown,
-  isSvg: boolean,
-  select: HTMLSelectElement | null,
-  hydrating: boolean,
-  localTag: string,
-): void {
-  if (value == null) {
-    if (
-      (name === 'value' || name === 'checked') &&
-      prev === undefined &&
-      (value === undefined || (name === 'value' && select !== null))
-    ) {
-      return
-    }
-    if (canUseProperty(dom, name, isSvg, attr)) {
-      try {
-        if (name === 'value' || name === 'defaultValue') dom[name] = ''
-        else if (name === 'checked' || name === 'defaultChecked' || name === 'selected') {
-          dom[name] = false
-        } else if (name === 'selectedIndex') {
-          dom[name] = -1
-        }
-      } catch {}
-    }
-    removeHostAttribute(dom, attr, isSvg)
-    return
-  }
-
-  if (attr === 'style') {
-    if (typeof value === 'string') {
-      if (!hydrating || dom.getAttribute('style') !== value) {
-        dom.setAttribute('style', value)
-      }
-      return
-    }
-    if (isStyleObject(value)) {
-      if (hydrating && dom.getAttribute('style') === serializeStyleObject(value)) {
-        return
-      }
-      let prevStyle = name === 'style' && isStyleObject(prev) ? prev : undefined
-      if (!prevStyle && name === 'style' && (prev !== undefined || dom.hasAttribute('style'))) {
-        dom.removeAttribute('style')
-      }
-      patchStyleObject(dom, prevStyle, value)
-      return
-    }
-  }
-
-  if (isSvg) {
-    value = sanitizeUrlAttribute(localTag || dom.localName, attr, value)
-  } else if (
-    EXEC_URL_ATTR.has(attr) ||
-    (attr === 'data' && (localTag || dom.localName) === 'object')
-  ) {
-    value = sanitizeUrlValue(value)
-  }
-
-  if (select && name === 'value') {
-    setSelectValue(select, value)
-    return
-  }
-
-  if (hydrating && typeof value !== 'function') {
-    let localName = localTag || dom.localName
-    if (!isHydrationPropertyProp(localName, name)) {
-      let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
-      let ns = getSvgAttributeNamespace(attr, isSvg)
-      let localAttr = ns ? attr.slice(attr.indexOf(':') + 1) : attr
-      if (stringify) {
-        let current = ns ? dom.getAttributeNS(ns, localAttr) : dom.getAttribute(localAttr)
-        if (current === String(value)) return
-      } else {
-        let present = ns ? dom.hasAttributeNS(ns, localAttr) : dom.hasAttribute(localAttr)
-        if (present === value) return
-      }
-    }
-  }
-
-  if (canUseProperty(dom, name, isSvg, attr)) {
-    // An empty attribute means present, and the server renders `""` as one. As a boolean property,
-    // `""` would mean false. `hidden` can currently hold the string "until-found".
-    if (value === '') {
-      try {
-        if (
-          name === 'hidden' ||
-          ((!dom.localName.includes('-') || name in HTMLElement.prototype) &&
-            typeof dom[name] === 'boolean')
-        ) {
-          value = true
-        }
-      } catch {}
-    }
-    try {
-      dom[name] = value
-      return
-    } catch {}
-  }
-
-  if (typeof value === 'function') return
-
-  // Match server rendering: booleans render as "true"/"false" only for attributes that read them as
-  // strings; otherwise `true` renders an empty attribute and `false` omits it.
-  let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
-  if (stringify || value) {
-    let str = stringify ? String(value) : ''
-    let ns = getSvgAttributeNamespace(attr, isSvg)
-    if (ns) dom.setAttributeNS(ns, attr, str)
-    else dom.setAttribute(attr, str)
-  } else {
-    removeHostAttribute(dom, attr, isSvg)
-  }
-}
-
-export function isStyleObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isUnitlessCssProp(key: string): boolean {
-  let cached = unitlessCssCache.get(key)
-  if (cached !== undefined) return cached
-  let unitless =
-    key.startsWith('--') ||
-    NUMERIC_CSS_PROP.test(key.replace(VENDOR_STYLE_PREFIX, '').replace(/-/g, ''))
-  if (unitlessCssCache.size < 256) unitlessCssCache.set(key, unitless)
-  return unitless
-}
-
-export function normalizeCssValue(key: string, value: unknown): string | undefined {
-  if (typeof value === 'string') return value
-  if (value == null) return undefined
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return undefined
-    if (value !== 0 && !isUnitlessCssProp(key)) {
-      return `${value}px`
-    }
-  }
-  return String(value)
-}
-
-function toInlineStyleValue(name: string, value: unknown): string | undefined {
-  if (typeof value === 'string') return value
-  if (value == null || typeof value === 'boolean') return undefined
-  if (Array.isArray(value)) return value.join(', ')
-  return normalizeCssValue(name, value)
-}
-
-function setInlineStyle(style: CSSStyleDeclaration, name: string, value: string): void {
-  if (name.includes('-')) {
-    if (value) style.setProperty(name, value)
-    else style.removeProperty(name)
-  } else {
-    if (BLOCKED_STYLE_PROPS.has(name) || name in Object.prototype) return
-    let record = style as unknown as Record<string, unknown>
-    try {
-      record[name] = value
-    } catch {}
-  }
-}
-
-const camelToKebabCache = new Map<string, string>()
-
-export function camelToKebab(str: string): string {
-  if (str.startsWith('--')) return str
-  let cached = camelToKebabCache.get(str)
-  if (cached === undefined) {
-    cached = str
-      .replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
-      .replace(/^(webkit|moz|ms|o)-/, '-$1-')
-    if (camelToKebabCache.size >= 256) {
-      let oldest = camelToKebabCache.keys().next()
-      if (!oldest.done) camelToKebabCache.delete(oldest.value)
-    }
-    camelToKebabCache.set(str, cached)
-  }
-  return cached
-}
-
-export function serializeStyleObject(style: Record<string, unknown>): string {
-  let out = ''
-  for (let key in style) {
-    if (!Object.hasOwn(style, key)) continue
-    let value = style[key]
-    if (value == null || typeof value === 'boolean') continue
-    let cssValue =
-      typeof value === 'string'
-        ? value
-        : Array.isArray(value)
-          ? value.join(', ')
-          : normalizeCssValue(key, value)
-    if (cssValue !== undefined) {
-      out += (out ? ' ' : '') + camelToKebab(key) + ': ' + cssValue + ';'
-    }
-  }
-  return out
-}
-
-function patchStyleObject(
-  dom: Element,
-  curr: Record<string, unknown> | undefined,
-  next: Record<string, unknown>,
-): void {
-  let style = 'style' in dom ? (dom as HTMLElement).style : undefined
-  if (!(style instanceof CSSStyleDeclaration)) {
-    dom.setAttribute('style', serializeStyleObject(next))
-    return
-  }
-
-  if (!curr) {
-    for (let name in next) {
-      let value = toInlineStyleValue(name, next[name])
-      if (value !== undefined) setInlineStyle(style, name, value)
-    }
-    return
-  }
-
-  for (let name in curr) {
-    if (
-      next[name] !== curr[name] &&
-      toInlineStyleValue(name, next[name]) === undefined &&
-      toInlineStyleValue(name, curr[name]) !== undefined
-    ) {
-      setInlineStyle(style, name, '')
-    }
-  }
-
-  for (let name in next) {
-    let nextRaw = next[name]
-    let currRaw = curr[name]
-    if (nextRaw === currRaw) continue
-    let value = toInlineStyleValue(name, nextRaw)
-    if (value !== undefined && value !== toInlineStyleValue(name, currRaw)) {
-      setInlineStyle(style, name, value)
-    }
-  }
-}
-
-export function getSelectValues(value: unknown): Set<string> | undefined {
-  return value == null
-    ? undefined
-    : new Set(Array.isArray(value) ? value.map(String) : [String(value)])
-}
-
-export function setSelectDefaultValue(
-  select: HTMLSelectElement,
-  value: unknown,
-  scalar = !select.multiple,
-): void {
-  let values = getSelectValues(value)
-  let matched = false
-  let firstEnabled: HTMLOptionElement | undefined
-  for (let option of select.options) {
-    if (!firstEnabled && !option.disabled) firstEnabled = option
-    let selected = (values?.has(option.value) ?? false) && !(scalar && matched)
-    if (selected) matched = true
-    option.defaultSelected = selected
-    option.selected = selected
-  }
-  if (!select.multiple && !matched && firstEnabled) firstEnabled.selected = true
-}
-
-export function setSelectValue(select: HTMLSelectElement, value: unknown): void {
-  if (!select.multiple || !Array.isArray(value)) {
-    select.value = value == null ? '' : String(value)
-    return
-  }
-  let values = getSelectValues(value)
-  for (let option of select.options) option.selected = values?.has(option.value) ?? false
-}
-
-export function isAllowedHostPropName(name: string): boolean {
-  return !!name && name !== '__proto__' && name !== 'outerHTML' && !UNSAFE_PROP.test(name)
-}
-
-function sanitizeUrlValue(value: unknown): unknown {
-  let str = String(value)
-  if (str.length > 0) {
-    let c = str.charCodeAt(0)
-    // Leading non-whitespace ASCII other than 'j'/'J' cannot start with "javascript:".
-    if (c > 32 && c !== 106 && c !== 74) return value
-  }
-  // Browsers ignore leading C0 controls and spaces, plus tabs and newlines within URL schemes.
-  return /^javascript:/i.test(str.replace(/^[\0- ]+|[\r\n\t]/g, '')) ? BLOCKED_JS_URL : value
-}
-
-export function sanitizeUrlAttribute(tagName: string, attrName: string, value: unknown): unknown {
-  let lower = attrName.toLowerCase()
-  if (!EXEC_URL_ATTR.has(lower) && !(lower === 'data' && tagName.toLowerCase() === 'object')) {
-    return value
-  }
-  return sanitizeUrlValue(value)
-}
-
-const HTML_RENAMES: Record<string, string> = {
-  className: 'class',
-  htmlFor: 'for',
-  acceptCharset: 'accept-charset',
-  httpEquiv: 'http-equiv',
-}
-
-// React-style camelCase SVG props (e.g. strokeWidth, fillOpacity, stopColor) that correspond to
-// kebab-case SVG attributes. Canonical camelCase SVG attributes (viewBox, clipPathUnits,
-// stdDeviation, etc.) and standard kebab-case attributes do not match and pass through verbatim.
-const SVG_KEBAB_PROP =
-  /^(?:(?:stroke|fill|font|color|horiz|vert|overline|strikethrough|underline|unicode|v)[A-Z]|glyph[NO]|(?:marker(?:Start|Mid|End)|clip(?:Path|Rule)|whiteSpace)$)|(?:Baseline|Color|Opacity|Rendering|Spacing|Origin|Shift|Form|Rule|Background|Order|Events|Intent|Anchor|Decoration|Em|Effect|writingMode|capHeight|xHeight)$/
-
-// camelCase props for prefixed `xml:`, `xmlns:`, and `xlink:` SVG attributes, such as xlinkTitle.
-const PREFIXED_SVG_PROP =
-  /^(?:xml(?:Lang|Space|Base|nsXlink)|xlink(?:Actuate|Arcrole|Role|Show|Title|Type))$/
-
-export function normalizeAttributeName(name: string, isSvg: boolean): string {
-  if (isSvg) {
-    if (name === 'className') return 'class'
-    if (/^xlink(?:Href|:href)$/i.test(name)) return 'href'
-    if (PREFIXED_SVG_PROP.test(name)) {
-      return name.replace(/([A-Z])/, (_, c: string) => `:${c.toLowerCase()}`)
-    }
-    return SVG_KEBAB_PROP.test(name)
-      ? name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
-      : name
-  }
-  if (name.startsWith('data-') || name.startsWith('aria-')) return name
-  return Object.hasOwn(HTML_RENAMES, name) ? HTML_RENAMES[name] : name.toLowerCase()
-}
-
-export function shouldStringifyBooleanAttribute(name: string): boolean {
-  return (
-    name.startsWith('aria-') ||
-    (name.startsWith('data-') &&
-      name !== 'data-rmx-document' &&
-      name !== 'data-rmx-preserve-dom') ||
-    BOOLEANISH_ATTR.has(name) ||
-    name === 'value'
-  )
-}
-
 function getMergedClassName(props: ElementProps): string | undefined {
   let classAttr = typeof props.class === 'string' ? props.class : ''
   let className = typeof props.className === 'string' ? props.className : ''
   return classAttr && className ? `${classAttr} ${className}` : classAttr || className || undefined
+}
+
+const vdomBridge: VdomBridge = {
+  createRoot,
+  renderComponent(currContent, next, domParent, context) {
+    let committed = renderComponent(currContent, next, domParent, context)
+    if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+    return committed
+  },
+  diffRawNodes,
+  remove,
+  placeVNode,
+  findEdgeDomNode,
+  findNextSiblingDomAnchor,
+  findContextFromAncestry,
 }

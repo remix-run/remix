@@ -1,7 +1,9 @@
 import * as assert from '@remix-run/assert'
+import { componentCompiler } from '@remix-run/component-compiler/assets'
 import { describe, it } from '@remix-run/test'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import { componentHmr } from '../src/assets.ts'
 import {
   assertCount,
   createHmrFixture,
@@ -800,5 +802,80 @@ export function Counter(handle) {
       await server?.close()
       await fixture.close()
     }
+  })
+
+  it('hot-reloads compiled components with [componentCompiler(), componentHmr()] including compiled/uncompiled transitions', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+
+    let server = await createHmrTestServer(fixture, {
+      loaders: [componentCompiler(), componentHmr()],
+    })
+    let page = await t.serve(server)
+    await openHmrPage(page)
+
+    let compiledAsset = await fetch(`${server.baseUrl}/assets/app/Counter.tsx`).then((r) =>
+      r.text(),
+    )
+    assert.ok(compiledAsset.includes('_compiled('))
+    assert.ok(compiledAsset.includes('_def('))
+
+    await assertCount(page, 'Count: 3')
+    await page.locator('[data-testid="field"]').fill('hello')
+
+    // Compiled -> compiled render edit preserves state
+    let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
+    let counterSource = await fs.readFile(counterPath, 'utf-8')
+    await writeFileAtomically(counterPath, counterSource.replace('Increment', 'Increment compiled'))
+    await waitForText(page, '[data-testid="increment"]', 'Increment compiled')
+    await assertCount(page, 'Count: 3')
+
+    // Compiled -> uncompiled VDOM fallback edit preserves state
+    let uncompiledSource = counterSource.replace(
+      'Increment',
+      '<span {...{ "data-testid": "fallback-label" }}>Fallback</span>',
+    )
+    await writeFileAtomically(counterPath, uncompiledSource)
+    await waitForText(page, '[data-testid="fallback-label"]', 'Fallback')
+    await assertCount(page, 'Count: 3')
+
+    // Uncompiled -> compiled edit preserves state
+    await writeFileAtomically(counterPath, counterSource.replace('Increment', 'Back to compiled'))
+    await waitForText(page, '[data-testid="increment"]', 'Back to compiled')
+    await assertCount(page, 'Count: 3')
+
+    // Setup change remounts with fresh state
+    await writeFileAtomically(
+      counterPath,
+      counterSource.replace(
+        'let count = globalThis.__counterInitialValue',
+        'let count = globalThis.__counterInitialValue + 10',
+      ),
+    )
+    await waitForText(page, '[data-testid="count"]', 'Count: 13')
+  })
+
+  it('hot-reloads compiled components with [componentHmr(), componentCompiler()]', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+
+    let server = await createHmrTestServer(fixture, {
+      loaders: [componentHmr(), componentCompiler()],
+    })
+    let page = await t.serve(server)
+    await openHmrPage(page)
+
+    let compiledAsset = await fetch(`${server.baseUrl}/assets/app/Counter.tsx`).then((r) =>
+      r.text(),
+    )
+    assert.ok(compiledAsset.includes('_compiled('))
+    assert.ok(compiledAsset.includes('_def('))
+
+    await assertCount(page, 'Count: 3')
+    let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
+    let counterSource = await fs.readFile(counterPath, 'utf-8')
+    await writeFileAtomically(counterPath, counterSource.replace('Increment', 'Reverse order'))
+    await waitForText(page, '[data-testid="increment"]', 'Reverse order')
+    await assertCount(page, 'Count: 3')
   })
 })

@@ -1,3 +1,7 @@
+import type { FrameHandle } from '../runtime/component.ts'
+import { camelToKebab, isStyleObject, normalizeCssValue } from '../runtime/core.ts'
+import { invariant } from '../runtime/vnode.ts'
+
 // # Style ownership model
 //
 // Rules are content-addressed: a class name is a hash of the style object that
@@ -264,4 +268,313 @@ export type AllStyleProperties = {
 }
 export interface StyleProps extends AllStyleProperties, DOMStyleProperties {
   cssText?: string | null
+}
+
+export interface CSSProps extends DOMStyleProperties {
+  [key: string]: CSSProps | string | number | null | undefined
+}
+
+type StyleObject = Record<string, unknown>
+type StyleEntry = { selector: string; css: string }
+type StyleCache = Map<string, StyleEntry>
+type StyleManagerLike = {
+  insert(className: string, rule: string): void
+  remove(className: string): void
+  getGeneration?(): number
+  adoptServerStyles?(source: ServerStyleSource): Set<string>
+}
+
+export const clientStyleCache: StyleCache = new Map()
+const styleObjectCache = new WeakMap<object, StyleEntry>()
+const EMPTY_STYLE_ENTRY: StyleEntry = { selector: '', css: '' }
+
+type FrameStyleRuntime = {
+  styleCache?: StyleCache
+  styleManager?: StyleManagerLike
+  styleRoot?: ServerStyleSource
+}
+
+export function getFrameStyleRuntime(frame: FrameHandle): FrameStyleRuntime {
+  let current = frame.$runtime as FrameStyleRuntime
+  invariant(current, 'css mixin requires frame runtime')
+  if (!current.styleManager && !current.styleCache) {
+    current.styleManager = getDefaultStyleManager()
+  }
+  if (current.styleRoot && current.styleManager) {
+    current.styleManager.adoptServerStyles?.(current.styleRoot)
+    current.styleRoot = undefined
+  }
+  return current
+}
+
+export type CssMixinRuntimeDescriptor = {
+  type: unknown
+  args: [styles: CSSProps]
+}
+
+export type DirectCssSync = (
+  frame: FrameHandle,
+  prev: DirectCssState | undefined,
+  descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
+) => DirectCssState | undefined
+
+const flatKeys: string[] = []
+
+function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
+  if (a === b) return Object.isFrozen(a)
+  let base = depth << 3
+  let n = 0
+  for (let k in a) {
+    if (a[k] === undefined) continue
+    if (n === 8) return false
+    flatKeys[base + n++] = k
+  }
+  let m = 0
+  for (let k in b) {
+    let bv = b[k]
+    if (bv === undefined) continue
+    if (m === n || k !== flatKeys[base + m]) return false
+    let av = a[k]
+    if (
+      av !== bv &&
+      !(
+        depth === 0 &&
+        isStyleObject(av) &&
+        isStyleObject(bv) &&
+        flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
+      )
+    ) {
+      return false
+    }
+    m++
+  }
+  return m === n
+}
+
+export function applyStyleSlot(
+  styles: CSSProps,
+  prevSelector: string,
+  prevGen: number,
+  styleManager: StyleManagerLike | undefined,
+  styleCache: StyleCache,
+  styleGeneration: number,
+): string {
+  let entry = processStyleClass(styles, styleCache)
+  let selector = entry.selector
+  if (styleManager) {
+    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
+    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
+      styleManager.insert(selector, entry.css)
+    }
+  }
+  return selector
+}
+
+export class DirectCssState {
+  className = ''
+  styleManager?: StyleManagerLike
+  #selector = ''
+  #generation = -1
+  #style?: CSSProps
+  #rest?: DirectCssState[]
+
+  #syncOne(
+    nextStyles: CSSProps,
+    styleManager: StyleManagerLike | undefined,
+    styleCache: StyleCache,
+    styleGeneration: number,
+  ): string {
+    this.styleManager = styleManager
+    if (
+      this.#style !== undefined &&
+      this.#generation === styleGeneration &&
+      flatStyleEqual(this.#style, nextStyles)
+    ) {
+      this.#style = nextStyles
+      return this.#selector
+    }
+    let selector = applyStyleSlot(
+      nextStyles,
+      this.#selector,
+      this.#generation,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+    this.#selector = selector
+    this.#generation = selector ? styleGeneration : -1
+    this.#style = nextStyles
+    return selector
+  }
+
+  sync(
+    frame: FrameHandle,
+    descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
+  ): boolean {
+    let list = Array.isArray(descriptors) ? descriptors : null
+    let count = !descriptors ? 0 : list ? list.length : 1
+    if (count === 0) {
+      this.teardown()
+      return false
+    }
+
+    let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(frame)
+    let styleGeneration = styleManager?.getGeneration?.() ?? 0
+    let combined = this.#syncOne(
+      list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0],
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+
+    if (count > 1 || this.#rest) {
+      let rest = (this.#rest ??= [])
+      for (let i = 1; i < count; i++) {
+        let slot = (rest[i - 1] ??= new DirectCssState())
+        let selector = slot.#syncOne(list![i].args[0], styleManager, styleCache, styleGeneration)
+        if (selector) combined = combined ? `${combined} ${selector}` : selector
+      }
+      for (let i = count - 1; i < rest.length; i++) rest[i].teardown()
+      rest.length = count - 1
+      if (count === 1) this.#rest = undefined
+    }
+
+    this.className = combined
+    return true
+  }
+
+  teardown(): void {
+    if (this.#selector) {
+      this.styleManager?.remove(this.#selector)
+      this.#selector = ''
+      this.#generation = -1
+      this.#style = undefined
+    }
+    if (this.#rest) {
+      for (let i = 0; i < this.#rest.length; i++) this.#rest[i].teardown()
+      this.#rest = undefined
+    }
+    this.className = ''
+  }
+}
+
+// Generate a hash for style objects to create unique class names.
+// Class names are content-addressed — a collision silently applies the wrong
+// styles — so use two independent 32-bit FNV-1a passes (~64 bits of hash
+// space) rather than a single 32-bit hash. Must be deterministic across
+// server and client. Hashing the style's JSON keeps key order, which affects
+// the declarations, and drops undefined properties like client entry props do.
+function hashStyle(str: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0xcbf29ce4
+  for (let i = 0; i < str.length; i++) {
+    let char = str.charCodeAt(i)
+    h1 = Math.imul(h1 ^ char, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ char, 0x01000193) >>> 0
+  }
+  return h1.toString(36) + h2.toString(36)
+}
+
+function styleToCss(styles: StyleObject, selector: string, compact = false): string {
+  let nl = compact ? '' : '\n'
+  let sep = compact ? ':' : ': '
+  let step = compact ? '' : '  '
+  let rule = (sel: string, body: string, pad = '') =>
+    compact
+      ? `${sel}{${body}}`
+      : body
+        ? `${pad}${sel} {\n${body}\n${pad}}`
+        : `${pad}${sel} {\n${pad}}`
+  let indent = (text: string) => (compact ? text : text.replace(/[^\n]+/g, '  $&'))
+
+  function bodyToCss(
+    obj: StyleObject,
+    pad: string,
+    renderRule?: (key: string, record: StyleObject) => string | undefined,
+  ): string {
+    let declarations: string[] = []
+    let rules: string[] = []
+    for (let [key, value] of Object.entries(obj)) {
+      if (isStyleObject(value)) {
+        let nested = renderRule?.(key, value)
+        if (nested) rules.push(nested)
+      } else if (typeof value !== 'boolean') {
+        let norm = normalizeCssValue(key, value)
+        if (norm !== undefined) {
+          // Preserve a space token for empty CSS custom properties (`--flag: ;`) in compact mode.
+          let declSep = compact && norm === '' && key.startsWith('--') ? ': ' : sep
+          declarations.push(`${pad}${camelToKebab(key)}${declSep}${norm};`)
+        }
+      }
+    }
+    return [...declarations, ...rules].join(nl)
+  }
+
+  function nestedRule(key: string, obj: StyleObject, pad: string): string | undefined {
+    let bodyPad = pad + step
+    let body = bodyToCss(obj, bodyPad, (k, r) => nestedRule(k, r, bodyPad))
+    if (body) return rule(key, body, pad)
+  }
+
+  function atRuleBody(obj: StyleObject, pad = step): string {
+    return bodyToCss(obj, pad, (k, r) =>
+      k.startsWith('@') ? rule(k, atRuleBody(r, pad + step), pad) : undefined,
+    )
+  }
+
+  function renderTop(obj: StyleObject): string {
+    let preludeAtRules: string[] = []
+    let atRules: string[] = []
+    let body = bodyToCss(obj, step, (key, record) => {
+      if (!key.startsWith('@')) return nestedRule(key, record, step)
+      if (/^@(?:-(?:webkit|moz|o)-)?keyframes(?![-\w])/i.test(key)) {
+        let blocks: string[] = []
+        for (let [frameSel, frameVal] of Object.entries(record)) {
+          if (isStyleObject(frameVal)) blocks.push(rule(frameSel, bodyToCss(frameVal, step)))
+        }
+        preludeAtRules.push(rule(key, indent(blocks.join(nl))))
+      } else if (/^@(?:media|supports|container|layer|scope|starting-style)(?![-\w])/i.test(key)) {
+        let inner = renderTop(record) || rule(selector, '')
+        atRules.push(rule(key, indent(inner)))
+      } else {
+        // Descriptor and generic at-rules (e.g. @property, @font-face, @page, @function)
+        preludeAtRules.push(rule(key, atRuleBody(record)))
+      }
+    })
+    if (body) preludeAtRules.push(rule(selector, body))
+    return preludeAtRules.concat(atRules).join(nl)
+  }
+
+  return renderTop(styles)
+}
+
+function isEmptyStyle(styles: CSSProps): boolean {
+  for (let key in styles) {
+    if (styles[key] !== undefined) return false
+  }
+  return true
+}
+
+export function processStyleClass(
+  styles: CSSProps,
+  cache: StyleCache,
+  compact = false,
+): StyleEntry {
+  let isFrozenClient = !compact && cache === clientStyleCache && Object.isFrozen(styles)
+  if (isFrozenClient) {
+    let cached = styleObjectCache.get(styles)
+    if (cached) return cached
+  }
+  if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
+
+  let serialized = JSON.stringify(styles)
+  let cacheKey = compact ? `\0${serialized}` : serialized
+  let entry = cache.get(cacheKey)
+  if (!entry) {
+    let selector = `rmxc-${hashStyle(serialized)}`
+    entry = { selector, css: styleToCss(styles, `.${selector}`, compact) }
+    cache.set(cacheKey, entry)
+  }
+  if (isFrozenClient) styleObjectCache.set(styles, entry)
+  return entry
 }
