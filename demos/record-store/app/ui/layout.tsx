@@ -4,7 +4,6 @@ import { css } from 'remix/component'
 import { routes } from '../routes.ts'
 import { getCurrentUserSafely } from '../utils/context.ts'
 import { Document } from './document.tsx'
-import { NavigationError } from './public/navigation-error.tsx'
 import { NowPlaying } from './public/now-playing.tsx'
 
 const containerStyle = css({ maxWidth: '1200px', margin: '0 auto', padding: '0 20px' })
@@ -22,7 +21,6 @@ export function Layout(handle: Handle<LayoutProps>) {
 
     return (
       <Document title={title} head={head}>
-        <NavigationError />
         <header
           mix={css({
             background: '#2c3e50',
