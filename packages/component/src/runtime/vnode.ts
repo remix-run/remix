@@ -164,9 +164,10 @@ export function isRemixElement(node: unknown): node is RemixElement {
 
 const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
 
-let sharedAbortError: DOMException | undefined
+// Initialized at module scope so its stack never retains a teardown call frame.
+const sharedAbortError = new DOMException('', 'AbortError')
 export function getAbortError(): DOMException {
-  return (sharedAbortError ??= new DOMException('', 'AbortError'))
+  return sharedAbortError
 }
 
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {

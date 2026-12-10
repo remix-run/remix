@@ -36,7 +36,8 @@ export type DirectEventSync = (
   owner?: CleanupChainNode,
 ) => DirectEventState | undefined
 
-let reentryError: DOMException | undefined
+// Initialized at module scope so its stack never retains an event handler's target or vnode.
+const reentryError = new DOMException('', 'EventReentry')
 
 // EventTarget retains the object identity across renders and calls handleEvent on dispatch.
 export class OnBinding {
@@ -55,7 +56,7 @@ export class OnBinding {
 
   handleEvent(event: Event) {
     if (this.controller) {
-      this.controller.abort((reentryError ??= new DOMException('', 'EventReentry')))
+      this.controller.abort(reentryError)
     }
     let controller = (this.controller = new AbortController())
     for (let cur = this.owner; cur && cur.kind !== 'root'; cur = cur._parent) {

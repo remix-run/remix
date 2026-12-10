@@ -1,7 +1,8 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createRoot } from '../runtime/vdom.ts'
-import { invariant } from '../runtime/vnode.ts'
+import { getAbortError, invariant } from '../runtime/vnode.ts'
+import { on } from '../runtime/mixins/on-mixin.ts'
 import type { Handle } from '../runtime/component.ts'
 
 describe('vnode rendering', () => {
@@ -130,6 +131,83 @@ describe('vnode rendering', () => {
       root.render(null)
       root.flush()
       expect(capturedSignal.aborted).toBe(true)
+    })
+
+    it('releases component references on removal without retaining teardown stacks', async () => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+
+      function Provider(handle: Handle<{}, { label: string }>) {
+        handle.context.set({ label: 'active' })
+        return () => <Child />
+      }
+
+      let removedHandle: Handle | undefined
+      let contextDuringAbort: { label: string } | undefined
+      function Child(handle: Handle) {
+        removedHandle = handle
+        handle.signal.addEventListener('abort', () => {
+          contextDuringAbort = handle.context.get(Provider)
+        })
+        return () => <div />
+      }
+
+      root.render(<Provider />)
+      root.flush()
+      invariant(removedHandle)
+      expect(removedHandle.context.get(Provider)).toEqual({ label: 'active' })
+
+      root.render(null)
+      root.flush()
+
+      expect(contextDuringAbort).toEqual({ label: 'active' })
+      expect(removedHandle.context.get(Provider)).toBe(undefined)
+
+      let signal = await removedHandle.update()
+      expect(signal.aborted).toBe(true)
+      expect(signal.reason).toBeInstanceOf(DOMException)
+      expect((signal.reason as DOMException).name).toBe('AbortError')
+      expect((signal.reason as DOMException).stack ?? '').not.toContain('ComponentInstance')
+    })
+
+    it('uses pre-initialized abort and reentry DOMExceptions that do not capture handler stacks', () => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      let reasons: unknown[] = []
+
+      function App() {
+        return () => (
+          <button
+            mix={on('click', (_event, signal) => {
+              signal.addEventListener('abort', () => {
+                reasons.push(signal.reason)
+              })
+            })}
+          >
+            Click
+          </button>
+        )
+      }
+
+      root.render(<App />)
+      root.flush()
+
+      let button = container.querySelector('button')
+      invariant(button)
+      button.click()
+      button.click()
+
+      root.render(null)
+      root.flush()
+
+      expect(reasons.length).toBe(2)
+      expect(reasons[0]).toBeInstanceOf(DOMException)
+      expect((reasons[0] as DOMException).name).toBe('EventReentry')
+      expect((reasons[0] as DOMException).stack ?? '').not.toContain('handleEvent')
+
+      expect(reasons[1]).toBe(getAbortError())
+      expect((reasons[1] as DOMException).name).toBe('AbortError')
+      expect((reasons[1] as DOMException).stack ?? '').not.toContain('teardown')
     })
   })
 })
