@@ -1050,7 +1050,7 @@ interface HmrEventClient {
   send(payload: HmrEventPayload): void
 }
 
-async function createBrowserHmrEventChannel(
+export async function createBrowserHmrEventChannel(
   options: BrowserHmrChannelOptions,
 ): Promise<BrowserHmrEventChannel> {
   let host = options.host ?? '127.0.0.1'
@@ -1087,8 +1087,14 @@ async function createBrowserHmrEventChannel(
     })
     response.flushHeaders()
 
+    let heartbeat = setInterval(() => {
+      response.write(': heartbeat\n\n')
+    }, 30_000)
+    heartbeat.unref()
+
     let client: HmrEventClient = {
       close() {
+        clearInterval(heartbeat)
         response.end()
         clients.delete(client)
       },
@@ -1099,6 +1105,7 @@ async function createBrowserHmrEventChannel(
 
     clients.add(client)
     response.once('close', () => {
+      clearInterval(heartbeat)
       clients.delete(client)
     })
     response.write(': connected\n\n')

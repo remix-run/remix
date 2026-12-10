@@ -11,7 +11,7 @@ import type {
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { getTablePrimaryKey } from '@remix-run/data-table'
-import { quoteTableRef } from '@remix-run/data-table/sql-helpers'
+import { quoteTableRef } from '@remix-run/data-table/internal/sql-helpers'
 import pg from 'pg'
 import type {
   Client as PostgresClient,
@@ -231,6 +231,9 @@ export class PostgresDatabaseDriver implements DatabaseDriver<'postgres'> {
       throw new Error('Unknown transaction token: ' + token.id)
     }
 
+    // Remove the token before awaiting COMMIT so no concurrent query can pipeline behind it.
+    this.#transactions.delete(token.id)
+
     let failure: unknown
     try {
       await transaction.client.query('commit')
@@ -238,8 +241,6 @@ export class PostgresDatabaseDriver implements DatabaseDriver<'postgres'> {
       failure = error
       throw error
     } finally {
-      this.#transactions.delete(token.id)
-
       if (transaction.releaseOnClose) {
         if (failure === undefined) {
           releasePostgresClient(transaction.client)
@@ -262,6 +263,9 @@ export class PostgresDatabaseDriver implements DatabaseDriver<'postgres'> {
       throw new Error('Unknown transaction token: ' + token.id)
     }
 
+    // Remove the token before awaiting ROLLBACK so no concurrent query can pipeline behind it.
+    this.#transactions.delete(token.id)
+
     let failure: unknown
     try {
       await transaction.client.query('rollback')
@@ -269,8 +273,6 @@ export class PostgresDatabaseDriver implements DatabaseDriver<'postgres'> {
       failure = error
       throw error
     } finally {
-      this.#transactions.delete(token.id)
-
       if (transaction.releaseOnClose) {
         if (failure === undefined) {
           releasePostgresClient(transaction.client)

@@ -51,7 +51,8 @@ export class Session<valueData extends Data = Data, flashData extends Data = Dat
 
   /**
    * The session ID that will be deleted when the session is saved. This is set to the original
-   * session ID when the session ID is regenerated with the `deleteOldSession` option.
+   * session ID when the session ID is regenerated with the `deleteOldSession` option, or when a
+   * regenerated session is destroyed.
    */
   get deleteId(): string | undefined {
     return this.#deleteId
@@ -60,10 +61,14 @@ export class Session<valueData extends Data = Data, flashData extends Data = Dat
   /**
    * Mark this session as destroyed.
    *
-   * This prevents all further modifications to the session.
+   * This prevents all further modifications to the session and ensures any original session ID
+   * from an earlier `regenerateId()` call is also marked for deletion on save.
    */
   destroy(): void {
     this.#destroyed = true
+    if (this.#currentId !== this.#originalId) {
+      this.#deleteId = this.#originalId
+    }
   }
 
   /**

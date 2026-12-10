@@ -498,6 +498,7 @@ describe('asset-server', () => {
     let response = await get(assetServer, '/assets/app/entry.ts')
     assert.ok(response)
     assert.equal(response.headers.get('Cache-Control'), 'no-cache')
+    assert.equal(response.headers.get('Vary'), null)
     assert.ok(response.headers.get('ETag'))
 
     let notModified = await get(assetServer, '/assets/app/entry.ts', {
@@ -682,7 +683,9 @@ describe('asset-server', () => {
   })
 
   it('picks up source file changes without watch mode', async () => {
-    await write(dir, 'app/content/value.txt', 'hello\n')
+    let filePath = await write(dir, 'app/content/value.txt', 'hello\n')
+    // Same-size writes can share an mtime on filesystems with coarse timestamp resolution.
+    await fs.utimes(filePath, 1, 1)
     let assetServer = createTestServer(dir, {
       files: {
         extensions: ['.txt'],
@@ -696,6 +699,7 @@ describe('asset-server', () => {
     assert.equal(await firstResponse.text(), 'hello\n')
 
     await write(dir, 'app/content/value.txt', 'world\n')
+    await fs.utimes(filePath, 2, 2)
 
     let secondResponse = await get(assetServer, '/assets/app/content/value.txt')
     assert.ok(secondResponse)
@@ -2159,6 +2163,40 @@ describe('asset-server', () => {
     assert.equal(fileResponse.status, 200)
   })
 
+  it('rewrites all occurrences when the same url() appears multiple times in a stylesheet', async () => {
+    await write(
+      dir,
+      'app/styles/app.css',
+      [
+        '@font-face { font-family: One; src: url("../fonts/a.woff2") format("woff2"); }',
+        '@font-face { font-family: Two; src: url("../fonts/a.woff2") format("woff2"); }',
+        '.hero { background-image: url("../fonts/a.woff2"); }',
+      ].join('\n'),
+    )
+    await write(dir, 'app/fonts/a.woff2', 'fake-font')
+
+    for (let minify of [false, true]) {
+      let assetServer = createTestServer(dir, {
+        minify,
+        files: {
+          extensions: ['.woff2'],
+        },
+      })
+
+      let response = await getByFile(assetServer, 'app/styles/app.css')
+      assert.ok(response)
+      assert.equal(response.status, 200)
+
+      let css = await response.text()
+      let matches = css.match(/\/assets\/app\/fonts\/a\.woff2/g) ?? []
+      assert.equal(
+        matches.length,
+        3,
+        `Expected 3 rewritten URLs for minify=${minify}, got:\n${css}`,
+      )
+    }
+  })
+
   it('encodes handwritten query syntax when rewriting CSS file URLs', async () => {
     await write(
       dir,
@@ -2429,11 +2467,13 @@ describe('asset-server', () => {
   })
 
   it('updates source file fingerprints when source files change without watch mode', async () => {
-    await write(
+    let filePath = await write(
       dir,
       'app/images/logo.svg',
       '<svg xmlns="http://www.w3.org/2000/svg"><title>hello</title></svg>\n',
     )
+    // Same-size writes can share an mtime on filesystems with coarse timestamp resolution.
+    await fs.utimes(filePath, 1, 1)
     let assetServer = createTestServer(dir, {
       files: {
         extensions: ['.svg'],
@@ -2451,6 +2491,7 @@ describe('asset-server', () => {
       'app/images/logo.svg',
       '<svg xmlns="http://www.w3.org/2000/svg"><title>world</title></svg>\n',
     )
+    await fs.utimes(filePath, 2, 2)
 
     let secondHref = await assetServer.getHref('app/images/logo.svg')
     assert.notEqual(secondHref, firstHref)
@@ -2999,11 +3040,21 @@ describe('asset-server', () => {
     )
   })
 
-  it('reuses script entry metadata across concurrent and later requests', async (t) => {
+  it('reuses script entry metadata across concurrent and later requests', async () => {
     await write(dir, 'app/cached-entry.ts', 'import "./cached-dep.ts"')
     await write(dir, 'app/cached-dep.ts', 'export const value = 1')
-    let assetServer = createTestServer(dir, { fingerprint: true })
-    let getImportMap = t.mock.method(assetServer, 'getImportMap')
+    let loadedUrls: string[] = []
+    let assetServer = createTestServer(dir, {
+      fingerprint: true,
+      scripts: {
+        loaders: [
+          (url, context, nextLoad) => {
+            loadedUrls.push(url)
+            return nextLoad(url, context)
+          },
+        ],
+      },
+    })
 
     try {
       let [first, concurrent] = await Promise.all([
@@ -3013,11 +3064,12 @@ describe('asset-server', () => {
       let later = await assetServer.getScriptEntry('app/cached-entry.ts')
       assert.deepEqual(concurrent, first)
       assert.deepEqual(later, first)
-      assert.equal(getImportMap.mock.calls.length, 1)
+      assert.equal(loadedUrls.filter((url) => url.endsWith('/cached-entry.ts')).length, 1)
+      assert.equal(loadedUrls.filter((url) => url.endsWith('/cached-dep.ts')).length, 1)
 
       let dependency = await assetServer.getScriptEntry('app/cached-dep.ts')
       assert.notEqual(dependency.href, first.href)
-      assert.equal(getImportMap.mock.calls.length, 2)
+      assert.equal(loadedUrls.filter((url) => url.endsWith('/cached-dep.ts')).length, 1)
 
       first.preloads.length = 0
       first.importMap.imports['/assets/app/cached-dep.ts'] = '/changed.ts'
@@ -3028,14 +3080,19 @@ describe('asset-server', () => {
     }
   })
 
-  it('retries script entry metadata after a failed request', async (t) => {
+  it('retries script entry metadata after a failed request', async () => {
     await write(dir, 'app/retried-entry.ts', 'export const value = 1')
-    let assetServer = createTestServer(dir, { fingerprint: true })
-    let getImportMap = assetServer.getImportMap.bind(assetServer)
     let fail = true
-    t.mock.method(assetServer, 'getImportMap', (filePath: string | readonly string[]) => {
-      if (fail) return Promise.reject(new Error('Temporary failure'))
-      return getImportMap(filePath)
+    let assetServer = createTestServer(dir, {
+      fingerprint: true,
+      scripts: {
+        loaders: [
+          (url, context, nextLoad) => {
+            if (fail) throw new Error('Temporary failure')
+            return nextLoad(url, context)
+          },
+        ],
+      },
     })
 
     try {
@@ -5304,6 +5361,119 @@ describe('asset-server', () => {
     }
   })
 
+  it('accounts for injected HMR setup code in external source maps', async (t) => {
+    let source = 'console.log("ASSETS_ONLY");\nif (import.meta.hot) import.meta.hot.accept();\n'
+    await write(dir, 'app/entry.js', source)
+    let assetServer = createWatchedTestServer(dir, {
+      hmr: createTestBrowserHmrChannel,
+      sourceMaps: 'external',
+    })
+    t.after(() => assetServer.close())
+
+    let { compiledCode, sourceMap } = await getCompiledCodeAndSourceMap(assetServer, 'app/entry.js')
+    let consumer = new SourceMapConsumer(sourceMap)
+    let generated = getLineAndColumn(compiledCode, 'console.log')
+
+    assert.equal(generated.line, 3)
+    assert.deepEqual(consumer.originalPositionFor(generated), {
+      source: '/assets/app/entry.js',
+      line: 1,
+      column: 0,
+      name: null,
+    })
+    assert.deepEqual(sourceMap.sourcesContent, [source])
+    assert.equal(consumer.originalPositionFor({ line: 1, column: 0 }).source, null)
+    assert.equal(consumer.originalPositionFor({ line: 2, column: 0 }).source, null)
+  })
+
+  it('accounts for injected HMR setup code in inline source maps', async (t) => {
+    let source = 'console.log("ASSETS_ONLY");\nif (import.meta.hot) import.meta.hot.accept();\n'
+    await write(dir, 'app/entry.js', source)
+    let assetServer = createWatchedTestServer(dir, {
+      hmr: createTestBrowserHmrChannel,
+      sourceMaps: 'inline',
+    })
+    t.after(() => assetServer.close())
+
+    let response = await get(assetServer, '/assets/app/entry.js')
+    assert.ok(response)
+    let compiledCode = await response.text()
+    let sourceMap = decodeInlineSourceMap(compiledCode) as RawSourceMap
+    let consumer = new SourceMapConsumer(sourceMap)
+    let generated = getLineAndColumn(compiledCode, 'console.log')
+
+    assert.equal(generated.line, 3)
+    assert.deepEqual(consumer.originalPositionFor(generated), {
+      source: '/assets/app/entry.js',
+      line: 1,
+      column: 0,
+      name: null,
+    })
+    assert.deepEqual(sourceMap.sourcesContent, [source])
+    assert.equal(consumer.originalPositionFor({ line: 1, column: 0 }).source, null)
+    assert.equal(consumer.originalPositionFor({ line: 2, column: 0 }).source, null)
+  })
+
+  it('accounts for injected HMR setup code in source maps with loaders and minification', async (t) => {
+    let source = [
+      'import { value } from "./dep.ts"',
+      'console.log(value)',
+      'if (import.meta.hot) import.meta.hot.accept()',
+      '',
+    ].join('\n')
+    await write(dir, 'app/entry.ts', source)
+    await write(dir, 'app/dep.ts', 'export let value: number = 1')
+    let assetServer = createWatchedTestServer(dir, {
+      hmr: createTestBrowserHmrChannel,
+      minify: true,
+      scripts: {
+        loaders: [createPrependModuleLoader('console.debug("loader")\n')],
+      },
+      sourceMaps: 'external',
+    })
+    t.after(() => assetServer.close())
+
+    let { compiledCode, sourceMap } = await getCompiledCodeAndSourceMap(assetServer, 'app/entry.ts')
+    let consumer = new SourceMapConsumer(sourceMap)
+    let original = consumer.originalPositionFor(getLineAndColumn(compiledCode, 'console.log'))
+    let expected = getLineAndColumn(source, 'console.log')
+
+    assert.equal(original.source, '/assets/app/entry.ts')
+    assert.equal(original.line, expected.line)
+    assert.equal(original.column, expected.column)
+    assert.equal(
+      consumer.originalPositionFor(getLineAndColumn(compiledCode, 'console.debug')).source,
+      null,
+    )
+    assert.deepEqual(sourceMap.sourcesContent, [source])
+  })
+
+  it('accounts for injected HMR setup code in source maps after rewriting dependency accepts', async (t) => {
+    let source = [
+      'import { value } from "./dep.ts"',
+      'console.log(value)',
+      'if (import.meta.hot) import.meta.hot.accept("./dep.ts", () => {})',
+      '',
+    ].join('\n')
+    await write(dir, 'app/entry.ts', source)
+    await write(dir, 'app/dep.ts', 'export let value = 1')
+    let assetServer = createWatchedTestServer(dir, {
+      hmr: createTestBrowserHmrChannel,
+      sourceMaps: 'external',
+    })
+    t.after(() => assetServer.close())
+
+    let { compiledCode, sourceMap } = await getCompiledCodeAndSourceMap(assetServer, 'app/entry.ts')
+    let consumer = new SourceMapConsumer(sourceMap)
+    let original = consumer.originalPositionFor(getLineAndColumn(compiledCode, 'console.log'))
+    let expected = getLineAndColumn(source, 'console.log')
+
+    assert.match(compiledCode, /accept\("\/assets\/app\/dep\.ts"/)
+    assert.equal(original.source, '/assets/app/entry.ts')
+    assert.equal(original.line, expected.line)
+    assert.equal(original.column, expected.column)
+  })
+
   it('supports inline source maps with absolute source paths', async () => {
     let entryPath = await write(dir, 'app/entry.ts', 'export const entry: number = 1')
     let assetServer = createTestServer(dir, {
@@ -6258,8 +6428,10 @@ describe('asset-server', () => {
         let eventsResponse = await get(assetServer, '/assets/__remix_hmr/events')
         assert.equal(eventsResponse, null)
 
-        let entryResponse = await get(assetServer, '/assets/app/entry.ts')
+        let webKitHeaders = { 'User-Agent': 'AppleWebKit/605.1.15 Safari/605.1.15' }
+        let entryResponse = await get(assetServer, '/assets/app/entry.ts', webKitHeaders)
         assert.ok(entryResponse)
+        assert.equal(entryResponse.headers.get('Vary'), '*')
         let entryBody = await entryResponse.text()
 
         assert.match(entryBody, /from "\/assets\/__remix_hmr\/client\.js"/)
@@ -6267,12 +6439,50 @@ describe('asset-server', () => {
           entryBody,
           /import\.meta\.hot = __remixCreateHotContext\("\/assets\/app\/entry\.ts"\)/,
         )
+
+        let etag = entryResponse.headers.get('ETag')
+        assert.ok(etag)
+        let notModified = await get(assetServer, '/assets/app/entry.ts', {
+          ...webKitHeaders,
+          'If-None-Match': etag,
+        })
+        assert.ok(notModified)
+        assert.equal(notModified.status, 304)
+        assert.equal(notModified.headers.get('Vary'), '*')
+
+        let chromeHeaders = { 'User-Agent': 'AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36' }
+        let chromeEntry = await get(assetServer, '/assets/app/entry.ts', chromeHeaders)
+        assert.ok(chromeEntry)
+        assert.equal(chromeEntry.status, 200)
+        assert.equal(chromeEntry.headers.get('Vary'), 'User-Agent, Accept-Encoding')
+
+        let chromeNotModified = await get(assetServer, '/assets/app/entry.ts', {
+          ...chromeHeaders,
+          'If-None-Match': etag,
+        })
+        assert.ok(chromeNotModified)
+        assert.equal(chromeNotModified.status, 304)
+        assert.equal(chromeNotModified.headers.get('Vary'), 'User-Agent, Accept-Encoding')
       } finally {
         await assetServer.close()
       }
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
+  })
+
+  it('keeps ordinary script cache headers when the HMR channel factory opts out', async (t) => {
+    await write(dir, 'app/entry.ts', 'export const value = 1')
+    let assetServer = createWatchedTestServer(dir, { hmr: async () => undefined })
+    t.after(() => assetServer.close())
+
+    let response = await get(assetServer, '/assets/app/entry.ts', {
+      'User-Agent': 'AppleWebKit/605.1.15 Safari/605.1.15',
+    })
+    assert.ok(response)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Cache-Control'), 'no-cache')
+    assert.equal(response.headers.get('Vary'), null)
   })
 
   it('hot updates optimized barrel import graph changes while keeping CSS updates hot', async () => {
@@ -11508,6 +11718,172 @@ describe('asset-server', () => {
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
+  })
+
+  it('does not start a duplicate chokidar watcher when a browser HMR channel is active', async () => {
+    let caseDir = await makeTmpDir()
+    try {
+      await write(caseDir, 'app/entry.ts', 'export const value = 1')
+      let watchedFiles = new Set<string>()
+      let assetServer = createWatchedTestServer(caseDir, {
+        hmr() {
+          return {
+            close() {},
+            onFileEvents() {
+              return () => {}
+            },
+            updateWatchedFiles(delta) {
+              for (let filePath of delta.remove) watchedFiles.delete(filePath)
+              for (let filePath of delta.add) watchedFiles.add(filePath)
+            },
+            url: 'http://127.0.0.1:1234/hmr',
+          }
+        },
+      })
+
+      try {
+        let response = await get(assetServer, '/assets/app/entry.ts')
+        assert.ok(response)
+        assert.equal(response.status, 200)
+        await Promise.resolve()
+
+        assert.equal(getInternalChokidarWatcher(assetServer), undefined)
+        assert.ok(watchedFiles.size > 0)
+      } finally {
+        await assetServer.close()
+      }
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('starts the fallback chokidar watcher when the HMR channel factory opts out', async () => {
+    let caseDir = await makeTmpDir()
+    try {
+      let entryPath = await write(caseDir, 'app/entry.ts', 'export const value = 1')
+      let assetServer = createWatchedTestServer(caseDir, {
+        hmr: async () => undefined,
+      })
+
+      try {
+        let first = await get(assetServer, '/assets/app/entry.ts')
+        assert.ok(first)
+        assert.match(await first.text(), /value = 1/)
+        await Promise.resolve()
+
+        assert.ok(getInternalChokidarWatcher(assetServer))
+        await write(caseDir, 'app/entry.ts', 'export const value = 2')
+        await emitWatchEvent(assetServer, entryPath, 'change')
+
+        let second = await get(assetServer, '/assets/app/entry.ts')
+        assert.ok(second)
+        assert.match(await second.text(), /value = 2/)
+      } finally {
+        await assetServer.close()
+      }
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not retain or serve external .map assets when sourceMaps is inline', async () => {
+    await write(dir, 'app/inline-only.ts', 'export const value: number = 1')
+    await write(dir, 'app/inline-only.css', 'body { color: red; }')
+    let assetServer = createTestServer(dir, {
+      sourceMaps: 'inline',
+    })
+
+    let scriptResponse = await get(assetServer, '/assets/app/inline-only.ts')
+    assert.ok(scriptResponse)
+    assert.equal(scriptResponse.status, 200)
+    assert.match(await scriptResponse.text(), /sourceMappingURL=data:application\/json;base64,/)
+
+    let scriptMapResponse = await get(assetServer, '/assets/app/inline-only.ts.map')
+    assert.ok(scriptMapResponse)
+    assert.equal(scriptMapResponse.status, 404)
+
+    let styleResponse = await get(assetServer, '/assets/app/inline-only.css')
+    assert.ok(styleResponse)
+    assert.equal(styleResponse.status, 200)
+    assert.match(await styleResponse.text(), /sourceMappingURL=data:application\/json;base64,/)
+
+    let styleMapResponse = await get(assetServer, '/assets/app/inline-only.css.map')
+    assert.ok(styleMapResponse)
+    assert.equal(styleMapResponse.status, 404)
+  })
+
+  it('includes Cache-Control on 304 responses and Content-Length on 200 and HEAD responses', async () => {
+    await write(dir, 'app/headers-entry.ts', 'export const value = 1')
+    await write(dir, 'app/headers-style.css', 'body { color: blue; }')
+    await write(dir, 'app/content/headers-file.txt', 'hello world')
+    let assetServer = createTestServer(dir, {
+      files: { extensions: ['.txt'] },
+      fingerprint: true,
+    })
+
+    for (let filePath of [
+      'app/headers-entry.ts',
+      'app/headers-style.css',
+      'app/content/headers-file.txt',
+    ]) {
+      let href = await assetServer.getHref(filePath)
+      let response = await get(assetServer, href)
+      assert.ok(response)
+      assert.equal(response.status, 200)
+      let body = await response.arrayBuffer()
+      assert.equal(response.headers.get('Content-Length'), String(body.byteLength))
+
+      let headResponse = await assetServer.fetch(
+        new Request(`http://localhost${href}`, { method: 'HEAD' }),
+      )
+      assert.ok(headResponse)
+      assert.equal(headResponse.status, 200)
+      assert.equal(headResponse.headers.get('Content-Length'), String(body.byteLength))
+
+      let notModified = await get(assetServer, href, {
+        'If-None-Match': response.headers.get('ETag')!,
+      })
+      assert.ok(notModified)
+      assert.equal(notModified.status, 304)
+      assert.equal(notModified.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
+    }
+  })
+
+  it('avoids rehashing transformed file bodies on filesystem cache hits', async (t) => {
+    await write(dir, 'app/content/cached-hash.txt', 'hello')
+    let cache = createFsFileCache({ directory: path.join(dir, 'cached-hash-cache') })
+    let assetServer = createTestServer(dir, {
+      files: {
+        cache,
+        extensions: ['.txt'],
+        transforms: {
+          upper: defineFileTransform({
+            transform(bytes) {
+              return new TextDecoder().decode(bytes).toUpperCase()
+            },
+          }),
+        },
+      },
+    })
+
+    let href = '/assets/app/content/cached-hash.txt?transform=upper'
+    let first = await get(assetServer, href)
+    assert.ok(first)
+    assert.equal(await first.text(), 'HELLO')
+
+    let digest = t.mock.method(crypto.subtle, 'digest')
+    let second = await get(assetServer, href)
+    assert.ok(second)
+    assert.equal(await second.text(), 'HELLO')
+    // Verify the cached transformed body bytes are not re-hashed separately for ETag/fingerprint.
+    let hashedBodyDirectly = digest.mock.calls.some((call) => {
+      let data = call.arguments[1]
+      let bytes = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data)
+      return new TextDecoder().decode(bytes) === 'HELLO'
+    })
+    assert.equal(hashedBodyDirectly, false)
   })
 })
 

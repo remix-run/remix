@@ -760,7 +760,7 @@ export const AlbumEditForm = clientEntry(
 
 When the form submits, we flip the `pending` variable from `false` to `true` and call `handle.update()`. `handle.update()` tells the component runtime to render this component again with the new local state. To listen for the submit, we add an event listener with the [`on` helper](/interactivity/#events-with-on) and pass an array into the `mix` prop.
 
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,25,27-31,34-36]
+```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,25-29,38,41-43]
 import { clientEntry, css, on } from "remix/component";
 import type { Handle } from "remix/component";
 
@@ -790,7 +790,14 @@ export const AlbumEditForm = clientEntry(
               pending = true;
               handle.update();
             }),
-            css({ display: "grid", gap: "0.75rem", maxWidth: "fit-content" }),
+            css({
+              display: "grid",
+              gap: "0.75rem",
+              maxWidth: "fit-content",
+              "& input": {
+                marginLeft: "0.5rem",
+              },
+            }),
           ]}
         >
           {/* ... */}

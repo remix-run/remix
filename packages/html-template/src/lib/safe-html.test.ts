@@ -14,6 +14,25 @@ describe('html', () => {
     assert.equal(String(value), '<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1>')
   })
 
+  it('escapes all five HTML entities at boundaries and consecutively', () => {
+    let value = html`<div data-x="${`&<>"'a&b"c'd<e>`}">${'plain text'}</div>`
+    assert.equal(
+      String(value),
+      '<div data-x="&amp;&lt;&gt;&quot;&#39;a&amp;b&quot;c&#39;d&lt;e&gt;">plain text</div>',
+    )
+  })
+
+  it('escapes custom objects using toString()', () => {
+    let custom = {
+      toString() {
+        return '<img onerror="alert(1)">'
+      },
+    }
+    // @ts-expect-error - Testing runtime coercion of custom objects
+    let value = html`<div>${custom}</div>`
+    assert.equal(String(value), '<div>&lt;img onerror=&quot;alert(1)&quot;&gt;</div>')
+  })
+
   it('preserves nested SafeHtml fragments', () => {
     let value = html`<h1>${html.raw`<b>Hello</b>`} World</h1>`
     assert.equal(String(value), '<h1><b>Hello</b> World</h1>')
@@ -23,6 +42,14 @@ describe('html', () => {
     // oxfmt-ignore
     let value = html`<ul>${['<li>', html.raw`<b>Hello</b>`, '</li>']}</ul>`
     assert.equal(String(value), '<ul>&lt;li&gt;<b>Hello</b>&lt;/li&gt;</ul>')
+  })
+
+  it('flattens nested arrays and sparse arrays', () => {
+    let sparse = new Array(3)
+    sparse[0] = '<a>'
+    sparse[2] = html`<span>${'b&c'}</span>`
+    let value = html`<div>${[sparse, ['<d>']]}</div>`
+    assert.equal(String(value), '<div>&lt;a&gt;<span>b&amp;c</span>&lt;d&gt;</div>')
   })
 
   it('handles numbers and booleans', () => {

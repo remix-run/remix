@@ -97,6 +97,7 @@ export async function renderHighlightedCodeBlock(
     let highlighted = await codeToHast(codeBlock.source, {
       lang: info.language,
       themes: shikiThemes,
+      defaultColor: 'light-dark()',
       includeExplanation: options.includeExplanation,
       transformers: [...(options.transformers ?? []), codeBlockTransformer(info.highlightedLines)],
     })

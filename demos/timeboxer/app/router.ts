@@ -1,11 +1,12 @@
 import { createRouter, type RouterContext } from 'remix/router'
+import { asyncContext } from 'remix/middleware/async-context'
 import { csrf } from 'remix/middleware/csrf'
 import { formData } from 'remix/middleware/form-data'
 import { render } from 'remix/middleware/render'
 import { session } from 'remix/middleware/session'
 import { staticFiles } from 'remix/middleware/static'
 
-import { assets, assetServer } from './actions/assets/controller.ts'
+import { assets, assetServer, loadScriptEntry } from './actions/assets/controller.ts'
 import { auth } from './actions/auth/controller.tsx'
 import { authLogin } from './actions/auth/login/controller.tsx'
 import { authSignup } from './actions/auth/signup/controller.tsx'
@@ -29,6 +30,8 @@ export const router = createRouter({
     csrf(),
     loadDatabase(),
     loadAuth(),
+    asyncContext(),
+    loadScriptEntry(),
     render({ assets: assetServer }),
   ],
 })

@@ -1,10 +1,11 @@
+import { asyncContext } from 'remix/middleware/async-context'
 import { formData } from 'remix/middleware/form-data'
 import { render } from 'remix/middleware/render'
 import { staticFiles } from 'remix/middleware/static'
 import { createRouter, type RouterContext } from 'remix/router'
 
 import { rootController } from './actions/controller.tsx'
-import { assetServer } from './assets.ts'
+import { assetServer, loadScriptEntry } from './assets.ts'
 import { assetsRoute, routes } from './routes.ts'
 
 export function createAppRouter() {
@@ -16,6 +17,8 @@ export function createAppRouter() {
         lastModified: false,
       }),
       formData(),
+      asyncContext(),
+      loadScriptEntry(),
       render({ assets: assetServer }),
     ],
   })
