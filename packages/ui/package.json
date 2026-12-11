@@ -50,6 +50,10 @@
       "types": "./src/dialog.ts",
       "default": "./src/dialog.ts"
     },
+    "./fast-click": {
+      "types": "./src/fast-click.ts",
+      "default": "./src/fast-click.ts"
+    },
     "./form": {
       "types": "./src/form.ts",
       "default": "./src/form.ts"
@@ -65,6 +69,10 @@
     "./popover": {
       "types": "./src/popover.ts",
       "default": "./src/popover.ts"
+    },
+    "./press": {
+      "types": "./src/press.ts",
+      "default": "./src/press.ts"
     },
     "./select": {
       "types": "./src/select.tsx",
@@ -114,6 +122,10 @@
         "types": "./dist/dialog.d.ts",
         "default": "./dist/dialog.js"
       },
+      "./fast-click": {
+        "types": "./dist/fast-click.d.ts",
+        "default": "./dist/fast-click.js"
+      },
       "./form": {
         "types": "./dist/form.d.ts",
         "default": "./dist/form.js"
@@ -129,6 +141,10 @@
       "./popover": {
         "types": "./dist/popover.d.ts",
         "default": "./dist/popover.js"
+      },
+      "./press": {
+        "types": "./dist/press.d.ts",
+        "default": "./dist/press.js"
       },
       "./select": {
         "types": "./dist/select.d.ts",

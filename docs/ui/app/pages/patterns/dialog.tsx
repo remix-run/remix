@@ -129,6 +129,14 @@ export default function DialogPage(handle: Handle<PageProps>) {
           To begin with an uncontrolled dialog open, supply <code>defaultOpen</code>.
         </p>
         <CodeBlock html={defaultOpenCode} />
+        <p>
+          <code>dialog.trigger()</code> and <code>dialog.close()</code> activate on click. Add{' '}
+          <a href="/utils/fast-click/">
+            <code>fastClick()</code>
+          </a>{' '}
+          to either to respond on mouse press: they keep the press from moving focus to the button,
+          and the release of a press that opened the dialog does not dismiss it.
+        </p>
       </Section>
       <Section id="initial-focus" title="Initial focus">
         <p>

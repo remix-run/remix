@@ -1,6 +1,7 @@
-import { createMixin, css, on } from "remix/component";
+import { css } from "remix/component";
 import type { Handle } from "remix/component";
 import { spring } from "@remix-run/ui/animation";
+import { press, onPressStart, onPressEnd } from "@remix-run/ui/press";
 
 export function PressStateDemo(handle: Handle) {
   let pressed = false;
@@ -15,10 +16,11 @@ export function PressStateDemo(handle: Handle) {
     <div
       tabIndex={0}
       mix={[
-        onPressDown(() => {
+        press(),
+        onPressStart(() => {
           setPressed(true);
         }),
-        onPressUp(() => {
+        onPressEnd(() => {
           setPressed(false);
         }),
         css({
@@ -30,6 +32,8 @@ export function PressStateDemo(handle: Handle) {
           backgroundColor: "#9911ff",
           color: "white",
           cursor: "pointer",
+          userSelect: "none",
+          webkitUserSelect: "none",
           fontWeight: "800",
           transition: `transform ${spring()}`,
           "&:focus": {
@@ -46,26 +50,3 @@ export function PressStateDemo(handle: Handle) {
     </div>
   );
 }
-
-const onPressDown = createMixin<HTMLElement, [handler: () => void]>(() => (handler) => [
-  on("pointerdown", (event) => {
-    if (event.isPrimary === false) return;
-    handler();
-  }),
-  on("keydown", (event) => {
-    if (!(event.key === "Enter" || event.key === " ") || event.repeat) return;
-    event.preventDefault();
-    handler();
-  }),
-]);
-
-const onPressUp = createMixin<HTMLElement, [handler: () => void]>(() => (handler) => [
-  on("pointerup", handler),
-  on("pointerleave", handler),
-  on("keyup", (event) => {
-    if (!(event.key === "Enter" || event.key === " ")) return;
-    event.preventDefault();
-    handler();
-  }),
-  on("blur", handler),
-]);
