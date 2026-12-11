@@ -463,8 +463,9 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <p>
           Synchronizes the popup minimum width and <code>--anchor-width</code> CSS variable to the
           input, anchors it with optional <a href="/patterns/anchor">AnchorOptions</a> (defaulting
-          to <code>placement: 'bottom-start'</code>), and keeps clicks on the input,{' '}
-          <code>trigger()</code>, and <code>clear()</code> inside the active session.
+          to <code>placement: 'bottom-start'</code> and <code>preferStablePlacement: true</code>),
+          and keeps clicks on the input, <code>trigger()</code>, and <code>clear()</code> inside the
+          active session.
         </p>
         <h3 id="list-reference">list()</h3>
         <ApiTable id="list-attributes" label="Attribute" typeLabel="Value">

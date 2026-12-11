@@ -185,7 +185,7 @@ function AutocompleteProvider(
   let pendingOpenStrategy: AutocompleteOpenStrategy | null = null
   let returnedToInputByKeyboard = false
   let isComposing = false
-  let anchorOptions: AnchorOptions = { placement: 'bottom-start' }
+  let anchorOptions: AnchorOptions = { placement: 'bottom-start', preferStablePlacement: true }
 
   let listId = `${handle.id}-autocomplete-list`
 
@@ -235,7 +235,7 @@ function AutocompleteProvider(
   }
 
   function setAnchorOptions(options: AnchorOptions | undefined) {
-    anchorOptions = { placement: 'bottom-start', ...options }
+    anchorOptions = { placement: 'bottom-start', preferStablePlacement: true, ...options }
   }
 
   function isInlinePreview() {
