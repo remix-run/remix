@@ -51,6 +51,23 @@ const accountProjects = table({
 })
 
 describe('mysql driver', () => {
+  it('reports concurrent queries for a pool and not for a single connection', () => {
+    let connection = {
+      async query() {
+        throw new Error('unexpected connection query')
+      },
+    }
+    let pool = {
+      ...connection,
+      async getConnection() {
+        return connection
+      },
+    }
+
+    assert.equal(createMysqlTestDatabase(pool as never).capabilities.concurrentQueries, true)
+    assert.equal(createMysqlTestDatabase(connection as never).capabilities.concurrentQueries, false)
+  })
+
   it('runs migration work on the pool connection that owns the lock', async () => {
     let statements: string[] = []
     let releaseCalls = 0
@@ -98,6 +115,7 @@ describe('mysql driver', () => {
 
     let result = await driver.withMigrationLock('app_migrations', async (lockedDriver) => {
       assert.notEqual(lockedDriver, driver)
+      assert.equal(lockedDriver.capabilities.concurrentQueries, false)
       await lockedDriver.executeScript('create table users (id integer)')
       let transaction = await lockedDriver.beginTransaction()
       await lockedDriver.executeScript('insert into users values (1)', transaction)

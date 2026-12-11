@@ -283,6 +283,12 @@ export type DatabaseCapabilities = {
   readonly upsert: boolean
   readonly transactionalDdl: boolean
   readonly migrationLock: boolean
+  /**
+   * Whether queries outside a transaction can run at the same time, such as on separate
+   * connections from a pool. When `true`, the relations of one `with()` load concurrently
+   * (`false` by default).
+   */
+  readonly concurrentQueries?: boolean
 }
 
 /**

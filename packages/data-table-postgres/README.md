@@ -14,6 +14,7 @@ PostgreSQL database driver for [`remix/data-table`](https://github.com/remix-run
   - `upsert: true`
   - `transactionalDdl: true`
   - `migrationLock: true`
+  - `concurrentQueries: true` for a pool
 
 ## Installation
 
@@ -48,6 +49,9 @@ Migration runs reserve one connection for the PostgreSQL advisory lock, migratio
 - `upsert: true`
 - `transactionalDdl: true`
 - `migrationLock: true`
+- `concurrentQueries: true` for a pool, `false` for a single client
+
+With a pool, the relations of one `with()` load at the same time, each on its own connection. Inside a transaction, and on a database created from a single client, they load one after another.
 
 ## Advanced Usage
 

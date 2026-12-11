@@ -45,7 +45,11 @@ const mysqlCapabilities = Object.freeze({
   upsert: true,
   transactionalDdl: false,
   migrationLock: true,
+  concurrentQueries: false,
 })
+
+// Only a pool runs queries on separate connections. A single connection runs one query at a time.
+const mysqlPoolCapabilities = Object.freeze({ ...mysqlCapabilities, concurrentQueries: true })
 
 /** Database creation options used when wiping a config-backed MySQL driver. */
 export interface MysqlDatabaseDriverOptions {
@@ -70,7 +74,7 @@ export class MysqlDatabaseDriver implements DatabaseDriver<'mysql'> {
    * Feature flags describing the MySQL behaviors supported by this database.
    */
   get capabilities() {
-    return mysqlCapabilities
+    return isMysqlPool(this.#client) ? mysqlPoolCapabilities : mysqlCapabilities
   }
 
   #config?: string | MysqlPoolOptions
