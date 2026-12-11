@@ -29,5 +29,11 @@ describe('Autocomplete highlight preview example', () => {
     await result.act(() => key(search, 'Escape'))
     assert.equal(search.value, 'blue')
     assert.equal(swatch.getAttribute('data-preview-color'), 'blue')
+
+    // Valid CSS color renders in the swatch; typing an invalid suffix clears it
+    await result.act(() => enterText(search, 'gold'))
+    assert.equal(swatch.style.backgroundColor, 'gold')
+    await result.act(() => enterText(search, 'golddd'))
+    assert.equal(swatch.style.backgroundColor, '')
   })
 })

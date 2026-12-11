@@ -11,6 +11,10 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
     let normalized = query.trim().toLowerCase()
     let matches = normalized ? colors.filter((color) => color.includes(normalized)) : colors
     let previewColor = highlighted ?? value.trim()
+    let swatchColor =
+      previewColor && (typeof CSS === 'undefined' || CSS.supports('color', previewColor))
+        ? previewColor
+        : undefined
 
     return (
       <div mix={[styles.theme, styles.root]}>
@@ -39,7 +43,7 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
               aria-hidden="true"
               data-preview-color={previewColor}
               mix={styles.swatch}
-              style={{ backgroundColor: previewColor || undefined }}
+              style={{ backgroundColor: swatchColor }}
             />
             <input
               id={`${handle.id}-color`}
