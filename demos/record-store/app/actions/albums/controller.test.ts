@@ -25,6 +25,29 @@ describe('albums handlers', () => {
     )
   })
 
+  it('offers a preview only for albums with a recorded clip', async () => {
+    let listing = await (await router.fetch('https://remix.run/albums')).text()
+    assert.ok(listing.includes('data-play-album="flannel-overdrive"'))
+    assert.ok(!listing.includes('data-play-album="static-in-the-floorboards"'))
+
+    let withPreview = await (
+      await router.fetch('https://remix.run/albums/flannel-overdrive')
+    ).text()
+    assert.deepEqual(
+      [...withPreview.matchAll(/<li\b[^>]*data-preview-track[^>]*>([^<]+)</g)].map(
+        (match) => match[1],
+      ),
+      ['Water Damage'],
+    )
+    assert.equal(withPreview.match(/data-play-album="flannel-overdrive"/g)?.length, 1)
+
+    let withoutPreview = await (
+      await router.fetch('https://remix.run/albums/static-in-the-floorboards')
+    ).text()
+    assert.ok(!/<li\b[^>]*data-preview-track/.test(withoutPreview))
+    assert.ok(!withoutPreview.includes('data-play-album="static-in-the-floorboards"'))
+  })
+
   it('GET /albums/:slug returns album details', async () => {
     let response = await router.fetch('https://remix.run/albums/overpass-stereo')
 

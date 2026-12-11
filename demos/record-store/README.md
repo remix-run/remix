@@ -91,6 +91,14 @@ Navigation and prefetching use frames too:
 - Failure feedback remains visible independently of animation events, including with reduced motion. Enhanced cart failures use button feedback and inline field errors; document failures also show contextual error messages after the redirect.
 - Removing a focused cart row moves focus to Undo. Expiry moves focus to the cart region, including when the cart becomes empty; restoration returns focus to Remove.
 
+## Listening
+
+- An album can have a preview: a recorded clip of one of its tracks, stored in `public/audio` and linked by that track's `audio_url`. Albums with a preview get a play icon on their cover wherever record cards appear and the same icon on the cover on their page, where the previewed track is highlighted in the tracklist while it plays. Albums without one have no play button.
+- Some seeded albums have a preview. Each is a 30-second excerpt of a song generated with [Suno](https://suno.com) from a text prompt on a paid plan and downloaded through Suno. The [audio manifest](https://github.com/remix-run/remix/blob/main/demos/record-store/art/record-audio.json) tracks each clip's prompt and links to the full song on Suno.
+- The clips in `public/audio` are included only so this demo can be run, and are not covered by the repository's MIT license. They remain subject to [Suno's Terms of Service](https://suno.com/terms) and come with no warranty. Keep the metadata embedded in the files, and do not reuse the clips outside this demo.
+- The layout renders a small [`NowPlaying` client entry](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing.tsx) on every page. It renders the player inside a client-only `Portal`, which the server never renders and navigation diffing skips, so playback and the player itself survive navigations, Back/Forward, and frame reloads.
+- Everything else loads on demand: hovering or focusing a play button imports the player store and dock, and playing fetches the clip. Only the play buttons hydrate; the record cards and the tracklist are server-rendered.
+
 ## Development
 
 - `pnpm dev` restarts the server when source files change.
@@ -119,3 +127,4 @@ pnpm db:reset
 - [Records](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/albums), [cart](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/cart), and [checkout](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/checkout): storefront flows.
 - [Auth](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/auth), [account](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/account), and [admin](https://github.com/remix-run/remix/tree/main/demos/record-store/app/actions/admin): customer and store management.
 - [Shared UI](https://github.com/remix-run/remix/tree/main/demos/record-store/app/ui) and [data schema](https://github.com/remix-run/remix/blob/main/demos/record-store/app/data/schema.ts): reusable components and database tables.
+- Listening player: [player store](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-store.ts), [docked player](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/now-playing-dock.tsx), [play controls](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/play-controls.tsx), and the [draggable mixin](https://github.com/remix-run/remix/blob/main/demos/record-store/app/ui/public/draggable.ts).
