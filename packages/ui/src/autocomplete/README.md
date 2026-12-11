@@ -30,9 +30,6 @@ export function TagAutocomplete(handle: Handle) {
         <button aria-label="Clear" mix={autocomplete.clear()}>
           ×
         </button>
-        <button aria-label="Toggle suggestions" mix={autocomplete.trigger()}>
-          ▾
-        </button>
 
         <autocomplete.Portal>
           <autocomplete.PopoverContext>
@@ -118,7 +115,7 @@ Options:
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
-- `disabled`: disables the input, trigger, and clear controls.
+- `disabled`: disables the input and clear controls.
 - `readOnly`: keeps the input focusable and selectable while preventing edits and popup opening.
 - `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).
 - `name`: applied to the input for native form submission.
@@ -149,10 +146,6 @@ Registers one suggestion with the listbox layer.
 
 - Accepts `{ value: string, disabled?: boolean }`.
 - Prevents pointer selection from blurring the input before the click commits.
-
-### `autocomplete.trigger()`
-
-Turns a `<button>` into a popup toggle that keeps focus on the input without dismissing the popover as an outside click.
 
 ### `autocomplete.clear()`
 

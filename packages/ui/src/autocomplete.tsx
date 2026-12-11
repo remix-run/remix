@@ -33,7 +33,6 @@ export type AutocompletePopoverOptions = AnchorOptions
 export type AutocompleteOpenChangeReason =
   | 'input'
   | 'input-click'
-  | 'trigger-click'
   | 'arrow-key'
   | 'enter-key'
   | 'escape-key'
@@ -136,7 +135,6 @@ interface AutocompleteContextValue {
   selectActive: () => boolean
   setAnchorOptions: (options: AnchorOptions | undefined) => void
   syncPopoverMinWidth: () => void
-  toggleFromTrigger: () => void
   unregisterControl: (node: HTMLElement) => void
   unregisterInput: (node: HTMLInputElement) => void
   unregisterList: (node: HTMLElement) => void
@@ -562,21 +560,6 @@ function AutocompleteProvider(
     void openPopover('none', 'input-click')
   }
 
-  function toggleFromTrigger() {
-    if (isNonInteractive()) {
-      return
-    }
-
-    inputRef?.focus()
-
-    if (getOpen()) {
-      clearInlinePreview()
-      closePopover('trigger-click')
-    } else {
-      void openPopover('none', 'trigger-click')
-    }
-  }
-
   function clearValue() {
     if (isNonInteractive()) {
       return
@@ -854,7 +837,6 @@ function AutocompleteProvider(
     selectActive,
     setAnchorOptions,
     syncPopoverMinWidth,
-    toggleFromTrigger,
     unregisterControl,
     unregisterInput,
     unregisterList,
@@ -1203,39 +1185,6 @@ const optionMixin: MixinFactory<HTMLElement, [options: AutocompleteOptionOptions
     }),
   ])
 
-const triggerMixin: MixinFactory<HTMLButtonElement, [], ElementProps> = createMixin<
-  HTMLButtonElement,
-  [],
-  ElementProps
->((handle) => {
-  let context = getAutocompleteContext(handle)
-
-  return (props) => [
-    attrs({
-      'aria-controls': context.listId,
-      'aria-expanded': context.isOpen ? 'true' : 'false',
-      'aria-haspopup': 'listbox',
-      disabled: context.disabled || context.readOnly ? true : props.disabled,
-      tabIndex: props.tabIndex ?? -1,
-      type: props.type ?? 'button',
-    }),
-    ref((node: HTMLButtonElement, signal) => {
-      context.registerControl(node)
-      signal.addEventListener('abort', () => {
-        context.unregisterControl(node)
-      })
-    }),
-    on('pointerdown', (event) => {
-      if (event.button === 0) {
-        event.preventDefault()
-      }
-    }),
-    on('click', () => {
-      context.toggleFromTrigger()
-    }),
-  ]
-})
-
 const clearMixin: MixinFactory<HTMLButtonElement, [], ElementProps> = createMixin<
   HTMLButtonElement,
   [],
@@ -1302,7 +1251,6 @@ export const input = inputMixin
 export const list = listMixin
 export const option = optionMixin
 export { popoverMixin as popover }
-export const trigger = triggerMixin
 
 export function onAutocompleteChange<target extends HTMLElement>(
   handler: AutocompleteChangeHandler<target>,

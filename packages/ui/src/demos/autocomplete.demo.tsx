@@ -3,7 +3,7 @@ import * as autocomplete from '@remix-run/ui/autocomplete'
 
 /**
  * @name Autocomplete Primitives
- * @description Headless free-text autocomplete with consumer-owned filtering, clear, trigger, and empty state.
+ * @description Headless free-text autocomplete with consumer-owned filtering, clear, and empty state.
  * @layout center
  */
 export default function Example(handle: Handle) {
@@ -42,12 +42,6 @@ export default function Example(handle: Handle) {
             <div mix={styles.actions}>
               <button aria-label="Clear tag" mix={[autocomplete.clear(), styles.iconButton]}>
                 ×
-              </button>
-              <button
-                aria-label="Toggle tag suggestions"
-                mix={[autocomplete.trigger(), styles.iconButton]}
-              >
-                ▾
               </button>
             </div>
           </div>

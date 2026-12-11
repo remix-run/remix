@@ -19,7 +19,6 @@ const autoHighlightExample = await loadExample('autocomplete/auto-highlight')
 const asyncExample = await loadExample('autocomplete/async')
 const inlineExample = await loadExample('autocomplete/inline')
 const highlightPreviewExample = await loadExample('autocomplete/highlight-preview')
-const triggerExample = await loadExample('autocomplete/trigger')
 const readOnlyExample = await loadExample('autocomplete/read-only')
 
 const anatomyCode = await highlightSource(`
@@ -55,9 +54,6 @@ const anatomyCode = await highlightSource(`
     </label>
     <button aria-label="Clear" mix={autocomplete.clear()}>
       ×
-    </button>
-    <button aria-label="Toggle suggestions" mix={autocomplete.trigger()}>
-      ▾
     </button>
     <autocomplete.Portal>
       <autocomplete.PopoverContext>
@@ -176,7 +172,6 @@ const typeDefinitions = {
     `export type AutocompleteOpenChangeReason =
   | 'input'
   | 'input-click'
-  | 'trigger-click'
   | 'arrow-key'
   | 'enter-key'
   | 'escape-key'
@@ -290,21 +285,12 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         </p>
         <Example id="highlight-preview-example" example={highlightPreviewExample} />
       </Section>
-      <Section id="trigger-button" title="Trigger button">
-        <p>
-          Most autocomplete inputs open as you type without an extra button. When you want an
-          explicit control to browse all suggestions, add <code>autocomplete.trigger()</code> beside
-          the input. It toggles the popup while keeping focus on the input and exposes{' '}
-          <code>aria-expanded</code> for styling the open state.
-        </p>
-        <Example id="trigger-example" example={triggerExample} />
-      </Section>
       <Section id="read-only" title="Read-only and disabled">
         <p>
           Use <code>readOnly</code> when users should be able to focus, select, and copy the value
           without editing it or opening suggestions. Use <code>disabled</code> when the control
           should be non-interactive and excluded from form submission. Both disable{' '}
-          <code>trigger()</code> and <code>clear()</code>.
+          <code>clear()</code>.
         </p>
         <Example id="read-only-example" example={readOnlyExample} />
       </Section>
@@ -312,7 +298,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <ul>
           <li>
             Focus stays on the text input during arrow navigation, pointer selection, and{' '}
-            <code>trigger()</code> / <code>clear()</code> clicks.
+            <code>clear()</code> clicks.
           </li>
           <li>
             <code>ArrowDown</code> and <code>ArrowUp</code> loop through the input (clearing{' '}
@@ -386,7 +372,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Opens the popup when clicking the input.
           </ApiEntry>
           <ApiEntry name="disabled" type="boolean" defaultValue="false">
-            Disables the input, trigger, and clear controls.
+            Disables the input and clear controls.
           </ApiEntry>
           <ApiEntry name="readOnly" type="boolean" defaultValue="false">
             Keeps the input focusable and selectable while preventing edits and popup opening.
@@ -402,7 +388,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Receives a live imperative handle once after mounting.
           </ApiEntry>
           <ApiEntry name="children" type="RemixNode">
-            Input, optional trigger/clear controls, popup surface, list, and options.
+            Input, optional clear control, popup surface, list, and options.
           </ApiEntry>
         </ApiTable>
         <h3 id="input-reference">input()</h3>
@@ -470,8 +456,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           Synchronizes the popup minimum width and <code>--anchor-width</code> CSS variable to the
           input, anchors it with optional <a href="/patterns/anchor">AnchorOptions</a> (defaulting
           to <code>placement: 'bottom-start'</code> and <code>preferStablePlacement: true</code>),
-          and keeps clicks on the input, <code>trigger()</code>, and <code>clear()</code> inside the
-          active session.
+          and keeps clicks on the input and <code>clear()</code> inside the active session.
         </p>
         <h3 id="list-reference">list()</h3>
         <ApiTable id="list-attributes" label="Attribute" typeLabel="Value">
@@ -494,12 +479,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Skips the option during keyboard navigation and pointer selection.
           </ApiEntry>
         </ApiTable>
-        <h3 id="trigger-reference">trigger()</h3>
-        <p>
-          Toggles the popup open and closed while keeping focus on the input. Applies{' '}
-          <code>type="button"</code>, <code>tabIndex={-1}</code>, <code>aria-expanded</code>,{' '}
-          <code>aria-controls</code>, and <code>aria-haspopup="listbox"</code>.
-        </p>
         <h3 id="clear-reference">clear()</h3>
         <p>
           Clears the input value with reason <code>'clear'</code>, closes the popup, and keeps focus

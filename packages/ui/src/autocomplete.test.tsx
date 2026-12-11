@@ -77,7 +77,6 @@ type TestAutocompleteProps = Omit<AutocompleteContextProps, 'children'> & {
   showClear?: boolean
   showEmpty?: boolean
   showStatus?: string | null
-  showTrigger?: boolean
   withPortal?: boolean
 }
 
@@ -92,7 +91,6 @@ function FilterableAutocomplete(handle: Handle<TestAutocompleteProps>): () => Re
       showClear = false,
       showEmpty = false,
       showStatus = null,
-      showTrigger = false,
       value,
       withPortal = false,
       ...contextProps
@@ -139,11 +137,7 @@ function FilterableAutocomplete(handle: Handle<TestAutocompleteProps>): () => Re
               Clear
             </button>
           )}
-          {showTrigger && (
-            <button data-testid="trigger" mix={autocomplete.trigger()}>
-              Toggle
-            </button>
-          )}
+
           {withPortal ? <autocomplete.Portal>{popup}</autocomplete.Portal> : popup}
         </div>
       </autocomplete.Context>
@@ -533,12 +527,11 @@ describe('autocomplete', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('supports trigger, clear, and openOnInputClick', async () => {
+  it('supports clear() and respects openOnInputClick default false', async () => {
     let reasons: AutocompleteValueChangeReason[] = []
     let { container, root } = renderApp(
       <FilterableAutocomplete
         showClear
-        showTrigger
         onValueChange={(_value, reason) => {
           reasons.push(reason)
         }}
@@ -547,8 +540,7 @@ describe('autocomplete', () => {
 
     let input = getInput(container)
     let clearButton = container.querySelector<HTMLButtonElement>('[data-testid="clear"]')
-    let triggerButton = container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')
-    ok(clearButton && triggerButton)
+    ok(clearButton)
 
     // Default openOnInputClick is false
     input.click()
@@ -556,37 +548,22 @@ describe('autocomplete', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect(clearButton.hidden).toBe(true)
 
-    // Trigger opens popup and focuses input
-    triggerButton.dispatchEvent(
-      new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
-    )
-    triggerButton.click()
-    await settle(root)
-
-    expect(input.getAttribute('aria-expanded')).toBe('true')
-    expect(triggerButton.getAttribute('aria-expanded')).toBe('true')
-    expect(document.activeElement).toBe(input)
-
-    // Clicking trigger while open closes the popup cleanly
-    triggerButton.click()
-    await settle(root)
-    expect(input.getAttribute('aria-expanded')).toBe('false')
-    expect(triggerButton.getAttribute('aria-expanded')).toBe('false')
-
-    // Reopen via trigger, type, then clear
-    triggerButton.click()
-    await settle(root)
-
-    // Typing shows clear button; clicking clear resets value and closes popup
+    // Typing shows clear button; clicking clear resets value, closes popup, and keeps focus on input
+    input.focus()
     typeIntoInput(input, 'Rem')
     await settle(root)
     expect(clearButton.hidden).toBe(false)
+    expect(input.getAttribute('aria-expanded')).toBe('true')
 
+    clearButton.dispatchEvent(
+      new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
+    )
     clearButton.click()
     await settle(root)
     expect(input.value).toBe('')
     expect(clearButton.hidden).toBe(true)
     expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(input)
     expect(reasons).toEqual(['input', 'clear'])
   })
 
@@ -788,15 +765,13 @@ describe('autocomplete', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('supports autoHighlight="always" even when opened via trigger', async () => {
+  it('supports autoHighlight="always" when opened on input click', async () => {
     let { container, root } = renderApp(
-      <FilterableAutocomplete autoHighlight="always" showTrigger />,
+      <FilterableAutocomplete autoHighlight="always" openOnInputClick />,
     )
     let input = getInput(container)
-    let triggerButton = container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')
-    ok(triggerButton)
 
-    triggerButton.click()
+    input.click()
     await settle(root)
 
     let remix = getOptionByText(container, 'Remix')
@@ -864,22 +839,14 @@ describe('autocomplete', () => {
 
   it('prevents editing and opening while readOnly while keeping the input focusable', async () => {
     let { container, root } = renderApp(
-      <FilterableAutocomplete
-        defaultValue="Remix"
-        openOnInputClick
-        readOnly
-        showClear
-        showTrigger
-      />,
+      <FilterableAutocomplete defaultValue="Remix" openOnInputClick readOnly showClear />,
     )
     let input = getInput(container)
-    let triggerButton = container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')
     let clearButton = container.querySelector<HTMLButtonElement>('[data-testid="clear"]')
-    ok(triggerButton && clearButton)
+    ok(clearButton)
 
     expect(input.readOnly).toBe(true)
     expect(input.disabled).toBe(false)
-    expect(triggerButton.disabled).toBe(true)
     expect(clearButton.disabled).toBe(true)
 
     input.focus()
@@ -1079,14 +1046,12 @@ describe('autocomplete', () => {
       <FilterableAutocomplete
         autoHighlight="always"
         items={[{ value: 'Remix' }, { value: 'React' }]}
-        showTrigger
+        openOnInputClick
       />,
     )
     let input = getInput(container)
-    let triggerButton = container.querySelector<HTMLButtonElement>('[data-testid="trigger"]')
-    ok(triggerButton)
 
-    triggerButton.click()
+    input.click()
     await settle(root)
     let remix = getOptionByText(container, 'Remix')
     let react = getOptionByText(container, 'React')
