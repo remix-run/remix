@@ -4,6 +4,7 @@ import type {
   ComponentConfig,
   ComponentErrorEvent,
   ComponentHandle,
+  Context,
   FrameHandle,
   FrameHandleEventMap,
   FrameProps,
@@ -20,6 +21,7 @@ import type { ClientEntryBoundaryRuntime, FrameMountState, ResolveFrame } from '
 import {
   componentStalenessCheck,
   defaultMixinDriver,
+  DIRECT_CSS,
   DIRECT_EVENT,
   Fragment,
   FRAME_NODE,
@@ -35,6 +37,7 @@ import {
   normalizeUnsafeHTMLProps,
   Portal,
   PORTAL_NODE,
+  REMIX_ELEMENT,
   roots,
   setActiveSchedulerUpdateParents,
   TypedEventTarget,
@@ -42,10 +45,16 @@ import {
   type ElementProps,
   type ElementType,
   type Key,
+  type RemixElement,
   type RemixNode,
 } from './vnode.ts'
 import type { MixinDriver, MixinRuntime, MixinRuntimeValue } from './mixins/mixin.ts'
-import type { DirectEventSync, OnBinding, OnMixinDescriptor } from './mixins/on-mixin.ts'
+import type { DirectEventState, DirectEventSync, OnMixinDescriptor } from './mixins/on-mixin.ts'
+import type {
+  CssMixinRuntimeDescriptor,
+  DirectCssState,
+  DirectCssSync,
+} from '../style/css-mixin.ts'
 import type { StyleManager } from '../style/stylesheet.ts'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -83,119 +92,233 @@ export function createFrameReloadStartEvent(
 }
 
 export function createComponent<C = NoContext>(config: ComponentConfig): ComponentHandle<C> {
-  let connectedController: AbortController | undefined
-  let contextValue: C | undefined
-  let props: ElementProps = {}
-  let renderController: AbortController | undefined
-  let renderFn: RenderFn | undefined
-  let removed = false
-  let phase: 'idle' | 'setup' | 'render' = 'idle'
-  let updateQueue: UpdateQueue | undefined
-  let updateVNode: object | undefined
-  let updateDomParent: ParentNode | undefined
-  let tasks: Task[] = []
+  return new ComponentInstance<C>(
+    config.type,
+    config.frame,
+    undefined,
+    config.id,
+    config.getContext,
+    config.frames,
+    config.signal,
+  )
+}
 
-  let handle: Handle<ElementProps, C> = {
-    id: config.id,
-    props,
-    update() {
-      if (removed) return Promise.resolve(AbortSignal.abort())
-      let name = config.type.name || 'Anonymous'
-      if (phase === 'setup') {
-        console.warn(
-          `Ignored handle.update() while ${name} is running its setup function. The initial render includes setup changes.`,
-        )
-        return new Promise((resolve) => tasks.push(resolve))
-      }
-      if (phase !== 'idle' || !updateQueue || !updateVNode || !updateDomParent) {
-        let when =
-          phase !== 'idle'
-            ? `while ${name} is running its ${phase} function`
-            : `before ${name}'s initial render commits`
-        throw new Error(
-          `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
-        )
-      }
-      let queue = updateQueue
-      let vnode = updateVNode
-      let domParent = updateDomParent
-      return new Promise((resolve) => {
-        tasks.push(resolve)
-        queue.enqueue(vnode, domParent)
-      })
-    },
-    queueTask(task: Task) {
-      tasks.push(task)
-    },
-    frame: config.frame,
-    frames: config.frames,
-    context: {
-      set(value) {
-        contextValue = value
-      },
-      get: (type: ElementType | symbol) =>
-        typeof type === 'function' ? config.getContext(type as ElementFunction) : undefined,
-    },
-    get signal() {
-      return config.signal ?? (connectedController ??= new AbortController()).signal
-    },
+class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
+  frame: FrameHandle
+  props: ElementProps = {}
+  #type: ElementFunction
+  #id: string | undefined
+  #vParent: VNodeParent | undefined
+  #getContextOverride: ((type: ElementFunction) => unknown) | undefined
+  #framesOverride: Handle['frames'] | undefined
+  #signalOverride: AbortSignal | undefined
+  #connectedController: AbortController | undefined
+  #contextValue: C | undefined
+  #hasContext = false
+  #renderController: AbortController | undefined
+  #renderFn: RenderFn | undefined
+  #removed = false
+  #phase: 0 | 1 | 2 = 0 // 0=idle, 1=setup, 2=render
+  #updateQueue: UpdateQueue | undefined
+  #updateVNode: CommittedComponentNode | undefined
+  #updateDomParent: ParentNode | undefined
+  #tasks: Task[] | undefined
+  #pendingUpdate: Promise<AbortSignal> | undefined
+  #updateBound: (() => Promise<AbortSignal>) | undefined
+  #queueTaskBound: ((task: Task) => void) | undefined
+  #contextObj: Context<C> | undefined
+  #hasSyncedProps = false
+
+  constructor(
+    type: ElementFunction,
+    frame: FrameHandle,
+    vParent?: VNodeParent,
+    id?: string,
+    getContextOverride?: (type: ElementFunction) => unknown,
+    framesOverride?: Handle['frames'],
+    signalOverride?: AbortSignal,
+  ) {
+    this.#type = type
+    this.frame = frame
+    this.#vParent = vParent
+    this.#id = id
+    this.#getContextOverride = getContextOverride
+    this.#framesOverride = framesOverride
+    this.#signalOverride = signalOverride
   }
 
-  function dequeueTasks(signal?: AbortSignal): Array<() => void> {
-    if (!tasks.length) return EMPTY_TASKS
-    if (signal === undefined && tasks.some((task) => task.length >= 1)) {
-      renderController ??= new AbortController()
+  get id(): string {
+    return (this.#id ??= `c${++idCounter}`)
+  }
+
+  get frames(): Handle['frames'] {
+    return this.#framesOverride ?? getFrameFrames(this.frame)
+  }
+
+  get context(): Context<C> {
+    return (this.#contextObj ??= {
+      set: (value: C) => this.setContextValue(value),
+      get: (type: ElementType | symbol): any =>
+        typeof type === 'function' ? this.lookupContext(type as ElementFunction) : undefined,
+    })
+  }
+
+  get signal(): AbortSignal {
+    return this.#signalOverride ?? (this.#connectedController ??= new AbortController()).signal
+  }
+
+  get update(): () => Promise<AbortSignal> {
+    return (this.#updateBound ??= () => this.#doUpdate())
+  }
+
+  get queueTask(): (task: Task) => void {
+    return (this.#queueTaskBound ??= (task: Task) => {
+      ;(this.#tasks ??= []).push(task)
+    })
+  }
+
+  #doUpdate(): Promise<AbortSignal> {
+    if (this.#removed) return Promise.resolve((sharedAbortedSignal ??= AbortSignal.abort()))
+    let name = this.#type.name || 'Anonymous'
+    if (this.#phase === 1) {
+      console.warn(
+        `Ignored handle.update() while ${name} is running its setup function. The initial render includes setup changes.`,
+      )
+      return new Promise((resolve) => (this.#tasks ??= []).push(resolve))
+    }
+    if (this.#phase !== 0 || !this.#updateQueue || !this.#updateVNode || !this.#updateDomParent) {
+      let when =
+        this.#phase !== 0
+          ? `while ${name} is running its render function`
+          : `before ${name}'s initial render commits`
+      throw new Error(
+        `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
+      )
+    }
+    if (this.#pendingUpdate) return this.#pendingUpdate
+    let queue = this.#updateQueue
+    let vnode = this.#updateVNode
+    let domParent = this.#updateDomParent
+    let promise = new Promise<AbortSignal>((resolve) => {
+      ;(this.#tasks ??= []).push(resolve)
+      queue.enqueue(vnode, domParent)
+    })
+    this.#pendingUpdate = promise
+    return promise
+  }
+
+  setVParent(vParent: VNodeParent): void {
+    this.#vParent = vParent
+  }
+
+  setContextValue(value: C): void {
+    this.#contextValue = value
+    this.#hasContext = true
+  }
+
+  hasContextValue(): boolean {
+    return this.#hasContext
+  }
+
+  lookupContext(type: ElementFunction): unknown {
+    if (this.#getContextOverride) return this.#getContextOverride(type)
+    return this.#vParent ? findContextFromAncestry(this.#vParent, type) : undefined
+  }
+
+  #dequeueTasks(signal?: AbortSignal): Array<() => void> {
+    let tasks = this.#tasks
+    if (!tasks || tasks.length === 0) return EMPTY_TASKS
+    if (signal === undefined) {
+      for (let i = 0; i < tasks.length; i++) {
+        if (tasks[i].length >= 1) {
+          this.#renderController ??= new AbortController()
+          break
+        }
+      }
     }
     let resolved =
-      signal ?? renderController?.signal ?? (sharedAbortedSignal ??= AbortSignal.abort())
-    return tasks.splice(0).map((task) => () => task(resolved))
+      signal ?? this.#renderController?.signal ?? (sharedAbortedSignal ??= AbortSignal.abort())
+    let out = new Array<() => void>(tasks.length)
+    for (let i = 0; i < tasks.length; i++) {
+      let task = tasks[i]
+      out[i] = () => task(resolved)
+    }
+    tasks.length = 0
+    return out
   }
 
-  return {
-    frame: config.frame,
-    render(nextProps) {
-      if (removed) {
-        console.warn('render called after component was removed, potential application memory leak')
-        return [null, EMPTY_TASKS]
-      }
-      renderController?.abort()
-      renderController = undefined
-      syncProps(props, nextProps)
+  renderValue(nextProps: ElementProps): RemixNode {
+    if (this.#removed) {
+      console.warn('render called after component was removed, potential application memory leak')
+      return null
+    }
+    this.#pendingUpdate = undefined
+    if (this.#renderController) {
+      this.#renderController.abort()
+      this.#renderController = undefined
+    }
+    syncProps(this.props, nextProps, !this.#hasSyncedProps)
+    this.#hasSyncedProps = true
 
-      let element: RemixNode
-      try {
-        if (!renderFn) {
-          phase = 'setup'
-          let result = (config.type as unknown as (h: Handle<ElementProps, C>) => unknown)(handle)
-          if (typeof result !== 'function') {
-            throw new Error(
-              `${config.type.name || 'Anonymous'} must return a render function, received ${typeof result}`,
-            )
-          }
-          renderFn = result as RenderFn
+    let element: RemixNode
+    try {
+      if (!this.#renderFn) {
+        this.#phase = 1
+        let result = (this.#type as unknown as (h: Handle<ElementProps, C>) => unknown)(
+          this as unknown as Handle<ElementProps, C>,
+        )
+        if (typeof result !== 'function') {
+          throw new Error(
+            `${this.#type.name || 'Anonymous'} must return a render function, received ${typeof result}`,
+          )
         }
-        phase = 'render'
-        element = renderFn()
-      } finally {
-        phase = 'idle'
+        this.#renderFn = result as RenderFn
       }
-      return [element, dequeueTasks()]
-    },
-    remove() {
-      if (removed) return EMPTY_TASKS
-      removed = true
-      connectedController?.abort()
-      renderController?.abort()
-      renderController = undefined
-      return dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
-    },
-    setScheduleUpdate(queue, vnode, domParent) {
-      updateQueue = queue
-      updateVNode = vnode
-      updateDomParent = domParent
-    },
-    getContextValue: () => contextValue,
-    isRemoved: () => removed,
+      this.#phase = 2
+      element = this.#renderFn()
+    } finally {
+      this.#phase = 0
+    }
+    return element
+  }
+
+  flushTasks(): Array<() => void> {
+    return this.#dequeueTasks()
+  }
+
+  render(nextProps: ElementProps): [RemixNode, Array<() => void>] {
+    return [this.renderValue(nextProps), this.flushTasks()]
+  }
+
+  remove(): Array<() => void> {
+    if (this.#removed) return EMPTY_TASKS
+    this.#removed = true
+    this.#pendingUpdate = undefined
+    this.#connectedController?.abort()
+    if (this.#renderController) {
+      this.#renderController.abort()
+      this.#renderController = undefined
+    }
+    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
+    return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
+  }
+
+  clearPendingUpdate(): void {
+    this.#pendingUpdate = undefined
+  }
+
+  setScheduleUpdate(queue: UpdateQueue, vnode: object, domParent: ParentNode): void {
+    this.#updateQueue = queue
+    this.#updateVNode = vnode as CommittedComponentNode
+    this.#updateDomParent = domParent
+  }
+
+  getContextValue(): C | undefined {
+    return this.#contextValue
+  }
+
+  isRemoved(): boolean {
+    return this.#removed
   }
 }
 
@@ -204,10 +327,12 @@ export function createComponent<C = NoContext>(config: ComponentConfig): Compone
 const EMPTY_TASKS: Array<() => void> = []
 let sharedAbortedSignal: AbortSignal | undefined
 
-function syncProps(target: ElementProps, next: ElementProps): void {
-  for (let key in target) {
-    if (!Object.hasOwn(next, key)) {
-      delete target[key]
+function syncProps(target: ElementProps, next: ElementProps, isInitial = false): void {
+  if (!isInitial) {
+    for (let key in target) {
+      if (!Object.hasOwn(next, key)) {
+        delete target[key]
+      }
     }
   }
 
@@ -399,7 +524,7 @@ function createVirtualRoot(
 
       let nonceManager = (frameStub.$runtime as { nonceManager?: NonceManager } | undefined)
         ?.nonceManager
-      let vnode = toVNode(element)
+      validateRawRoot(element)
       let vParent: RootVNode = {
         kind: 'root',
         type: ROOT_VNODE,
@@ -413,20 +538,24 @@ function createVirtualRoot(
       }
       scheduler.enqueueWork([
         () => {
-          let cursor = hydrationStart === null ? undefined : { current: hydrationStart }
-          let committed = diffVNodes(
-            vroot,
-            vnode,
-            parent,
-            vParent,
-            context,
-            rangeEnd ?? null,
-            cursor,
-          )
-          vParent._children = [committed]
-          vroot = committed
-          hydrationStart = null
-          restoreAncestorSelect(parent)
+          let cursor = hydrationStart === null ? undefined : acquireCursor(hydrationStart)
+          try {
+            let committed = diffRawNodes(
+              vroot,
+              element,
+              parent,
+              vParent,
+              context,
+              rangeEnd ?? null,
+              cursor,
+            )
+            vParent._children = [committed]
+            vroot = committed
+            hydrationStart = null
+            restoreAncestorSelect(parent)
+          } finally {
+            if (cursor) releaseCursor()
+          }
         },
       ])
       scheduler.dequeue()
@@ -580,12 +709,20 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
   }
 
   function flushQueue(queue: EmptyFn[]) {
-    while (queue.length) {
-      try {
-        queue.shift()!()
-      } catch (error) {
-        dispatchError(error)
+    if (queue.length === 0) return
+    let index = 0
+    try {
+      while (index < queue.length) {
+        let task = queue[index++]
+        try {
+          task()
+        } catch (error) {
+          dispatchError(error)
+        }
       }
+    } finally {
+      if (index < queue.length) queue.splice(0, index)
+      else queue.length = 0
     }
   }
 
@@ -610,20 +747,37 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         setActiveSchedulerUpdateParents(updateParents)
         dispatchPhase('beforeUpdate', updateParents)
 
-        for (let [vnode, domParent] of batch) {
-          let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-            if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-              skipped = true
-              break
+        let hadFailure = false
+        try {
+          for (let [vnode, domParent] of batch) {
+            let skipped = false
+            for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+              if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
+                skipped = true
+                break
+              }
+            }
+            if (skipped) continue
+            if (!trackCascadingUpdate(vnode)) {
+              hadFailure = true
+              return
+            }
+            try {
+              let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+              if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+              restoreAncestorSelect(domParent)
+            } catch (error) {
+              hadFailure = true
+              dispatchError(error)
             }
           }
-          if (skipped) continue
-          if (!trackCascadingUpdate(vnode)) return
-          try {
-            renderComponent(vnode._content, vnode, domParent, vnode._context)
-          } catch (error) {
-            dispatchError(error)
+        } finally {
+          if (hadFailure) {
+            for (let vnode of batch.keys()) {
+              if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
+                vnode._handle.clearPendingUpdate()
+              }
+            }
           }
         }
 
@@ -711,16 +865,21 @@ export type NonRenderNode = InputNodeBase<'empty', false>
 export type TextNode = InputNodeBase<'text', null> & { _text: string }
 export type FragmentNode = InputNodeBase<'fragment', typeof Fragment> & { _children: VNodeInput[] }
 
-type DirectEventSlot = {
-  sync?: DirectEventSync
-  state?: OnBinding[]
-  list?: OnMixinDescriptor[]
+export class HostAux {
+  mix: MixinRuntime | undefined = undefined
+  evSync: DirectEventSync | undefined = undefined
+  evState: DirectEventState | undefined = undefined
+  evList: OnMixinDescriptor | OnMixinDescriptor[] | undefined = undefined
+  evOwned = false
+  css: DirectCssState | undefined = undefined
+  cssClass: string | undefined = undefined
+  ctrl: ControlledState | undefined = undefined
+  persisted: HostPersistenceState | undefined = undefined
 }
 
 type HostMixState = {
   _mp: RuntimeHostProps
-  _mix?: MixinRuntime
-  _ev?: DirectEventSlot
+  _aux?: HostAux
 }
 
 export type HostNode = InputNodeBase<'host', string> &
@@ -750,7 +909,16 @@ export type VNodeInput =
   | FrameNode
   | PortalNode
 
-type MountedNodeBase = { _parent: VNodeParent; _svg: boolean }
+const CLEANUP_NONE = 0
+const CLEANUP_HAS_WORK = 1
+const CLEANUP_NO_BULK = 2
+
+type MountedNodeBase = {
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx?: Map<ElementFunction, ComponentHandle>
+  _cleanup?: number
+}
 type CommittedNodeBase<kind extends VNodeKind, type> = {
   kind: kind
   type: type
@@ -771,8 +939,6 @@ export type CommittedHostNode = CommittedNodeBase<'host', string> &
     props: RuntimeHostProps
     _children: CommittedVNode[]
     _dom: Element
-    _ctrl?: ControlledState
-    _persisted?: HostPersistenceState
   }
 
 export type CommittedFragmentNode = CommittedNodeBase<'fragment', typeof Fragment> & {
@@ -824,6 +990,7 @@ export type RootVNode = {
   type: typeof ROOT_VNODE
   _children: CommittedVNode[]
   _svg: boolean
+  _ctx?: Map<ElementFunction, ComponentHandle>
   _getContext?: (type: ElementFunction) => unknown
   _rangeStart?: Node
   _rangeEnd?: Node
@@ -924,6 +1091,8 @@ export function insertDomNode(dom: Node, domParent: ParentNode, anchor?: Node): 
 }
 
 export function findContextFromAncestry(node: VNodeParent, type: ElementFunction): unknown {
+  let provider = node._ctx?.get(type)
+  if (provider) return provider.getContextValue()
   let cur = node
   while (cur.kind !== 'root') {
     if (cur.kind === 'component' && cur.type === type) return cur._handle.getContextValue()
@@ -1009,16 +1178,34 @@ export function toVNode(node: unknown, hostChild = false): VNodeInput {
   invariant(false, hostChild ? 'Invalid host children' : 'Unexpected RemixNode')
 }
 
+function validateMixItem(item: unknown): void {
+  let d = item as { type?: unknown; args?: unknown } | null | undefined
+  let type =
+    d &&
+    typeof d === 'object' &&
+    !isRemixElement(d) &&
+    typeof d.type === 'function' &&
+    Array.isArray(d.args)
+      ? (d.type as unknown as Record<PropertyKey, unknown>)
+      : undefined
+  if (type && (DIRECT_EVENT in type || DIRECT_CSS in type)) return
+  invariant(isMixinDescriptor(item), 'Invalid mix prop')
+}
+
 export function parseHostProps(props: RuntimeElementProps): RuntimeHostProps {
-  let normalized = normalizeUnsafeHTMLProps(props)
+  let normalized: RuntimeHostProps =
+    props.outerHTML === undefined &&
+    props.innerHTML === undefined &&
+    props.srcDoc === undefined &&
+    props.srcdoc === undefined
+      ? (props as RuntimeHostProps)
+      : normalizeUnsafeHTMLProps(props)
   let mix = normalized.mix
   if (mix !== undefined) {
     if (Array.isArray(mix)) {
-      for (let i = 0; i < mix.length; i++) {
-        invariant(isMixinDescriptor(mix[i]), 'Invalid mix prop')
-      }
+      for (let i = 0; i < mix.length; i++) validateMixItem(mix[i])
     } else {
-      invariant(isMixinDescriptor(mix), 'Invalid mix prop')
+      validateMixItem(mix)
     }
   }
   return normalized
@@ -1097,11 +1284,289 @@ export function restoreAncestorSelect(parent: ParentNode): void {
   }
 }
 
-function isAllDirectEvents(mix: Array<{ type: object }>): mix is OnMixinDescriptor[] {
-  for (let i = 0; i < mix.length; i++) {
-    if (!(DIRECT_EVENT in mix[i].type)) return false
+function setDirectEv(
+  node: HostNode | CommittedHostNode,
+  aux: HostAux | undefined,
+  list: OnMixinDescriptor | OnMixinDescriptor[],
+  owned = false,
+): HostAux | undefined {
+  if (!Array.isArray(list) || list.length > 0) {
+    let first = Array.isArray(list) ? list[0] : list
+    let sync = (first.type as unknown as Record<PropertyKey, DirectEventSync>)[DIRECT_EVENT]
+    let target = aux ?? (node._aux = new HostAux())
+    target.evSync = sync
+    target.evList = list
+    target.evOwned = owned
+    return target
   }
-  return true
+  if (aux && aux.evSync) {
+    aux.evList = EMPTY_DIRECT_EVENTS
+    aux.evOwned = false
+  }
+  return aux
+}
+
+export function propagateCleanupUp(node: VNodeParent, flags: number): void {
+  for (let cur: VNodeParent | undefined = node; cur && cur.kind !== 'root'; cur = cur._parent) {
+    let prev = cur._cleanup ?? CLEANUP_NONE
+    if ((prev & flags) === flags) return
+    cur._cleanup = prev | flags
+  }
+}
+
+function needsDirectEventCleanup(state: DirectEventState | undefined): boolean {
+  if (!state) return false
+  if (Array.isArray(state)) {
+    for (let i = 0; i < state.length; i++) {
+      if (state[i].controller !== undefined) return true
+    }
+    return false
+  }
+  return state.controller !== undefined
+}
+
+const cursorStack: HydrationCursor[] = []
+let cursorDepth = 0
+
+function acquireCursor(node: Node | null | undefined): HydrationCursor {
+  let cursor = cursorStack[cursorDepth]
+  if (!cursor) {
+    cursor = { current: node }
+    cursorStack[cursorDepth] = cursor
+  } else {
+    cursor.current = node
+  }
+  cursorDepth++
+  return cursor
+}
+
+function releaseCursor(): void {
+  cursorDepth--
+  cursorStack[cursorDepth].current = null
+}
+
+class CommittedEmptyVNode implements CommittedNonRenderNode {
+  kind = 'empty' as const
+  type = false as const
+  key: Key | undefined = undefined
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx: Map<ElementFunction, ComponentHandle> | undefined
+  _cleanup = CLEANUP_NONE
+  constructor(parent: VNodeParent, svg: boolean) {
+    this._parent = parent
+    this._svg = svg
+    this._ctx = parent._ctx
+  }
+}
+
+class CommittedTextVNode implements CommittedTextNode {
+  kind = 'text' as const
+  type = null
+  key: Key | undefined = undefined
+  _text: string
+  _dom: Text
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx: Map<ElementFunction, ComponentHandle> | undefined
+  _cleanup = CLEANUP_NONE
+  constructor(text: string, dom: Text, parent: VNodeParent, svg: boolean) {
+    this._text = text
+    this._dom = dom
+    this._parent = parent
+    this._svg = svg
+    this._ctx = parent._ctx
+  }
+}
+
+class CommittedHostVNode implements CommittedHostNode {
+  kind = 'host' as const
+  type: string
+  key: Key | undefined
+  props: RuntimeHostProps
+  _mp: RuntimeHostProps
+  _dom: Element
+  _children: CommittedVNode[] = EMPTY_CHILDREN
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx: Map<ElementFunction, ComponentHandle> | undefined
+  _aux: HostAux | undefined = undefined
+  _cleanup = CLEANUP_NONE
+  constructor(
+    type: string,
+    key: Key | undefined,
+    props: RuntimeHostProps,
+    dom: Element,
+    parent: VNodeParent,
+    svg: boolean,
+  ) {
+    this.type = type
+    this.key = key
+    this.props = props
+    this._mp = props
+    this._dom = dom
+    this._parent = parent
+    this._svg = svg
+    this._ctx = parent._ctx
+  }
+}
+
+class CommittedFragmentVNode implements CommittedFragmentNode {
+  kind = 'fragment' as const
+  type = Fragment
+  key: Key | undefined
+  _children: CommittedVNode[] = EMPTY_CHILDREN
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx: Map<ElementFunction, ComponentHandle> | undefined
+  _cleanup = CLEANUP_NONE
+  constructor(key: Key | undefined, parent: VNodeParent, svg: boolean) {
+    this.key = key
+    this._parent = parent
+    this._svg = svg
+    this._ctx = parent._ctx
+  }
+}
+
+class CommittedComponentVNode implements CommittedComponentNode {
+  kind = 'component' as const
+  type: ElementFunction
+  key: Key | undefined
+  props: RuntimeElementProps
+  _handle: ComponentHandle
+  _context: ReconcileContext
+  _content: CommittedVNode = undefined as unknown as CommittedVNode
+  _parent: VNodeParent
+  _svg: boolean
+  _ctx: Map<ElementFunction, ComponentHandle> | undefined
+  _cleanup = CLEANUP_HAS_WORK
+  constructor(
+    type: ElementFunction,
+    key: Key | undefined,
+    props: RuntimeElementProps,
+    handle: ComponentHandle,
+    context: ReconcileContext,
+    parent: VNodeParent,
+    svg: boolean,
+  ) {
+    this.type = type
+    this.key = key
+    this.props = props
+    this._handle = handle
+    this._context = context
+    this._parent = parent
+    this._svg = svg
+    this._ctx = parent._ctx
+  }
+}
+
+function assertFrameSrc(props: RuntimeElementProps): void {
+  invariant(typeof props.src === 'string' && props.src.length > 0, '<Frame /> requires a src prop')
+}
+
+function failInvalidNode(hostChild: boolean): never {
+  invariant(false, hostChild ? 'Invalid host children' : 'Unexpected RemixNode')
+}
+
+function validateRawRoot(node: unknown, hostChild = false): void {
+  if (isEmptyChild(node) || isPrimitiveChild(node)) return
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) validateRawRoot(node[i], hostChild)
+    return
+  }
+  if (isRemixElement(node)) {
+    let { type, props } = node
+    if (type === Fragment || typeof type === 'string') {
+      let hostProps = parseHostProps(props)
+      if (type !== Fragment && hostProps.innerHTML != null) {
+        invariant(isRemixNode(hostProps.children), 'Invalid host children')
+      } else if (hostProps.children !== undefined) {
+        validateRawRoot(hostProps.children, true)
+      }
+      return
+    }
+    invariant(typeof type === 'function', 'Expected component element type')
+    let fn = type as ElementFunction
+    if (fn === Portal && Object.hasOwn(fn, PORTAL_NODE)) {
+      ;(fn as PortalComponent)[PORTAL_NODE].parseProps(props)
+    } else if (Object.hasOwn(fn, FRAME_NODE)) {
+      assertFrameSrc(props)
+    }
+    return
+  }
+  failInvalidNode(hostChild)
+}
+
+const scratchCssList: CssMixinRuntimeDescriptor[] = []
+
+function clearAuxSlots(
+  aux: HostAux | undefined,
+  clearMix: boolean,
+  clearCss: boolean,
+  clearEv: 'none' | 'empty' | 'unset',
+): void {
+  if (!aux) return
+  if (clearMix && aux.mix) {
+    aux.mix.teardown()
+    aux.mix = undefined
+  }
+  if (clearCss && aux.css) {
+    aux.css.teardown()
+    aux.css = undefined
+    aux.cssClass = undefined
+  }
+  if (clearEv !== 'none' && aux.evSync) {
+    aux.evList = clearEv === 'empty' ? EMPTY_DIRECT_EVENTS : undefined
+    aux.evOwned = false
+  }
+}
+
+function setDirectCss(
+  node: HostNode | CommittedHostNode,
+  aux: HostAux | undefined,
+  frame: FrameHandle,
+  sync: DirectCssSync,
+  descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[],
+): HostAux | undefined {
+  let next = sync(frame, aux?.css, descriptors)
+  if (next) {
+    let target = aux ?? (node._aux = new HostAux())
+    target.css = next
+    target.cssClass = next.className || undefined
+    return target
+  }
+  if (aux) {
+    aux.css = undefined
+    aux.cssClass = undefined
+  }
+  return aux
+}
+
+function resolveWithDriver(
+  node: HostNode | CommittedHostNode,
+  parent: VNodeParent,
+  frame: FrameHandle,
+  scheduler: Scheduler,
+  aux: HostAux | undefined,
+  driver: MixinDriver | undefined,
+): RuntimeHostProps {
+  let prevState = aux?.mix
+  let prevCss = aux?.css
+  if (aux) {
+    aux.css = undefined
+    aux.cssClass = undefined
+    if (aux.evSync) {
+      aux.evList = undefined
+      aux.evOwned = false
+    }
+  }
+  driver ??= defaultMixinDriver as MixinDriver | undefined
+  invariant(driver, 'Invalid mix prop')
+  let result = driver.resolve(node, parent, frame, scheduler, prevState)
+  // Tear down prior direct css AFTER driver.resolve() so shared selectors keep their refcount
+  // and position in @layer rmx instead of being dropped and re-inserted.
+  prevCss?.teardown()
+  return result
 }
 
 function resolveNodeMixProps(
@@ -1109,45 +1574,112 @@ function resolveNodeMixProps(
   parent: VNodeParent,
   frame: FrameHandle,
   scheduler: Scheduler,
-  prevState?: MixinRuntime,
-  prevEv?: DirectEventSlot,
+  curr?: CommittedHostNode | null,
 ): RuntimeHostProps {
   let mix = node.props.mix
   let props = node.props
-  if (mix || prevState || prevEv) {
-    let direct: OnMixinDescriptor[] | null = !mix
-      ? EMPTY_DIRECT_EVENTS
-      : Array.isArray(mix)
-        ? isAllDirectEvents(mix)
-          ? mix
-          : null
-        : DIRECT_EVENT in (mix as { type: object }).type
-          ? [mix as unknown as OnMixinDescriptor]
-          : null
+  let aux = curr?._aux
 
-    if (direct) {
-      prevState?.teardown()
-      node._mix = undefined
-      if (direct.length || prevEv) {
-        node._ev = {
-          sync: direct.length
-            ? (direct[0].type as unknown as Record<PropertyKey, DirectEventSync>)[DIRECT_EVENT]
-            : prevEv?.sync,
-          state: prevEv?.state,
-          list: direct,
-        }
+  if (mix || aux?.mix || aux?.evSync || aux?.css) {
+    if (!mix) {
+      clearAuxSlots(aux, true, true, 'empty')
+    } else if (!Array.isArray(mix) || mix.length === 1) {
+      let single = Array.isArray(mix) ? mix[0] : mix
+      let type = (single as unknown as { type: Record<PropertyKey, unknown> }).type
+      if (DIRECT_EVENT in type) {
+        clearAuxSlots(aux, true, true, 'none')
+        setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
+      } else if (DIRECT_CSS in type) {
+        clearAuxSlots(aux, true, false, 'empty')
+        setDirectCss(
+          node,
+          aux,
+          frame,
+          type[DIRECT_CSS] as DirectCssSync,
+          single as unknown as CssMixinRuntimeDescriptor,
+        )
+      } else {
+        props = resolveWithDriver(
+          node,
+          parent,
+          frame,
+          scheduler,
+          aux,
+          type[MIXIN_RUNTIME] as MixinDriver | undefined,
+        )
       }
     } else {
-      let list = Array.isArray(mix) ? mix : [mix]
+      let len = mix.length
+      let evCount = 0
+      let cssCount = 0
+      let firstEv: OnMixinDescriptor | undefined
+      let firstCss: CssMixinRuntimeDescriptor | undefined
+      let cssSync: DirectCssSync | undefined
       let driver: MixinDriver | undefined
-      for (let d of list) {
-        driver = (d.type as Record<PropertyKey, MixinDriver | undefined>)[MIXIN_RUNTIME]
-        if (driver) break
+      let allDirect = true
+      for (let i = 0; i < len; i++) {
+        let d = mix[i]
+        let type = (d as { type: Record<PropertyKey, unknown> }).type
+        if (allDirect && DIRECT_EVENT in type) {
+          if (evCount++ === 0) firstEv = d as unknown as OnMixinDescriptor
+        } else if (allDirect && DIRECT_CSS in type) {
+          if (cssCount++ === 0) {
+            firstCss = d as unknown as CssMixinRuntimeDescriptor
+            cssSync = type[DIRECT_CSS] as DirectCssSync
+          }
+        } else {
+          allDirect = false
+          driver ??= type[MIXIN_RUNTIME] as MixinDriver | undefined
+          if (driver) break
+        }
       }
-      driver ??= defaultMixinDriver as MixinDriver | undefined
-      invariant(driver, 'Invalid mix prop')
-      props = driver.resolve(node, parent, frame, scheduler, prevState)
-      if (prevEv) node._ev = { sync: prevEv.sync, state: prevEv.state }
+
+      if (allDirect) {
+        clearAuxSlots(aux, true, cssCount === 0, evCount === 0 ? 'empty' : 'none')
+        if (evCount === len) {
+          setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
+        } else if (cssCount === len) {
+          setDirectCss(node, aux, frame, cssSync!, mix as unknown as CssMixinRuntimeDescriptor[])
+        } else if (evCount === 1 && cssCount === 1) {
+          aux = setDirectEv(node, aux, firstEv!)
+          setDirectCss(node, aux, frame, cssSync!, firstCss!)
+        } else {
+          let evList =
+            evCount > 1
+              ? aux?.evOwned && Array.isArray(aux.evList)
+                ? aux.evList
+                : new Array<OnMixinDescriptor>(evCount)
+              : undefined
+          let evIdx = 0
+          let cssIdx = 0
+          try {
+            for (let i = 0; i < len; i++) {
+              let d = mix[i]
+              if (DIRECT_EVENT in (d as { type: Record<PropertyKey, unknown> }).type) {
+                if (evList) evList[evIdx++] = d as unknown as OnMixinDescriptor
+              } else if (cssCount > 1) {
+                scratchCssList[cssIdx++] = d as unknown as CssMixinRuntimeDescriptor
+              }
+            }
+            if (evList) {
+              evList.length = evIdx
+              aux = setDirectEv(node, aux, evList, true)
+            } else {
+              aux = setDirectEv(node, aux, firstEv!)
+            }
+            if (cssCount > 1) {
+              scratchCssList.length = cssIdx
+              setDirectCss(node, aux, frame, cssSync!, scratchCssList)
+            } else {
+              setDirectCss(node, aux, frame, cssSync!, firstCss!)
+            }
+          } finally {
+            scratchCssList.length = 0
+          }
+        }
+      } else {
+        props = resolveWithDriver(node, parent, frame, scheduler, aux, driver)
+      }
     }
   }
   let nm = (frame.$runtime as OptionalFrameRuntime | undefined)?.nonceManager
@@ -1155,20 +1687,25 @@ function resolveNodeMixProps(
 }
 
 export function syncHostControls(node: CommittedHostNode, scheduler: Scheduler): void {
-  let ev = node._ev
-  if (ev?.sync) {
-    ev.state = ev.sync(node._dom, ev.state, ev.list, true)
-    if (!ev.state) node._ev = undefined
+  let aux = node._aux
+  if (aux?.evSync) {
+    aux.evState = aux.evSync(node._dom, aux.evState, aux.evList, true, node)
+    if (!aux.evState) {
+      aux.evSync = undefined
+      aux.evList = undefined
+      aux.evOwned = false
+    }
   }
   let props = node._mp
-  if (node._ctrl || props.value !== undefined || props.checked !== undefined) {
-    ;(node._ctrl ??= createControlledState(node, scheduler)).update(node.type, props)
+  if (aux?.ctrl || props.value !== undefined || props.checked !== undefined) {
+    let target = aux ?? (node._aux = new HostAux())
+    ;(target.ctrl ??= createControlledState(node, scheduler)).update(node.type, props)
   }
 }
 
-export function diffVNodes(
+export function diffRawNodes(
   curr: CommittedVNode | null,
-  next: VNodeInput,
+  next: unknown,
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
@@ -1176,11 +1713,11 @@ export function diffVNodes(
   cursor?: HydrationCursor,
 ): CommittedVNode {
   if (context._portals !== undefined) {
-    return reconcileVNodes(curr, next, domParent, vParent, context, anchor, cursor)
+    return reconcileRaw(curr, next, domParent, vParent, context, anchor, cursor)
   }
   context._portals = null
   try {
-    return reconcileVNodes(curr, next, domParent, vParent, context, anchor, cursor)
+    return reconcileRaw(curr, next, domParent, vParent, context, anchor, cursor)
   } catch (error) {
     for (let portal of context._portals ?? []) remove(portal, null, context)
     throw error
@@ -1191,11 +1728,12 @@ export function diffVNodes(
 
 export function replace(
   curr: CommittedVNode,
-  next: VNodeInput,
+  next: unknown,
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
   anchor?: Node | null,
+  hostChild = false,
 ): CommittedVNode {
   let first = findEdgeDomNode(curr, false)
   let marker: Comment | undefined
@@ -1207,7 +1745,7 @@ export function replace(
   }
   try {
     remove(curr, domParent, context)
-    return reconcileVNodes(null, next, domParent, vParent, context, anchor)
+    return reconcileRaw(null, next, domParent, vParent, context, anchor, undefined, hostChild)
   } finally {
     marker?.remove()
   }
@@ -1217,194 +1755,338 @@ function isEntryType(type: unknown): boolean {
   return typeof type === 'function' && (type as { $entry?: boolean }).$entry === true
 }
 
-export function reconcileVNodes(
+function advanceHydrationCursor(
+  cursor: HydrationCursor,
+  preserveClientEntry: boolean,
+  anchor: Node | undefined,
+): Node | null {
+  let cur = cursor.current ?? null
+  if (
+    cur === null ||
+    cur === anchor ||
+    (cur.nodeType !== 3 && (!isElementNode(cur) || cur.localName === 'style'))
+  ) {
+    let hydrationNode = nextHydrationNode(cur, preserveClientEntry, anchor)
+    cursor.current = hydrationNode
+    return hydrationNode
+  }
+  return cur
+}
+
+function reconcileRaw(
   curr: CommittedVNode | null,
-  node: VNodeInput,
+  raw: unknown,
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
   fragmentEnd?: Node | null,
   cursor?: HydrationCursor,
+  hostChild = false,
 ): CommittedVNode {
   let anchor = fragmentEnd ?? undefined
-  if (curr) {
-    if (
-      curr.kind === 'client-entry' &&
-      node.kind === 'component' &&
-      curr.type === node.type &&
-      isEntryType(node.type)
-    ) {
-      return renderClientEntryBoundary(
-        node,
+
+  replaceNode: {
+    if (isEmptyChild(raw)) {
+      if (curr) {
+        if (curr.kind !== 'empty') break replaceNode
+        curr._parent = vParent
+        curr._svg = vParent._svg
+        curr._ctx = vParent._ctx
+        return curr
+      }
+      if (cursor) advanceHydrationCursor(cursor, true, anchor)
+      return new CommittedEmptyVNode(vParent, vParent._svg)
+    }
+
+    if (isPrimitiveChild(raw)) {
+      let text = typeof raw === 'string' ? raw : String(raw)
+      if (curr) {
+        if (curr.kind !== 'text') break replaceNode
+        if (curr._text !== text) {
+          curr._text = text
+          curr._dom.data = text
+        }
+        curr._parent = vParent
+        curr._svg = vParent._svg
+        curr._ctx = vParent._ctx
+        return curr
+      }
+      if (cursor) {
+        let c = cursor.current
+        if (!c || c === anchor || c.nodeType !== 3) {
+          advanceHydrationCursor(cursor, text === '', anchor)
+        }
+      }
+      return mountRawText(text, domParent, vParent, anchor, cursor)
+    }
+
+    if (Array.isArray(raw)) {
+      if (curr && curr.kind !== 'fragment') break replaceNode
+      if (!curr && cursor) advanceHydrationCursor(cursor, true, anchor)
+      return reconcileRawFragment(
+        curr as CommittedFragmentNode | null,
+        undefined,
+        raw,
+        domParent,
         vParent,
-        curr._svg,
-        curr._rangeStart,
-        curr._rangeEnd,
         context,
+        fragmentEnd,
+        cursor,
+        hostChild,
       )
     }
-    if (
-      (componentStalenessCheck &&
-        curr.kind === 'component' &&
-        node.kind === 'component' &&
-        componentStalenessCheck(curr.type) === true) ||
-      curr.kind !== node.kind ||
-      curr.type !== node.type
-    ) {
-      return replace(curr, node, domParent, vParent, context, fragmentEnd)
-    }
-  }
 
-  let { frame } = context
-  let svg =
-    node.kind === 'host'
-      ? node.type === 'svg'
-        ? true
-        : node.type === 'foreignObject'
-          ? false
-          : vParent._svg
-      : vParent._svg
-  let linked = node as unknown as MountedNodeBase
-  linked._parent = vParent
-  linked._svg = svg
-
-  if (!curr && cursor) {
-    let cur = cursor.current ?? null
-    if (
-      cur === null ||
-      cur === anchor ||
-      (cur.nodeType !== 3 && (!isElementNode(cur) || cur.localName === 'style'))
-    ) {
-      let hydrationNode = nextHydrationNode(
-        cur,
-        node.kind !== 'host' &&
-          node.kind !== 'frame' &&
-          (node.kind !== 'text' || node._text === ''),
-        anchor,
-      )
-      cursor.current = hydrationNode
-      if (
-        vParent.kind !== 'root' &&
-        node.kind === 'component' &&
-        isEntryType(node.type) &&
-        hydrationNode?.nodeType === 8
-      ) {
-        let clientEntries = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries
-        if (clientEntries) {
-          let end = clientEntries.getEnd(hydrationNode as Comment, node.type)
-          if (end) {
-            let committed = renderClientEntryBoundary(
-              node,
-              vParent,
-              svg,
-              hydrationNode as Comment,
-              end,
-              context,
-            )
-            cursor.current = end.nextSibling
-            return committed
+    if (isRemixElement(raw)) {
+      let { type, props, key } = raw
+      if (typeof type === 'string') {
+        if (curr && (curr.kind !== 'host' || curr.type !== type)) break replaceNode
+        let hostProps = parseHostProps(props)
+        let svg = type === 'svg' ? true : vParent._svg
+        if (!curr && cursor) {
+          let c = cursor.current
+          if (!c || c === anchor || c.nodeType !== 1 || (c as Element).localName === 'style') {
+            advanceHydrationCursor(cursor, false, anchor)
           }
-          if ((hydrationNode as Comment).data.trim().startsWith('rmx:h:')) {
-            fragmentEnd = hydrationNode
-            cursor = undefined
+        }
+        return reconcileRawHost(
+          curr as CommittedHostNode | null,
+          type,
+          key,
+          hostProps,
+          domParent,
+          vParent,
+          context,
+          svg,
+          anchor,
+          cursor,
+        )
+      }
+
+      if (type === Fragment) {
+        if (curr && curr.kind !== 'fragment') break replaceNode
+        let hostProps = parseHostProps(props)
+        if (!curr && cursor) advanceHydrationCursor(cursor, true, anchor)
+        return reconcileRawFragment(
+          curr as CommittedFragmentNode | null,
+          key,
+          hostProps.children,
+          domParent,
+          vParent,
+          context,
+          fragmentEnd,
+          cursor,
+          true,
+        )
+      }
+
+      invariant(typeof type === 'function', 'Expected component element type')
+      let fn = type as ElementFunction
+
+      if (fn === Portal && Object.hasOwn(fn, PORTAL_NODE)) {
+        if (curr && (curr.kind !== 'portal' || curr.type !== fn)) break replaceNode
+        let p = fn as PortalComponent
+        let portalNode: PortalNode = {
+          kind: 'portal',
+          type: p,
+          key,
+          props: p[PORTAL_NODE].parseProps(props),
+        }
+        if (!curr && cursor) advanceHydrationCursor(cursor, true, anchor)
+        let committed = p[PORTAL_NODE].reconcile(
+          curr as CommittedPortalNode | null,
+          portalNode,
+          domParent,
+          vParent,
+          context,
+          fragmentEnd,
+        )
+        committed._cleanup = CLEANUP_HAS_WORK | CLEANUP_NO_BULK
+        return committed
+      }
+
+      if (Object.hasOwn(fn, FRAME_NODE)) {
+        if (curr && (curr.kind !== 'frame' || curr.type !== fn)) break replaceNode
+        assertFrameSrc(props)
+        let frameComp = fn as FrameComponent
+        let frameNode: FrameNode = {
+          kind: 'frame',
+          type: frameComp,
+          key,
+          props: props as RuntimeElementProps & FrameProps,
+        }
+        let svg = vParent._svg
+        let linked = frameNode as unknown as MountedNodeBase
+        linked._parent = vParent
+        linked._svg = svg
+        linked._ctx = vParent._ctx
+        let committed: CommittedFrameNode
+        if (curr?.kind === 'frame') {
+          if (fragmentEnd === undefined) anchor = findNextSiblingDomAnchor(curr) ?? undefined
+          committed = frameComp[FRAME_NODE].diff(
+            curr,
+            frameNode,
+            domParent,
+            vParent,
+            context,
+            svg,
+            anchor,
+          )
+        } else {
+          if (cursor) advanceHydrationCursor(cursor, false, anchor)
+          committed = frameComp[FRAME_NODE].insert(
+            frameNode,
+            domParent,
+            vParent,
+            context,
+            svg,
+            anchor,
+            cursor,
+          )
+        }
+        committed._cleanup = CLEANUP_HAS_WORK | CLEANUP_NO_BULK
+        return committed
+      }
+
+      // Regular component
+      let { frame } = context
+      if (curr) {
+        if (curr.kind === 'client-entry' && curr.type === fn && isEntryType(fn)) {
+          return renderClientEntryBoundary(
+            fn,
+            key,
+            props,
+            vParent,
+            curr._svg,
+            curr._rangeStart,
+            curr._rangeEnd,
+            context,
+          )
+        }
+        if (
+          (componentStalenessCheck &&
+            curr.kind === 'component' &&
+            componentStalenessCheck(curr.type) === true) ||
+          curr.kind !== 'component' ||
+          curr.type !== fn
+        ) {
+          break replaceNode
+        }
+        curr.key = key
+        curr.props = props
+        curr._parent = vParent
+        curr._svg = vParent._svg
+        curr._context = context
+        if (curr._handle instanceof ComponentInstance) curr._handle.setVParent(vParent)
+        return renderComponent(curr._content, curr, domParent, context, fragmentEnd, cursor)
+      }
+
+      if (cursor) {
+        let hydrationNode = advanceHydrationCursor(cursor, true, anchor)
+        if (vParent.kind !== 'root' && isEntryType(fn) && hydrationNode?.nodeType === 8) {
+          let clientEntries = (frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries
+          if (clientEntries) {
+            let end = clientEntries.getEnd(hydrationNode as Comment, fn)
+            if (end) {
+              let committed = renderClientEntryBoundary(
+                fn,
+                key,
+                props,
+                vParent,
+                vParent._svg,
+                hydrationNode as Comment,
+                end,
+                context,
+              )
+              cursor.current = end.nextSibling
+              return committed
+            }
+            if ((hydrationNode as Comment).data.trim().startsWith('rmx:h:')) {
+              fragmentEnd = hydrationNode
+              cursor = undefined
+            }
           }
         }
       }
+
+      let id = vParent.kind === 'root' ? vParent._hid : undefined
+      if (id && vParent.kind === 'root') vParent._hid = undefined
+      let handle = new ComponentInstance(fn, frame, vParent, id)
+      let mounting = new CommittedComponentVNode(
+        fn,
+        key,
+        props,
+        handle,
+        context,
+        vParent,
+        vParent._svg,
+      )
+      return renderComponent(null, mounting, domParent, context, fragmentEnd, cursor)
     }
+
+    failInvalidNode(hostChild)
+  }
+  return replace(curr!, raw, domParent, vParent, context, fragmentEnd, hostChild)
+}
+
+function reconcileRawFragment(
+  curr: CommittedFragmentNode | null,
+  key: Key | undefined,
+  rawChildren: RemixNode,
+  domParent: ParentNode,
+  vParent: VNodeParent,
+  context: ReconcileContext,
+  fragmentEnd: Node | null | undefined,
+  cursor: HydrationCursor | undefined,
+  hostChild: boolean,
+): CommittedFragmentNode {
+  let anchor = fragmentEnd ?? undefined
+  let childAnchor = anchor
+  let committed: CommittedFragmentNode
+  let prevChildren: CommittedVNode[] | null = null
+  if (curr) {
+    let last = findEdgeDomNode(curr, true)
+    childAnchor =
+      last?.parentNode === domParent
+        ? (last.nextSibling ?? undefined)
+        : (findNextSiblingDomAnchor(curr, fragmentEnd) ?? undefined)
+    prevChildren = curr._children
+    curr.key = key
+    curr._parent = vParent
+    curr._svg = vParent._svg
+    curr._ctx = vParent._ctx
+    committed = curr
+  } else {
+    committed = new CommittedFragmentVNode(key, vParent, vParent._svg)
   }
 
-  switch (node.kind) {
-    case 'empty':
-      return node as unknown as CommittedNonRenderNode
-    case 'text':
-      return reconcileText(curr?.kind === 'text' ? curr : null, node, domParent, anchor, cursor)
-    case 'host':
-      return reconcileHost(
-        curr?.kind === 'host' ? curr : null,
-        node,
-        domParent,
-        vParent,
-        context,
-        svg,
-        anchor,
-        cursor,
-      )
-    case 'fragment': {
-      let childAnchor = anchor
-      if (curr) {
-        let last = findEdgeDomNode(curr, true)
-        childAnchor =
-          last?.parentNode === domParent
-            ? (last.nextSibling ?? undefined)
-            : (findNextSiblingDomAnchor(curr, fragmentEnd) ?? undefined)
-      }
-      let committed = node as unknown as CommittedFragmentNode
-      let childInputs = node._children
-      committed._children = EMPTY_CHILDREN
-      committed._children = diffChildren(
-        curr?.kind === 'fragment' ? curr._children : null,
-        childInputs,
-        domParent,
-        committed,
-        context,
-        curr ? undefined : cursor,
-        childAnchor,
-      )
-      return committed
-    }
-    case 'component': {
-      let handle: ComponentHandle
-      if (!curr) {
-        let id = vParent.kind === 'root' ? vParent._hid : undefined
-        if (id && vParent.kind === 'root') vParent._hid = undefined
-        else id = `c${++idCounter}`
-        handle = createComponent({
-          id,
-          frame,
-          type: node.type,
-          getContext: (type: ElementFunction) => findContextFromAncestry(vParent, type),
-          frames: getFrameFrames(frame),
-        })
-      } else {
-        handle = (curr as CommittedComponentNode)._handle
-      }
-      let mounting = node as unknown as MountingComponentNode
-      mounting._handle = handle
-      mounting._context = context
-      return renderComponent(
-        curr ? (curr as CommittedComponentNode)._content : null,
-        mounting,
-        domParent,
-        context,
-        fragmentEnd,
-        cursor,
-      )
-    }
-    case 'portal':
-      return node.type[PORTAL_NODE].reconcile(
-        curr?.kind === 'portal' ? curr : null,
-        node,
-        domParent,
-        vParent,
-        context,
-        fragmentEnd,
-      )
-    case 'frame':
-      if (curr?.kind === 'frame') {
-        if (fragmentEnd === undefined) anchor = findNextSiblingDomAnchor(curr) ?? undefined
-        return node.type[FRAME_NODE].diff(curr, node, domParent, vParent, context, svg, anchor)
-      }
-      return node.type[FRAME_NODE].insert(node, domParent, vParent, context, svg, anchor, cursor)
+  let nextChildren = diffRawChildren(
+    prevChildren,
+    rawChildren,
+    domParent,
+    committed,
+    context,
+    curr ? undefined : cursor,
+    childAnchor,
+    hostChild,
+  )
+  committed._children = nextChildren
+  let cleanup = CLEANUP_NONE
+  for (let i = 0; i < nextChildren.length; i++) {
+    cleanup |= nextChildren[i]._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK
   }
+  committed._cleanup = cleanup
+  return committed
 }
 
 function isHeadTag(type: string): boolean {
   return type === 'head' || (type.length === 4 && type.toLowerCase() === 'head')
 }
 
-function reconcileHost(
+function reconcileRawHost(
   curr: CommittedHostNode | null,
-  node: HostNode,
+  tag: string,
+  key: Key | undefined,
+  hostProps: RuntimeHostProps,
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
@@ -1413,7 +2095,7 @@ function reconcileHost(
   cursor: HydrationCursor | undefined,
 ): CommittedHostNode {
   let { frame, scheduler } = context
-  let targetHead = isHeadTag(node.type)
+  let targetHead = isHeadTag(tag)
     ? domParent instanceof Document
       ? domParent.head
       : domParent instanceof Node
@@ -1422,84 +2104,134 @@ function reconcileHost(
     : null
   let reclaimed = false
 
-  if (!curr && !targetHead && node.key != null) {
-    curr =
-      (defaultMixinDriver as MixinDriver | undefined)?.reclaim(
-        node.type,
-        node.key,
-        domParent,
-        vParent,
-      ) ?? null
-    reclaimed = !!curr
+  if (!curr && !targetHead && key != null) {
+    let driver = defaultMixinDriver as MixinDriver | undefined
+    if (driver && driver.persistedNodes.size > 0) {
+      curr = driver.reclaim(tag, key, domParent, vParent)
+      reclaimed = !!curr
+    }
   }
 
-  let resolved = resolveNodeMixProps(node, vParent, frame, scheduler, curr?._mix, curr?._ev)
-  let childInputs = node._children
+  let hasInnerHtml = hostProps.innerHTML != null
+  if (hasInnerHtml) {
+    invariant(isRemixNode(hostProps.children), 'Invalid host children')
+  }
+
   let dom: Element | undefined
   let childCursor: HydrationCursor | undefined
+  let acquiredCursor = false
   let hydratedMatch = false
   let shouldInsertDom = false
   let bindParent: ParentNode | undefined
   let editedBeforeHydration: 'value' | 'checked' | undefined
   let prevProps: RuntimeHostProps = curr ? curr._mp : EMPTY_PROPS
-  let patchTargetProps = resolved
+  let prevKey = curr?.key
+  let prevRawProps = curr?.props
+  let prevSvg = curr?._svg
+  let prevCtx = curr?._ctx
+  let currExtraClass = curr?._aux?.cssClass
   let dispatchInline = false
-  let tag = node.type
+  let patched = false
+  let lowerTag = svg ? tag : tag.toLowerCase()
+  // `svg` is this element's own namespace. A foreignObject stays an SVG element; only its children
+  // switch back to HTML, so the context they read from `_svg` is false.
+  let childSvg = svg && tag !== 'foreignObject'
+  let committed: CommittedHostNode
 
-  if (curr) {
-    dom = curr._dom
-    dispatchInline = !!(
-      (reclaimed || node._mix?.hasSlots) &&
-      node._mix?.driver.shouldDispatchInline(dom)
-    )
-    if (dispatchInline) node._mix?.dispatchUpdate('beforeUpdate')
-  } else if (targetHead) {
-    dom = targetHead
-    let h = cursor?.current
-    childCursor = cursor ? { current: h } : undefined
-    if (isElementNode(h) && h.localName === 'head') {
-      if (childCursor) childCursor.current = h.firstChild
-      let next = h.nextSibling
-      if (h !== targetHead) {
-        while (h.firstChild) targetHead.appendChild(h.firstChild)
-        h.remove()
-      }
-      if (cursor) cursor.current = next
-    }
-  } else {
-    let h = cursor?.current
-    if (isElementNode(h)) {
-      let cursorTag = svg ? h.tagName : h.localName
-      let match: Element | null = cursorTag === tag ? h : null
-      if (!match) {
-        let sib = nextHydrationNode(h.nextSibling, false, anchor)
-        if (isElementNode(sib) && (svg ? sib.tagName : sib.localName) === tag) {
-          match = sib
+  try {
+    if (curr) {
+      dom = curr._dom
+      curr.key = key
+      curr.props = hostProps
+      curr._parent = vParent
+      curr._svg = childSvg
+      curr._ctx = vParent._ctx
+      committed = curr
+    } else {
+      if (targetHead) {
+        dom = targetHead
+        let h = cursor?.current
+        if (cursor) {
+          childCursor = acquireCursor(h)
+          acquiredCursor = true
         }
-      }
-      if (match) {
-        dom = match
-        hydratedMatch = true
-        if (childInputs.length > 0 && resolved.innerHTML == null) {
-          childCursor = { current: match.firstChild }
+        if (h != null && h.nodeType === 1 && (h as Element).localName === 'head') {
+          if (childCursor) childCursor.current = h.firstChild
+          let next = h.nextSibling
+          if (h !== targetHead) {
+            while (h.firstChild) targetHead.appendChild(h.firstChild)
+            ;(h as Element).remove()
+          }
+          if (cursor) cursor.current = next
         }
-        if (cursor) cursor.current = match.nextSibling
       } else {
-        console.error('Hydration mismatch:', 'tag', cursorTag, tag)
-        if (cursor) cursor.current = undefined
+        let h = cursor?.current
+        if (h != null && h.nodeType === 1) {
+          let el = h as Element
+          let cursorTag = svg ? el.tagName : el.localName
+          let match: Element | null = cursorTag === lowerTag ? el : null
+          if (!match) {
+            let sib = nextHydrationNode(el.nextSibling, false, anchor)
+            if (sib != null && sib.nodeType === 1) {
+              let sibEl = sib as Element
+              if ((svg ? sibEl.tagName : sibEl.localName) === lowerTag) match = sibEl
+            }
+          }
+          if (match) {
+            dom = match
+            hydratedMatch = true
+            if (hostProps.children !== undefined && !hasInnerHtml) {
+              childCursor = acquireCursor(match.firstChild)
+              acquiredCursor = true
+            }
+            if (cursor) cursor.current = match.nextSibling
+          } else {
+            console.error('Hydration mismatch:', 'tag', cursorTag, tag)
+            if (cursor) cursor.current = undefined
+          }
+        }
+        if (!dom) {
+          dom = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
+          shouldInsertDom = true
+          bindParent = domParent
+        }
       }
+      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, childSvg)
     }
-    if (!dom) {
-      dom = svg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag)
-      shouldInsertDom = true
-      bindParent = domParent
+
+    let resolved: RuntimeHostProps
+    let nextExtraClass: string | undefined
+    if (
+      hostProps.mix !== undefined ||
+      curr?._aux !== undefined ||
+      (frame.$runtime as OptionalFrameRuntime | undefined)?.nonceManager !== undefined
+    ) {
+      resolved = resolveNodeMixProps(committed, vParent, frame, scheduler, curr)
+      nextExtraClass = committed._aux?.cssClass
+    } else {
+      resolved = hostProps
+      if (curr) committed._mp = hostProps
     }
-    if (hydratedMatch && (tag === 'option' || tag === 'input' || tag === 'textarea')) {
-      if (tag === 'option' && dom instanceof HTMLOptionElement) {
+    let patchTargetProps = resolved
+    let aux = committed._aux
+
+    if (curr) {
+      if (aux?.mix) {
+        dispatchInline = !!(
+          (reclaimed || aux.mix.hasSlots) &&
+          aux.mix.driver.shouldDispatchInline(dom)
+        )
+        if (dispatchInline) aux.mix.dispatchUpdate('beforeUpdate')
+      }
+    } else if (
+      hydratedMatch &&
+      (lowerTag === 'option' || lowerTag === 'input' || lowerTag === 'textarea')
+    ) {
+      if (lowerTag === 'option' && dom instanceof HTMLOptionElement) {
         patchTargetProps = { ...resolved, selected: undefined }
       }
       if (
-        tag === 'input' &&
+        lowerTag === 'input' &&
         dom instanceof HTMLInputElement &&
         (dom.type === 'checkbox' || dom.type === 'radio')
       ) {
@@ -1516,93 +2248,160 @@ function reconcileHost(
         patchTargetProps = { ...patchTargetProps, [editedBeforeHydration]: undefined }
       }
     }
-  }
 
-  let committed = node as unknown as CommittedHostNode
-  committed._dom = dom
-  committed._children = EMPTY_CHILDREN
-  if (curr) committed._ctrl = curr._ctrl
-
-  let patchBeforeChildren = (!curr && !targetHead) || reclaimed
-  if (patchBeforeChildren) {
-    patchHostProps(prevProps, patchTargetProps, dom, svg, hydratedMatch)
-    if (reclaimed) syncHostControls(committed, scheduler)
-  }
-
-  if (curr) {
-    if (prevProps.innerHTML != resolved.innerHTML) {
-      let html = resolved.innerHTML ?? ''
-      if (portalRanges?.has(dom)) portalRanges.setInnerHTML(dom, html)
-      else dom.innerHTML = html
+    let patchBeforeChildren = (!curr && !targetHead) || reclaimed
+    if (patchBeforeChildren) {
+      patchHostProps(
+        prevProps,
+        patchTargetProps,
+        dom,
+        svg,
+        hydratedMatch,
+        lowerTag,
+        currExtraClass,
+        nextExtraClass,
+      )
+      patched = true
+      if (reclaimed) syncHostControls(committed, scheduler)
     }
-    committed._children = diffChildren(curr._children, childInputs, dom, committed, context)
-  } else if (resolved.innerHTML != null) {
-    dom.innerHTML = resolved.innerHTML
-  } else {
-    committed._children = diffChildren(null, childInputs, dom, committed, context, childCursor)
-  }
 
-  if (!curr && !targetHead && !hydratedMatch && (tag === 'select' || tag === 'option')) {
-    if (dom instanceof HTMLSelectElement) {
-      let value = resolved.value ?? resolved.defaultValue
-      if (value != null) {
-        setSelectDefaultValue(
-          dom,
-          value,
-          !dom.multiple || (resolved.value != null && !Array.isArray(value)),
-        )
+    if (curr) {
+      if (prevProps.innerHTML != resolved.innerHTML) {
+        let html = resolved.innerHTML ?? ''
+        if (portalRanges?.has(dom)) portalRanges.setInnerHTML(dom, html)
+        else dom.innerHTML = html
       }
-    } else if (dom instanceof HTMLOptionElement) {
-      dom.defaultSelected = resolved.selected === '' || Boolean(resolved.selected)
+      committed._children = diffRawChildren(
+        curr._children,
+        resolved.innerHTML != null ? undefined : hostProps.children,
+        dom,
+        committed,
+        context,
+      )
+    } else if (resolved.innerHTML != null) {
+      dom.innerHTML = resolved.innerHTML
+    } else if (hostProps.children !== undefined) {
+      committed._children = diffRawChildren(
+        null,
+        hostProps.children,
+        dom,
+        committed,
+        context,
+        childCursor,
+      )
     }
-  }
 
-  if (!patchBeforeChildren) patchHostProps(prevProps, patchTargetProps, dom, svg, false)
-  if (!reclaimed) syncHostControls(committed, scheduler)
-  committed._mix?.bind(committed, context, reclaimed, bindParent)
-
-  if (curr && (reclaimed ? committed._mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
-    scheduler.enqueueCommitPhase([() => committed._mix?.dispatchUpdate('commit')])
-  }
-
-  if (editedBeforeHydration) {
-    let el = dom
-    scheduler.enqueueTasks([
-      () => {
-        if (
-          !el.isConnected ||
-          (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
-        )
-          return
-        el.dispatchEvent(new Event('input', { bubbles: true }))
-        if (
-          el.ownerDocument.activeElement !== el ||
-          (el instanceof HTMLInputElement && /^(?:checkbox|radio|range|color|file)$/.test(el.type))
-        ) {
-          el.dispatchEvent(new Event('change', { bubbles: true }))
+    if (
+      !curr &&
+      !targetHead &&
+      !hydratedMatch &&
+      (lowerTag === 'select' || lowerTag === 'option')
+    ) {
+      if (dom instanceof HTMLSelectElement) {
+        let value = resolved.value ?? resolved.defaultValue
+        if (value != null) {
+          setSelectDefaultValue(
+            dom,
+            value,
+            !dom.multiple || (resolved.value != null && !Array.isArray(value)),
+          )
         }
-      },
-    ])
-  }
+      } else if (dom instanceof HTMLOptionElement) {
+        dom.defaultSelected = resolved.selected === '' || Boolean(resolved.selected)
+      }
+    }
 
-  if (shouldInsertDom) insertDomNode(dom, domParent, anchor)
-  return committed
+    if (!patchBeforeChildren) {
+      patchHostProps(
+        prevProps,
+        patchTargetProps,
+        dom,
+        svg,
+        false,
+        lowerTag,
+        currExtraClass,
+        nextExtraClass,
+      )
+      patched = true
+    }
+    if (
+      !reclaimed &&
+      (aux?.evSync || aux?.ctrl || resolved.value !== undefined || resolved.checked !== undefined)
+    ) {
+      syncHostControls(committed, scheduler)
+      aux = committed._aux
+    }
+    if (aux) {
+      aux.mix?.bind(committed, context, reclaimed, bindParent)
+      if (curr && (reclaimed ? aux.mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
+        aux.mix?.enqueueCommitUpdate()
+      }
+    }
+
+    if (editedBeforeHydration) {
+      let el = dom
+      scheduler.enqueueTasks([
+        () => {
+          if (
+            !el.isConnected ||
+            (el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
+          )
+            return
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          if (
+            el.ownerDocument.activeElement !== el ||
+            (el instanceof HTMLInputElement &&
+              /^(?:checkbox|radio|range|color|file)$/.test(el.type))
+          ) {
+            el.dispatchEvent(new Event('change', { bubbles: true }))
+          }
+        },
+      ])
+    }
+
+    let cleanup = targetHead ? CLEANUP_HAS_WORK | CLEANUP_NO_BULK : CLEANUP_NONE
+    if (aux) {
+      if (aux.mix || aux.css || aux.ctrl || needsDirectEventCleanup(aux.evState)) {
+        cleanup |= CLEANUP_HAS_WORK
+      }
+      if (aux.mix?.hasBeforeRemove) cleanup |= CLEANUP_NO_BULK
+    }
+    let children = committed._children
+    for (let i = 0; i < children.length; i++) {
+      cleanup |= children[i]._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK
+    }
+    committed._cleanup = cleanup
+
+    if (shouldInsertDom) {
+      if (anchor) domParent.insertBefore(dom, anchor)
+      else domParent.appendChild(dom)
+    }
+    return committed
+  } catch (error) {
+    // Restore committed metadata if a child threw before host props were applied to the DOM.
+    if (curr && !patched) {
+      curr.key = prevKey
+      curr.props = prevRawProps!
+      curr._mp = prevProps
+      curr._svg = prevSvg!
+      curr._ctx = prevCtx
+    }
+    throw error
+  } finally {
+    if (acquiredCursor) releaseCursor()
+  }
 }
 
-function reconcileText(
-  curr: CommittedTextNode | null,
-  node: TextNode,
+function mountRawText(
+  text: string,
   domParent: ParentNode,
+  vParent: VNodeParent,
   anchor: Node | undefined,
   cursor: HydrationCursor | undefined,
 ): CommittedTextNode {
   let h = cursor?.current
-  let text = node._text
   let dom: Text
-  if (curr) {
-    dom = curr._dom
-    if (curr._text !== text) dom.data = text
-  } else if (h && h.nodeType === 3) {
+  if (h && h.nodeType === 3) {
     dom = h as Text
     if (dom.data !== text) {
       if (dom.data.startsWith(text)) {
@@ -1630,11 +2429,11 @@ function reconcileText(
     if (cursor) cursor.current = dom.nextSibling
   } else {
     dom = document.createTextNode(text)
-    insertDomNode(dom, domParent, h?.parentNode === domParent ? h : anchor)
+    let before = h?.parentNode === domParent ? h : anchor
+    if (before) domParent.insertBefore(dom, before)
+    else domParent.appendChild(dom)
   }
-  let committed = node as unknown as CommittedTextNode
-  committed._dom = dom
-  return committed
+  return new CommittedTextVNode(text, dom, vParent, vParent._svg)
 }
 
 function removeDomRange(start: Node, end: Node, domParent: ParentNode): void {
@@ -1692,25 +2491,35 @@ export function renderComponent(
     invariant('_content' in next, 'Expected removed component to be committed')
     return next
   }
-  let [element, tasks] = handle.render(next.props)
+  let element: RemixNode
+  let tasks: Array<() => void>
+  if (handle instanceof ComponentInstance) {
+    element = handle.renderValue(next.props)
+    tasks = handle.flushTasks()
+    let parentCtx = next._parent._ctx
+    if (handle.hasContextValue() || parentCtx?.has(next.type)) {
+      let map = new Map(parentCtx)
+      map.set(next.type, handle)
+      next._ctx = map
+    } else {
+      next._ctx = parentCtx
+    }
+  } else {
+    ;[element, tasks] = handle.render(next.props)
+  }
   let committed = next as CommittedComponentNode
-  committed._content = diffVNodes(
-    currContent,
-    toVNode(element),
-    domParent,
-    next,
-    context,
-    anchor,
-    cursor,
-  )
+  committed._content = diffRawNodes(currContent, element, domParent, next, context, anchor, cursor)
+  committed._cleanup =
+    CLEANUP_HAS_WORK | (committed._content._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK)
   handle.setScheduleUpdate(scheduler, committed, domParent)
-  restoreAncestorSelect(domParent)
-  scheduler.enqueueTasks(tasks)
+  if (tasks.length > 0) scheduler.enqueueTasks(tasks)
   return committed
 }
 
 function renderClientEntryBoundary(
-  node: ComponentNode,
+  type: ElementFunction,
+  key: Key | undefined,
+  props: RuntimeElementProps,
   parent: VNodeParent,
   svg: boolean,
   start: Comment,
@@ -1719,18 +2528,20 @@ function renderClientEntryBoundary(
 ): CommittedClientEntryNode {
   let committed: CommittedClientEntryNode = {
     kind: 'client-entry',
-    type: node.type,
-    key: node.key,
-    props: node.props,
+    type,
+    key,
+    props,
     _parent: parent,
     _svg: svg,
+    _ctx: parent._ctx,
+    _cleanup: CLEANUP_HAS_WORK | CLEANUP_NO_BULK,
     _rangeStart: start,
     _rangeEnd: end,
   }
   ;(context.frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries?.render(
     start,
     end,
-    jsx(node.type, node.props, node.key),
+    jsx(type, props, key),
     parent,
   )
   return committed
@@ -1746,7 +2557,10 @@ export function remove(
       if (domParent) node._dom.remove()
       return
     case 'host':
-      if (domParent && node._mix?.deferRemoval(node, domParent, context, performHostNodeRemoval)) {
+      if (
+        domParent &&
+        node._aux?.mix?.deferRemoval(node, domParent, context, performHostNodeRemoval)
+      ) {
         return
       }
       performHostNodeRemoval(node, domParent, context)
@@ -1754,10 +2568,12 @@ export function remove(
     case 'fragment':
       for (let child of node._children) remove(child, domParent, context)
       return
-    case 'component':
+    case 'component': {
       remove(node._content, domParent, context)
-      context.scheduler.enqueueTasks(node._handle.remove())
+      let removeTasks = node._handle.remove()
+      if (removeTasks.length > 0) context.scheduler.enqueueTasks(removeTasks)
       return
+    }
     case 'client-entry': {
       let disposed =
         (context.frame.$runtime as OptionalFrameRuntime | undefined)?.clientEntries?.dispose(
@@ -1788,93 +2604,273 @@ function performHostNodeRemoval(
   context: ReconcileContext,
 ): void {
   let isHead = domParent !== null && isHeadTag(node.type)
-  for (let child of node._children) remove(child, isHead ? node._dom : null, context)
-  node._mix?.teardown()
-  if (node._ev?.sync) {
-    node._ev.state = node._ev.sync(node._dom, node._ev.state, undefined, isHead)
+  if (isHead || ((node._cleanup ?? CLEANUP_HAS_WORK) & CLEANUP_HAS_WORK) !== 0) {
+    let children = node._children
+    for (let i = 0; i < children.length; i++) {
+      let child = children[i]
+      if (isHead || ((child._cleanup ?? CLEANUP_HAS_WORK) & CLEANUP_HAS_WORK) !== 0) {
+        remove(child, isHead ? node._dom : null, context)
+      }
+    }
+    let aux = node._aux
+    if (aux) {
+      aux.mix?.teardown()
+      aux.css?.teardown()
+      if (aux.evSync) {
+        aux.evState = aux.evSync(node._dom, aux.evState, undefined, isHead)
+      }
+      aux.ctrl?.dispose(isHead)
+    }
   }
-  node._ctrl?.dispose(isHead)
   if (domParent && !isHead) node._dom.remove()
 }
 
-export function diffChildren(
+function getRawKey(raw: unknown): Key | undefined {
+  return isRemixElement(raw) ? raw.key : undefined
+}
+
+function getRawType(raw: unknown): CommittedVNode['type'] | undefined {
+  if (isRemixElement(raw)) return raw.type as CommittedVNode['type']
+  if (isEmptyChild(raw)) return false
+  if (isPrimitiveChild(raw)) return null
+  if (Array.isArray(raw)) return Fragment
+  return undefined
+}
+
+function hasPersistedChildren(domParent: ParentNode): boolean {
+  let persisted = (defaultMixinDriver as MixinDriver | undefined)?.persistedNodes
+  if (!persisted || persisted.size === 0) return false
+  for (let node of persisted) {
+    if (node._aux?.persisted?.parent === domParent) return true
+  }
+  return false
+}
+
+function canBulkClearParent(
+  domParent: ParentNode,
+  vParent: VNodeParent,
+  anchor: Node | undefined,
+): boolean {
+  return (
+    anchor === undefined &&
+    vParent.kind !== 'fragment' &&
+    !portalRanges?.has(domParent) &&
+    !(vParent.kind === 'host' && (vParent._mp.innerHTML != null || isHeadTag(vParent.type))) &&
+    !hasPersistedChildren(domParent)
+  )
+}
+
+function clearChildren(
+  curr: CommittedVNode[],
+  domParent: ParentNode,
+  vParent: VNodeParent,
+  context: ReconcileContext,
+  anchor?: Node,
+): CommittedVNode[] {
+  if (canBulkClearParent(domParent, vParent, anchor) && canBulkClearList(curr)) {
+    for (let i = 0; i < curr.length; i++) {
+      let child = curr[i]
+      if (((child._cleanup ?? CLEANUP_HAS_WORK) & CLEANUP_HAS_WORK) !== 0) {
+        remove(child, null, context)
+      }
+    }
+    domParent.textContent = ''
+    return EMPTY_CHILDREN
+  }
+  for (let i = 0; i < curr.length; i++) remove(curr[i], domParent, context)
+  return EMPTY_CHILDREN
+}
+
+function canBulkClearList(list: CommittedVNode[]): boolean {
+  for (let i = 0; i < list.length; i++) {
+    if (!canBulkClearNode(list[i])) return false
+  }
+  return true
+}
+
+export function diffRawChildren(
   curr: CommittedVNode[] | null,
-  next: VNodeInput[],
+  rawChildren: RemixNode,
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
   cursor?: HydrationCursor,
   anchor?: Node,
+  hostChild = true,
 ): CommittedVNode[] {
-  if (
-    !next.length &&
-    curr?.length &&
-    anchor === undefined &&
-    vParent.kind !== 'fragment' &&
-    !portalRanges?.has(domParent) &&
-    !(vParent.kind === 'host' && vParent._mp.innerHTML != null) &&
-    curr.every(canBulkClearNode)
-  ) {
-    for (let child of curr) remove(child, null, context)
-    domParent.textContent = ''
-    return EMPTY_CHILDREN
+  if (rawChildren === undefined) {
+    return curr?.length ? clearChildren(curr, domParent, vParent, context, anchor) : EMPTY_CHILDREN
+  }
+  let end = anchor ?? null
+
+  if (!Array.isArray(rawChildren)) {
+    if (!curr)
+      return [reconcileRaw(null, rawChildren, domParent, vParent, context, end, cursor, hostChild)]
+    let currLen = curr.length
+    if (currLen === 1) {
+      let only = curr[0]
+      if (only.kind === 'text' && isPrimitiveChild(rawChildren)) {
+        let text = typeof rawChildren === 'string' ? rawChildren : String(rawChildren)
+        if (only._text !== text) {
+          only._text = text
+          only._dom.data = text
+        }
+        only._parent = vParent
+        only._svg = vParent._svg
+        only._ctx = vParent._ctx
+        return curr
+      }
+      let nextKey = getRawKey(rawChildren)
+      if (nextKey == null || only.key === nextKey) {
+        curr[0] = reconcileRaw(
+          only,
+          rawChildren,
+          domParent,
+          vParent,
+          context,
+          end,
+          cursor,
+          hostChild,
+        )
+        return curr
+      }
+    }
+    if (currLen > 0 && getRawKey(rawChildren) != null) {
+      return patchKeyedRawChildren(
+        curr,
+        [rawChildren],
+        domParent,
+        vParent,
+        context,
+        cursor,
+        anchor,
+        hostChild,
+      )
+    }
+    let committed = reconcileRaw(
+      curr[0] ?? null,
+      rawChildren,
+      domParent,
+      vParent,
+      context,
+      end,
+      cursor,
+      hostChild,
+    )
+    for (let i = 1; i < currLen; i++) remove(curr[i], domParent, context)
+    return [committed]
+  }
+
+  let list = normalizeChildren(rawChildren)
+  let newLen = list.length
+  if (newLen === 0) {
+    return curr?.length ? clearChildren(curr, domParent, vParent, context, anchor) : EMPTY_CHILDREN
+  }
+
+  // Merge adjacent primitive-only arrays into one text node for hydration parity without splitText().
+  if (newLen > 1 && isPrimitiveChild(list[0])) {
+    let allPrimitives = true
+    for (let i = 1; i < newLen; i++) {
+      if (!isPrimitiveChild(list[i])) {
+        allPrimitives = false
+        break
+      }
+    }
+    if (allPrimitives) {
+      let text = String(list[0])
+      for (let i = 1; i < newLen; i++) text += String(list[i])
+      return diffRawChildren(curr, text, domParent, vParent, context, cursor, anchor, hostChild)
+    }
   }
 
   let hasKeys = false
-  for (let i = 0; i < next.length; i++) {
-    if (next[i].key != null) {
+  for (let i = 0; i < newLen; i++) {
+    if (getRawKey(list[i]) != null) {
       hasKeys = true
       break
     }
   }
+
   if (hasKeys) {
     if (curr) {
-      let inOrder = curr.length === next.length
-      for (let i = 0; inOrder && i < next.length; i++) {
-        if (next[i].key == null || curr[i].key !== next[i].key || curr[i].type !== next[i].type) {
-          inOrder = false
-        }
+      let oldLen = curr.length
+      let start = 0
+      while (start < oldLen && start < newLen) {
+        let nk = getRawKey(list[start])
+        if (nk == null || curr[start].key !== nk || curr[start].type !== getRawType(list[start]))
+          break
+        start++
       }
-      if (!inOrder)
-        return patchKeyedChildren(curr, next, domParent, vParent, context, cursor, anchor)
+      if (start === oldLen && start === newLen) {
+        for (let i = 0; i < newLen; i++) {
+          curr[i] = reconcileRaw(
+            curr[i],
+            list[i],
+            domParent,
+            vParent,
+            context,
+            end,
+            cursor,
+            hostChild,
+          )
+        }
+        return curr
+      }
+      return patchKeyedRawChildren(
+        curr,
+        list,
+        domParent,
+        vParent,
+        context,
+        cursor,
+        anchor,
+        hostChild,
+        start,
+      )
     } else if (vParent.kind !== 'fragment') {
-      warnDuplicateKeys(next)
+      warnDuplicateRawKeys(list)
     }
   }
 
-  curr ??= EMPTY_CHILDREN
-  let committed: Array<VNodeInput | CommittedVNode> = next
-  for (let i = 0; i < next.length; i++) {
-    committed[i] = reconcileVNodes(
-      curr[i] ?? null,
-      next[i],
+  if (curr && curr.length === newLen) {
+    for (let i = 0; i < newLen; i++) {
+      curr[i] = reconcileRaw(curr[i], list[i], domParent, vParent, context, end, cursor, hostChild)
+    }
+    return curr
+  }
+
+  let prev = curr ?? EMPTY_CHILDREN
+  let isPortalMount = !curr && vParent.kind === 'portal'
+  let committed =
+    !curr && vParent.kind === 'portal'
+      ? (vParent._children = [])
+      : new Array<CommittedVNode>(newLen)
+  for (let i = 0; i < newLen; i++) {
+    let child = reconcileRaw(
+      prev[i] ?? null,
+      list[i],
       domParent,
       vParent,
       context,
-      anchor ?? null,
+      end,
       cursor,
+      hostChild,
     )
+    if (isPortalMount) committed.push(child)
+    else committed[i] = child
   }
-  for (let i = next.length; i < curr.length; i++) remove(curr[i], domParent, context)
-  return committed as CommittedVNode[]
+  for (let i = newLen; i < prev.length; i++) remove(prev[i], domParent, context)
+  return committed
 }
 
 function canBulkClearNode(node: CommittedVNode): boolean {
-  if (node.kind === 'component') return canBulkClearNode(node._content)
-  if (node.kind === 'host' || node.kind === 'fragment') {
-    return (node.kind !== 'host' || !node._mix) && node._children.every(canBulkClearNode)
-  }
-  return node.kind === 'text'
+  return ((node._cleanup ?? CLEANUP_HAS_WORK | CLEANUP_NO_BULK) & CLEANUP_NO_BULK) === 0
 }
 
-function warnDuplicateKeys(children: Array<{ key?: Key }>): void {
-  let seen = new Set<Key>()
-  let dups: Set<Key> | undefined
-  for (let node of children) {
-    if (node.key == null) continue
-    if (seen.has(node.key)) (dups ??= new Set()).add(node.key)
-    else seen.add(node.key)
-  }
+const seenKeysSet = new Set<Key>()
+const oldKeysMap = new Map<Key, number>()
+
+function warnDuplicateKeys(dups: Set<Key> | undefined): void {
   if (dups?.size) {
     console.warn(
       `Duplicate keys detected in siblings: ${Array.from(dups, (k) => `"${String(k)}"`).join(', ')}. Keys should be unique.`,
@@ -1882,62 +2878,174 @@ function warnDuplicateKeys(children: Array<{ key?: Key }>): void {
   }
 }
 
-function patchKeyedChildren(
+function warnDuplicateRawKeys(children: readonly RemixNode[]): void {
+  let len = children.length
+  if (len <= 1) return
+  let dups: Set<Key> | undefined
+  try {
+    for (let i = 0; i < len; i++) {
+      let key = getRawKey(children[i])
+      if (key == null) continue
+      let prevSize = seenKeysSet.size
+      seenKeysSet.add(key)
+      if (seenKeysSet.size === prevSize) (dups ??= new Set()).add(key)
+    }
+  } finally {
+    seenKeysSet.clear()
+  }
+  warnDuplicateKeys(dups)
+}
+
+function patchKeyedRawChildren(
   curr: CommittedVNode[],
-  next: VNodeInput[],
+  next: readonly RemixNode[],
   domParent: ParentNode,
   vParent: VNodeParent,
   context: ReconcileContext,
   cursor?: HydrationCursor,
   anchor?: Node,
+  hostChild = true,
+  start = 0,
 ): CommittedVNode[] {
-  warnDuplicateKeys(next)
+  let oldLen = curr.length
+  let newLen = next.length
+  let end = anchor ?? null
 
-  let oldKeys = new Map<Key, number>()
-  let lastUnkeyed = new Map<CommittedVNode['type'], number>()
-  for (let i = 0; i < curr.length; i++) {
-    let key = curr[i].key
-    if (key != null) oldKeys.set(key, i)
-    else lastUnkeyed.set(curr[i].type, i)
+  // Fast paths for pure middle deletion or pure middle insertion/append.
+  let oldEnd = oldLen - 1
+  let newEnd = newLen - 1
+  while (oldEnd >= start && newEnd >= start) {
+    let nk = getRawKey(next[newEnd])
+    if (nk == null || curr[oldEnd].key !== nk || curr[oldEnd].type !== getRawType(next[newEnd]))
+      break
+    oldEnd--
+    newEnd--
+  }
+  let isDelete = start > newEnd && start <= oldEnd
+  let isInsert = start > oldEnd && start <= newEnd && !hasPersistedChildren(domParent)
+  if (isDelete || isInsert) {
+    let suffixAnchor: Node | null | undefined = anchor
+    if (isInsert && oldEnd + 1 < oldLen) {
+      let edge = findEdgeDomNode(curr[oldEnd + 1], false)
+      suffixAnchor = edge?.parentNode === domParent ? edge : null
+    }
+    if (isDelete || oldEnd + 1 === oldLen || suffixAnchor != null) {
+      if (vParent.kind !== 'fragment') warnDuplicateRawKeys(next)
+      if (isDelete) {
+        for (let i = start; i <= oldEnd; i++) remove(curr[i], domParent, context)
+      }
+      let committed = new Array<CommittedVNode>(newLen)
+      let delta = newLen - oldLen
+      let insEnd = suffixAnchor ?? null
+      for (let i = 0; i < start; i++) {
+        committed[i] = reconcileRaw(
+          curr[i],
+          next[i],
+          domParent,
+          vParent,
+          context,
+          end,
+          cursor,
+          hostChild,
+        )
+      }
+      if (isInsert) {
+        for (let i = start; i <= newEnd; i++) {
+          committed[i] = reconcileRaw(
+            null,
+            next[i],
+            domParent,
+            vParent,
+            context,
+            insEnd,
+            cursor,
+            hostChild,
+          )
+        }
+      }
+      for (let i = newEnd + 1; i < newLen; i++) {
+        committed[i] = reconcileRaw(
+          curr[i - delta],
+          next[i],
+          domParent,
+          vParent,
+          context,
+          end,
+          cursor,
+          hostChild,
+        )
+      }
+      return committed
+    }
   }
 
+  let lastUnkeyed: Map<CommittedVNode['type'], number> | undefined
   let nextUnkeyed = 0
   let inserted = 0
   let lastOldIndex = -1
   let needsPlacement = false
-  let usedOld = new Uint8Array(curr.length)
-  let matches: number[] = []
+  let usedOld = new Uint8Array(oldLen)
+  let matches = new Int32Array(newLen)
+  let dups: Set<Key> | undefined
 
-  for (let i = 0; i < next.length; i++) {
-    let { key, type } = next[i]
-    let oldIndex = -1
-    if (key != null) {
-      let candidate = oldKeys.get(key)
-      if (candidate !== undefined && curr[candidate].type === type) {
-        oldKeys.delete(key)
-        oldIndex = candidate
-      }
-    } else if ((lastUnkeyed.get(type) ?? -1) >= nextUnkeyed) {
-      for (let j = nextUnkeyed; j < curr.length; j++) {
-        if (curr[j].key == null && curr[j].type === type) {
-          nextUnkeyed = j + 1
-          oldIndex = j
-          break
+  try {
+    for (let i = 0; i < oldLen; i++) {
+      let key = curr[i].key
+      if (key != null) oldKeysMap.set(key, i)
+      else (lastUnkeyed ??= new Map()).set(curr[i].type, i)
+    }
+
+    for (let i = 0; i < newLen; i++) {
+      let raw = next[i]
+      let key = getRawKey(raw)
+      let type = getRawType(raw)
+      let oldIndex = -1
+      if (key != null) {
+        if (newLen > 1) {
+          let prevSize = seenKeysSet.size
+          seenKeysSet.add(key)
+          if (seenKeysSet.size === prevSize) (dups ??= new Set()).add(key)
+        }
+        let candidate = oldKeysMap.get(key)
+        if (candidate !== undefined && curr[candidate].type === type) {
+          oldKeysMap.delete(key)
+          oldIndex = candidate
+        }
+      } else if (
+        lastUnkeyed &&
+        type !== undefined &&
+        (lastUnkeyed.get(type) ?? -1) >= nextUnkeyed
+      ) {
+        for (let j = nextUnkeyed; j < oldLen; j++) {
+          if (curr[j].key == null && curr[j].type === type) {
+            nextUnkeyed = j + 1
+            oldIndex = j
+            break
+          }
         }
       }
+      matches[i] = oldIndex
+      if (oldIndex < 0) inserted++
+      else {
+        usedOld[oldIndex] = 1
+        if (inserted > 0 || oldIndex < lastOldIndex) needsPlacement = true
+        lastOldIndex = oldIndex
+      }
     }
-    matches[i] = oldIndex
-    if (oldIndex < 0) inserted++
-    else {
-      usedOld[oldIndex] = 1
-      if (inserted > 0 || oldIndex < lastOldIndex) needsPlacement = true
-      lastOldIndex = oldIndex
-    }
+  } finally {
+    seenKeysSet.clear()
+    oldKeysMap.clear()
   }
 
-  if (matches.length - inserted < curr.length) {
-    for (let i = 0; i < curr.length; i++) {
-      if (!usedOld[i]) remove(curr[i], domParent, context)
+  warnDuplicateKeys(dups)
+
+  if (newLen - inserted < oldLen) {
+    if (inserted === newLen && oldLen > 0) {
+      clearChildren(curr, domParent, vParent, context, anchor)
+    } else {
+      for (let i = 0; i < oldLen; i++) {
+        if (!usedOld[i]) remove(curr[i], domParent, context)
+      }
     }
   }
 
@@ -1947,9 +3055,9 @@ function patchKeyedChildren(
   let stableCursor = 0
   let cachedStableIndex = -1
   let stableAnchor: Node | undefined
-  let committed: Array<VNodeInput | CommittedVNode> = next
+  let result = new Array<CommittedVNode>(newLen)
 
-  for (let i = 0; i < next.length; i++) {
+  for (let i = 0; i < newLen; i++) {
     let oldIndex = matches[i]
     let oldNode = oldIndex < 0 ? null : curr[oldIndex]
     let insertAnchor = anchor
@@ -1960,12 +3068,13 @@ function patchKeyedChildren(
       } else if (!oldNode && !cursor && nextStable !== undefined) {
         if (cachedStableIndex !== nextStable) {
           cachedStableIndex = nextStable
-          stableAnchor = findEdgeDomNode(curr[matches[nextStable]], false) ?? anchor
+          let edge = findEdgeDomNode(curr[matches[nextStable]], false)
+          stableAnchor = edge?.parentNode === domParent ? edge : anchor
         }
         insertAnchor = stableAnchor
       }
     }
-    committed[i] = reconcileVNodes(
+    result[i] = reconcileRaw(
       oldNode,
       next[i],
       domParent,
@@ -1973,18 +3082,21 @@ function patchKeyedChildren(
       context,
       insertAnchor ?? null,
       cursor,
+      hostChild,
     )
   }
 
-  let result = committed as CommittedVNode[]
   if (!stableIndexes) return result
 
   stableCursor = stableIndexes.length - 1
   let placementAnchor: Node | null = anchor ?? null
-  for (let i = next.length - 1; i >= 0; i--) {
+  let focused = getDeepActiveElement(domParent.getRootNode())
+  let body = domParent.ownerDocument?.body
+  let checkFocus = !!(focused && focused !== body && domParent.contains(focused))
+  for (let i = newLen - 1; i >= 0; i--) {
     let nextNode = result[i]
     if (stableIndexes[stableCursor] === i) stableCursor--
-    else placeVNode(nextNode, domParent, placementAnchor)
+    else placeVNode(nextNode, domParent, placementAnchor, checkFocus)
     placementAnchor = findEdgeDomNode(nextNode, false) ?? placementAnchor
   }
   return result
@@ -1992,7 +3104,7 @@ function patchKeyedChildren(
 
 // Return positions of the longest increasing subsequence of reusable old indexes.
 export function getStableIndexes(
-  matches: readonly number[],
+  matches: ArrayLike<number>,
   hasAnchor?: (oldIndex: number) => boolean,
 ): number[] {
   let predecessors: number[] = []
@@ -2018,7 +3130,12 @@ export function getStableIndexes(
   return tails
 }
 
-function placeVNode(node: CommittedVNode, domParent: ParentNode, anchor: Node | null): void {
+function placeVNode(
+  node: CommittedVNode,
+  domParent: ParentNode,
+  anchor: Node | null,
+  checkFocus = true,
+): void {
   let first = findEdgeDomNode(node, false)
   let last = first && first.parentNode === domParent ? findEdgeDomNode(node, true) : null
   if (!first || !last || last.nextSibling === anchor) return
@@ -2029,7 +3146,7 @@ function placeVNode(node: CommittedVNode, domParent: ParentNode, anchor: Node | 
     }
   }
   if (first === last) {
-    placeNodeBefore(domParent, first, anchor)
+    placeNodeBefore(domParent, first, anchor, checkFocus)
     return
   }
   let ends = portalRanges?.has(domParent) ? portalRanges.ends : undefined
@@ -2041,7 +3158,7 @@ function placeVNode(node: CommittedVNode, domParent: ParentNode, anchor: Node | 
       continue
     }
     let next: Node | null = cur === last ? null : cur.nextSibling
-    if (cur.parentNode === domParent) placeNodeBefore(domParent, cur, anchor)
+    if (cur.parentNode === domParent) placeNodeBefore(domParent, cur, anchor, checkFocus)
     if (cur === last) break
     cur = next
   }
@@ -2053,7 +3170,12 @@ function getDeepActiveElement(root: Node): Element | null {
   return active
 }
 
-export function placeNodeBefore(parent: ParentNode, node: Node, before: Node | null): void {
+export function placeNodeBefore(
+  parent: ParentNode,
+  node: Node,
+  before: Node | null,
+  checkFocus = true,
+): void {
   if (node.parentNode !== parent) {
     parent.insertBefore(node, before)
     return
@@ -2063,6 +3185,12 @@ export function placeNodeBefore(parent: ParentNode, node: Node, before: Node | n
     node.nodeType === Node.ELEMENT_NODE &&
     parent.nodeType !== Node.DOCUMENT_NODE &&
     typeof parent.moveBefore === 'function'
+
+  if (!checkFocus) {
+    if (useMoveBefore) parent.moveBefore(node, before)
+    else parent.insertBefore(node, before)
+    return
+  }
 
   // Only snapshot focus, selection, and scroll when the moved node contains the active element.
   // Even when moveBefore() is used, some engines (e.g. Firefox on <textarea>) can still drop focus,
@@ -2166,15 +3294,6 @@ function findNextSiblingDomAnchor(
 
 const XML_NS = 'http://www.w3.org/XML/1998/namespace'
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
-const RESERVED_PROPS = new Set([
-  'children',
-  'mix',
-  'key',
-  'animate',
-  'innerHTML',
-  'class',
-  'className',
-])
 const ATTR_FALLBACK = new Set([
   'width',
   'height',
@@ -2186,6 +3305,7 @@ const ATTR_FALLBACK = new Set([
   'rowSpan',
   'colSpan',
   'role',
+  'id',
   'popover',
   'translate',
 ])
@@ -2216,20 +3336,59 @@ const VENDOR_STYLE_PREFIX = /^(?:-?(?:webkit|moz|ms|o)-|(?:[Ww]ebkit|[Mm]oz|[Mm]
 const NUMERIC_CSS_PROP =
   /^(?:animation(?:iterationcount)?|aspectratio|basepalette|bookmarklevel|(?:borderimage|mask(?:border|boximage))(?:outset|slice|width)?|box(?:flex(?:group)?|ordinalgroup)|column(?:s|count|span)|flex(?:grow|linecount|negative|order|positive|shrink)?|floatdefer|font(?:sizeadjust|weight)|forcebrokenimageicon|grid(?:area|(?:column|row)(?:end|span|start)?)|hyphenatelimit(?:chars|lines)|initialletter|line(?:clamp|height)|mathdepth|maxlines|(?:fill|flood|stop|stroke)?opacity|order|orphans|readingorder|scale|shapeimagethreshold|tabsize|voicebalance|widows|zindex|zoom|stroke(?:dash(?:array|offset)|miterlimit|width))$/i
 
-function skipHostProp(name: string, select: HTMLSelectElement | null): boolean {
-  if (
-    name === 'children' ||
-    name === 'class' ||
+const htmlAttrCache = new Map<string, string | null>()
+const svgAttrCache = new Map<string, string | null>()
+const unitlessCssCache = new Map<string, boolean>()
+const BLOCKED_STYLE_PROPS = new Set([
+  'cssText',
+  'length',
+  'parentRule',
+  'item',
+  'getPropertyValue',
+  'getPropertyPriority',
+  'getPropertyCSSValue',
+  'setProperty',
+  'removeProperty',
+])
+
+function resolveHostAttr(name: string, isSvg: boolean): string | null {
+  let cache = isSvg ? svgAttrCache : htmlAttrCache
+  let cached = cache.get(name)
+  if (cached !== undefined) return cached
+  let resolved = isAllowedHostPropName(name)
+    ? name === 'style'
+      ? 'style'
+      : normalizeAttributeName(name, isSvg)
+    : null
+  if (cache.size < 512) cache.set(name, resolved)
+  return resolved
+}
+
+function isSkippedHostProp(name: string, select: HTMLSelectElement | null): boolean {
+  return (
     name === 'className' ||
     name === 'key' ||
-    name === 'mix'
-  ) {
-    return true
-  }
-  return (
-    RESERVED_PROPS.has(name) ||
-    !isAllowedHostPropName(name) ||
+    name === 'animate' ||
+    name === 'innerHTML' ||
     (select !== null && name === 'defaultValue')
+  )
+}
+
+function resolveClassName(props: ElementProps, extra?: string): string | undefined {
+  let c = props.class
+  let cn = props.className
+  let cls =
+    cn === undefined ? (typeof c === 'string' && c ? c : undefined) : getMergedClassName(props)
+  return extra ? (cls ? `${cls} ${extra}` : extra) : cls
+}
+
+function isDirectHtmlStringAttr(attr: string): boolean {
+  return (
+    attr.startsWith('data-') ||
+    attr.startsWith('aria-') ||
+    attr === 'role' ||
+    attr === 'tabindex' ||
+    attr === 'id'
   )
 }
 
@@ -2241,6 +3400,9 @@ function skipHostProp(name: string, select: HTMLSelectElement | null): boolean {
  * @param dom Element to patch.
  * @param isSvg Whether the element is in the SVG namespace.
  * @param hydrating Whether the element is adopting existing server-rendered DOM.
+ * @param tag Optional host tag name to avoid reading `dom.localName`.
+ * @param currExtraClass Optional previous generated class suffix from direct `css()` mixins.
+ * @param nextExtraClass Optional next generated class suffix from direct `css()` mixins.
  */
 export function patchHostProps(
   curr: ElementProps,
@@ -2248,15 +3410,33 @@ export function patchHostProps(
   dom: Element,
   isSvg = dom.namespaceURI === SVG_NS,
   hydrating = false,
+  tag?: string,
+  currExtraClass?: string,
+  nextExtraClass?: string,
 ): void {
-  let select = !isSvg && dom.localName === 'select' && dom instanceof HTMLSelectElement ? dom : null
+  let isMount = curr === EMPTY_PROPS
+  if (curr === next && !isMount && currExtraClass === nextExtraClass) return
+
+  let localTag = tag ? (isSvg ? tag : tag.toLowerCase()) : ''
+  let select =
+    !isSvg && (localTag || dom.localName) === 'select' && dom instanceof HTMLSelectElement
+      ? dom
+      : null
   let wasMultiple = select?.multiple
-  let currClass = curr === EMPTY_PROPS ? undefined : getMergedClassName(curr)
-  let nextClass = getMergedClassName(next)
+
+  let currClass = isMount ? undefined : resolveClassName(curr, currExtraClass)
+  let nextClass = resolveClassName(next, nextExtraClass)
 
   if (currClass !== nextClass) {
     if (nextClass) {
-      if (!hydrating || dom.getAttribute('class') !== nextClass) {
+      if (!hydrating) {
+        if (isSvg) dom.setAttribute('class', nextClass)
+        else (dom as HTMLElement).className = nextClass
+      } else if (
+        isSvg
+          ? dom.getAttribute('class') !== nextClass
+          : (dom as HTMLElement).className !== nextClass
+      ) {
         dom.setAttribute('class', nextClass)
       }
     } else {
@@ -2264,19 +3444,35 @@ export function patchHostProps(
     }
   }
 
-  if (curr !== EMPTY_PROPS) {
+  if (!isMount) {
     for (let name in curr) {
-      if (skipHostProp(name, select)) continue
+      if (name === 'children' || name === 'class' || name === 'mix') continue
       let value = next[name]
-      if (value == null) patchHostProp(dom, name, value, curr[name], isSvg, select, false)
+      if (value != null || isSkippedHostProp(name, select)) continue
+      let attr = resolveHostAttr(name, isSvg)
+      if (attr !== null) {
+        if (!isSvg && isDirectHtmlStringAttr(attr)) {
+          dom.removeAttribute(attr)
+        } else {
+          patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+        }
+      }
     }
   }
   for (let name in next) {
-    if (skipHostProp(name, select)) continue
+    if (name === 'children' || name === 'class' || name === 'mix') continue
     let value = next[name]
     if (value == null) continue
-    let prev = curr === EMPTY_PROPS ? undefined : curr[name]
-    if (value !== prev) patchHostProp(dom, name, value, prev, isSvg, select, hydrating)
+    let prev = isMount ? undefined : curr[name]
+    if (value === prev || isSkippedHostProp(name, select)) continue
+    let attr = resolveHostAttr(name, isSvg)
+    if (attr !== null) {
+      if (!hydrating && !isSvg && typeof value === 'string' && isDirectHtmlStringAttr(attr)) {
+        dom.setAttribute(attr, value)
+      } else {
+        patchHostProp(dom, name, attr, value, prev, isSvg, select, hydrating, localTag)
+      }
+    }
   }
 
   if (select && wasMultiple !== select.multiple && next.value == null) {
@@ -2351,14 +3547,14 @@ function isHydrationPropertyProp(localName: string, name: string): boolean {
 function patchHostProp(
   dom: Element,
   name: string,
+  attr: string,
   value: unknown,
   prev: unknown,
   isSvg: boolean,
   select: HTMLSelectElement | null,
   hydrating: boolean,
+  localTag: string,
 ): void {
-  let attr = name === 'style' ? 'style' : normalizeAttributeName(name, isSvg)
-
   if (value == null) {
     if (
       (name === 'value' || name === 'checked') &&
@@ -2393,30 +3589,41 @@ function patchHostProp(
         return
       }
       let prevStyle = name === 'style' && isStyleObject(prev) ? prev : undefined
-      if (!prevStyle && name === 'style') dom.removeAttribute('style')
+      if (!prevStyle && name === 'style' && (prev !== undefined || dom.hasAttribute('style'))) {
+        dom.removeAttribute('style')
+      }
       patchStyleObject(dom, prevStyle, value)
       return
     }
   }
 
-  let localName = dom.localName
-  value = sanitizeUrlAttribute(localName, attr, value)
+  if (isSvg) {
+    value = sanitizeUrlAttribute(localTag || dom.localName, attr, value)
+  } else if (
+    EXEC_URL_ATTR.has(attr) ||
+    (attr === 'data' && (localTag || dom.localName) === 'object')
+  ) {
+    value = sanitizeUrlValue(value)
+  }
 
   if (select && name === 'value') {
     setSelectValue(select, value)
     return
   }
 
-  if (hydrating && typeof value !== 'function' && !isHydrationPropertyProp(localName, name)) {
-    let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
-    let ns = getSvgAttributeNamespace(attr, isSvg)
-    let localAttr = ns ? attr.slice(attr.indexOf(':') + 1) : attr
-    if (stringify) {
-      let current = ns ? dom.getAttributeNS(ns, localAttr) : dom.getAttribute(localAttr)
-      if (current === String(value)) return
-    } else {
-      let present = ns ? dom.hasAttributeNS(ns, localAttr) : dom.hasAttribute(localAttr)
-      if (present === value) return
+  if (hydrating && typeof value !== 'function') {
+    let localName = localTag || dom.localName
+    if (!isHydrationPropertyProp(localName, name)) {
+      let stringify = typeof value !== 'boolean' || shouldStringifyBooleanAttribute(attr)
+      let ns = getSvgAttributeNamespace(attr, isSvg)
+      let localAttr = ns ? attr.slice(attr.indexOf(':') + 1) : attr
+      if (stringify) {
+        let current = ns ? dom.getAttributeNS(ns, localAttr) : dom.getAttribute(localAttr)
+        if (current === String(value)) return
+      } else {
+        let present = ns ? dom.hasAttributeNS(ns, localAttr) : dom.hasAttribute(localAttr)
+        if (present === value) return
+      }
     }
   }
 
@@ -2459,15 +3666,22 @@ export function isStyleObject(value: unknown): value is Record<string, unknown> 
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isUnitlessCssProp(key: string): boolean {
+  let cached = unitlessCssCache.get(key)
+  if (cached !== undefined) return cached
+  let unitless =
+    key.startsWith('--') ||
+    NUMERIC_CSS_PROP.test(key.replace(VENDOR_STYLE_PREFIX, '').replace(/-/g, ''))
+  if (unitlessCssCache.size < 256) unitlessCssCache.set(key, unitless)
+  return unitless
+}
+
 export function normalizeCssValue(key: string, value: unknown): string | undefined {
+  if (typeof value === 'string') return value
   if (value == null) return undefined
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return undefined
-    if (
-      value !== 0 &&
-      !key.startsWith('--') &&
-      !NUMERIC_CSS_PROP.test(key.replace(VENDOR_STYLE_PREFIX, '').replace(/-/g, ''))
-    ) {
+    if (value !== 0 && !isUnitlessCssProp(key)) {
       return `${value}px`
     }
   }
@@ -2475,7 +3689,8 @@ export function normalizeCssValue(key: string, value: unknown): string | undefin
 }
 
 function toInlineStyleValue(name: string, value: unknown): string | undefined {
-  if (typeof value === 'boolean') return undefined
+  if (typeof value === 'string') return value
+  if (value == null || typeof value === 'boolean') return undefined
   if (Array.isArray(value)) return value.join(', ')
   return normalizeCssValue(name, value)
 }
@@ -2485,15 +3700,8 @@ function setInlineStyle(style: CSSStyleDeclaration, name: string, value: string)
     if (value) style.setProperty(name, value)
     else style.removeProperty(name)
   } else {
+    if (BLOCKED_STYLE_PROPS.has(name) || name in Object.prototype) return
     let record = style as unknown as Record<string, unknown>
-    if (
-      name === 'cssText' ||
-      name === 'length' ||
-      name === 'parentRule' ||
-      typeof record[name] === 'function'
-    ) {
-      return
-    }
     try {
       record[name] = value
     } catch {}
@@ -2548,6 +3756,14 @@ function patchStyleObject(
     return
   }
 
+  if (!curr) {
+    for (let name in next) {
+      let value = toInlineStyleValue(name, next[name])
+      if (value !== undefined) setInlineStyle(style, name, value)
+    }
+    return
+  }
+
   for (let name in curr) {
     if (
       next[name] !== curr[name] &&
@@ -2559,9 +3775,11 @@ function patchStyleObject(
   }
 
   for (let name in next) {
-    if (curr && next[name] === curr[name]) continue
-    let value = toInlineStyleValue(name, next[name])
-    if (value !== undefined && value !== toInlineStyleValue(name, curr?.[name])) {
+    let nextRaw = next[name]
+    let currRaw = curr[name]
+    if (nextRaw === currRaw) continue
+    let value = toInlineStyleValue(name, nextRaw)
+    if (value !== undefined && value !== toInlineStyleValue(name, currRaw)) {
       setInlineStyle(style, name, value)
     }
   }
@@ -2604,11 +3822,7 @@ export function isAllowedHostPropName(name: string): boolean {
   return !!name && name !== '__proto__' && name !== 'outerHTML' && !UNSAFE_PROP.test(name)
 }
 
-export function sanitizeUrlAttribute(tagName: string, attrName: string, value: unknown): unknown {
-  let lower = attrName.toLowerCase()
-  if (!EXEC_URL_ATTR.has(lower) && !(lower === 'data' && tagName.toLowerCase() === 'object')) {
-    return value
-  }
+function sanitizeUrlValue(value: unknown): unknown {
   let str = String(value)
   if (str.length > 0) {
     let c = str.charCodeAt(0)
@@ -2617,6 +3831,14 @@ export function sanitizeUrlAttribute(tagName: string, attrName: string, value: u
   }
   // Browsers ignore leading C0 controls and spaces, plus tabs and newlines within URL schemes.
   return /^javascript:/i.test(str.replace(/^[\0- ]+|[\r\n\t]/g, '')) ? BLOCKED_JS_URL : value
+}
+
+export function sanitizeUrlAttribute(tagName: string, attrName: string, value: unknown): unknown {
+  let lower = attrName.toLowerCase()
+  if (!EXEC_URL_ATTR.has(lower) && !(lower === 'data' && tagName.toLowerCase() === 'object')) {
+    return value
+  }
+  return sanitizeUrlValue(value)
 }
 
 const HTML_RENAMES: Record<string, string> = {

@@ -1,5 +1,5 @@
 import type { MixinDescriptor, MixinType } from './mixin.ts'
-import { DIRECT_EVENT, type ElementProps } from '../vnode.ts'
+import { DIRECT_EVENT, getAbortError, type ElementProps } from '../vnode.ts'
 import type { EnsureEvent, EventMap } from '../event-types.ts'
 
 type SignaledListener<event extends Event> = (
@@ -20,12 +20,23 @@ export type OnMixinDescriptor = {
 
 type OnArguments = OnMixinDescriptor['args']
 
+export type DirectEventState = OnBinding | OnBinding[]
+
+export type CleanupChainNode = {
+  kind: string
+  _cleanup?: number
+  _parent?: CleanupChainNode
+}
+
 export type DirectEventSync = (
   dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
+  bindings: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
-) => OnBinding[] | undefined
+  owner?: CleanupChainNode,
+) => DirectEventState | undefined
+
+let reentryError: DOMException | undefined
 
 // EventTarget retains the object identity across renders and calls handleEvent on dispatch.
 export class OnBinding {
@@ -33,18 +44,26 @@ export class OnBinding {
   capture: boolean
   handler: OnArguments[1]
   controller?: AbortController
+  owner?: CleanupChainNode
 
-  constructor(args: OnArguments) {
+  constructor(args: OnArguments, owner?: CleanupChainNode) {
     this.type = args[0]
     this.handler = args[1]
     this.capture = !!args[2]
+    this.owner = owner
   }
 
   handleEvent(event: Event) {
-    this.controller?.abort(new DOMException('', 'EventReentry'))
-    this.controller = new AbortController()
-    let handler = this.handler
-    void handler(event, this.controller.signal)
+    if (this.controller) {
+      this.controller.abort((reentryError ??= new DOMException('', 'EventReentry')))
+    }
+    let controller = (this.controller = new AbortController())
+    for (let cur = this.owner; cur && cur.kind !== 'root'; cur = cur._parent) {
+      let prev = cur._cleanup ?? 0
+      if ((prev & 1) !== 0) break
+      cur._cleanup = prev | 1
+    }
+    void this.handler(event, controller.signal)
   }
 
   attach(node: Element) {
@@ -56,8 +75,10 @@ export class OnBinding {
   }
 
   abort() {
-    this.controller?.abort(new DOMException('', 'AbortError'))
-    this.controller = undefined
+    if (this.controller) {
+      this.controller.abort(getAbortError())
+      this.controller = undefined
+    }
   }
 
   update(node: Element | undefined, args: OnArguments, abortOnRebind = false) {
@@ -72,35 +93,70 @@ export class OnBinding {
   }
 }
 
+function bindOrUpdate(
+  binding: OnBinding | undefined,
+  dom: Element,
+  args: OnArguments,
+  owner?: CleanupChainNode,
+): OnBinding {
+  if (binding) {
+    binding.owner = owner
+    binding.update(dom, args, true)
+    return binding
+  }
+  let next = new OnBinding(args, owner)
+  next.attach(dom)
+  return next
+}
+
 function syncDirectEvents(
   dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
+  state: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
   detach: boolean,
-): OnBinding[] | undefined {
-  let count = descriptors?.length ?? 0
-  if (!count && !bindings) return undefined
-  bindings ??= []
-  if (descriptors) {
-    for (let i = 0; i < count; i++) {
-      let args = descriptors[i].args
-      let binding = bindings[i]
-      if (binding) binding.update(dom, args, true)
-      else {
-        binding = bindings[i] = new OnBinding(args)
-        binding.attach(dom)
+  owner?: CleanupChainNode,
+): DirectEventState | undefined {
+  let list = Array.isArray(descriptors) ? descriptors : null
+  let count = !descriptors ? 0 : list ? list.length : 1
+  if (count === 0) {
+    if (!state) return undefined
+    if (Array.isArray(state)) {
+      for (let i = 0; i < state.length; i++) {
+        if (detach) state[i].detach(dom)
+        state[i].abort()
       }
+    } else {
+      if (detach) state.detach(dom)
+      state.abort()
     }
+    return undefined
+  }
+
+  // Fast path: single on() with inline OnBinding storage (0 array allocations).
+  if (count === 1 && !Array.isArray(state)) {
+    return bindOrUpdate(
+      state,
+      dom,
+      list ? list[0].args : (descriptors as OnMixinDescriptor).args,
+      owner,
+    )
+  }
+
+  let bindings = state ? (Array.isArray(state) ? state : [state]) : new Array<OnBinding>(count)
+  for (let i = 0; i < count; i++) {
+    bindings[i] = bindOrUpdate(
+      bindings[i],
+      dom,
+      list ? list[i].args : (descriptors as OnMixinDescriptor).args,
+      owner,
+    )
   }
   for (let i = count; i < bindings.length; i++) {
     if (detach) bindings[i].detach(dom)
     bindings[i].abort()
   }
-  if (count) {
-    bindings.length = count
-    return bindings
-  }
-  return undefined
+  bindings.length = count
+  return bindings
 }
 
 const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => {

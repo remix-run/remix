@@ -18,7 +18,25 @@ export function createFileMatcher(
   let allowDirectories = options.allowDirectories ?? true
   let allowMissing = options.allowMissing ?? true
 
-  if (!containsGlobSyntax(pattern)) {
+  // Leading path segments shared with `rootDir` name real directories, so glob
+  // characters in them (e.g. the parentheses in `app (copy)`) are literal. Only
+  // the rest of the pattern is treated as a glob.
+  let rootSegments = normalizeFilePath(rootDir).split('/')
+  let patternSegments = resolvedPatternPath.split('/')
+  let literalSegmentCount = 0
+  while (
+    literalSegmentCount < rootSegments.length &&
+    patternSegments[literalSegmentCount] === rootSegments[literalSegmentCount]
+  ) {
+    literalSegmentCount++
+  }
+  let literalPrefix = patternSegments.slice(0, literalSegmentCount).join('/')
+  let globPattern = resolvedPatternPath.slice(literalPrefix.length)
+  let escapedLiteralPrefix = literalPrefix.replace(/["*?[\]{}()!+@|]/g, '\\$&')
+
+  // When the shared segments needed escaping, their glob characters must not make a plain path
+  // look like a glob, so only the rest of the pattern is checked.
+  if (!containsGlobSyntax(escapedLiteralPrefix === literalPrefix ? pattern : globPattern)) {
     try {
       resolvedPatternPath = normalizeFilePath(fs.realpathSync(resolvedPatternPath))
     } catch (error) {
@@ -38,7 +56,7 @@ export function createFileMatcher(
     return (filePath) => filePath === resolvedPatternPath
   }
 
-  let globMatcher = picomatch(resolvedPatternPath, { dot: true })
+  let globMatcher = picomatch(escapedLiteralPrefix + globPattern, { dot: true })
   return (filePath) => globMatcher(filePath)
 }
 

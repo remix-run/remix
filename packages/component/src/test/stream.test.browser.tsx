@@ -1887,6 +1887,72 @@ describe('stream', () => {
       expect(spanMatches?.[0]).not.toBe(spanMatches?.[2])
     })
 
+    it('emits styles in every server render when reusing cached rules', async () => {
+      let unfrozen = { color: 'darkcyan', padding: 4 }
+      let frozen = Object.freeze({
+        color: 'darkslateblue',
+        margin: 2,
+        '&:hover': Object.freeze({ color: 'steelblue' }),
+      })
+
+      let first = await renderToString(
+        <div>
+          <span mix={css(unfrozen)}>One</span>
+          <em mix={css(frozen)}>Two</em>
+          <b mix={css({ color: 'darkslateblue', margin: 2, '&:hover': { color: 'steelblue' } })}>
+            Three
+          </b>
+        </div>,
+      )
+      let second = await renderToString(
+        <div>
+          <span mix={css(unfrozen)}>One</span>
+          <em mix={css(frozen)}>Two</em>
+          <b mix={css({ color: 'darkslateblue', margin: 2, '&:hover': { color: 'steelblue' } })}>
+            Three
+          </b>
+        </div>,
+      )
+
+      let spanClass = first.match(/<span class="(rmxc-[a-z0-9]+)"/)?.[1]
+      let emClass = first.match(/<em class="(rmxc-[a-z0-9]+)"/)?.[1]
+      expect(spanClass).toBeDefined()
+      expect(emClass).toBeDefined()
+
+      for (let html of [first, second]) {
+        expect(html).toContain(`<span class="${spanClass}">One</span>`)
+        expect(html).toContain(`<em class="${emClass}">Two</em>`)
+        expect(html).toContain(`<b class="${emClass}">Three</b>`)
+        expect(html.match(new RegExp(`data-rmx-style="${spanClass}"`, 'g'))?.length).toBe(1)
+        expect(html.match(new RegExp(`data-rmx-style="${emClass}"`, 'g'))?.length).toBe(1)
+        expect(html).toContain('color: darkcyan;')
+        expect(html).toContain('color: darkslateblue;')
+      }
+    })
+
+    it('renders the current values of a style object mutated between server renders', async () => {
+      let styles = { color: 'darkkhaki' }
+      let first = await renderToString(<div mix={[css(styles)]}>Styled</div>)
+      styles.color = 'darkorchid'
+      let second = await renderToString(<div mix={[css(styles)]}>Styled</div>)
+
+      expect(first).toContain('color: darkkhaki;')
+      expect(second).toContain('color: darkorchid;')
+      expect(second).not.toContain('darkkhaki')
+    })
+
+    it('renders the current values of a shallowly frozen style with a mutated nested rule', async () => {
+      let hover = { color: 'firebrick' }
+      let styles = Object.freeze({ '&:hover': hover })
+      let first = await renderToString(<div mix={[css(styles)]}>Styled</div>)
+      hover.color = 'seagreen'
+      let second = await renderToString(<div mix={[css(styles)]}>Styled</div>)
+
+      expect(first).toContain('color: firebrick;')
+      expect(second).toContain('color: seagreen;')
+      expect(second).not.toContain('firebrick')
+    })
+
     it('repeats selector-addressed styles in each frame template that uses them', async () => {
       // Each frame owns its style rules independently on the client (per-frame
       // refcounted adoption), so every frame template must carry the full set
