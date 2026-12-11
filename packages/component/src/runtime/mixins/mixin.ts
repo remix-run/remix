@@ -435,11 +435,17 @@ class MixinBeforeRemoveLifecycleEvent extends MixinLifecycleEvent {
   }
 }
 
+// Sharing an empty prototype keeps listener tables compact in V8 without inheriting
+// names like "constructor" or the __proto__ setter from Object.prototype.
+const listenerPrototype = Object.freeze(Object.create(null))
+
 // Plain-JS EventTarget for per-slot mixin lifecycle events: avoids allocating a
 // native DOM `EventTarget` wrapper and crossing into C++ on every custom mixin host.
 class MixinEventTarget {
-  #listeners: Record<string, MixinListenerEntry | MixinListenerEntry[] | undefined> =
-    Object.create(null)
+  #listeners: Record<
+    string,
+    EventListener | MixinListenerEntry | MixinListenerEntry[] | undefined
+  > = Object.create(listenerPrototype)
 
   addEventListener(
     type: string,
@@ -452,7 +458,14 @@ class MixinEventTarget {
     if (signal?.aborted) return
 
     let existing = this.#listeners[type]
-    if (existing) {
+    if (!existing && typeof listener === 'function' && !capture && !once && !signal) {
+      this.#listeners[type] = listener
+      return
+    }
+    if (typeof existing === 'function') {
+      if (existing === listener && !capture) return
+      existing = { listener: existing, capture: false, once: false }
+    } else if (existing) {
       if (Array.isArray(existing)) {
         for (let i = 0; i < existing.length; i++) {
           if (existing[i].listener === listener && existing[i].capture === capture) return
@@ -487,6 +500,10 @@ class MixinEventTarget {
     let existing = this.#listeners[type]
     if (!existing) return
     let capture = typeof options === 'boolean' ? options : !!options?.capture
+    if (typeof existing === 'function') {
+      if (existing === listener && !capture) this.#listeners[type] = undefined
+      return
+    }
     if (!Array.isArray(existing)) {
       if (existing.listener === listener && existing.capture === capture) {
         existing.removed = true
@@ -515,6 +532,10 @@ class MixinEventTarget {
   dispatchEvent(event: Event | MixinLifecycleEvent): boolean {
     let existing = this.#listeners[event.type]
     if (!existing) return !event.defaultPrevented
+    if (typeof existing === 'function') {
+      invokeMixinListener(existing, event as Event)
+      return !event.defaultPrevented
+    }
     if (!Array.isArray(existing)) {
       if (existing.once) {
         existing.removed = true
@@ -574,7 +595,7 @@ class MixinEventTarget {
           existing[i].removed = true
           existing[i].signalCleanup?.()
         }
-      } else {
+      } else if (typeof existing !== 'function') {
         existing.removed = true
         existing.signalCleanup?.()
       }
@@ -744,13 +765,16 @@ export function createMixin<
 
 type SchedulerPhaseType = 'beforeUpdate' | 'commit'
 
+const EMPTY_RUNNERS: MixinSlot[] = []
+Object.freeze(EMPTY_RUNNERS)
+
 class HostMixinRuntime implements MixinRuntime {
   readonly driver = mixinDriver
   readonly frame: FrameHandle
   readonly element: MixinElement<Element, ElementProps>
   #scheduler: Scheduler
   #parent: VNodeParent
-  #runners: MixinSlot[] = []
+  #runners: MixinSlot[] = EMPTY_RUNNERS
   #activeCount = 0
   #active: MixinSlot | undefined
   #boundNode: Element | undefined
@@ -1038,7 +1062,9 @@ class HostMixinRuntime implements MixinRuntime {
           this.#active = undefined
         }
         if (prev) enqueueMixinCommit(this.#scheduler, COMMIT_SLOT_REMOVE, this, prev)
-        this.#runners[index] = slot
+        // Writing index zero on an empty array reserves extra capacity for every single-mixin host.
+        if (this.#runners === EMPTY_RUNNERS) this.#runners = [slot]
+        else this.#runners[index] = slot
       }
       this.#active = slot
       let result: unknown
