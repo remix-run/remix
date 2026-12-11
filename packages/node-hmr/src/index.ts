@@ -8,10 +8,12 @@ import { createHmrSupervisor } from './lib/runner.ts'
  */
 export interface RunOptions {
   /**
-   * Configures the parent-owned EventSource server used to coordinate browser HMR, or disables it
-   * with `false`. Enabled with default options when omitted or set to `true`.
+   * Configures the parent-owned EventSource channel used to coordinate browser HMR, or disables it
+   * with `false`. Pass `'fetch'` (or `{ mode: 'fetch', ... }`) to handle the stream through
+   * `runner.fetch(request)` instead of starting a separate HTTP server. Enabled with default
+   * standalone server options when omitted or set to `true`.
    */
-  browserHmrChannel?: boolean | BrowserHmrChannelOptions
+  browserHmrChannel?: boolean | 'server' | 'fetch' | BrowserHmrChannelOptions
   /** Working directory used to resolve the entry path and relative watch options. (`process.cwd()`) */
   cwd?: string
   /** Arguments passed to the entry module after the entry path. */
@@ -27,14 +29,36 @@ export interface RunOptions {
 /**
  * Browser HMR event stream options hosted by the parent process.
  */
-export interface BrowserHmrChannelOptions {
-  /** Hostname for the browser HMR event server. (`'127.0.0.1'`) */
-  host?: string
-  /** Port for the browser HMR event server. Uses an available ephemeral port when omitted. */
-  port?: number
-  /** URL pathname for the browser HMR event stream. (`'/hmr'`) */
-  pathname?: string
-}
+export type BrowserHmrChannelOptions =
+  | {
+      /** Host a standalone HTTP server for the browser HMR event stream. (`'server'`) */
+      mode?: 'server'
+      /** Hostname for the browser HMR event server. (`'127.0.0.1'`) */
+      host?: string
+      /** Port for the browser HMR event server. Uses an available ephemeral port when omitted. */
+      port?: number
+      /** URL pathname for the browser HMR event stream. (`'/hmr'`) */
+      pathname?: string
+      /**
+       * Public URL or path advertised to browser HMR clients (for example `'/hmr'` when an
+       * external reverse proxy routes that path to this server). Defaults to the server's
+       * `http://<host>:<port><pathname>` URL.
+       */
+      publicUrl?: string
+    }
+  | {
+      /**
+       * Serve the browser HMR event stream through `runner.fetch()` on the same origin instead
+       * of starting a separate HTTP server.
+       */
+      mode: 'fetch'
+      /** URL pathname matched by `runner.fetch()`. (`'/__remix_hmr'`) */
+      pathname?: string
+      /**
+       * Public URL or path advertised to browser HMR clients. Defaults to `pathname`.
+       */
+      publicUrl?: string
+    }
 
 /**
  * File watching options for a Node HMR runner.
@@ -66,6 +90,18 @@ export interface NodeHmrRunner {
    * @returns A promise that resolves once the runner has stopped.
    */
   close(): Promise<void>
+  /**
+   * Handles HTTP requests owned by the HMR runner, such as the browser HMR event stream when
+   * `browserHmrChannel` is configured with `mode: 'fetch'`.
+   *
+   * Present only when the runner owns HTTP endpoints to serve (such as `mode: 'fetch'`). Returns
+   * `null` for requests it does not handle so callers can fall through to their app or proxy fetch
+   * handler.
+   *
+   * @param request Incoming HTTP request.
+   * @returns A `Response` if handled by the runner, or `null` otherwise.
+   */
+  fetch?(request: Request): Response | null
   /**
    * Current server generation, incremented after every accepted hot update or process restart.
    */
@@ -172,6 +208,13 @@ export function createHmrReadyFetch(
  * @param options Runner options.
  * @returns A runner handle for the supervised process.
  */
+export function run(
+  entry: string,
+  options: RunOptions & {
+    browserHmrChannel: 'fetch' | Extract<BrowserHmrChannelOptions, { mode: 'fetch' }>
+  },
+): NodeHmrRunner & { fetch(request: Request): Response | null }
+export function run(entry: string, options?: RunOptions): NodeHmrRunner
 export function run(entry: string, options: RunOptions = {}): NodeHmrRunner {
   let supervisor = createHmrSupervisor({
     browserHmrChannel: normalizeBrowserHmrChannelOptions(options.browserHmrChannel),
@@ -189,10 +232,20 @@ export function run(entry: string, options: RunOptions = {}): NodeHmrRunner {
     console.error(error)
   })
 
+  let supervisorFetch = supervisor.fetch
+
   return {
     close() {
       return supervisor.stop()
     },
+
+    ...(supervisorFetch
+      ? {
+          fetch(request: Request) {
+            return supervisorFetch(request)
+          },
+        }
+      : undefined),
 
     get generation() {
       return supervisor.generation
@@ -222,9 +275,20 @@ function normalizeBrowserHmrChannelOptions(
   options: RunOptions['browserHmrChannel'],
 ): BrowserHmrChannelOptions | null {
   if (options === false) return null
-  if (options === undefined || options === true) return {}
+  if (options === undefined || options === true || options === 'server') return {}
+  if (options === 'fetch') return { mode: 'fetch' }
 
-  if (options.port !== undefined) {
+  if (options.pathname !== undefined && !options.pathname.startsWith('/')) {
+    throw new TypeError(
+      `Invalid browser HMR channel pathname: ${options.pathname} (must start with '/')`,
+    )
+  }
+
+  if (options.publicUrl !== undefined && options.publicUrl.trim() === '') {
+    throw new TypeError('Invalid browser HMR channel publicUrl: must be a non-empty string')
+  }
+
+  if (options.mode !== 'fetch' && options.port !== undefined) {
     assertValidPort(options.port)
   }
 

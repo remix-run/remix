@@ -12,6 +12,7 @@ import { watch, type FSWatcher } from 'chokidar'
 
 import {
   type BrowserHmrFileEvent,
+  defaultBrowserHmrFetchPathname,
   defaultBrowserHmrPathname,
   type BrowserHmrEvent,
   type HmrEventPayload,
@@ -162,11 +163,19 @@ export function getSupervisorWatchEvents(supervisor: object): EventEmitter | und
   return watchEventsBySupervisor.get(supervisor)
 }
 
-interface BrowserHmrChannelOptions {
-  host?: string
-  port?: number
-  pathname?: string
-}
+type BrowserHmrChannelOptions =
+  | {
+      mode?: 'server'
+      host?: string
+      port?: number
+      pathname?: string
+      publicUrl?: string
+    }
+  | {
+      mode: 'fetch'
+      pathname?: string
+      publicUrl?: string
+    }
 
 interface NodeHmrWatchOptions {
   ignore?: readonly string[]
@@ -218,13 +227,18 @@ export function createHmrSupervisor(options: {
   shutdownTimeoutMs?: number
   watch?: NodeHmrWatchOptions
 }): {
+  fetch?(request: Request): Response | null
   readonly generation: number
   ready(): Promise<void>
   start(): Promise<void>
   stop(signal?: NodeJS.Signals): Promise<void>
 } {
-  let browserHmrEventChannel: BrowserHmrEventChannel | null = null
-  let browserHmrEventChannelPromise: Promise<BrowserHmrEventChannel | null> | undefined
+  let browserHmrEventChannel: BrowserHmrEventChannel | null =
+    options.browserHmrChannel?.mode === 'fetch'
+      ? createBrowserHmrFetchChannel(options.browserHmrChannel)
+      : null
+  let browserHmrEventChannelPromise: Promise<BrowserHmrEventChannel | null> | undefined =
+    browserHmrEventChannel ? Promise.resolve(browserHmrEventChannel) : undefined
   let state: SupervisorState = { status: 'idle' }
   let watchEventFlushTimer: NodeJS.Timeout | undefined
   let resolveRun: (() => void) | undefined
@@ -884,8 +898,10 @@ export function createHmrSupervisor(options: {
   async function getBrowserHmrEventChannel(): Promise<BrowserHmrEventChannel | null> {
     if (options.browserHmrChannel === null) return null
     if (browserHmrEventChannel) return browserHmrEventChannel
+    if (options.browserHmrChannel.mode === 'fetch') return null
 
-    browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(options.browserHmrChannel).then(
+    let serverOptions = options.browserHmrChannel
+    browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(serverOptions).then(
       (channel) => {
         browserHmrEventChannel = channel
         return channel
@@ -1008,7 +1024,16 @@ export function createHmrSupervisor(options: {
     await stopPromise
   }
 
+  let browserHmrFetch = browserHmrEventChannel?.fetch
   let supervisor = {
+    ...(browserHmrFetch
+      ? {
+          fetch(request: Request): Response | null {
+            return browserHmrFetch(request)
+          },
+        }
+      : undefined),
+
     get generation() {
       return serverGeneration
     },
@@ -1040,7 +1065,8 @@ export function createHmrSupervisor(options: {
 }
 
 interface BrowserHmrEventChannel {
-  close(): Promise<void>
+  close(): Promise<void> | void
+  fetch?(request: Request): Response | null
   send(payload: HmrEventPayload): void
   url: string
 }
@@ -1050,13 +1076,171 @@ interface HmrEventClient {
   send(payload: HmrEventPayload): void
 }
 
+const browserHmrHeartbeatIntervalMs = 30_000
+const browserHmrConnectedComment = ': connected\n\n'
+const browserHmrHeartbeatComment = ': heartbeat\n\n'
+const browserHmrEventHeaders = {
+  'Cache-Control': 'no-cache',
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'X-Accel-Buffering': 'no',
+} as const
+
+function createBrowserHmrEventHub() {
+  let clients = new Set<HmrEventClient>()
+  let closed = false
+
+  return {
+    get closed() {
+      return closed
+    },
+
+    connect(sink: { close(): void; write(chunk: string): void }): () => void {
+      if (closed) {
+        sink.close()
+        return () => {}
+      }
+
+      let active = true
+      let heartbeat = setInterval(() => {
+        if (!active) return
+        sink.write(browserHmrHeartbeatComment)
+      }, browserHmrHeartbeatIntervalMs)
+      heartbeat.unref()
+
+      let disconnect = () => {
+        if (!active) return
+        active = false
+        clearInterval(heartbeat)
+        clients.delete(client)
+      }
+
+      let client: HmrEventClient = {
+        close() {
+          if (!active) return
+          disconnect()
+          sink.close()
+        },
+        send(payload) {
+          if (!active) return
+          sink.write(formatServerSentEvent(payload))
+        },
+      }
+
+      clients.add(client)
+      try {
+        sink.write(browserHmrConnectedComment)
+      } catch {
+        disconnect()
+      }
+      return disconnect
+    },
+
+    close() {
+      if (closed) return
+      closed = true
+      for (let client of clients) {
+        client.close()
+      }
+      clients.clear()
+    },
+
+    send(payload: HmrEventPayload) {
+      for (let client of clients) {
+        client.send(payload)
+      }
+    },
+  }
+}
+
+export function createBrowserHmrFetchChannel(
+  options: { pathname?: string; publicUrl?: string } = {},
+): BrowserHmrEventChannel & { fetch(request: Request): Response | null } {
+  let pathname = options.pathname ?? defaultBrowserHmrFetchPathname
+  let url = options.publicUrl ?? pathname
+  let hub = createBrowserHmrEventHub()
+  let encoder = new TextEncoder()
+
+  return {
+    close() {
+      hub.close()
+    },
+
+    fetch(request) {
+      if (request.method !== 'GET') return null
+
+      let requestUrl = new URL(request.url)
+      if (requestUrl.pathname !== pathname) return null
+
+      if (hub.closed) {
+        return new Response(null, { status: 204 })
+      }
+
+      let disconnect: (() => void) | undefined
+      let removeAbortListener: (() => void) | undefined
+      let cleanup = () => {
+        removeAbortListener?.()
+        removeAbortListener = undefined
+        disconnect?.()
+        disconnect = undefined
+      }
+
+      let stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let closeStream = () => {
+            cleanup()
+            try {
+              controller.close()
+            } catch {
+              // Already closed or cancelled.
+            }
+          }
+
+          if (request.signal.aborted) {
+            closeStream()
+            return
+          }
+
+          request.signal.addEventListener('abort', closeStream, { once: true })
+          removeAbortListener = () => {
+            request.signal.removeEventListener('abort', closeStream)
+          }
+          disconnect = hub.connect({
+            close: closeStream,
+            write(chunk) {
+              try {
+                controller.enqueue(encoder.encode(chunk))
+              } catch {
+                closeStream()
+              }
+            },
+          })
+        },
+        cancel() {
+          cleanup()
+        },
+      })
+
+      return new Response(stream, {
+        headers: browserHmrEventHeaders,
+        status: 200,
+      })
+    },
+
+    send(payload) {
+      hub.send(payload)
+    },
+
+    url,
+  }
+}
+
 export async function createBrowserHmrEventChannel(
-  options: BrowserHmrChannelOptions,
-): Promise<BrowserHmrEventChannel> {
+  options: Extract<BrowserHmrChannelOptions, { mode?: 'server' }>,
+): Promise<Omit<BrowserHmrEventChannel, 'close'> & { close(): Promise<void> }> {
   let host = options.host ?? '127.0.0.1'
   let pathname = options.pathname ?? defaultBrowserHmrPathname
   let port = options.port ?? 0
-  let clients = new Set<HmrEventClient>()
+  let hub = createBrowserHmrEventHub()
   let server: Server
 
   server = createServer((request, response) => {
@@ -1080,58 +1264,38 @@ export async function createBrowserHmrEventChannel(
 
     response.writeHead(200, {
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-cache',
+      ...browserHmrEventHeaders,
       Connection: 'keep-alive',
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'X-Accel-Buffering': 'no',
     })
     response.flushHeaders()
 
-    let heartbeat = setInterval(() => {
-      response.write(': heartbeat\n\n')
-    }, 30_000)
-    heartbeat.unref()
-
-    let client: HmrEventClient = {
+    let disconnect = hub.connect({
       close() {
-        clearInterval(heartbeat)
         response.end()
-        clients.delete(client)
       },
-      send(payload) {
-        response.write(formatServerSentEvent(payload))
+      write(chunk) {
+        response.write(chunk)
       },
-    }
-
-    clients.add(client)
-    response.once('close', () => {
-      clearInterval(heartbeat)
-      clients.delete(client)
     })
-    response.write(': connected\n\n')
+    response.once('close', disconnect)
   })
 
-  let url = await listen(server, {
+  let serverUrl = await listen(server, {
     host,
     pathname,
     port,
     serverName: 'node HMR browser channel',
   })
+  let url = options.publicUrl ?? serverUrl
 
   return {
     async close() {
-      for (let client of clients) {
-        client.close()
-      }
-      clients.clear()
-
+      hub.close()
       await closeServer(server)
     },
 
     send(payload) {
-      for (let client of clients) {
-        client.send(payload)
-      }
+      hub.send(payload)
     },
 
     url,
