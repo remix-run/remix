@@ -7,7 +7,7 @@
     "tmp": "^0.2.5"
   },
   "devDependencies": {
-    "@types/bun": "^1.1.6",
+    "@types/bun": "1.4.5",
     "@types/tmp": "^0.2.6",
     "typescript": "catalog:"
   },
