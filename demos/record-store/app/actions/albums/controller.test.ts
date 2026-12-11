@@ -107,6 +107,53 @@ describe('albums handlers', () => {
     assertFirstCoverPreload(html)
   })
 
+  it('renders only the catalog fragment for catalog frame requests', async () => {
+    let response = await router.fetch('https://remix.run/albums/genre/rock?sort=title', {
+      headers: { 'X-Remix-Frame': 'true', 'X-Remix-Target': 'catalog' },
+    })
+
+    assert.equal(response.status, 200)
+    assert.ok(response.headers.get('Vary')?.includes('X-Remix-Target'))
+    let html = await response.text()
+    assert.ok(!html.includes('<html'))
+    assert.ok(!html.includes('Browse Records'))
+    assertContains(html, 'Rock (6)')
+    assertContains(html, '/albums/genre/rock?sort=price')
+    assert.deepEqual(
+      [...html.matchAll(/data-rmx-key="([^"]+)"/g)].map((match) => match[1]),
+      [
+        'corrosion-bloom',
+        'dial-up-heartbreak',
+        'magnetic-northline',
+        'no-sleep-at-channel-nine',
+        'overpass-stereo',
+        'shred-till-dawn',
+      ],
+    )
+  })
+
+  it('renders the full browse page around the catalog frame for documents', async () => {
+    let response = await router.fetch('https://remix.run/albums/genre/rock?sort=title')
+
+    assert.equal(response.status, 200)
+    let html = await response.text()
+    assertContains(html, 'Browse Records')
+    assertContains(html, 'data-rmx-target="catalog"')
+    assertContains(html, 'Rock (6)')
+    assert.equal(html.match(/data-rmx-key="[^"]+"/)?.[0], 'data-rmx-key="corrosion-bloom"')
+  })
+
+  it('returns a 404 fragment for unknown catalog genres', async () => {
+    let response = await router.fetch('https://remix.run/albums/genre/polka', {
+      headers: { 'X-Remix-Frame': 'true', 'X-Remix-Target': 'catalog' },
+    })
+
+    assert.equal(response.status, 404)
+    let html = await response.text()
+    assert.ok(!html.includes('<html'))
+    assertContains(html, 'No records found in the "polka" category.')
+  })
+
   it('shows a custom record without tracks or related records', async () => {
     let album = await db.find(albums, 7)
     assert.ok(album)

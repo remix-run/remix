@@ -5,6 +5,7 @@ import { getContext } from 'remix/middleware/async-context'
 import { getCspNonce } from 'remix/middleware/csp'
 
 import { getAssetEntry } from '../middleware/asset-entry.ts'
+import { getTheme } from '../utils/context.ts'
 
 export interface DocumentProps {
   title?: string
@@ -20,7 +21,8 @@ export function Document(handle: Handle<DocumentProps>) {
     let nonce = getCspNonce(getContext())
 
     return (
-      <html lang="en">
+      // The theme toggle owns data-theme after hydration, so navigations keep its live value.
+      <html lang="en" data-theme={getTheme()} data-rmx-preserve-attrs="data-theme">
         <head>
           <meta charSet="UTF-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -39,8 +41,8 @@ export function Document(handle: Handle<DocumentProps>) {
           mix={css({
             fontFamily: 'system-ui, -apple-system, sans-serif',
             lineHeight: 1.6,
-            color: '#333',
-            background: '#f5f5f5',
+            color: 'var(--text)',
+            background: 'var(--page)',
           })}
         >
           {children}

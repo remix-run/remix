@@ -2,8 +2,9 @@ import type { Handle, RemixNode } from 'remix/component'
 import { css } from 'remix/component'
 
 import { routes } from '../routes.ts'
-import { getCurrentUserSafely } from '../utils/context.ts'
+import { getCurrentUserSafely, getTheme } from '../utils/context.ts'
 import { Document } from './document.tsx'
+import { ThemeToggle } from './public/theme-toggle.tsx'
 
 const containerStyle = css({ maxWidth: '1200px', margin: '0 auto', padding: '0 20px' })
 
@@ -92,7 +93,8 @@ export function Layout(handle: Handle<LayoutProps>) {
                     Account
                   </a>
                   {user.role === 'admin' ? (
-                    <a data-rmx-prefetch="intent" href={routes.admin.index.href()}>
+                    // Leave the storefront shell with a full document load.
+                    <a data-rmx-document href={routes.admin.index.href()}>
                       Admin
                     </a>
                   ) : null}
@@ -118,6 +120,7 @@ export function Layout(handle: Handle<LayoutProps>) {
                   </a>
                 </>
               )}
+              <ThemeToggle theme={getTheme()} />
             </nav>
           </div>
         </header>
