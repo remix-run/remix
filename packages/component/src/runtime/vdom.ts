@@ -123,6 +123,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   #updateVNode: CommittedComponentNode | undefined
   #updateDomParent: ParentNode | undefined
   #tasks: Task[] | undefined
+  #pendingUpdate: Promise<AbortSignal> | undefined
   #updateBound: (() => Promise<AbortSignal>) | undefined
   #queueTaskBound: ((task: Task) => void) | undefined
   #contextObj: Context<C> | undefined
@@ -194,13 +195,16 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
         `Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`,
       )
     }
+    if (this.#pendingUpdate) return this.#pendingUpdate
     let queue = this.#updateQueue
     let vnode = this.#updateVNode
     let domParent = this.#updateDomParent
-    return new Promise((resolve) => {
+    let promise = new Promise<AbortSignal>((resolve) => {
       ;(this.#tasks ??= []).push(resolve)
       queue.enqueue(vnode, domParent)
     })
+    this.#pendingUpdate = promise
+    return promise
   }
 
   setVParent(vParent: VNodeParent): void {
@@ -248,6 +252,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
       console.warn('render called after component was removed, potential application memory leak')
       return null
     }
+    this.#pendingUpdate = undefined
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
@@ -288,12 +293,18 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   remove(): Array<() => void> {
     if (this.#removed) return EMPTY_TASKS
     this.#removed = true
+    this.#pendingUpdate = undefined
     this.#connectedController?.abort()
     if (this.#renderController) {
       this.#renderController.abort()
       this.#renderController = undefined
     }
+    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
     return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
+  }
+
+  clearPendingUpdate(): void {
+    this.#pendingUpdate = undefined
   }
 
   setScheduleUpdate(queue: UpdateQueue, vnode: object, domParent: ParentNode): void {
@@ -736,22 +747,37 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         setActiveSchedulerUpdateParents(updateParents)
         dispatchPhase('beforeUpdate', updateParents)
 
-        for (let [vnode, domParent] of batch) {
-          let skipped = false
-          for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-            if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-              skipped = true
-              break
+        let hadFailure = false
+        try {
+          for (let [vnode, domParent] of batch) {
+            let skipped = false
+            for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+              if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
+                skipped = true
+                break
+              }
+            }
+            if (skipped) continue
+            if (!trackCascadingUpdate(vnode)) {
+              hadFailure = true
+              return
+            }
+            try {
+              let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+              if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+              restoreAncestorSelect(domParent)
+            } catch (error) {
+              hadFailure = true
+              dispatchError(error)
             }
           }
-          if (skipped) continue
-          if (!trackCascadingUpdate(vnode)) return
-          try {
-            let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
-            if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
-            restoreAncestorSelect(domParent)
-          } catch (error) {
-            dispatchError(error)
+        } finally {
+          if (hadFailure) {
+            for (let vnode of batch.keys()) {
+              if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
+                vnode._handle.clearPendingUpdate()
+              }
+            }
           }
         }
 
@@ -1815,7 +1841,7 @@ function reconcileRaw(
       if (typeof type === 'string') {
         if (curr && (curr.kind !== 'host' || curr.type !== type)) break replaceNode
         let hostProps = parseHostProps(props)
-        let svg = type === 'svg' ? true : type === 'foreignObject' ? false : vParent._svg
+        let svg = type === 'svg' ? true : vParent._svg
         if (!curr && cursor) {
           let c = cursor.current
           if (!c || c === anchor || c.nodeType !== 1 || (c as Element).localName === 'style') {
@@ -2107,6 +2133,9 @@ function reconcileRawHost(
   let dispatchInline = false
   let patched = false
   let lowerTag = svg ? tag : tag.toLowerCase()
+  // `svg` is this element's own namespace. A foreignObject stays an SVG element; only its children
+  // switch back to HTML, so the context they read from `_svg` is false.
+  let childSvg = svg && tag !== 'foreignObject'
   let committed: CommittedHostNode
 
   try {
@@ -2115,7 +2144,7 @@ function reconcileRawHost(
       curr.key = key
       curr.props = hostProps
       curr._parent = vParent
-      curr._svg = svg
+      curr._svg = childSvg
       curr._ctx = vParent._ctx
       committed = curr
     } else {
@@ -2167,7 +2196,7 @@ function reconcileRawHost(
           bindParent = domParent
         }
       }
-      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, svg)
+      committed = new CommittedHostVNode(tag, key, hostProps, dom, vParent, childSvg)
     }
 
     let resolved: RuntimeHostProps
@@ -2305,8 +2334,7 @@ function reconcileRawHost(
     if (aux) {
       aux.mix?.bind(committed, context, reclaimed, bindParent)
       if (curr && (reclaimed ? aux.mix?.driver.shouldDispatchInline(dom) : dispatchInline)) {
-        let mixRuntime = aux.mix
-        scheduler.enqueueCommitPhase([() => mixRuntime?.dispatchUpdate('commit')])
+        aux.mix?.enqueueCommitUpdate()
       }
     }
 
@@ -3277,6 +3305,7 @@ const ATTR_FALLBACK = new Set([
   'rowSpan',
   'colSpan',
   'role',
+  'id',
   'popover',
   'translate',
 ])
@@ -3353,6 +3382,16 @@ function resolveClassName(props: ElementProps, extra?: string): string | undefin
   return extra ? (cls ? `${cls} ${extra}` : extra) : cls
 }
 
+function isDirectHtmlStringAttr(attr: string): boolean {
+  return (
+    attr.startsWith('data-') ||
+    attr.startsWith('aria-') ||
+    attr === 'role' ||
+    attr === 'tabindex' ||
+    attr === 'id'
+  )
+}
+
 /**
  * Patches DOM attributes and selected properties from old props to new props.
  *
@@ -3412,7 +3451,11 @@ export function patchHostProps(
       if (value != null || isSkippedHostProp(name, select)) continue
       let attr = resolveHostAttr(name, isSvg)
       if (attr !== null) {
-        patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+        if (!isSvg && isDirectHtmlStringAttr(attr)) {
+          dom.removeAttribute(attr)
+        } else {
+          patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+        }
       }
     }
   }
@@ -3424,7 +3467,11 @@ export function patchHostProps(
     if (value === prev || isSkippedHostProp(name, select)) continue
     let attr = resolveHostAttr(name, isSvg)
     if (attr !== null) {
-      patchHostProp(dom, name, attr, value, prev, isSvg, select, hydrating, localTag)
+      if (!hydrating && !isSvg && typeof value === 'string' && isDirectHtmlStringAttr(attr)) {
+        dom.setAttribute(attr, value)
+      } else {
+        patchHostProp(dom, name, attr, value, prev, isSvg, select, hydrating, localTag)
+      }
     }
   }
 

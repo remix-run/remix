@@ -14,13 +14,16 @@ export class RequestLifecycle {
   #finished = false
   #closed = false
   #observing = false
-  #onEnd: ((res: NodeServerResponse) => void) | undefined
+  #onEnd: ((res: NodeServerResponse, closed: boolean) => void) | undefined
   #res: NodeServerResponse | undefined
   responseReader: ReadableStreamDefaultReader<Uint8Array> | undefined
 
   constructor()
-  constructor(onEnd: (res: NodeServerResponse) => void, res: NodeServerResponse)
-  constructor(onEnd?: (res: NodeServerResponse) => void, res?: NodeServerResponse) {
+  constructor(onEnd: (res: NodeServerResponse, closed: boolean) => void, res: NodeServerResponse)
+  constructor(
+    onEnd?: (res: NodeServerResponse, closed: boolean) => void,
+    res?: NodeServerResponse,
+  ) {
     this.#onEnd = onEnd
     this.#res = res
   }
@@ -57,7 +60,7 @@ export class RequestLifecycle {
       this.#finished = true
     })
     res.once('close', () => this.close())
-    if (res.destroyed) {
+    if (isNodeResponseClosed(res)) {
       this.close()
     }
   }
@@ -79,8 +82,8 @@ export class RequestLifecycle {
   }
 
   isAbortError(error: unknown): boolean {
-    if (isRequestAbortReason(error)) return true
     if (!this.#aborted) return false
+    if (isRequestAbortReason(error)) return true
     if (this.#controller !== undefined) return error === this.#controller.signal.reason
     return this.#hasAbortReason && error === this.#abortReason
   }
@@ -106,9 +109,15 @@ export class RequestLifecycle {
       let res = this.#res
       this.#onEnd = undefined
       this.#res = undefined
-      onEnd(res)
+      onEnd(res, this.#closed)
     }
   }
+}
+
+export function isNodeResponseClosed(res: NodeServerResponse): boolean {
+  if (res.destroyed || res.closed) return true
+  let h2Stream = (res as http2.Http2ServerResponse).stream
+  return h2Stream !== undefined && (h2Stream.destroyed || h2Stream.closed)
 }
 
 export function isRequestAlreadyAborted(req: NodeServerRequest): boolean {

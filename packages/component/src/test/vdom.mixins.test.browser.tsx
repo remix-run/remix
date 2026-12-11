@@ -1328,4 +1328,361 @@ describe('vnode mixins', () => {
     expect('mix' in seenProps!).toBe(false)
     root.dispose()
   })
+
+  it('preserves EventTarget semantics for custom mixin lifecycle and dispatched events', () => {
+    let calls: string[] = []
+    let ac = new AbortController()
+    let dispatchedResult: boolean | undefined
+
+    let withEventTargetSemantics = createMixin((handle) => {
+      let duplicate = () => calls.push('dup')
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener('insert', duplicate)
+      handle.addEventListener(
+        'insert',
+        { handleEvent: () => calls.push('object-listener') },
+        { once: true },
+      )
+      handle.addEventListener('insert', () => calls.push('aborted-before-insert'), {
+        signal: ac.signal,
+      })
+      let removed = () => calls.push('removed')
+      handle.addEventListener('insert', removed)
+      handle.removeEventListener('insert', removed)
+
+      handle.addEventListener('remove', (event) => {
+        calls.push('remove-first')
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener('remove', () => calls.push('remove-skipped'))
+
+      // Test handle.dispatchEvent with a native cancelable Event and stopImmediatePropagation
+      let nativeType = 'custom' as unknown as 'insert'
+      handle.addEventListener(nativeType, (event) => {
+        calls.push('custom-1')
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      })
+      handle.addEventListener(nativeType, () => calls.push('custom-2'))
+      dispatchedResult = handle.dispatchEvent(new Event('custom', { cancelable: true }))
+
+      ac.abort()
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={withEventTargetSemantics()} />)
+    root.flush()
+
+    expect(dispatchedResult).toBe(false)
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener'])
+
+    root.render(null)
+    root.flush()
+    expect(calls).toEqual(['custom-1', 'dup', 'object-listener', 'remove-first'])
+    root.dispose()
+  })
+
+  it('isolates listener errors and still completes sibling listeners and teardown cleanup', () => {
+    let calls: string[] = []
+    let reported: unknown[] = []
+    let firstSignal: AbortSignal | undefined
+    let secondSignal: AbortSignal | undefined
+    let onWindowError = (event: ErrorEvent) => {
+      event.preventDefault()
+      reported.push(event.error)
+    }
+    window.addEventListener('error', onWindowError)
+
+    try {
+      let firstMixin = createMixin((handle) => {
+        firstSignal = handle.signal
+        handle.addEventListener('insert', () => {
+          calls.push('first-insert-throws')
+          throw new Error('insert boom')
+        })
+        handle.addEventListener('insert', () => calls.push('first-insert-sibling'))
+        handle.addEventListener('remove', () => {
+          calls.push('first-remove-throws')
+          throw new Error('remove boom')
+        })
+        handle.addEventListener('remove', () => calls.push('first-remove-sibling'))
+        return () => handle.element
+      })
+
+      let secondMixin = createMixin((handle) => {
+        secondSignal = handle.signal
+        handle.addEventListener('insert', () => calls.push('second-insert'))
+        handle.addEventListener('remove', () => calls.push('second-remove'))
+        return () => handle.element
+      })
+
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      root.render(<div mix={[firstMixin(), secondMixin()]} />)
+      root.flush()
+
+      expect(calls).toEqual(['first-insert-throws', 'first-insert-sibling', 'second-insert'])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom'])
+
+      root.render(null)
+      root.flush()
+
+      expect(calls).toEqual([
+        'first-insert-throws',
+        'first-insert-sibling',
+        'second-insert',
+        'first-remove-throws',
+        'first-remove-sibling',
+        'second-remove',
+      ])
+      expect(reported.map((e) => (e as Error).message)).toEqual(['insert boom', 'remove boom'])
+      expect(firstSignal?.aborted).toBe(true)
+      expect(secondSignal?.aborted).toBe(true)
+      root.dispose()
+    } finally {
+      window.removeEventListener('error', onWindowError)
+    }
+  })
+
+  it('handles edge cases in dispatchEvent, non-cancelable lifecycle events, and re-entrant once listeners', () => {
+    let results: Record<string, unknown> = {}
+    let onceCalls = 0
+    let frozenCalls = 0
+
+    let edgeCases = createMixin((handle) => {
+      // dispatchEvent before any listeners are registered returns !event.defaultPrevented
+      results.noListenersFresh = handle.dispatchEvent(new Event('empty'))
+      let canceled = new Event('empty', { cancelable: true })
+      canceled.preventDefault()
+      results.noListenersPrevented = handle.dispatchEvent(canceled)
+
+      // Lifecycle events are non-cancelable and do not leak internal own properties
+      handle.addEventListener('insert', (event) => {
+        event.preventDefault()
+        results.insertCancelable = event.cancelable
+        results.insertDefaultPrevented = event.defaultPrevented
+        results.insertOwnKeys = Object.keys(event)
+      })
+
+      // Re-entrant dispatch does not fire a { once: true } listener twice when the list shrinks to 1
+      let reentrant = 'reentrant' as unknown as 'insert'
+      let first = () => {
+        handle.removeEventListener(reentrant, first)
+        handle.dispatchEvent(new Event('reentrant'))
+      }
+      handle.addEventListener(reentrant, first)
+      handle.addEventListener(
+        reentrant,
+        () => {
+          onceCalls++
+        },
+        { once: true },
+      )
+      handle.dispatchEvent(new Event('reentrant'))
+
+      // Native Event dispatch does not leave own stopImmediatePropagation property and handles frozen events
+      let nativeType = 'native-clean' as unknown as 'insert'
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      handle.addEventListener(nativeType, () => {
+        frozenCalls++
+      })
+      let cleanEvent = new Event('native-clean')
+      handle.dispatchEvent(cleanEvent)
+      results.hasOwnStopAfterDispatch = Object.hasOwn(cleanEvent, 'stopImmediatePropagation')
+
+      let frozenEvent = Object.freeze(new Event('native-clean'))
+      handle.dispatchEvent(frozenEvent)
+
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={edgeCases()} />)
+    root.flush()
+
+    expect(results.noListenersFresh).toBe(true)
+    expect(results.noListenersPrevented).toBe(false)
+    expect(results.insertCancelable).toBe(false)
+    expect(results.insertDefaultPrevented).toBe(false)
+    expect(results.insertOwnKeys).not.toContain('stoppedImmediate')
+    expect(onceCalls).toBe(1)
+    expect(results.hasOwnStopAfterDispatch).toBe(false)
+    expect(frozenCalls).toBe(4)
+    root.dispose()
+  })
+
+  it('preserves FIFO insert and remove commit order across batched sibling hosts', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', (event) => {
+        events.push(`insert:${current}:${event.node.tagName}:${event.key ?? ''}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['insert:a:DIV:a', 'insert:b:DIV:b', 'insert:c:DIV:c'])
+
+    events = []
+    root.render(<div />)
+    root.flush()
+
+    expect(events).toEqual(['remove:a', 'remove:b', 'remove:c'])
+    root.dispose()
+  })
+
+  it('coalesces concurrent handle.update() calls on a mixin host and resolves both callers', async () => {
+    let renders = 0
+    let trigger: (() => Promise<AbortSignal>) | undefined
+
+    let counter = createMixin<HTMLDivElement>((handle) => {
+      trigger = handle.update
+      return () => {
+        renders++
+        return <handle.element data-renders={String(renders)} />
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={counter()} />)
+    root.flush()
+
+    expect(renders).toBe(1)
+    invariant(trigger)
+    let first = trigger()
+    let second = trigger()
+    expect(first).toBe(second)
+
+    let [s1, s2] = await Promise.all([first, second])
+    expect(s1).toBe(s2)
+    expect(s1.aborted).toBe(false)
+    expect(renders).toBe(2)
+    expect(container.querySelector('div')?.getAttribute('data-renders')).toBe('2')
+
+    root.dispose()
+    expect(s1.aborted).toBe(true)
+  })
+
+  it('preserves FIFO order across interleaved insert, inline commit, and remove ops', () => {
+    let events: string[] = []
+    let track = createMixin<HTMLDivElement, [label: string]>((handle) => {
+      let current = ''
+      handle.addEventListener('insert', () => {
+        events.push(`insert:${current}`)
+      })
+      handle.addEventListener('commit', () => {
+        events.push(`commit:${current}`)
+      })
+      handle.addEventListener('remove', () => {
+        events.push(`remove:${current}`)
+      })
+      return (label) => {
+        current = label
+        return handle.element
+      }
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div>
+        <div key="b" mix={track('b')} />
+        <div key="d" mix={track('d')} />
+      </div>,
+    )
+    root.flush()
+
+    events = []
+    root.render(
+      <div>
+        <div key="a" mix={track('a')} />
+        <div key="b" mix={track('b')} />
+        <div key="c" mix={track('c')} />
+      </div>,
+    )
+    root.flush()
+
+    expect(events).toEqual(['remove:d', 'insert:a', 'commit:b', 'insert:c'])
+    root.dispose()
+  })
+
+  it('fires inline commit when a newly added mixin slot registers a commit listener in insert', () => {
+    let events: string[] = []
+    let passive = createMixin<HTMLDivElement>((handle) => () => handle.element)
+    let dynamicCommit = createMixin<HTMLDivElement>((handle) => {
+      handle.addEventListener('insert', () => {
+        events.push('insert')
+        handle.addEventListener('commit', () => {
+          events.push('commit')
+        })
+      })
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={passive()} />)
+    root.flush()
+
+    root.render(<div mix={dynamicCommit()} />)
+    root.flush()
+
+    expect(events).toEqual(['insert', 'commit'])
+    root.dispose()
+  })
+
+  it('omits inherited prototype properties and preserves own __proto__ in mixin props', () => {
+    let seen: Record<string, unknown> | undefined
+    let inspect = createMixin<HTMLDivElement>((handle) => (props) => {
+      seen = props
+      return handle.element
+    })
+
+    let protoPayload = { safe: true }
+    let props = Object.create({ inherited: 'should-not-copy' }) as Record<string, unknown>
+    props.title = 'ok'
+    props.mix = inspect()
+    Object.defineProperty(props, '__proto__', {
+      value: protoPayload,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(createElement('div', props))
+    root.flush()
+
+    invariant(seen)
+    expect(seen.title).toBe('ok')
+    expect('inherited' in seen).toBe(false)
+    expect(Object.getPrototypeOf(seen)).toBe(Object.prototype)
+    expect(Object.hasOwn(seen, '__proto__')).toBe(true)
+    expect(Object.getOwnPropertyDescriptor(seen, '__proto__')?.value).toBe(protoPayload)
+    root.dispose()
+  })
 })

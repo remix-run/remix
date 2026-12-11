@@ -31,9 +31,31 @@ export type CSSMixinDescriptor =
   | MixinDescriptor<Element, [styles: CSSProps], ElementProps>
   | MixinDescriptor<Element, [styles: string], ElementProps>
 
-const clientStyleCache: StyleCache = new Map()
-const styleObjectCache = new WeakMap<object, StyleEntry>()
+// Bounded LRU cache shared across renders within a module instance. Per-render collectors
+// (used by SSR to emit <style> tags) are checked first so a single render never regenerates
+// rules it already collected, and oversized serialized styles bypass the shared cache so large
+// dynamic values (such as data URLs) cannot pin memory across requests.
+const STYLE_RULE_CACHE_LIMIT = 2000
+const MAX_CACHED_STYLE_LENGTH = 4096
+const styleRuleCache: StyleCache = new Map()
+const styleObjectCache = new WeakMap<object, { key: string; entry: StyleEntry }>()
 const EMPTY_STYLE_ENTRY: StyleEntry = { selector: '', css: '' }
+
+function isDeeplyImmutableStyle(obj: object): boolean {
+  if (!Object.isFrozen(obj)) return false
+  let proto = Object.getPrototypeOf(obj)
+  if (proto !== Object.prototype && proto !== null) return false
+  if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') return false
+  for (let key of Object.keys(obj)) {
+    let desc = Object.getOwnPropertyDescriptor(obj, key)
+    if (!desc || !('value' in desc)) return false
+    let value = desc.value
+    if (typeof value === 'object' && value !== null && !isDeeplyImmutableStyle(value)) {
+      return false
+    }
+  }
+  return true
+}
 
 type FrameStyleRuntime = {
   styleCache?: StyleCache
@@ -69,7 +91,7 @@ const flatKeys: string[] = []
 
 function flatStyleEqual(a: CSSProps | string, b: CSSProps | string, depth = 0): boolean {
   if (typeof a === 'string' || typeof b === 'string') return a === b
-  if (a === b) return Object.isFrozen(a)
+  if (a === b) return depth === 0 && styleObjectCache.has(a)
   let base = depth << 3
   let n = 0
   for (let k in a) {
@@ -83,8 +105,9 @@ function flatStyleEqual(a: CSSProps | string, b: CSSProps | string, depth = 0): 
     if (bv === undefined) continue
     if (m === n || k !== flatKeys[base + m]) return false
     let av = a[k]
-    if (
-      av !== bv &&
+    if (av === bv) {
+      if (isStyleObject(av) && !isDeeplyImmutableStyle(av)) return false
+    } else if (
       !(
         depth === 0 &&
         isStyleObject(av) &&
@@ -104,7 +127,7 @@ function applyStyleSlot(
   prevSelector: string,
   prevGen: number,
   styleManager: StyleManagerLike | undefined,
-  styleCache: StyleCache,
+  styleCache: StyleCache | undefined,
   styleGeneration: number,
 ): string {
   let entry = processStyleClass(styles, styleCache)
@@ -129,7 +152,7 @@ export class DirectCssState {
   #syncOne(
     nextStyles: CSSProps | string,
     styleManager: StyleManagerLike | undefined,
-    styleCache: StyleCache,
+    styleCache: StyleCache | undefined,
     styleGeneration: number,
   ): string {
     this.styleManager = styleManager
@@ -166,7 +189,7 @@ export class DirectCssState {
       return false
     }
 
-    let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(frame)
+    let { styleManager, styleCache } = getFrameStyleRuntime(frame)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
     let combined = this.#syncOne(
       list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0],
@@ -233,7 +256,7 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
   })
 
   return (styles, props) => {
-    let { styleManager, styleCache = clientStyleCache } = getFrameStyleRuntime(handle.frame)
+    let { styleManager, styleCache } = getFrameStyleRuntime(handle.frame)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
     let selector = applyStyleSlot(
       styles,
@@ -412,22 +435,30 @@ function isEmptyStyle(styles: CSSProps): boolean {
   return true
 }
 
-export function processStyleClass(styles: CSSProps | string, cache: StyleCache): StyleEntry {
+export function processStyleClass(styles: CSSProps | string, cache?: StyleCache): StyleEntry {
   // Template text is a string, which can't key the frozen style object cache.
   let frozenStyles =
-    cache === clientStyleCache && typeof styles !== 'string' && Object.isFrozen(styles)
-      ? styles
-      : undefined
+    typeof styles === 'object' && styles !== null && Object.isFrozen(styles) ? styles : undefined
   if (frozenStyles) {
     let cached = styleObjectCache.get(frozenStyles)
-    if (cached) return cached
+    if (cached) {
+      if (cache) cache.set(cached.key, cached.entry)
+      return cached.entry
+    }
   }
   if (typeof styles === 'string' ? !styles.trim() : isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
 
-  // Key by the serialized styles so a cache hit skips hashing and rule generation.
+  // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
+  // picking up changes to unfrozen or shallowly frozen objects mutated in place.
   let serialized = JSON.stringify(styles)
-  let entry = cache.get(serialized)
-  if (!entry) {
+  let entry = cache?.get(serialized)
+  if (entry) return entry
+
+  entry = styleRuleCache.get(serialized)
+  if (entry) {
+    styleRuleCache.delete(serialized)
+    styleRuleCache.set(serialized, entry)
+  } else {
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = {
       selector,
@@ -436,8 +467,18 @@ export function processStyleClass(styles: CSSProps | string, cache: StyleCache):
           ? ruleToCss(`.${selector}`, styles)
           : styleToCss(styles, `.${selector}`),
     }
-    cache.set(serialized, entry)
+    if (serialized.length <= MAX_CACHED_STYLE_LENGTH) {
+      if (styleRuleCache.size >= STYLE_RULE_CACHE_LIMIT) {
+        let oldest = styleRuleCache.keys().next()
+        if (!oldest.done) styleRuleCache.delete(oldest.value)
+      }
+      styleRuleCache.set(serialized, entry)
+    }
   }
-  if (frozenStyles) styleObjectCache.set(frozenStyles, entry)
+
+  if (frozenStyles && isDeeplyImmutableStyle(frozenStyles)) {
+    styleObjectCache.set(frozenStyles, { key: serialized, entry })
+  }
+  if (cache) cache.set(serialized, entry)
   return entry
 }

@@ -382,6 +382,36 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('updates styles when a nested rule inside a shallowly frozen style object is mutated', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let childRule = { color: 'rgb(200, 10, 20)' }
+    let frozenOuter = Object.freeze({ span: childRule })
+
+    root.render(
+      <div mix={css(frozenOuter)}>
+        <span>Child</span>
+      </div>,
+    )
+    root.flush()
+    let span = container.querySelector('span')
+    invariant(span)
+    expect(getComputedStyle(span).color).toBe('rgb(200, 10, 20)')
+
+    childRule.color = 'rgb(20, 10, 200)'
+    root.render(
+      <div mix={css(frozenOuter)}>
+        <span>Child</span>
+      </div>,
+    )
+    root.flush()
+    expect(getComputedStyle(span).color).toBe('rgb(20, 10, 200)')
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {
