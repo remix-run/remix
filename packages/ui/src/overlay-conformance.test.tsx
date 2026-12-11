@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from '@remix-run/test'
 import { createRoot, on, Portal, type Handle, type RemixNode } from '@remix-run/component'
 
+import * as autocomplete from './autocomplete.tsx'
 import * as combobox from './combobox.tsx'
 import * as dialog from './dialog.ts'
 import * as menu from './menu.tsx'
@@ -807,6 +808,109 @@ describe('combobox overlay behavior', () => {
 
   it('keeps data-open until the closing animation finishes', async (t) => {
     let overlay = mountCombobox()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
+    let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('closed'))
+    expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+    expect(getComputedStyle(document.documentElement).overflow).toBe('hidden')
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+  })
+})
+
+function AutocompleteExample() {
+  return () => (
+    <>
+      <button id="outside">Outside</button>
+      <autocomplete.Context>
+        <div>
+          <input id="trigger" aria-label="Framework" mix={autocomplete.input()} name="framework" />
+          <autocomplete.Portal>
+            <autocomplete.PopoverContext>
+              <div id="surface" mix={autocomplete.popover()}>
+                <div aria-label="Frameworks" mix={autocomplete.list()}>
+                  <div mix={autocomplete.option({ value: 'Remix' })}>Remix</div>
+                  <div mix={autocomplete.option({ value: 'React' })}>React</div>
+                </div>
+              </div>
+            </autocomplete.PopoverContext>
+          </autocomplete.Portal>
+        </div>
+      </autocomplete.Context>
+    </>
+  )
+}
+
+function mountAutocomplete() {
+  let { container, root } = mount(<AutocompleteExample />)
+  let trigger = get(container, '#trigger')
+  return {
+    root,
+    trigger,
+    surface: get(document.body, '#surface'),
+    outside: get(container, '#outside'),
+    async open() {
+      trigger.focus()
+      key(trigger, 'ArrowDown')
+      await settle(root)
+    },
+  } satisfies Overlay
+}
+
+describe('autocomplete overlay behavior', () => {
+  it('has no axe violations in content and controls while open', async (t) => {
+    let overlay = mountAutocomplete()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    expect(await accessibilityViolations()).toEqual([])
+  })
+
+  it('keeps focus on the input while open and after close', async (t) => {
+    let overlay = mountAutocomplete()
+    overlay.trigger.focus()
+    await overlay.open()
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(true)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => {
+      expect(overlay.surface.hasAttribute('data-open')).toBe(false)
+      expect(document.activeElement).toBe(overlay.trigger)
+    })
+  })
+
+  it('dismisses on an outside press', async (t) => {
+    let overlay = mountAutocomplete()
+    await overlay.open()
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(true))
+    pressOutside(overlay.outside)
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+  })
+
+  it('locks page scrolling and restores it on close', async (t) => {
+    let overlay = mountAutocomplete()
+    let overflow = getComputedStyle(document.documentElement).overflow
+    await overlay.open()
+    await t.waitFor(() =>
+      expect(getComputedStyle(document.documentElement).overflow).toBe('hidden'),
+    )
+    pressEscape()
+    await settle(overlay.root)
+    await t.waitFor(() => expect(overlay.surface.hasAttribute('data-open')).toBe(false))
+    expect(getComputedStyle(document.documentElement).overflow).toBe(overflow)
+  })
+
+  it('keeps data-open until the closing animation finishes', async (t) => {
+    let overlay = mountAutocomplete()
     await overlay.open()
     await t.waitFor(() => expect(overlay.surface.getAttribute('data-state')).toBe('open'))
     let animation = overlay.surface.animate({ opacity: [1, 0] }, { duration: 10000 })
