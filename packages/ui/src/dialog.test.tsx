@@ -1389,6 +1389,86 @@ describe('dialog', () => {
     await t.waitFor(() => expect(get(container, '[data-popup]').matches('[data-open]')).toBe(false))
   })
 
+  it('stops cancelling page touch drags when a dialog closes with an open popup', async (t) => {
+    let api: dialog.DialogRef | undefined
+    let open = true
+    function NestedTouchPopup(handle: Handle) {
+      return () => (
+        <dialog.Context
+          defaultOpen
+          ref={(value) => {
+            api = value
+          }}
+        >
+          <button mix={dialog.trigger()}>Open dialog</button>
+          <dialog.Portal>
+            <dialog.SurfaceContext>
+              <div aria-label="Touch dialog" mix={dialog.surface()}>
+                <popover.Context>
+                  <button mix={popover.anchor({ placement: 'bottom-start' })}>Open popup</button>
+                  <popover.Portal>
+                    <popover.SurfaceContext>
+                      <div
+                        data-touch-popup
+                        mix={popover.surface({
+                          open,
+                          onHide() {
+                            open = false
+                            void handle.update()
+                          },
+                        })}
+                      >
+                        <button>Popup action</button>
+                      </div>
+                    </popover.SurfaceContext>
+                  </popover.Portal>
+                </popover.Context>
+              </div>
+            </dialog.SurfaceContext>
+          </dialog.Portal>
+        </dialog.Context>
+      )
+    }
+    function dragPage() {
+      document.body.dispatchEvent(
+        Object.assign(new Event('touchstart', { bubbles: true }), {
+          touches: [{ clientX: 200, clientY: 200 }],
+        }),
+      )
+      let move = Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+        touches: [{ clientX: 200, clientY: 150 }],
+      })
+      document.body.dispatchEvent(move)
+      document.body.dispatchEvent(
+        Object.assign(new Event('touchend', { bubbles: true }), {
+          touches: [],
+        }),
+      )
+      return move
+    }
+    let { root } = render(<NestedTouchPopup />)
+    await t.waitFor(() =>
+      expect(document.querySelector('[data-touch-popup]')?.matches('[data-open]')).toBe(true),
+    )
+    expect(dragPage().defaultPrevented).toBe(true)
+    api?.close()
+    root.flush()
+    await t.waitFor(() => expect(document.querySelectorAll('[data-open]').length).toBe(0))
+    expect(dragPage().defaultPrevented).toBe(false)
+    api?.show()
+    root.flush()
+    await t.waitFor(() =>
+      expect(document.querySelector('[aria-label="Touch dialog"]')?.matches('[data-open]')).toBe(
+        true,
+      ),
+    )
+    expect(document.querySelector('[data-touch-popup]')?.matches('[data-open]')).toBe(false)
+    expect(dragPage().defaultPrevented).toBe(true)
+    root.render(null)
+    root.flush()
+    expect(dragPage().defaultPrevented).toBe(false)
+  })
+
   it('keeps a detached popup in the dialog focus boundary and closes it with its owner', async (t) => {
     let api: dialog.DialogRef | undefined
     let overflow = getComputedStyle(document.documentElement).overflow
