@@ -1,0 +1,15 @@
+drop table if exists products_fts;
+drop table if exists analytics_counters;
+drop table if exists wishlist_items;
+drop table if exists wishlist_lists;
+drop table if exists order_items;
+drop table if exists orders;
+drop table if exists cart_items;
+drop table if exists users;
+drop table if exists meta;
+drop table if exists image_sources;
+drop table if exists products;
+drop table if exists subcategories;
+drop table if exists subcollections;
+drop table if exists categories;
+drop table if exists collections;

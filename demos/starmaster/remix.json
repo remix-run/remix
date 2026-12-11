@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/remix/schema/remix.json",
+  "assets": {
+    "rootDir": "../..",
+    "basePath": "/assets",
+    "mounts": {
+      "app": "demos/starmaster/app",
+      "npm": "node_modules",
+      "packages": "packages"
+    },
+    "allowFiles": ["demos/starmaster/app/routes.ts", "demos/starmaster/app/**/public/**"],
+    "allowPackages": ["remix"],
+    "denyFiles": ["demos/starmaster/app/**/*.test.*"]
+  },
+  "db": {
+    "adapter": {
+      "type": "sqlite",
+      "filename": "./db/starmaster.sqlite",
+      "foreignKeys": true
+    },
+    "migrations": {
+      "directory": "./db/migrations"
+    }
+  },
+  "test": {
+    "playwright": {
+      "configFile": "./playwright.config.ts"
+    }
+  }
+}
