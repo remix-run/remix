@@ -19,7 +19,6 @@ const autoHighlightExample = await loadExample('autocomplete/auto-highlight')
 const asyncExample = await loadExample('autocomplete/async')
 const inlineExample = await loadExample('autocomplete/inline')
 const highlightPreviewExample = await loadExample('autocomplete/highlight-preview')
-const readOnlyExample = await loadExample('autocomplete/read-only')
 
 const anatomyCode = await highlightSource(`
   import * as autocomplete from '@remix-run/ui/autocomplete'
@@ -142,7 +141,6 @@ const typeDefinitions = {
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
-  readOnly?: boolean
   ref?: (handle: AutocompleteHandle) => void
   value?: string
 }`,
@@ -285,15 +283,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         </p>
         <Example id="highlight-preview-example" example={highlightPreviewExample} />
       </Section>
-      <Section id="read-only" title="Read-only and disabled">
-        <p>
-          Use <code>readOnly</code> when users should be able to focus, select, and copy the value
-          without editing it or opening suggestions. Use <code>disabled</code> when the control
-          should be non-interactive and excluded from form submission. Both disable{' '}
-          <code>clear()</code>.
-        </p>
-        <Example id="read-only-example" example={readOnlyExample} />
-      </Section>
       <Section id="accessibility" title="Accessibility">
         <ul>
           <li>
@@ -374,9 +363,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           <ApiEntry name="disabled" type="boolean" defaultValue="false">
             Disables the input and clear controls.
           </ApiEntry>
-          <ApiEntry name="readOnly" type="boolean" defaultValue="false">
-            Keeps the input focusable and selectable while preventing edits and popup opening.
-          </ApiEntry>
           <ApiEntry name="announcement" type="string">
             Polite screen-reader status message rendered in an always-mounted visually hidden live
             region.
@@ -426,9 +412,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="disabled" type="true | absent">
             Provider or host disabled state.
-          </ApiEntry>
-          <ApiEntry name="readOnly" type="true | absent">
-            Provider or host read-only state.
           </ApiEntry>
         </ApiTable>
         <h3 id="portal-reference">Portal</h3>

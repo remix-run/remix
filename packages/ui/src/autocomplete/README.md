@@ -116,7 +116,6 @@ Options:
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
 - `disabled`: disables the input and clear controls.
-- `readOnly`: keeps the input focusable and selectable while preventing edits and popup opening.
 - `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).
 - `name`: applied to the input for native form submission.
 - `ref`: receives an `AutocompleteHandle` with `value`, `isOpen`, `activeOptionId`, `id`, `open()`, and `close()`.

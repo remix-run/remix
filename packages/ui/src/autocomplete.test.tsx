@@ -74,6 +74,7 @@ const DEFAULT_ITEMS: FilterableItem[] = [
 type TestAutocompleteProps = Omit<AutocompleteContextProps, 'children'> & {
   items?: FilterableItem[]
   popoverOptions?: AutocompletePopoverOptions
+  readOnly?: boolean
   showClear?: boolean
   showEmpty?: boolean
   showStatus?: string | null
@@ -88,6 +89,7 @@ function FilterableAutocomplete(handle: Handle<TestAutocompleteProps>): () => Re
       items = DEFAULT_ITEMS,
       onValueChange,
       popoverOptions,
+      readOnly = false,
       showClear = false,
       showEmpty = false,
       showStatus = null,
@@ -131,7 +133,7 @@ function FilterableAutocomplete(handle: Handle<TestAutocompleteProps>): () => Re
         }}
       >
         <div>
-          <input mix={autocomplete.input()} placeholder="Search" />
+          <input mix={autocomplete.input()} placeholder="Search" readOnly={readOnly || undefined} />
           {showClear && (
             <button data-testid="clear" mix={autocomplete.clear()}>
               Clear
@@ -1122,8 +1124,8 @@ describe('autocomplete', () => {
 
   it('emits initial defaultValue in SSR and restores it on native form reset', async () => {
     let html = await renderToString(
-      <autocomplete.Context defaultValue="Cache-Control" name="header" readOnly>
-        <input mix={autocomplete.input()} />
+      <autocomplete.Context defaultValue="Cache-Control" name="header">
+        <input mix={autocomplete.input()} readOnly />
       </autocomplete.Context>,
     )
     expect(html).toContain('value="Cache-Control"')

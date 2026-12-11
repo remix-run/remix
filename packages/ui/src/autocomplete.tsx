@@ -90,7 +90,6 @@ export interface AutocompleteContextProps {
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
-  readOnly?: boolean
   ref?: (handle: AutocompleteHandle) => void
   value?: string
 }
@@ -134,6 +133,7 @@ interface AutocompleteContextValue {
   registerSurface: (node: HTMLElement) => void
   selectActive: () => boolean
   setAnchorOptions: (options: AnchorOptions | undefined) => void
+  setInputReadOnly: (readOnly: boolean) => void
   syncPopoverMinWidth: () => void
   unregisterControl: (node: HTMLElement) => void
   unregisterInput: (node: HTMLInputElement) => void
@@ -174,6 +174,7 @@ function AutocompleteProvider(
   let uncontrolledOpen = false
   let lastEffectiveOpen = false
   let wasNonInteractive = false
+  let inputReadOnly = false
   let activeValue: listbox.ListboxValue = null
   let activeId: string | undefined = undefined
   let inlinePreviewValue: string | null = null
@@ -187,13 +188,16 @@ function AutocompleteProvider(
 
   let listId = `${handle.id}-autocomplete-list`
 
+  function isReadOnly() {
+    return inputReadOnly || inputRef?.readOnly === true
+  }
+
   function isNonInteractive() {
-    return (
-      handle.props.disabled === true ||
-      handle.props.readOnly === true ||
-      inputRef?.disabled === true ||
-      inputRef?.readOnly === true
-    )
+    return handle.props.disabled === true || inputRef?.disabled === true || isReadOnly()
+  }
+
+  function setInputReadOnly(nextReadOnly: boolean) {
+    inputReadOnly = nextReadOnly
   }
 
   function setQuery(nextQuery: string) {
@@ -804,7 +808,7 @@ function AutocompleteProvider(
       return handle.props.name
     },
     get readOnly() {
-      return handle.props.readOnly === true
+      return isReadOnly()
     },
     get value() {
       return getValue()
@@ -836,6 +840,7 @@ function AutocompleteProvider(
     registerSurface,
     selectActive,
     setAnchorOptions,
+    setInputReadOnly,
     syncPopoverMinWidth,
     unregisterControl,
     unregisterInput,
@@ -848,7 +853,7 @@ function AutocompleteProvider(
       uncontrolledValue = handle.props.defaultValue ?? ''
       uncontrolledOpen = handle.props.defaultOpen ?? false
       lastControlledValue = handle.props.value
-      wasNonInteractive = handle.props.disabled === true || handle.props.readOnly === true
+      wasNonInteractive = isNonInteractive()
       lastEffectiveOpen = getOpen()
       hasInitialized = true
     }
@@ -857,19 +862,6 @@ function AutocompleteProvider(
       lastControlledValue = handle.props.value
       inlinePreviewValue = null
     }
-
-    let nowNonInteractive = handle.props.disabled === true || handle.props.readOnly === true
-    if (nowNonInteractive && !wasNonInteractive) {
-      cancelPending()
-      clearInlinePreview()
-      if (getRawOpen()) {
-        if (!isControlledOpen()) {
-          uncontrolledOpen = false
-        }
-        handle.props.onOpenChange?.(false, handle.props.disabled ? 'disabled' : 'programmatic')
-      }
-    }
-    wasNonInteractive = nowNonInteractive
 
     let currentOpen = getOpen()
     if (currentOpen !== lastEffectiveOpen) {
@@ -883,6 +875,24 @@ function AutocompleteProvider(
     }
 
     handle.queueTask(() => {
+      let needsUpdate = false
+      let nowNonInteractive = isNonInteractive()
+      if (nowNonInteractive && !wasNonInteractive) {
+        cancelPending()
+        clearInlinePreview()
+        setActiveHighlight(null, undefined, 'none')
+        if (getRawOpen()) {
+          if (!isControlledOpen()) {
+            uncontrolledOpen = false
+          }
+          handle.props.onOpenChange?.(false, handle.props.disabled ? 'disabled' : 'programmatic')
+        }
+        needsUpdate = true
+      } else if (nowNonInteractive !== wasNonInteractive) {
+        needsUpdate = true
+      }
+      wasNonInteractive = nowNonInteractive
+
       if (!isComposing) {
         setInputDomValue(inlinePreviewValue ?? getValue())
       }
@@ -891,7 +901,6 @@ function AutocompleteProvider(
       let visibleOptions = getVisibleOptions()
       let enabledOptions = getEnabledOptions()
       let nextHasOptions = visibleOptions.length > 0
-      let needsUpdate = false
 
       if (nextHasOptions !== hasOptions) {
         hasOptions = nextHasOptions
@@ -1008,106 +1017,109 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
 >((handle) => {
   let context = getAutocompleteContext(handle)
 
-  return (props) => [
-    attrs({
-      'aria-activedescendant': context.activeId,
-      'aria-autocomplete': props['aria-autocomplete'] ?? (context.inlinePreview ? 'both' : 'list'),
-      'aria-controls': context.listId,
-      'aria-expanded': context.isOpen ? 'true' : 'false',
-      'aria-haspopup': 'listbox',
-      autocomplete: props.autocomplete ?? 'off',
-      defaultValue: props.defaultValue ?? context.value,
-      disabled: context.disabled ? true : props.disabled,
-      name: props.name ?? context.name,
-      readOnly: context.readOnly ? true : props.readOnly,
-      role: 'combobox',
-      type: props.type ?? 'text',
-    }),
-    ref((node: HTMLInputElement, signal) => {
-      context.registerInput(node, signal)
-      signal.addEventListener('abort', () => {
-        context.unregisterInput(node)
-      })
-    }),
-    popover.anchor(context.anchorOptions),
-    on('compositionstart', () => {
-      context.handleCompositionStart()
-    }),
-    on('compositionend', () => {
-      context.handleCompositionEnd()
-    }),
-    on('click', () => {
-      context.handleInputClick()
-    }),
-    on('input', (event) => {
-      context.handleInput(event.currentTarget.value)
-    }),
-    on('keydown', (event) => {
-      // Safari may end composition before delivering the confirming keydown.
-      if (event.isComposing || event.keyCode === 229) {
-        return
-      }
-
-      if (
-        context.disabled ||
-        context.readOnly ||
-        event.currentTarget.disabled ||
-        event.currentTarget.readOnly
-      ) {
-        return
-      }
-
-      switch (event.key) {
-        case 'ArrowDown':
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-            return
-          }
-          if (context.isOpen) {
-            event.preventDefault()
-            context.navigate('next')
-          } else if (context.canOpen) {
-            event.preventDefault()
-            void context.open('first', 'arrow-key')
-          }
+  return (props) => {
+    context.setInputReadOnly(Boolean(props.readOnly))
+    return [
+      attrs({
+        'aria-activedescendant': context.activeId,
+        'aria-autocomplete':
+          props['aria-autocomplete'] ?? (context.inlinePreview ? 'both' : 'list'),
+        'aria-controls': context.listId,
+        'aria-expanded': context.isOpen ? 'true' : 'false',
+        'aria-haspopup': 'listbox',
+        autocomplete: props.autocomplete ?? 'off',
+        defaultValue: props.defaultValue ?? context.value,
+        disabled: context.disabled ? true : props.disabled,
+        name: props.name ?? context.name,
+        role: 'combobox',
+        type: props.type ?? 'text',
+      }),
+      ref((node: HTMLInputElement, signal) => {
+        context.registerInput(node, signal)
+        signal.addEventListener('abort', () => {
+          context.unregisterInput(node)
+        })
+      }),
+      popover.anchor(context.anchorOptions),
+      on('compositionstart', () => {
+        context.handleCompositionStart()
+      }),
+      on('compositionend', () => {
+        context.handleCompositionEnd()
+      }),
+      on('click', () => {
+        context.handleInputClick()
+      }),
+      on('input', (event) => {
+        context.handleInput(event.currentTarget.value)
+      }),
+      on('keydown', (event) => {
+        // Safari may end composition before delivering the confirming keydown.
+        if (event.isComposing || event.keyCode === 229) {
           return
-        case 'ArrowUp':
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-            return
-          }
-          if (context.isOpen) {
-            event.preventDefault()
-            context.navigate('previous')
-          } else if (context.canOpen) {
-            event.preventDefault()
-            void context.open('last', 'arrow-key')
-          }
-          return
-        case 'Enter':
-          if (!context.isOpen) {
-            return
-          }
+        }
 
-          if (context.selectActive()) {
-            event.preventDefault()
-          } else {
-            context.close('enter-key')
-          }
+        if (
+          context.disabled ||
+          context.readOnly ||
+          event.currentTarget.disabled ||
+          event.currentTarget.readOnly
+        ) {
           return
-        case 'Escape':
-          if (!context.isOpen) {
-            context.cancelPending()
-            return
-          }
+        }
 
-          event.preventDefault()
-          context.handleEscape()
-          return
-      }
-    }),
-    on('blur', () => {
-      context.handleBlur()
-    }),
-  ]
+        switch (event.key) {
+          case 'ArrowDown':
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+              return
+            }
+            if (context.isOpen) {
+              event.preventDefault()
+              context.navigate('next')
+            } else if (context.canOpen) {
+              event.preventDefault()
+              void context.open('first', 'arrow-key')
+            }
+            return
+          case 'ArrowUp':
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+              return
+            }
+            if (context.isOpen) {
+              event.preventDefault()
+              context.navigate('previous')
+            } else if (context.canOpen) {
+              event.preventDefault()
+              void context.open('last', 'arrow-key')
+            }
+            return
+          case 'Enter':
+            if (!context.isOpen) {
+              return
+            }
+
+            if (context.selectActive()) {
+              event.preventDefault()
+            } else {
+              context.close('enter-key')
+            }
+            return
+          case 'Escape':
+            if (!context.isOpen) {
+              context.cancelPending()
+              return
+            }
+
+            event.preventDefault()
+            context.handleEscape()
+            return
+        }
+      }),
+      on('blur', () => {
+        context.handleBlur()
+      }),
+    ]
+  }
 })
 
 const popoverMixin: MixinFactory<
