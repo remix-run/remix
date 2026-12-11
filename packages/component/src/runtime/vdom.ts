@@ -69,8 +69,8 @@ function unregisterRoot(root: VirtualRoot): void {
 
 // -- Component runtime & handle helpers --
 
-export function createComponentErrorEvent(error: unknown): ComponentErrorEvent {
-  return new ErrorEvent('error', { error }) as ComponentErrorEvent
+export function createComponentErrorEvent(error: unknown, cancelable = false): ComponentErrorEvent {
+  return new ErrorEvent('error', { error, cancelable }) as ComponentErrorEvent
 }
 
 export function getComponentError(event: Event): unknown {

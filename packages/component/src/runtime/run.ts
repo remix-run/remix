@@ -4,6 +4,7 @@ import {
   createFormNavigationResolver,
   getFrameCommitNavigation,
   isDocumentReload,
+  keepsCurrentDocument,
   reloadCurrentDocument,
   reloadFrameForNavigation,
   setFrameCommitNavigation,
@@ -116,7 +117,7 @@ export interface DefaultResolveFrameOverrides {
   commit?: FrameCommit
 }
 
-// Only the navigation's own failed GET can trigger a document retry.
+// Only the navigation's own failed GET can load the error document.
 const serverErrorGetRequests = new WeakMap<Error, AbortSignal>()
 
 /**
@@ -127,6 +128,10 @@ const serverErrorGetRequests = new WeakMap<Error, AbortSignal>()
  * Requests initiated by the navigation runtime use the page being left as their referrer.
  * Nested frame loads and independent calls retain the browser's default referrer.
  * Custom resolvers should pass `options` through (or spread it) to preserve navigation referrers.
+ * When the request for a top-frame GET link, form, or `navigate()` call that pushes or replaces a
+ * history entry receives a `5xx`, the runtime loads its URL as a document after the navigation's
+ * error listeners run. Back, Forward, and reloads keep the current document. Rethrow the rejection
+ * unchanged to keep this behavior.
  *
  * @param src Frame source to fetch.
  * @param options Frame target, navigation transition, form submission, and cancellation settings.
@@ -436,6 +441,15 @@ export function startNavigationListener(
   // A push can commit before its handler runs. Keep its entry marked until its frame renders.
   let pushingFrom: string | undefined
   let unrenderedEntry: string | undefined
+  // The entry a failed top-frame navigation left showing the previous page. Reloading it loads the
+  // document instead of retrying the frame.
+  let failedEntry: string | undefined
+  // Waits to load the server's document for a failed top-frame GET.
+  let pendingErrorDocument: AbortController | undefined
+  // Set while the runtime starts a navigation of its own that the listener must leave alone.
+  let startingNavigation = false
+  // The error document's load, until a later navigation stops it.
+  let errorDocumentLoad: NavigateEvent | undefined
   let currentCommitNavigation: FrameCommitNavigationState | undefined
   let userAgent = navigator.userAgent
   let scrollPositions =
@@ -502,8 +516,16 @@ export function startNavigationListener(
   navigation.addEventListener(
     'navigate',
     (event) => {
-      if (event.defaultPrevented || event.downloadRequest != null) {
+      if (startingNavigation || event.defaultPrevented || event.downloadRequest != null) {
         return
+      }
+      if (
+        event.navigationType === 'traverse' &&
+        event.destination.sameDocument &&
+        errorDocumentLoad &&
+        !errorDocumentLoad.signal.aborted
+      ) {
+        stopErrorDocumentAfterTraversal(navigation)
       }
 
       let from = navigation.currentEntry
@@ -539,6 +561,9 @@ export function startNavigationListener(
         (!redirect && event.hashChange && !needsFrameReload) ||
         !event.canIntercept ||
         !from ||
+        (event.navigationType === 'reload' &&
+          failedEntry !== undefined &&
+          from.key === failedEntry) ||
         // Safari seems to incorrectly set canIntercept to true for sub-domain navigations, so
         // we do an origin check ourselves. The spec is clear that a different host should prevent
         // interception so this is likely a bug in Safari:
@@ -695,6 +720,7 @@ export function startNavigationListener(
           await reload.committed
           if (!isCurrent()) return
           if (navigation.currentEntry?.key === unrenderedEntry) unrenderedEntry = undefined
+          if (frame === topFrame) failedEntry = undefined
           if (scroll !== 'manual') {
             await traversalApplied
             if (!isCurrent()) return
@@ -762,43 +788,23 @@ export function startNavigationListener(
           }
         } catch (error) {
           if (commitNavigation) completion.reject(error)
-          if (
-            commitNavigation?.transition &&
-            commitNavigation.navigation.method === 'get' &&
+          let leavesFailedEntry =
             frame === topFrame &&
             (event.navigationType === 'push' || event.navigationType === 'replace') &&
+            isCurrent()
+          if (leavesFailedEntry) failedEntry = navigation.currentEntry?.key
+          if (
+            leavesFailedEntry &&
+            commitNavigation?.navigation.method === 'get' &&
             reloadSignal &&
             error instanceof Error &&
             serverErrorGetRequests.get(error) === reloadSignal &&
-            isCurrent() &&
-            !signal.aborted
+            !keepsCurrentDocument(error)
           ) {
-            // Let the navigation report the 5xx first. An error listener may navigate elsewhere.
-            // Same-document updates commit at once, so the URL check below covers them; a canceled
-            // navigation leaves the failed entry in place.
-            let takeovers: NavigateEvent[] = []
-            let watch = new AbortController()
-            navigation.addEventListener(
-              'navigate',
-              (next) => {
-                if (next.downloadRequest == null && !next.destination.sameDocument)
-                  takeovers.push(next)
-              },
-              { signal: AbortSignal.any([signal, watch.signal]) },
-            )
-            void commitNavigation.transition.finished.then(
-              () => watch.abort(),
-              (reason) => {
-                watch.abort()
-                if (
-                  reason === error &&
-                  !signal.aborted &&
-                  location.href === event.destination.url &&
-                  takeovers.every((next) => next.defaultPrevented)
-                ) {
-                  reloadCurrentDocument(document)
-                }
-              },
+            loadErrorDocument(
+              navigation,
+              event.destination.url,
+              commitNavigation.navigation.from?.url,
             )
           }
           throw error
@@ -815,6 +821,8 @@ export function startNavigationListener(
           controller.redirect(event.destination.url, { history: 'replace' })
         }
       }
+      // This navigation replaces any failed page still waiting for its error document.
+      pendingErrorDocument?.abort()
       interceptNavigation(navigation, event, scroll !== 'manual', interceptOptions)
       if (event.signal.aborted || signal.aborted) return
 
@@ -880,6 +888,122 @@ export function startNavigationListener(
     },
     { signal },
   )
+
+  // A failed top-frame GET has already committed its URL over the previous page. Once the failure
+  // has been reported, load the server's response for that URL as a document, unless the URL has
+  // changed or the app has started another navigation. Browsers don't report a navigation that
+  // ends without a new page, such as a 204 response, so starting one still takes over.
+  function loadErrorDocument(
+    navigation: Navigation,
+    url: string,
+    fromUrl: string | null | undefined,
+  ): void {
+    pendingErrorDocument?.abort()
+    let controller = new AbortController()
+    pendingErrorDocument = controller
+    let waiting = AbortSignal.any([signal, controller.signal])
+
+    function load() {
+      if (waiting.aborted) return
+      controller.abort()
+      // A fetch override can report a 5xx while offline, when the document can't load either.
+      if (location.href !== url || navigator.onLine === false) return
+
+      if (fromUrl && fromUrl !== url) {
+        // Leave the failed URL first, so the request's referrer is the page being left, the new
+        // document starts at the top or its fragment, and an interrupted load leaves the previous
+        // page under its own URL.
+        let state = navigation.currentEntry?.getState()
+        startingNavigation = true
+        try {
+          history.replaceState(history.state, '', fromUrl)
+        } catch {
+          // Browsers limit how often a page can update history. Load the document anyway.
+        } finally {
+          startingNavigation = false
+        }
+        if (location.href === fromUrl) {
+          // The History API clears the entry's navigation state. Traversals back to it need the
+          // state to render the previous page.
+          if (state !== undefined) {
+            navigation.updateCurrentEntry({
+              state: isRuntimeNavigation(state)
+                ? { ...state, target: undefined, src: fromUrl }
+                : state,
+            })
+          }
+          options.top.src = fromUrl
+          failedEntry = undefined
+        }
+      }
+
+      // Navigating to the current URL with a fragment only scrolls, so load the document without it.
+      let documentUrl = url
+      let fragment = url.indexOf('#')
+      if (fragment !== -1 && url.slice(0, fragment) === location.href.split('#')[0]) {
+        documentUrl = url.slice(0, fragment)
+      }
+
+      let documentLoad: NavigateEvent | undefined
+      let captureLoad = (next: NavigateEvent) => (documentLoad = next)
+      navigation.addEventListener('navigate', captureLoad)
+      startingNavigation = true
+      try {
+        // Replacing the entry gives the document its own history state. Reloading would share the
+        // state of the entries that this document created, so Back would keep the error document.
+        // WebKit can crash when an intercepted navigation follows a pending cross-document
+        // `navigation.navigate()`, but not a pending `location.replace()`.
+        location.replace(documentUrl)
+      } finally {
+        startingNavigation = false
+        navigation.removeEventListener('navigate', captureLoad)
+      }
+      // Browsers can still commit the document after a later navigation or traversal replaces it.
+      // Stop the load as that navigation starts, before it begins loading.
+      if (documentLoad && !documentLoad.defaultPrevented) {
+        errorDocumentLoad = documentLoad
+        documentLoad.signal.addEventListener(
+          'abort',
+          () => {
+            errorDocumentLoad = undefined
+            window.stop()
+          },
+          { once: true },
+        )
+      }
+    }
+
+    navigation.addEventListener(
+      'navigate',
+      (next) => {
+        if (next.downloadRequest != null) return
+        // Canceled navigations and history updates leave the failed page in place, and the URL
+        // check covers updates to another URL. Navigations Remix intercepts stop the wait directly.
+        queueMicrotask(() => {
+          if (!next.defaultPrevented && !next.destination.sameDocument) controller.abort()
+        })
+      },
+      { signal: waiting },
+    )
+    // Navigation error listeners run before the next task.
+    void afterCurrentTask().then(load)
+  }
+
+  // WebKit keeps loading the error document through a same-document traversal, then replaces the
+  // page the traversal reached. Stopping the load before the traversal commits would cancel the
+  // traversal too, so stop it after the commit and render the reached entry again.
+  function stopErrorDocumentAfterTraversal(navigation: Navigation): void {
+    navigation.addEventListener(
+      'currententrychange',
+      () => {
+        if (!errorDocumentLoad || errorDocumentLoad.signal.aborted) return
+        errorDocumentLoad = undefined
+        window.stop()
+        void navigation.reload().finished?.catch(() => {})
+      },
+      { once: true, signal },
+    )
+  }
 }
 
 function afterCurrentTask(): Promise<void> {

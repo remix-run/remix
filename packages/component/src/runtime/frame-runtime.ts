@@ -79,7 +79,12 @@ type PendingClientEntries = Map<
 >
 
 export type FrameNavigationOptions = Omit<ResolveFrameOptions, 'target'> & {
-  [navigationRequest]?: true
+  /**
+   * Marks a navigation's frame request. The frame replaces `true` with the reload's abort signal
+   * before calling `resolveFrame`, which `defaultResolveFrame` uses for the navigation referrer and
+   * the failed-GET document load.
+   */
+  [navigationRequest]?: true | AbortSignal
   /** The initiating anchor, area, or owning form. */
   element?: HTMLAnchorElement | HTMLAreaElement | SVGAElement | HTMLFormElement
   /** The actual submitter captured by the native submit event. */
