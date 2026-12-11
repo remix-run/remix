@@ -1220,7 +1220,18 @@ function createControlledState(node: CommittedHostNode, scheduler: Scheduler): C
 
   let listener = {
     handleEvent(event: Event) {
-      if (version === null || (event.type === 'input' && (checked !== undefined || select))) return
+      if (version === null) return
+      // Checkboxes, radios, and selects fire `change` after `input`, so they wait for it. Date
+      // and time pickers do too, and a partly typed date's `input` carries an empty value.
+      if (
+        event.type === 'input' &&
+        (checked !== undefined ||
+          select ||
+          (element instanceof HTMLInputElement &&
+            ['date', 'datetime-local', 'month', 'time', 'week'].includes(element.type)))
+      ) {
+        return
+      }
       let v = ++version
       queueMicrotask(() => {
         if (v !== version) return
@@ -3608,6 +3619,16 @@ function patchHostProp(
 
   if (select && name === 'value') {
     setSelectValue(select, value)
+    return
+  }
+
+  // Leave a value the control already holds. Writing it again clears a date or time input
+  // that's partly filled in, whose value stays empty until every part is.
+  if (
+    name === 'value' &&
+    (dom instanceof HTMLInputElement || dom instanceof HTMLTextAreaElement) &&
+    dom.value === String(value)
+  ) {
     return
   }
 
