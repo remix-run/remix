@@ -253,8 +253,10 @@ const styles = {
     height: '13px',
     flexShrink: 0,
     borderRadius: '50%',
-    border: '1.5px solid light-dark(#6d6d6d, #b3b3b3)',
-    borderRightColor: 'transparent',
+    borderWidth: '1.5px',
+    borderStyle: 'solid',
+    borderColor:
+      'light-dark(#6d6d6d, #b3b3b3) transparent light-dark(#6d6d6d, #b3b3b3) light-dark(#6d6d6d, #b3b3b3)',
     animation: 'autocomplete-spin 700ms linear infinite',
     '@keyframes autocomplete-spin': {
       to: {

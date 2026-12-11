@@ -283,8 +283,9 @@ const styles = {
     height: '14px',
     flexShrink: 0,
     borderRadius: '50%',
-    border: '1.5px solid var(--muted)',
-    borderRightColor: 'transparent',
+    borderWidth: '1.5px',
+    borderStyle: 'solid',
+    borderColor: 'var(--muted) transparent var(--muted) var(--muted)',
     animation: 'autocomplete-spin 700ms linear infinite',
     '@keyframes autocomplete-spin': {
       to: {
