@@ -1,6 +1,7 @@
 # Remix Wire Protocol Specification — Version 1.0
 
-> **Status**: Final Specification (v1.0)  
+> **Status**: Working draft for v1. See the [production plan](./production-plan.md) for differences from Remix 3.
+>
 > **Scope**: Normative Browser ↔ Server HTTP/HTML wire protocol for Remix applications, Server ↔ Server frame subrequest rules, Remix 3.x backwards-compatibility rules, companion Asset Manifest (`manifest.json`), and Conformance Test Matrix.  
 > **Conventions**: The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** are to be interpreted as described in RFC 2119.
 
@@ -8,7 +9,7 @@
 
 ## 1. Overview & Design Principles
 
-The Remix Wire Protocol defines an **HTML-over-the-wire** contract between the Remix browser runtime (`remix/client`) and any HTTP server (JavaScript/TypeScript, Rust, Ruby, PHP, Go, Python, etc.).
+The Remix Wire Protocol defines an **HTML-over-the-wire** contract between a browser runtime (`remix/client` is an example import-map name) and any HTTP server (JavaScript/TypeScript, Rust, Ruby, PHP, Go, Python, etc.).
 
 1. **Two core primitives**: **Streaming Frames** (server-owned HTML regions backed by URLs) and **Client Mixins** (`data-rmx-mixin`, browser behaviors attached to live Light-DOM elements—including compiled client components mounted via `mount()`).
 2. **Zero server-side JS requirement**: Every wire construct is standard HTTP, HTML, and plain JSON. No virtual DOM AST serialization, no proprietary binary framing, and no embedded JS runtime on non-JS backends.
@@ -17,6 +18,12 @@ The Remix Wire Protocol defines an **HTML-over-the-wire** contract between the R
 5. **Deploy-skew safe**: Incompatible protocol versions (`Remix-Version`) or conflicting ES module import maps automatically trigger a clean full-document reload.
 
 ---
+
+### What a backend needs to implement
+
+Start with a working HTML document. A link or form points to a URL that works on its own. For a named frame, the same handler can return just the region when it receives `Remix-Frame: true` and the matching `Remix-Target`. Send the same `Vary` fields on both representations. A buffered response with no nested frames or mixins needs no envelope, flush marker, manifest, or build step.
+
+Add §5 when a page contains frames and §6 when it needs browser behavior. A server only emits the descriptors it uses. It can render a region by calling a function or reading a database directly. §3.2 applies only if it makes HTTP subrequests. The JavaScript lifecycle in §6.3 and DOM ownership in §7.3 belong to the browser. The managed resources in §8 and build artifact in Appendix A are optional. Plain module URLs and ordinary stylesheets work on their own.
 
 ## 2. Terminology
 
@@ -50,13 +57,15 @@ Every browser-initiated frame reload, soft navigation, intercepted form submissi
 - The default browser resolver **MUST** use `mode: 'same-origin'` (rejecting cross-origin redirects).
 - Navigation-initiated requests **SHOULD** set `referrer` to the URL of the page being left (preserving accurate referrers when using the Navigation API, which commits the destination URL before fetching), except when the initiating link or form specifies `rel~="noreferrer"` or `referrerpolicy="no-referrer"`.
 - Form submissions **MUST** follow standard HTML encoding rules:
-  - `GET` / `HEAD`: append form fields to the URL query string.
-  - `POST` (and other body methods):
+  - `GET`: replace the action URL query with the encoded form entries, preserving order and repeated names.
+  - `POST` (use the effective submitter overrides and include its name and value):
     - `multipart/form-data`: send `FormData` body directly (browser sets boundary).
     - `text/plain`: normalize line breaks (`\r\n|\r|\n` → `\r\n`), serialize `name=value\r\n`, set `Content-Type: text/plain`.
     - Default (`application/x-www-form-urlencoded`): encode as `URLSearchParams`, set `Content-Type: application/x-www-form-urlencoded`.
 
 ### 3.2 Server → Server Internal Frame Subrequest Headers
+
+These rules describe application headers before the HTTP stack adds transport fields such as `Host`. Derive the outer URL from trusted request context. Never trust a browser-supplied top-frame URL for authorization or routing. Follow only destinations allowed by §9, including each redirect hop. Only inline HTML from origins trusted to supply active content to this document.
 
 When a server resolves an eager `<Frame>` by issuing an internal HTTP subrequest:
 
@@ -78,7 +87,7 @@ When a server resolves an eager `<Frame>` by issuing an internal HTTP subrequest
    - **MUST** discard all other headers and send **ONLY**: `Accept`, `Accept-Encoding`, `Remix-Version`, `Remix-Frame`, and (if named) `Remix-Target`.
    - **MUST NOT** forward `Cookie`, `Authorization`, or `Remix-Top-Frame-Src` (which may contain private paths or query parameters).
 3. **Redirects**:
-   - Servers **MUST** follow redirect statuses `301`, `302`, `303`, `307`, `308` up to a bounded cap (**RECOMMENDED**: 20), comparing origins strictly by `(scheme, host, port)` and re-applying cross-origin header stripping whenever a redirect leaves the outer request’s origin. Once a redirect chain leaves the outer origin, stripped credentials (`Cookie`, `Authorization`, `Remix-Top-Frame-Src`) **MUST NOT** be re-attached even if a later redirect returns to the outer origin.
+   - For allowed destinations, servers **MUST** follow redirect statuses `301`, `302`, `303`, `307`, `308` up to a bounded cap (**RECOMMENDED**: 20), comparing origins strictly by `(scheme, host, port)` and re-applying cross-origin header stripping whenever a redirect leaves the outer request’s origin. Once a redirect chain leaves the outer origin, stripped credentials (`Cookie`, `Authorization`, `Remix-Top-Frame-Src`) **MUST NOT** be re-attached even if a later redirect returns to the outer origin.
 
 ### 3.3 Server → Client Response Headers
 
@@ -94,9 +103,13 @@ When a server resolves an eager `<Frame>` by issuing an internal HTTP subrequest
 
 ### 3.4 Status Codes, Redirects & Single-Frame Scope
 
-- **`2xx`** with `text/html`: commits into target frame (empty body clears frame content).
-- **`3xx` / `4xx`** with `text/html`: commits into target frame (e.g., `422` validation errors, `404` pages).
-- **Non-HTML responses** or **any `5xx`**: **MUST** reject frame resolution, leave live DOM untouched, and dispatch an error event.
+Apply these rules to the final response after Fetch handles redirects and HTTP cache revalidation. Compare the parsed media type case-insensitively, ignoring parameters. A missing type or a substring match is insufficient. Send an empty `200 text/html` to clear a frame. A bodyless `204` or `205` leaves the DOM unchanged and ends the request without a commit. A raw `304` has no representation to commit. Reject it unless the HTTP cache supplied the revalidated response.
+
+Check supersession before any commit, history change or hard navigation. If a response names a target that no longer exists, discard the response. Never silently apply it to the top frame. A hard navigation uses a fresh document GET. Never replay a mutation on version skew, map conflict or network failure. For mutations that need a new document, use a `303` to a GET destination. Prefetch never navigates or commits.
+
+- **`2xx`** (except `204` and `205`) with `text/html`: commits into target frame (empty body clears frame content).
+- **`3xx` / `4xx`** (except raw `304`) with `text/html`: commits into target frame (e.g., `422` validation errors, `404` pages).
+- **Non-HTML responses** (except `204` and `205`) or **any `5xx`**: **MUST** reject frame resolution, leave live DOM untouched, and dispatch an error event.
 - **HTTP Redirects**: Followed via standard `fetch`; when `response.redirected` is true, `response.url` becomes the frame’s new `src` (and updates browser history if committing to the top frame).
   - _Named-frame breakout pattern_: A named-frame POST (`Remix-Target: activity`) can return `303 See Other` with `Location: /login`; the `/login` response returns `200 OK` with `Remix-Target: _top` (and optionally `Remix-Document: true`), working cleanly for both Remix clients and non-JS browsers.
 - **Single-frame scope**: Each HTTP response updates one frame (plus its own nested streamed `<template data-rmx-frame>` chunks). Out-of-band updates to unrelated sibling frames are excluded from v1.
@@ -117,17 +130,19 @@ When a server resolves an eager `<Frame>` by issuing an internal HTTP subrequest
 
 ### 4.2 Stream Flush Markers
 
-Streaming responses **SHOULD** append a flush marker immediately after each committable shell batch:
+Streaming responses **SHOULD** append one flush marker immediately after the complete shell:
 
 ```html
 <!-- rmx:flush document -->
 <!-- rmx:flush fragment -->
 ```
 
+- Decode UTF-8 incrementally. Network reads can split a code point, marker, tag or sentinel, or combine the shell and several templates. Keep incomplete input until the next read. Process every complete unit in order.
+- Reserve the flush pattern for the shell boundary. Producers escape literal matches in text, attributes, JSON, CSS and other raw text using the encoding for that context. After the boundary only whitespace and complete frame templates are allowed. A buffered response has no pending tail. Proxies must preserve protocol comments.
 - Client matching pattern: `/<!--\s*rmx:flush\s+(document|fragment)\s*-->/`.
-- During streaming, the client **MUST** split the shell at the trailing flush boundary marker and commit the shell while keeping the HTTP stream open for subsequent `<template>` chunks.
+- During streaming, the client **MUST** split the shell at the first complete flush boundary marker and commit the shell while keeping the HTTP stream open for subsequent `<template>` chunks.
 - Clients **MUST NOT** splice out flush markers with an empty string `""` across raw interior HTML (which can coalesce split tag fragments such as `</st<!-- rmx:flush document -->yle>` into `</style>`); any remaining flush comment nodes **MUST** be removed as DOM comment nodes after HTML parsing.
-- When no flush marker is present (e.g., buffered responses or comment-stripping proxies), the client **MUST** infer `document` vs `fragment` via `/^\s*(?:<!doctype\b|<html\b)/i`.
+- When no flush marker is present (e.g., buffered responses), the client **MUST** infer `document` vs `fragment` via `/^\s*(?:<!doctype\b|<html\b)/i`.
 
 ### 4.3 HTML Comment Delimiters
 
@@ -154,18 +169,20 @@ Readers **MUST** trim surrounding whitespace on comment payloads except where no
 
 ### 5.2 Out-of-Order Streamed Templates
 
+Frame IDs are opaque, nonempty strings of ASCII letters and digits, unique across the shell and all chunks of one response. Allocate a fresh scope per response, even when concurrent responses both use `f1`. A template settles only a still-pending frame introduced by that response. Ignore unknown, duplicate, removed or superseded targets before installing resources or activating mixins. Emit parents before chunks for their nested frames. A later reload retires the old target and its descendants. Named targets are unique within the live document and `_top` is reserved.
+
 As each `pending` frame resolves (in any order), the server appends a `<template>` element to the HTTP response stream:
 
+<!-- prettier-ignore -->
 ```html
 <template data-rmx-frame="f1">
   <ul>
     <li data-rmx-key="evt-1">Alice commented</li>
   </ul>
   <script type="application/json" data-rmx-data>
-    {"m":{...}}
+    { "m": {} }
   </script>
-  <!--rmx:template-end-->
-</template>
+  <!--rmx:template-end--></template>
 ```
 
 - **Framing & nested `<template>` safety**:
@@ -178,11 +195,11 @@ As each `pending` frame resolves (in any order), the server appends a `<template
 
 1. **Explicit error template**: If a `pending` frame fails on the server after the shell has flushed, the server **SHOULD** stream:
 
+   <!-- prettier-ignore -->
    ```html
    <template data-rmx-frame="f1" data-rmx-error>
      <p role="alert">Could not load activity.</p>
-     <!--rmx:template-end-->
-   </template>
+     <!--rmx:template-end--></template>
    ```
 
    - If the template contains non-whitespace HTML, the client **MUST** swap it into the `f1` region; if empty, the client leaves the fallback in place.
@@ -214,6 +231,8 @@ As each `pending` frame resolves (in any order), the server appends a `<template
 </script>
 ```
 
+Combine the maps in all envelopes of a chunk before activation. Use unique keys within each map. Treat keys as data and look up only own entries. Props are JSON objects. Nested values can be any JSON value. Resolve frame and module URLs against the document base, using the destination document for a top navigation. Prefer root-relative URLs. Only trusted application code chooses modules and exports.
+
 **Rules**:
 
 1. **Multiple tags**: A document or fragment **MAY** include multiple `<script type="application/json" data-rmx-data>` tags (e.g., one per shell and one per streamed `<template>`). The client **MUST** remove each consumed `<script data-rmx-data>` element from the DOM.
@@ -224,6 +243,8 @@ As each `pending` frame resolves (in any order), the server appends a `<template
 ### 6.2 Schema
 
 ```ts
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
 interface RemixDataEnvelope {
   f?: Record<string, FrameDescriptor>
   m?: Record<string, MixinDescriptor>
@@ -239,10 +260,10 @@ interface FrameDescriptor {
 interface MixinDescriptor {
   /** Browser-resolvable ES module URL or bare specifier mapped in an import map. */
   module: string
-  /** Named export returning a MixinFactory created by `createMixin()` or `mount()`. */
+  /** Name of a mixin export created by `createMixin()` or `mount()`. */
   export: string
   /** Optional plain JSON props object (defaults to `{}`). */
-  props?: Record<string, unknown>
+  props?: Record<string, JsonValue>
 }
 ```
 
@@ -252,11 +273,12 @@ interface MixinDescriptor {
 - **Activation**:
   - Activated **eagerly** on initial boot, streamed `<template>` commit, and frame reload commit (use `<Frame loading="lazy">` for viewport deferral).
   - Modules **SHOULD** be fetched in parallel, while `setup(handle)` **MUST** execute in **ancestor-first, left-to-right** DOM order.
+  - If a module fails to load or setup throws, report the failure and keep the server fallback usable. Release waiting work and continue independent branches. Recheck ownership after each await so a removed host cannot be activated.
   - **Cross-chunk ancestor gating**: If an ancestor element has a mixin module still downloading/activating when a descendant arrives (e.g., via a streamed `<template>`), the descendant **MUST** await the ancestor’s activation before running `setup(handle)` so DOM-tree `handle.context.get(provider)` is always populated.
 - **Reconciliation across `<Frame>` reloads**:
   - `diff-dom` **MUST** ignore the ephemeral `data-rmx-mixin` attribute string during normal attribute diffing.
   - On a matched live element, mixins reconcile against the incoming `data-rmx-mixin` descriptors by **`(module, export)` identity + occurrence order** on that element:
-    - **Matched**: keep live instance mounted, mutate `handle.props` in place (preserving object identity), and re-run its update callback.
+    - **Matched**: keep the live instance mounted, remove omitted keys, copy the new own properties into the same `handle.props` object, and re-run its update callback.
     - **Added**: load module (if not cached) and run `setup(handle)`.
     - **Removed**: abort `handle.signal`, clean up/restore mixin-owned `attrs(...)`, and detach.
 - **Owned attribute merging**:
@@ -271,6 +293,8 @@ interface MixinDescriptor {
 ## 7. Declarative Navigation, Prefetching & DOM Diffing
 
 ### 7.1 Navigation & Prefetch Attributes (`<a>` and `<form>`)
+
+Keep native navigation when interception is unavailable. Remix checks for both `window.navigation` and `NavigateEvent.prototype.sourceElement` as described in the [browser support decision](../decisions/010-browser-support.md). A fallback URL must serve a usable document without frame headers.
 
 | Attribute               | Values                                              | Behavior                                                                                                            |
 | ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -372,27 +396,35 @@ interface MixinDescriptor {
 
 ## 9. Security Considerations
 
+Apply normal authentication, authorization and CSRF checks on every request. All Remix headers are caller-controlled hints. Keep GET safe for speculative requests. Do not let a shared cache reuse personalized fragments across users. Use the same cache policy and variant keys on redirects, errors and successful representations where applicable.
+
+Only trusted templates can declare behaviors, module URLs, import maps or resource hints. Encode ordinary text and attributes for their HTML context. For rich text, use a strict allowlist that also excludes active content, base URL changes and legacy Remix markers during migration. Treat incoming scripts as inert during soft commits. Only process the explicitly managed resources in §8 and the declared mixin modules in §6. Use a document navigation for pages that need a different script or security policy.
+
 - **Trusted frame boundary**: Same-origin frame responses are treated as trusted application HTML. When rendering untrusted user-supplied HTML (comments, Markdown, rich text) inside a frame, applications **MUST** sanitize out all `data-rmx-*` attributes and `rmx:*` / `/rmx:*` HTML comments (note that many HTML sanitizers allow `data-*` attributes by default).
 - **Server-side `<Frame src>` SSRF**: Servers that resolve dynamic or user-influenced `<Frame src>` URLs via internal HTTP subrequests **MUST** restrict schemes to `http:`/`https:` and validate destinations (and redirect targets) against private, loopback, or metadata IP ranges.
 
 ---
 
-## 10. Backwards-Compatibility & Remix 3.x Migration Rules
+## 10. Remix 3 compatibility
 
-To adopt Wire Protocol v1 additively in Remix 3.x before cleanup in Remix 4:
+Wire v1 is independent of the Remix major version. The [production plan](./production-plan.md) targets the full protocol for Remix 3 as an opt-in. Other backends can implement v1 alone. Existing Remix 3 applications keep their current defaults throughout 3.x.
 
-| Legacy Remix 3 Form                                                            | Wire Protocol v1 Form                                                                      | 3.x Dual-Support Rule                                                                                                      |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `X-Remix-Frame`, `X-Remix-Target`, `X-Remix-Prefetch`, `X-Remix-Top-Frame-Src` | `Remix-Version: 1`, `Remix-Frame`, `Remix-Target`, `Remix-Prefetch`, `Remix-Top-Frame-Src` | 3.x servers accept both (`Remix-*` takes precedence); clients transition cleanly                                           |
-| `<script type="application/json" id="rmx-data">`                               | `<script type="application/json" data-rmx-data>`                                           | 3.x client reads `script[data-rmx-data], script#rmx-data`                                                                  |
-| `<template id="<id>">`                                                         | `<template data-rmx-frame="<id>">`                                                         | 3.x client matches `[data-rmx-frame]` first, falls back to `#<id>`                                                         |
-| `<!-- rmx:h:<id> -->` + `rmx-data.h`/`e` + `$rmx*` tags                        | `data-rmx-mixin` + `data-rmx-data.m` + `mount()`                                           | 3.x client supports both side-by-side so apps migrate one component at a time; v4 removes `rmx:h` / `$rmx*` with a codemod |
+Deploy readers before writers. Enable v1 only for a document that boots a matching runtime or a request to an explicitly enabled destination. Continue serving legacy frame requests in their original format. Select the request format before sending a mutation. Never retry a POST to negotiate support. Vary cacheable responses on every request field that changes the representation, including `Remix-Version` and legacy aliases.
+
+| Existing Remix 3 format                                                        | Wire v1 format                                    | Remix 3 compatibility                                                                                                                            |
+| ------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `X-Remix-Frame`, `X-Remix-Target`, `X-Remix-Prefetch`, `X-Remix-Top-Frame-Src` | `Remix-Version: 1` and `Remix-*` headers          | Enabled servers accept both families. On a v1 request, use canonical values when both are present. Existing clients keep sending legacy headers. |
+| `script#rmx-data`                                                              | `script[data-rmx-data]`                           | The upgraded reader keeps the two envelopes separate. Never run legacy value revival on v1 props.                                                |
+| `<template id="<id>">`                                                         | `<template data-rmx-frame="<id>">`                | Use the matching reader for each response. A v1 chunk cannot resolve a legacy frame by ID.                                                       |
+| `rmx:h`, `rmx-data.h`/`e` and `$rmx*` values                                   | `data-rmx-mixin`, `data-rmx-data.m` and `mount()` | A migration page can use both formats in separate regions. Each region has one owner.                                                            |
+
+Remix 4 can make v1 the default and remove legacy paths once their migration gates pass. A backend serving v1 in Remix 3 keeps the same contract in Remix 4.
 
 ---
 
 ## Appendix A: Companion Asset Manifest Schema (`manifest.json`)
 
-The wire protocol itself is URL-based and bundler-independent. To let **any** frontend bundler (Vite, Rolldown, esbuild, `remix build`) interoperate with **any** backend SDK (Rust, Ruby, PHP, Go, Python, JS), bundlers **SHOULD** emit a `manifest.json` with this schema:
+A backend can use module URLs directly. Build tools that want to share asset metadata with a backend **MAY** emit a `manifest.json` with this schema:
 
 ```json
 {
@@ -419,7 +451,7 @@ The wire protocol itself is URL-based and bundler-independent. To let **any** fr
 }
 ```
 
-- Servers load `manifest.json` at startup (or via a dev server in development), resolve logical entry IDs (e.g. `"counter#counter"`) into `{ module, export }` in `data-rmx-data.m`, and emit deduplicated `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<link rel="stylesheet">` tags.
+- Servers using a manifest resolve logical entry IDs (e.g. `"counter#counter"`) into `{ module, export }` in `data-rmx-data.m`, and emit deduplicated `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<link rel="stylesheet">` tags.
 
 ---
 
@@ -435,6 +467,7 @@ Content-Security-Policy: script-src 'nonce-abc123'; style-src 'nonce-abc123'
 Transfer-Encoding: chunked
 ```
 
+<!-- prettier-ignore -->
 ```html
 <!DOCTYPE html>
 <html>
@@ -486,8 +519,7 @@ Transfer-Encoding: chunked
   <ul>
     <li data-rmx-key="evt-9">Alice commented</li>
   </ul>
-  <!--rmx:template-end-->
-</template>
+  <!--rmx:template-end--></template>
 ```
 
 ### B.2 Targeted Form POST with Session-Expired Breakout (`POST /notes`)
@@ -520,7 +552,7 @@ Remix-Document: true
 
 ## Appendix C: Conformance Test Matrix
 
-Any server + browser runtime pair claiming Remix Wire Protocol v1 compliance **MUST** pass the language-agnostic Playwright conformance suite in [`conformance/wire-protocol.test.ts`](./conformance/wire-protocol.test.ts) pointed at `BASE_URL`:
+The [Playwright suite](./conformance/wire-protocol.test.ts) exercises a full example application and browser runtime together. Its routes, diagnostics, optional features and JavaScript API checks are fixture requirements. A backend can serve v1 HTML without implementing this application. See the [fixture contract](./conformance/FIXTURES.md).
 
 ### HTTP Transport, Headers & Status Codes (§3)
 

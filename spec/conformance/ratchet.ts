@@ -61,40 +61,7 @@ const VALID_LEVELS = new Set<ClauseLevel>([
 
 const VALID_STATUSES = new Set<ClauseStatus>(['covered', 'partial', 'uncovered', 'out-of-scope'])
 
-const NORMATIVE_KEYWORD_RE = /\*\*(MUST NOT|MUST|REQUIRED|SHOULD NOT|SHOULD|NEVER)\*\*/
-const TRACKED_SECTIONS = new Set([
-  '1',
-  '2',
-  '3',
-  '3.1',
-  '3.2',
-  '3.3',
-  '3.4',
-  '4',
-  '4.1',
-  '4.2',
-  '4.3',
-  '5',
-  '5.1',
-  '5.2',
-  '5.3',
-  '6',
-  '6.1',
-  '6.2',
-  '6.3',
-  '7',
-  '7.1',
-  '7.2',
-  '7.3',
-  '8',
-  '8.1',
-  '8.2',
-  '8.3',
-  '8.4',
-  '9',
-  '10',
-  'A',
-])
+const NORMATIVE_KEYWORD_RE = /\*\*(?:MUST NOT|MUST|REQUIRED|SHOULD NOT|SHOULD|NEVER|MAY)\.?\*\*/g
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '../..')
@@ -137,6 +104,7 @@ function parseSpecSections(specText: string): Map<string, SectionBlock> {
       let heading = parseSectionHeading(line)
       if (heading) {
         current = { id: heading.id, title: heading.title, lines: [] }
+        if (sections.has(heading.id)) throw new Error(`Duplicate section §${heading.id}`)
         sections.set(heading.id, current)
         continue
       }
@@ -182,7 +150,7 @@ function buildSectionIndex(section: SectionBlock): {
     offset += norm.length
     lineSpans.push({
       lineNumber: entry.lineNumber,
-      text: entry.text,
+      text: norm,
       start,
       end: offset,
       inCodeBlock: entry.inCodeBlock,
@@ -194,12 +162,12 @@ function buildSectionIndex(section: SectionBlock): {
 
 function parsePlaywrightTests(testSource: string): Map<number, { id: number; title: string }> {
   let tests = new Map<number, { id: number; title: string }>()
-  let re = /\btest\(\s*(['"`])(\d+)\.\s*([\s\S]*?)\1/g
-  let match: RegExpExecArray | null
-
-  while ((match = re.exec(testSource)) !== null) {
+  for (let call of testSource.matchAll(/^\s*test\(\s*([^\n]*)/gm)) {
+    let match = call[1].match(/^(['"`])(\d+)\.\s*(.+)\1\s*,/)
+    if (!match) throw new Error(`Expected a numbered test title: ${call[1]}`)
     let id = Number(match[2])
     let title = normalizeWhitespace(match[3])
+    if (tests.has(id)) throw new Error(`Duplicate test #${id}`)
     tests.set(id, { id, title })
   }
 
@@ -241,6 +209,25 @@ function main(): void {
 
   let tests = parsePlaywrightTests(testSource)
   let errors: string[] = []
+  // Whitespace before </template> changes the wire bytes and breaks incremental delivery.
+  for (let block of specText.matchAll(/^ *`{3}html\s*\n([\s\S]*?)^ *`{3}/gm)) {
+    let html = block[1]
+    let templates = html.match(/<template\s+data-rmx-frame\b/g) ?? []
+    let ends = html.match(/<!--rmx:template-end--><\/template>/g) ?? []
+    if (templates.length !== ends.length) {
+      errors.push('Each streamed HTML example needs an exact <!--rmx:template-end--></template>')
+    }
+    for (let script of html.matchAll(
+      /<script\b[^>]*\bdata-rmx-(?:data|import-map)\b[^>]*>([\s\S]*?)<\/script>/g,
+    )) {
+      try {
+        JSON.parse(script[1])
+      } catch {
+        errors.push(`Invalid JSON in HTML example: ${script[1]}`)
+      }
+    }
+  }
+
   let seenIds = new Set<string>()
   let referencedTests = new Set<number>()
   let coveredSpansBySection = new Map<string, Array<{ start: number; end: number }>>()
@@ -326,18 +313,20 @@ function main(): void {
     }
   }
 
-  // Every normative RFC 2119 line in tracked spec sections must be quoted by at least one clause
+  // Check each keyword, even when several requirements share a line.
   for (let [sectionId, sectionIndex] of sectionIndices) {
-    if (!TRACKED_SECTIONS.has(sectionId)) continue
+    if (sectionId === 'B' || sectionId === 'C') continue
     let spans = coveredSpansBySection.get(sectionId) ?? []
     for (let line of sectionIndex.lineSpans) {
       if (line.inCodeBlock) continue
-      if (!NORMATIVE_KEYWORD_RE.test(line.text)) continue
-      let covered = spans.some((span) => span.start < line.end && span.end > line.start)
-      if (!covered) {
-        errors.push(
-          `Untracked normative line in §${sectionId} (${doc.specFile}:${line.lineNumber}): ${normalizeWhitespace(line.text)}`,
-        )
+      for (let match of line.text.matchAll(NORMATIVE_KEYWORD_RE)) {
+        let start = line.start + match.index
+        let end = start + match[0].length
+        if (!spans.some((span) => span.start <= start && span.end >= end)) {
+          errors.push(
+            `Untracked ${match[0]} in §${sectionId} (${doc.specFile}:${line.lineNumber}): ${line.text}`,
+          )
+        }
       }
     }
   }
@@ -481,12 +470,12 @@ function main(): void {
   }
 
   let touched = totals.covered + totals.partial
-  console.log(`Remix Wire Protocol v${doc.specVersion} — Conformance Coverage Ratchet`)
+  console.log(`Remix Wire Protocol v${doc.specVersion} — Clause registry (static checks only)`)
   console.log(
     `Tests mapped: ${referencedTests.size}/${tests.size} | Clauses: ${totals.total} (${totals.testable} testable, ${totals.outOfScope} out-of-scope)`,
   )
   console.log(
-    `Completeness: ${totals.covered}/${totals.testable} fully covered (${formatPct(totals.covered, totals.testable)}) | ${touched}/${totals.testable} touched (${formatPct(touched, totals.testable)}) | ${openGaps} open gaps (${totals.partial} partial, ${totals.uncovered} uncovered)`,
+    `Registry: ${totals.covered}/${totals.testable} marked covered (${formatPct(totals.covered, totals.testable)}) | ${touched}/${totals.testable} touched (${formatPct(touched, totals.testable)}) | ${openGaps} open gaps (${totals.partial} partial, ${totals.uncovered} uncovered)`,
   )
   console.log('')
 

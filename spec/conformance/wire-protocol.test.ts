@@ -83,9 +83,10 @@ async function getErrorCount(page: Page): Promise<number> {
 
 async function assertNoFlushComments(page: Page): Promise<void> {
   let hasFlushComment = await page.evaluate(() => {
-    let walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_COMMENT)
+    let walker = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT)
     while (walker.nextNode()) {
-      if (walker.currentNode.nodeValue?.includes('rmx:flush')) return true
+      if (/^\s*rmx:flush\s+(document|fragment)\s*$/.test(walker.currentNode.nodeValue ?? ''))
+        return true
     }
     return false
   })
@@ -119,8 +120,8 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
           let rawUrl =
             typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
           calls.push({
-            url: rawUrl,
-            mode: init?.mode,
+            url: new URL(rawUrl, document.baseURI).href,
+            mode: init?.mode ?? (input instanceof Request ? input.mode : undefined),
             priority: (init as (RequestInit & { priority?: string }) | undefined)?.priority,
           })
           return origFetch(input, init)
@@ -380,13 +381,16 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       // ETag conditional revalidation (200 then 304 Not Modified served via browser HTTP cache)
       await page.locator('#load-etag').click()
       await expect(page.locator('#val-content')).toHaveText('ETag V1')
+      let revalidated = page.waitForResponse(`${baseUrl}/frames/etag-frame`)
       await page.locator('#load-etag').click()
+      expect(await (await revalidated).finished()).toBeNull()
       await expect(page.locator('#val-content')).toHaveText('ETag V1')
       let etagReqs = (await getRecordedRequests()).filter((r) => r.path === '/frames/etag-frame')
       expect(etagReqs.some((r) => r.headers['if-none-match'] === '"etag-v1"')).toBe(true)
 
       // Cache-Control: no-store fragment always re-fetches fresh HTML on every reload
       await page.locator('#load-no-store').click()
+      await expect(page.locator('#val-content')).toHaveAttribute('data-no-store-hit', /^\d+$/)
       let firstHit = await page.locator('#val-content').getAttribute('data-no-store-hit')
       await page.locator('#load-no-store').click()
       await expect(page.locator('#val-content')).toHaveAttribute(
@@ -403,13 +407,18 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
 
       // GET form serializes multi-value fields and submitter name/value into query string;
       // submitter formmethod/formenctype/formaction overrides work
+      await page.locator('#search-q').evaluate((input) => {
+        if (!(input instanceof HTMLInputElement) || !input.form) throw new Error('Missing GET form')
+        input.form.action = '/frames/search?stale=1'
+      })
       await page.locator('#search-q').fill('remix wire')
       await page.locator('#btn-get').click()
       await expect(page.locator('#search-result')).toHaveText('Query: remix wire')
       let rawQuery = await page.locator('#search-result').getAttribute('data-raw-query')
-      expect(rawQuery).toContain('tag=a')
-      expect(rawQuery).toContain('tag=b')
-      expect(rawQuery).toContain('act=go')
+      let entries = new URLSearchParams(rawQuery ?? '')
+      expect(entries.has('stale')).toBe(false)
+      expect(entries.getAll('tag')).toEqual(['a', 'b'])
+      expect(entries.getAll('act')).toEqual(['go'])
 
       await page.locator('#btn-get-post-override').click()
       await expect(page.locator('#search-box-wrap #tp-result')).toHaveAttribute(
@@ -493,7 +502,9 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
           let rawUrl =
             typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-          let headers = new Headers(init?.headers)
+          let headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          )
           if (headers.get('Remix-Prefetch') === 'true') {
             priorities.push({
               pathname: new URL(rawUrl, document.baseURI).pathname,
@@ -513,7 +524,13 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await page.locator('#prefetch-sidebar').hover()
       let prefetchRes = await prefetchResPromise
       await prefetchRes.finished()
-      expect(prefetchRes.headers()['vary']?.toLowerCase()).toContain('remix-target')
+      expect(
+        prefetchRes
+          .headers()
+          ['vary']?.toLowerCase()
+          .split(',')
+          .map((name) => name.trim()),
+      ).toContain('remix-target')
 
       let prefetchReqs = (await getRecordedRequests()).filter((r) => r.path === '/shared-variant')
       let sidebarPrefetchReq = prefetchReqs.find((r) => r.headers['remix-prefetch'] === 'true')
@@ -543,7 +560,13 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await page.locator('#load-frame-vary').click()
       let frameVaryRes = await frameVaryResPromise
       await frameVaryRes.finished()
-      expect(frameVaryRes.headers()['vary']?.toLowerCase()).toContain('remix-frame')
+      expect(
+        frameVaryRes
+          .headers()
+          ['vary']?.toLowerCase()
+          .split(',')
+          .map((name) => name.trim()),
+      ).toContain('remix-frame')
       await expect(page.locator('[data-frame-vary="fragment"]')).toHaveText('Frame Vary Fragment')
 
       await page.goto(`${baseUrl}/frame-vary`)
@@ -778,21 +801,25 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       )
       expect(loopRes.status).toBeGreaterThanOrEqual(500)
 
-      // §9 SSRF protection: reject non-http(s) schemes, private/metadata IPs, and SSRF redirects
+      // A missing route or a blanket denial must not pass the destination policy checks.
+      let allowed = await fetch(`${baseUrl}/subrequest-ssrf?src=https%3A%2F%2Fexample.com%2F`)
+      expect(allowed.status).toBe(200)
       for (let badSrc of [
         'file:///etc/passwd',
         'ftp://example.com/secret',
         'http://169.254.169.254/latest/meta-data/',
+        'http://127.0.0.1/',
+        'http://[::1]/',
         'http://10.0.0.1/internal',
         'http://192.168.1.1/admin',
       ]) {
         let ssrfRes = await fetch(`${baseUrl}/subrequest-ssrf?src=${encodeURIComponent(badSrc)}`)
-        expect(ssrfRes.status, `SSRF target ${badSrc} must be rejected`).toBeGreaterThanOrEqual(400)
+        expect(ssrfRes.status, `Policy must reject ${badSrc}`).toBe(403)
       }
       let ssrfRedirRes = await fetch(
         `${baseUrl}/subrequest-headers?outer=${encodeURIComponent(outerUrl)}&redirect=ssrf`,
       )
-      expect(ssrfRedirRes.status).toBeGreaterThanOrEqual(400)
+      expect(ssrfRedirRes.status).toBe(403)
     })
   })
 
@@ -805,7 +832,9 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       // Validate raw HTTP document wire layout (§3.3, §4.1, §4.2, §5.1, Appendix A)
       let rawRes = await fetch(`${baseUrl}/`)
       expect(rawRes.ok).toBe(true)
-      expect(rawRes.headers.get('Content-Type')?.toLowerCase()).toContain('text/html')
+      expect(rawRes.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()).toBe(
+        'text/html',
+      )
       expect(rawRes.headers.get('Remix-Version')).toBe('1')
       let rawHtml = await rawRes.text()
       expect(rawHtml.trimStart()).toMatch(/^<!doctype html>/i)
@@ -1468,7 +1497,9 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
           let rawUrl =
             typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-          let headers = new Headers(init?.headers)
+          let headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          )
           if (headers.get('Remix-Prefetch') === 'true') {
             priorities.push({
               pathname: new URL(rawUrl, document.baseURI).pathname,
@@ -2144,7 +2175,11 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
         window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
           let rawUrl =
             typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-          calls.push({ url: rawUrl, mode: init?.mode, priority: undefined })
+          calls.push({
+            url: new URL(rawUrl, document.baseURI).href,
+            mode: init?.mode ?? (input instanceof Request ? input.mode : undefined),
+            priority: undefined,
+          })
           return origFetch(input, init)
         }) as typeof window.fetch
       })
@@ -2808,19 +2843,30 @@ test.describe('Remix Wire Protocol v1 Conformance', () => {
       await postControl('/__gate/release/mid-tpl-keepopen')
       await expect(page.locator('[data-keep-ready]')).toHaveText('Keep Open Done')
 
-      // Sentinel <!--rmx:template-end--></template> split across two HTTP chunks over fetch()
+      // Network writes may coalesce. Force the reader to handle every possible byte boundary.
+      await page.evaluate(() => {
+        let fetch = window.fetch.bind(window)
+        window.fetch = async (input, init) => {
+          let response = await fetch(input, init)
+          if (new URL(response.url).pathname !== '/frames/split-sentinel') return response
+          let html = (await response.text()).replace('Split Sentinel OK', 'Split 💧 OK')
+          let bytes = new TextEncoder().encode(html)
+          let body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < bytes.length; i++) controller.enqueue(bytes.subarray(i, i + 1))
+              controller.close()
+            },
+          })
+          let split = new Response(body, response)
+          return Object.defineProperty(split, 'url', { value: response.url })
+        }
+      })
       await page.locator('#load-split-sentinel').click()
-      await expect(page.locator('[data-split-ready]')).toHaveText('Split Sentinel OK')
+      await expect(page.locator('[data-split-ready]')).toHaveText('Split 💧 OK')
 
       // Tight flush marker (<!--rmx:flush fragment-->) split across chunks over fetch()
       await page.locator('#load-flush-variants').click()
       await expect(page.locator('[data-fv-ready]')).toHaveText('Flush Variant OK')
-      await assertNoFlushComments(page)
-
-      // Multiple whitespace-padded flush markers: splits at trailing flush boundary and strips interior flush comment post-parse
-      await page.locator('#load-multi-flush').click()
-      await expect(page.locator('[data-mf-part1]')).toHaveText('Part A')
-      await expect(page.locator('[data-mf-ready]')).toHaveText('Multi Flush OK')
       await assertNoFlushComments(page)
     })
 

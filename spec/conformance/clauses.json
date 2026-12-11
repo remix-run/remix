@@ -3,9 +3,9 @@
   "specFile": "spec/wire-protocol-v1.md",
   "testFile": "spec/conformance/wire-protocol.test.ts",
   "ratchet": {
-    "minCovered": 96,
+    "minCovered": 91,
     "maxUncovered": 0,
-    "maxOpenGaps": 1,
+    "maxOpenGaps": 6,
     "maxOutOfScope": 5
   },
   "clauses": [
@@ -104,8 +104,8 @@
       "id": "3.1-form-encoding-get",
       "section": "3.1",
       "level": "MUST",
-      "summary": "GET and HEAD form submissions serialize form fields onto the URL query string per HTML rules.",
-      "specQuote": "Form submissions **MUST** follow standard HTML encoding rules: - `GET` / `HEAD`: append form fields to the URL query string.",
+      "summary": "GET forms replace the action query and preserve repeated fields in order.",
+      "specQuote": "Form submissions **MUST** follow standard HTML encoding rules: - `GET`: replace the action URL query with the encoded form entries, preserving order and repeated names.",
       "status": "covered",
       "tests": [3]
     },
@@ -195,9 +195,10 @@
       "section": "3.2",
       "level": "MUST",
       "summary": "Subrequests follow 301/302/303/307/308 up to a bounded cap, compare origins by (scheme, host, port), strip headers cross-origin, and never re-attach credentials on bounce-back.",
-      "specQuote": "Servers **MUST** follow redirect statuses `301`, `302`, `303`, `307`, `308` up to a bounded cap (**RECOMMENDED**: 20), comparing origins strictly by `(scheme, host, port)` and re-applying cross-origin header stripping whenever a redirect leaves the outer request’s origin. Once a redirect chain leaves the outer origin, stripped credentials (`Cookie`, `Authorization`, `Remix-Top-Frame-Src`) **MUST NOT** be re-attached even if a later redirect returns to the outer origin.",
-      "status": "covered",
-      "tests": [5]
+      "specQuote": "For allowed destinations, servers **MUST** follow redirect statuses `301`, `302`, `303`, `307`, `308` up to a bounded cap (**RECOMMENDED**: 20), comparing origins strictly by `(scheme, host, port)` and re-applying cross-origin header stripping whenever a redirect leaves the outer request’s origin. Once a redirect chain leaves the outer origin, stripped credentials (`Cookie`, `Authorization`, `Remix-Top-Frame-Src`) **MUST NOT** be re-attached even if a later redirect returns to the outer origin.",
+      "status": "partial",
+      "tests": [5],
+      "gap": "The fixture reports redirect results. The suite does not observe the requests at each hop."
     },
     {
       "id": "3.3-content-type-html",
@@ -266,28 +267,31 @@
       "id": "3.4-status-2xx",
       "section": "3.4",
       "level": "NORMATIVE",
-      "summary": "2xx text/html responses commit into target frame, and an empty body clears frame content.",
-      "specQuote": "**`2xx`** with `text/html`: commits into target frame (empty body clears frame content).",
-      "status": "covered",
-      "tests": [1, 3]
+      "summary": "An empty 200 text/html clears the frame. A 204 or 205 leaves it unchanged.",
+      "specQuote": "**`2xx`** (except `204` and `205`) with `text/html`: commits into target frame (empty body clears frame content).",
+      "status": "partial",
+      "tests": [1, 3],
+      "gap": "The suite covers an empty 200 and a 201 with HTML. It does not yet exercise bodyless 204 and 205 responses."
     },
     {
       "id": "3.4-status-3xx-4xx-html",
       "section": "3.4",
       "level": "NORMATIVE",
-      "summary": "3xx and 4xx text/html responses commit into the target frame.",
-      "specQuote": "**`3xx` / `4xx`** with `text/html`: commits into target frame (e.g., `422` validation errors, `404` pages).",
-      "status": "covered",
-      "tests": [3]
+      "summary": "3xx and 4xx HTML responses commit except for a raw 304.",
+      "specQuote": "**`3xx` / `4xx`** (except raw `304`) with `text/html`: commits into target frame (e.g., `422` validation errors, `404` pages).",
+      "status": "partial",
+      "tests": [3],
+      "gap": "The browser handles cache revalidation. A raw 304 from a custom resolver still needs a test."
     },
     {
       "id": "3.4-status-5xx-and-non-html",
       "section": "3.4",
       "level": "MUST",
-      "summary": "Non-HTML responses or any 5xx reject frame resolution, leave live DOM untouched, and dispatch an error event.",
-      "specQuote": "**Non-HTML responses** or **any `5xx`**: **MUST** reject frame resolution, leave live DOM untouched, and dispatch an error event.",
-      "status": "covered",
-      "tests": [3]
+      "summary": "Reject non-HTML representations and all 5xx responses without changing the live DOM.",
+      "specQuote": "**Non-HTML responses** (except `204` and `205`) or **any `5xx`**: **MUST** reject frame resolution, leave live DOM untouched, and dispatch an error event.",
+      "status": "partial",
+      "tests": [3],
+      "gap": "Missing and JSON types are covered. A misleading media type containing text/html as a substring still needs a rejection test."
     },
     {
       "id": "3.4-http-redirects",
@@ -356,8 +360,8 @@
       "id": "4.2-server-flush-markers",
       "section": "4.2",
       "level": "SHOULD",
-      "summary": "Streaming responses append <!-- rmx:flush document --> or <!-- rmx:flush fragment --> after each committable shell batch.",
-      "specQuote": "Streaming responses **SHOULD** append a flush marker immediately after each committable shell batch:",
+      "summary": "Streaming responses mark the end of the complete shell once.",
+      "specQuote": "Streaming responses **SHOULD** append one flush marker immediately after the complete shell:",
       "status": "covered",
       "tests": [6, 12]
     },
@@ -374,8 +378,8 @@
       "id": "4.2-split-trailing-flush",
       "section": "4.2",
       "level": "MUST",
-      "summary": "Clients split the shell at the trailing flush boundary marker and commit while keeping the stream open for <template> chunks.",
-      "specQuote": "During streaming, the client **MUST** split the shell at the trailing flush boundary marker and commit the shell while keeping the HTTP stream open for subsequent `<template>` chunks.",
+      "summary": "Clients commit at the first complete shell boundary while the stream stays open.",
+      "specQuote": "During streaming, the client **MUST** split the shell at the first complete flush boundary marker and commit the shell while keeping the HTTP stream open for subsequent `<template>` chunks.",
       "status": "covered",
       "tests": [6, 12, 31]
     },
@@ -393,7 +397,7 @@
       "section": "4.2",
       "level": "MUST",
       "summary": "Without flush markers, clients infer document vs fragment via /^\\s*(?:<!doctype\\b|<html\\b)/i.",
-      "specQuote": "When no flush marker is present (e.g., buffered responses or comment-stripping proxies), the client **MUST** infer `document` vs `fragment` via `/^\\s*(?:<!doctype\\b|<html\\b)/i`.",
+      "specQuote": "When no flush marker is present (e.g., buffered responses), the client **MUST** infer `document` vs `fragment` via `/^\\s*(?:<!doctype\\b|<html\\b)/i`.",
       "status": "covered",
       "tests": [7]
     },
@@ -492,7 +496,7 @@
       "section": "5.2",
       "level": "MAY",
       "summary": "Streamed templates may contain nested frames, mixins, data-rmx-data, import maps, module preloads, and rmx-style tags.",
-      "specQuote": "A streamed template **MAY** contain nested `resolved`, `pending`, or `lazy` frames, `data-rmx-mixin` bindings, `<script data-rmx-data>`, `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<style data-rmx-style>`.",
+      "specQuote": "A streamed template **MAY** contain nested `resolved`, `pending`, or `lazy` frames, `data-rmx-mixin` bindings, `<script data-rmx-data>`, `<script data-rmx-import-map>`, `<link data-rmx-module-preload>`, and `<style data-rmx-style>`. Subsequent chunks from nested pending frames **MAY** be appended directly to the outer response stream.",
       "status": "covered",
       "tests": [8, 9, 27, 32]
     },
@@ -835,7 +839,7 @@
       "section": "8.3",
       "level": "SHOULD",
       "summary": "Optional <style data-rmx-style> escapes </style and <!-- (preserving range media queries), adopts CSP-authorized sheets into adoptedStyleSheets, pins selectors permanently, and removes the tag.",
-      "specQuote": "Each frame response **SHOULD** include all `data-rmx-style` tags its markup references (self-contained per frame). - Clients adopt rules into `document.adoptedStyleSheets` **only** when the `<style>` element is connected to `document` and `styleEl.sheet` is non-null (confirming CSP authorization), pin adopted selectors permanently, and remove the adopted `<style>` tag.",
+      "specQuote": "Backends emitting deduplicated inline/scoped/atomic CSS **MAY** wrap rules in `<style data-rmx-style=\"<selector>\">@layer rmx { ... }</style>`, ASCII case-insensitively escaping `</style` as `\\3C/style` and `<!--` as `\\3C!--` (preserving `<` in range media queries such as `@media (width < 600px)`). - Each frame response **SHOULD** include all `data-rmx-style` tags its markup references (self-contained per frame). - Clients adopt rules into `document.adoptedStyleSheets` **only** when the `<style>` element is connected to `document` and `styleEl.sheet` is non-null (confirming CSP authorization), pin adopted selectors permanently, and remove the adopted `<style>` tag.",
       "status": "covered",
       "tests": [26]
     },
@@ -891,15 +895,16 @@
       "level": "MUST",
       "summary": "Servers resolving dynamic <Frame src> URLs via internal subrequests restrict schemes to http:/https: and reject private, loopback, or metadata IP ranges (including redirect targets).",
       "specQuote": "Servers that resolve dynamic or user-influenced `<Frame src>` URLs via internal HTTP subrequests **MUST** restrict schemes to `http:`/`https:` and validate destinations (and redirect targets) against private, loopback, or metadata IP ranges.",
-      "status": "covered",
-      "tests": [5]
+      "status": "partial",
+      "tests": [5],
+      "gap": "The fixture checks example destinations. Verify the actual resolver, address checks and redirect handling in each backend."
     },
     {
       "id": "10-remix-3x-legacy-headers",
       "section": "10",
       "level": "NORMATIVE",
-      "summary": "Remix 3.x dual-support accepts legacy X-Remix-* headers with Remix-* taking precedence.",
-      "specQuote": "3.x servers accept both (`Remix-*` takes precedence); clients transition cleanly",
+      "summary": "Enabled Remix 3 servers accept legacy headers and prefer canonical values on v1 requests.",
+      "specQuote": "Enabled servers accept both families. On a v1 request, use canonical values when both are present. Existing clients keep sending legacy headers.",
       "status": "out-of-scope",
       "tests": [],
       "reason": "Remix 3.x additive migration rule; not required for pure Wire Protocol v1 or non-JS server implementations."
@@ -909,7 +914,7 @@
       "section": "10",
       "level": "NORMATIVE",
       "summary": "Remix 3.x dual-support reads script#rmx-data, <template id>, and <!-- rmx:h:<id> --> / $rmx* side-by-side.",
-      "specQuote": "3.x client supports both side-by-side so apps migrate one component at a time",
+      "specQuote": "A migration page can use both formats in separate regions. Each region has one owner.",
       "status": "out-of-scope",
       "tests": [],
       "reason": "Remix 3.x additive migration rule; not required for pure Wire Protocol v1 or non-JS server implementations."
@@ -917,9 +922,9 @@
     {
       "id": "A-manifest-schema",
       "section": "A",
-      "level": "SHOULD",
-      "summary": "Bundlers emit companion manifest.json with version, importMap, and logical entries for backend SDK interoperability.",
-      "specQuote": "bundlers **SHOULD** emit a `manifest.json` with this schema:",
+      "level": "MAY",
+      "summary": "Build tools may emit a companion manifest.json with version, importMap, and logical entries for backend SDK interoperability.",
+      "specQuote": "**MAY** emit a `manifest.json` with this schema:",
       "status": "out-of-scope",
       "tests": [],
       "reason": "Build-time bundler-to-server file artifact contract, not a browser HTTP wire endpoint."

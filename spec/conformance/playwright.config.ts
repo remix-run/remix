@@ -11,5 +11,9 @@ export default defineConfig({
   use: {
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium' } },
+    { name: 'firefox-native', use: { browserName: 'firefox' }, grep: /Progressive enhancement:/ },
+    { name: 'webkit-native', use: { browserName: 'webkit' }, grep: /Progressive enhancement:/ },
+  ],
 })
