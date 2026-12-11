@@ -17,9 +17,8 @@ export default function AutoHighlightAutocomplete(handle: Handle) {
           announcement={matches.length === 0 ? 'No standard headers match.' : ''}
           autoHighlight
           name="header"
-          value={query}
-          onValueChange={(nextValue) => {
-            query = nextValue
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
             void handle.update()
           }}
         >

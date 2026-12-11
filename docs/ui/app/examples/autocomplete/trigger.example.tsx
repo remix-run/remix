@@ -16,9 +16,8 @@ export default function TriggerAutocomplete(handle: Handle) {
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No standard headers match.' : ''}
           name="header"
-          value={query}
-          onValueChange={(nextValue) => {
-            query = nextValue
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
             void handle.update()
           }}
         >

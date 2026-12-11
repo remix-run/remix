@@ -15,9 +15,8 @@ export default function InlineAutocomplete(handle: Handle) {
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           inlinePreview
-          value={query}
-          onValueChange={(nextValue) => {
-            query = nextValue
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
             void handle.update()
           }}
         >

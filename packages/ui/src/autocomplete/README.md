@@ -20,9 +20,8 @@ export function TagAutocomplete(handle: Handle) {
       <autocomplete.Context
         announcement={matches.length === 0 ? 'No tags found.' : ''}
         name="tag"
-        value={query}
-        onValueChange={(nextValue) => {
-          query = nextValue
+        onQueryChange={(nextQuery) => {
+          query = nextQuery
           void handle.update()
         }}
       >
@@ -110,10 +109,11 @@ Listen for bubbled value changes on an ancestor:
 
 ### `autocomplete.Context`
 
-Coordinates the input, popover, listbox, and optional helper controls. Supports both controlled and uncontrolled `value` (`value`, `defaultValue`, `onValueChange`) and `open` (`open`, `defaultOpen`, `onOpenChange`).
+Coordinates the input, popover, listbox, and optional helper controls. Supports both controlled and uncontrolled `value` (`value`, `defaultValue`, `onValueChange`) and `open` (`open`, `defaultOpen`, `onOpenChange`), plus `onQueryChange` for filtering.
 
 Options:
 
+- `onQueryChange`: called with the active query when typing or clearing. Stays frozen during option-selection close animations and resets to `''` once closed so reopening shows the full list.
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`.
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.

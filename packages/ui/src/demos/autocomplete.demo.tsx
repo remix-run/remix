@@ -7,6 +7,7 @@ import * as autocomplete from '@remix-run/ui/autocomplete'
  * @layout center
  */
 export default function Example(handle: Handle) {
+  let value = ''
   let query = ''
 
   return () => {
@@ -23,9 +24,12 @@ export default function Example(handle: Handle) {
           announcement={matches.length === 0 ? 'No tags found.' : ''}
           name="tag"
           openOnInputClick
-          value={query}
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
+            void handle.update()
+          }}
           onValueChange={(nextValue) => {
-            query = nextValue
+            value = nextValue
             void handle.update()
           }}
         >
@@ -64,7 +68,7 @@ export default function Example(handle: Handle) {
           </autocomplete.Portal>
         </autocomplete.Context>
 
-        <p mix={styles.description}>{`value=${JSON.stringify(query)}`}</p>
+        <p mix={styles.description}>{`value=${JSON.stringify(value)}`}</p>
       </div>
     )
   }

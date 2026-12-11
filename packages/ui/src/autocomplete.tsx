@@ -87,6 +87,7 @@ export interface AutocompleteContextProps {
   name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
+  onQueryChange?: (query: string) => void
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
@@ -170,6 +171,8 @@ function AutocompleteProvider(
 
   let uncontrolledValue = ''
   let lastControlledValue: string | undefined = undefined
+  let query = ''
+  let pendingQueryReset = false
   let uncontrolledOpen = false
   let lastEffectiveOpen = false
   let wasNonInteractive = false
@@ -193,6 +196,24 @@ function AutocompleteProvider(
       inputRef?.disabled === true ||
       inputRef?.readOnly === true
     )
+  }
+
+  function setQuery(nextQuery: string) {
+    if (query === nextQuery) {
+      return
+    }
+
+    query = nextQuery
+    handle.props.onQueryChange?.(nextQuery)
+  }
+
+  function flushPendingQueryReset() {
+    if (!pendingQueryReset || getOpen() || surfaceRef?.hasAttribute('data-open')) {
+      return
+    }
+
+    pendingQueryReset = false
+    setQuery('')
   }
 
   function setActiveHighlight(
@@ -411,7 +432,12 @@ function AutocompleteProvider(
       return
     }
 
+    if (reason === 'option-select') {
+      pendingQueryReset = true
+    }
+
     setActiveHighlight(null, undefined, 'none')
+    flushPendingQueryReset()
     void handle.update()
   }
 
@@ -419,6 +445,11 @@ function AutocompleteProvider(
     strategy: AutocompleteOpenStrategy = 'none',
     reason: AutocompleteOpenChangeReason = 'programmatic',
   ) {
+    if (pendingQueryReset) {
+      pendingQueryReset = false
+      setQuery('')
+    }
+
     if (!canOpenPopup()) {
       return
     }
@@ -475,9 +506,11 @@ function AutocompleteProvider(
 
     let autoHighlight = getAutoHighlight()
     pendingAutoHighlight = (autoHighlight === true && nextText !== '') || autoHighlight === 'always'
+    pendingQueryReset = false
     returnedToInputByKeyboard = false
 
     setActiveHighlight(null, undefined, 'none')
+    setQuery(nextText)
     commitValue(nextText, 'input')
 
     if (nextText === '' && !handle.props.openOnInputClick) {
@@ -550,7 +583,9 @@ function AutocompleteProvider(
     }
 
     cancelPending()
+    pendingQueryReset = false
     setActiveHighlight(null, undefined, 'none')
+    setQuery('')
     commitValue('', 'clear')
     inputRef?.focus()
 
@@ -650,7 +685,9 @@ function AutocompleteProvider(
         'reset',
         () => {
           cancelPending()
+          pendingQueryReset = false
           inlinePreviewValue = null
+          setQuery('')
           if (!isControlledValue()) {
             uncontrolledValue = handle.props.defaultValue ?? ''
           }
@@ -685,9 +722,10 @@ function AutocompleteProvider(
     if (typeof MutationObserver !== 'undefined') {
       surfaceObserver = new MutationObserver(() => {
         syncPopoverSide()
+        flushPendingQueryReset()
       })
       surfaceObserver.observe(node, {
-        attributeFilter: ['data-anchor-placement'],
+        attributeFilter: ['data-anchor-placement', 'data-open'],
         attributes: true,
       })
     }

@@ -137,6 +137,7 @@ const typeDefinitions = {
   name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
+  onQueryChange?: (query: string) => void
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
@@ -343,6 +344,11 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             type="(value: string, reason: AutocompleteValueChangeReason) => void"
           >
             Called when the input value changes from typing, option selection, or clearing.
+          </ApiEntry>
+          <ApiEntry name="onQueryChange" type="(query: string) => void">
+            Called when the filter query changes from typing or clearing. Stays frozen while a
+            selection closes and resets to <code>''</code> once closed so reopening shows the full
+            list.
           </ApiEntry>
           <ApiEntry name="open" type="boolean">
             Controlled popup open state.

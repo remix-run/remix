@@ -3,28 +3,33 @@ import { css } from 'remix/component'
 import type { Handle } from 'remix/component'
 
 export default function HighlightPreviewAutocomplete(handle: Handle) {
-  let query = 'cornflowerblue'
+  let value = 'cornflowerblue'
+  let query = ''
   let highlighted: string | null = null
 
   return () => {
     let normalized = query.trim().toLowerCase()
     let matches = normalized ? colors.filter((color) => color.includes(normalized)) : colors
-    let previewColor = highlighted ?? query.trim()
+    let previewColor = highlighted ?? value.trim()
 
     return (
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No named colors match.' : ''}
+          defaultValue={value}
           inlinePreview
           name="color"
           openOnInputClick
-          value={query}
           onHighlightChange={(nextHighlighted) => {
             highlighted = nextHighlighted
             void handle.update()
           }}
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
+            void handle.update()
+          }}
           onValueChange={(nextValue) => {
-            query = nextValue
+            value = nextValue
             void handle.update()
           }}
         >

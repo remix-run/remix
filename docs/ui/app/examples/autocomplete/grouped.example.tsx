@@ -22,9 +22,8 @@ export default function GroupedAutocomplete(handle: Handle) {
           announcement={visibleGroups.length === 0 ? 'No standard headers match.' : ''}
           name="header"
           openOnInputClick
-          value={query}
-          onValueChange={(nextValue) => {
-            query = nextValue
+          onQueryChange={(nextQuery) => {
+            query = nextQuery
             void handle.update()
           }}
         >

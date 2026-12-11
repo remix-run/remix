@@ -1221,6 +1221,48 @@ describe('autocomplete', () => {
     expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('keeps onQueryChange frozen while a selection closes and resets it to empty afterward', async (t) => {
+    let queries: string[] = []
+    let { container, root } = renderApp(
+      <FilterableAutocomplete
+        onQueryChange={(nextQuery) => {
+          queries.push(nextQuery)
+        }}
+      />,
+    )
+    let input = getInput(container)
+    let popover = container.querySelector<HTMLElement>('[data-testid="popover"]')
+    ok(popover)
+
+    input.focus()
+    typeIntoInput(input, 'Re')
+    await settle(root)
+    expect(queries).toEqual(['Re'])
+
+    // Keep an exit animation running so data-open stays set during close
+    let animation = popover.animate({ opacity: [1, 0] }, { duration: 10000 })
+    animation.pause()
+    t.after(() => animation.cancel())
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+
+    // Value committed to Remix, but query did not change during the exit animation
+    expect(input.value).toBe('Remix')
+    expect(queries).toEqual(['Re'])
+
+    // Once the exit animation finishes, query resets to '' so reopening shows the full list
+    animation.finish()
+    await animation.finished
+    await t.waitFor(() => expect(queries).toEqual(['Re', '']))
+  })
+
   it('lets host aria-autocomplete override the default list and both values', () => {
     let inline = renderApp(
       <autocomplete.Context inlinePreview>
