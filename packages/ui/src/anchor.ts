@@ -52,6 +52,11 @@ export type AnchorTarget = HTMLElement | AnchorPoint
 export type AnchorOptions = {
   /** Preferred side and alignment, flipped when that improves viewport fit (defaults to `'bottom'`). */
   placement?: ExtendedAnchorPlacement
+  /**
+   * Keep the resolved placement across updates while it still fits, flipping again only if it
+   * overflows. Resets on the next `anchor()` call (defaults to `false`).
+   */
+  preferStablePlacement?: boolean
   /** Align inside the anchor's edge instead of outside it (defaults to `false`). */
   inset?: boolean
   /** Selector for a descendant of the floating element to align against the anchor. */
@@ -539,10 +544,11 @@ function getFlippedPlacement(
   offsetY: number,
   relativeOffsetX?: number | null,
   relativeOffsetY?: number | null,
+  preserveTopOnScroll = true,
 ) {
   let hasScroll = window.scrollY > 0
 
-  if (placement.startsWith('top') && !isFixed && hasScroll) {
+  if (preserveTopOnScroll && placement.startsWith('top') && !isFixed && hasScroll) {
     if (anchorRect.top - placementHeight < 0) {
       return placement
     }
@@ -784,12 +790,15 @@ export function anchor(
 
   let {
     placement = 'bottom',
+    preferStablePlacement = false,
     inset = false,
     relativeTo,
     offset: rawOffset = 0,
     offsetX: rawOffsetX = 0,
     offsetY: rawOffsetY = 0,
   } = options
+
+  let currentPlacement = placement
 
   let anchorIsAbsolutePositioned =
     anchorTarget instanceof HTMLElement && getComputedStyle(anchorTarget).position !== 'fixed'
@@ -821,8 +830,9 @@ export function anchor(
         ? naturalDimensions.relativeHeight
         : naturalDimensions.height
 
+    let basePlacement = preferStablePlacement ? currentPlacement : placement
     let finalPlacement = getFlippedPlacement(
-      placement,
+      basePlacement,
       anchorRect,
       placementWidth,
       placementHeight,
@@ -835,7 +845,17 @@ export function anchor(
       offsetY,
       naturalDimensions.relativeOffsetX,
       naturalDimensions.relativeOffsetY,
+      basePlacement === placement,
     )
+    if (
+      preferStablePlacement &&
+      getOffScreenStatus(
+        anchorRect,
+        isHorizontalPlacement(finalPlacement) ? 'horizontal' : 'vertical',
+      ) === 'visible'
+    ) {
+      currentPlacement = finalPlacement
+    }
     floating.setAttribute('data-anchor-placement', finalPlacement)
 
     let position = calculateDocumentPosition(

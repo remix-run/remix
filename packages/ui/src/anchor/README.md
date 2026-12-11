@@ -127,6 +127,15 @@ let cleanup = anchor(panel, trigger, {
 panel.dataset.anchorPlacement
 ```
 
+When a resizing surface such as a filtered suggestion list opens near the bottom of the viewport, it may flip above its anchor to fit. By default, `anchor` checks `placement` on every update, so shrinking the list can make it jump back below the anchor while the user is typing and flip above again when it grows. Pass `preferStablePlacement: true` to keep the resolved placement while it still fits and only flip again if that side overflows. Calling `cleanup()` and running `anchor()` again starts from `placement`.
+
+```tsx
+let cleanup = anchor(listbox, input, {
+  placement: 'bottom-start',
+  preferStablePlacement: true,
+})
+```
+
 ## Offsets
 
 Use `offset` for distance along the placement axis. Use `offsetX` and `offsetY` for independent adjustment after placement is resolved.
@@ -187,6 +196,7 @@ anchor(listbox, trigger, {
 - Default placement is below the anchor.
 - Supported placements include top, bottom, left, right, top/bottom start/end variants, and left/right start/end placements through `AnchorOptions['placement']`.
 - The floating element flips when the requested placement would overflow the viewport and records the final placement in `data-anchor-placement`.
+- `preferStablePlacement` keeps the resolved placement across updates while it still fits instead of flipping back to `placement` when the surface shrinks or space opens up. A new `anchor()` call starts from `placement` again.
 - Oversized floating elements are constrained with max dimensions and remain inside the viewport padding.
 - Oversized inset surfaces with `relativeTo` preserve alignment by scrolling the nearest scrollable descendant when possible.
 - `offset`, `offsetX`, and `offsetY` may be numbers or functions that receive the floating element.

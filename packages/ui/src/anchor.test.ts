@@ -500,6 +500,234 @@ describe('anchor', () => {
 
     expect(cancelAnimationFrame).toHaveBeenCalledWith(1)
   })
+
+  function mockAnimationFramePoll() {
+    let callback: FrameRequestCallback | null = null
+    rafSpy.mock.restore!()
+    rafSpy = mock.method(globalThis, 'requestAnimationFrame', (nextCallback) => {
+      callback = nextCallback
+      return 1
+    })
+
+    return (time = 16) => {
+      if (!callback) {
+        throw new Error('Expected anchor() to schedule polling')
+      }
+      callback(time)
+    }
+  }
+
+  it('flips back to the requested placement by default when the floating element shrinks', () => {
+    let poll = mockAnimationFramePoll()
+
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    let floatingLayout = mockLayout(floating, { top: 0, left: 0, width: 120, height: 200 })
+    mockLayout(anchorElement, { top: 500, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('300px')
+
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 40 })
+    poll(16)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+    expect(floating.style.top).toBe('528px')
+
+    cleanup()
+  })
+
+  it('keeps the resolved placement while it still fits when preferStablePlacement is true', () => {
+    let poll = mockAnimationFramePoll()
+
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    let floatingLayout = mockLayout(floating, { top: 0, left: 0, width: 120, height: 200 })
+    mockLayout(anchorElement, { top: 500, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      offset: 6,
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('294px')
+
+    // Shrinking enough to fit below keeps the surface above the anchor.
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 40 })
+    poll(16)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('454px')
+
+    // Growing back does not ping-pong across the anchor.
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 200 })
+    poll(32)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('294px')
+
+    // Closing and opening again starts from the requested placement.
+    cleanup()
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 40 })
+    cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      offset: 6,
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+    expect(floating.style.top).toBe('534px')
+
+    cleanup()
+  })
+
+  it('stays on the flipped placement after growing mid-session when preferStablePlacement is true', () => {
+    let poll = mockAnimationFramePoll()
+
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    let floatingLayout = mockLayout(floating, { top: 0, left: 0, width: 120, height: 40 })
+    mockLayout(anchorElement, { top: 500, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 200 })
+    poll(16)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('300px')
+
+    floatingLayout.setRect({ top: 0, left: 0, width: 120, height: 40 })
+    poll(32)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+    expect(floating.style.top).toBe('460px')
+
+    cleanup()
+  })
+
+  it('still flips when the resolved placement overflows with preferStablePlacement', () => {
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    mockLayout(floating, { top: 0, left: 0, width: 120, height: 200 })
+    let anchorLayout = mockLayout(anchorElement, { top: 500, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+
+    // Moving the anchor near the top edge overflows the current top placement, so it flips back.
+    anchorLayout.setRect({ top: 80, left: 200, width: 80, height: 28 })
+    window.dispatchEvent(new Event('resize'))
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+    expect(floating.style.top).toBe('108px')
+
+    cleanup()
+  })
+
+  it('flips a scrolled non-fixed surface back below when a flipped top placement overflows', (t) => {
+    let scrollY = 200
+    t.mock.getter(window, 'scrollY', () => scrollY)
+
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    mockLayout(floating, { top: 0, left: 0, width: 120, height: 200 })
+    let anchorLayout = mockLayout(anchorElement, { top: 500, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      preferStablePlacement: true,
+    })
+    t.after(cleanup)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+
+    anchorLayout.setRect({ top: 80, left: 200, width: 80, height: 28 })
+    window.dispatchEvent(new Event('scroll'))
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+    expect(floating.style.top).toBe('308px')
+  })
+
+  it('does not latch a transient flip chosen while the anchor is offscreen', () => {
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    mockLayout(floating, { top: 0, left: 0, width: 120, height: 80 })
+    let anchorLayout = mockLayout(anchorElement, { top: 250, left: 200, width: 80, height: 28 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'bottom-start',
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+
+    // Scrolling the anchor past the bottom edge transiently prefers top while offscreen.
+    anchorLayout.setRect({ top: 700, left: 200, width: 80, height: 28 })
+    window.dispatchEvent(new Event('scroll'))
+    expect(floating.getAttribute('data-anchor-placement')).toBe('top-start')
+
+    // Returning to the middle of the viewport restores the last visible placement.
+    anchorLayout.setRect({ top: 250, left: 200, width: 80, height: 28 })
+    window.dispatchEvent(new Event('scroll'))
+    expect(floating.getAttribute('data-anchor-placement')).toBe('bottom-start')
+
+    cleanup()
+  })
+
+  it('keeps a flipped horizontal placement while shrinking when preferStablePlacement is true', () => {
+    let poll = mockAnimationFramePoll()
+
+    let floating = document.createElement('div')
+    let anchorElement = document.createElement('button')
+    document.body.append(floating, anchorElement)
+
+    let floatingLayout = mockLayout(floating, { top: 0, left: 0, width: 200, height: 100 })
+    mockLayout(anchorElement, { top: 100, left: 680, width: 24, height: 32 })
+
+    let cleanup = anchor(floating, anchorElement, {
+      placement: 'right-start',
+      preferStablePlacement: true,
+    })
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('left-start')
+    expect(floating.style.left).toBe('480px')
+
+    floatingLayout.setRect({ top: 0, left: 0, width: 60, height: 100 })
+    poll(16)
+
+    expect(floating.getAttribute('data-anchor-placement')).toBe('left-start')
+    expect(floating.style.left).toBe('620px')
+
+    cleanup()
+  })
 })
 
 describe('anchor page scrolling', () => {

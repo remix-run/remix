@@ -716,7 +716,7 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
         context.unregisterInput(node)
       })
     }),
-    popover.anchor({ placement: 'bottom-start' }),
+    popover.anchor({ placement: 'bottom-start', preferStablePlacement: true }),
     on('click', () => {
       if (context.isOpen) {
         return
