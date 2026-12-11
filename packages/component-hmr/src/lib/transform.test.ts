@@ -2211,6 +2211,90 @@ export function Component() {
     assert.equal(await renderToString(render()), '<output>working</output>')
   })
 
+  it('keeps the same server component wrapper identity across HMR re-evaluation (#12157)', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let source = `export function Picker() {
+  return () => <div>picker</div>
+}
+`
+    let first = await host.load(source)
+    let PickerFirst = getComponent(first, 'Picker')
+    let second = await host.update(source.replace('<div>picker</div>', '<div>picker-after</div>'))
+    let PickerSecond = getComponent(second, 'Picker')
+    assert.equal(
+      PickerSecond,
+      PickerFirst,
+      'the exported Picker wrapper must be the same function after re-evaluation so identity-keyed context lookups keep matching',
+    )
+  })
+
+  it('resolves the context provider by stable Picker identity after updating its module (#12157)', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let store = new Map<Function, { id: string }>()
+    let controller = new AbortController()
+    t.after(() => controller.abort())
+    let makeHandle = (props: Record<string, unknown> = {}) => ({
+      signal: controller.signal,
+      props,
+      context: {
+        set: (key: Function, value: { id: string }) => store.set(key, value),
+        get: (key: Function) => store.get(key),
+      },
+    })
+    let source = (version: string) => `const PickerIdentity = Picker
+export function Picker(handle) {
+  return () => {
+    handle.context.set(Picker, { id: handle.props.id })
+    return <div data-version="${version}">{handle.props.children}</div>
+  }
+}
+export function PickerTrigger(handle) {
+  return () => {
+    let picker = handle.context.get(PickerIdentity)
+    return <span data-testid="picker-id" data-picker-id={picker?.id ?? 'missing'} data-version="${version}">{picker?.id ?? 'missing'}</span>
+  }
+}
+`
+    let first = await host.load(source('before'))
+    let PickerFirst = getComponent(first, 'Picker')
+    let TriggerFirst = getComponent(first, 'PickerTrigger')
+    let pickerRenderFirst = PickerFirst(makeHandle({ id: 's923' }))
+    await renderToString(pickerRenderFirst())
+    let triggerOutputFirst = await renderToString(TriggerFirst(makeHandle())())
+    assert.match(triggerOutputFirst, /data-picker-id="s923"/)
+    assert.doesNotMatch(triggerOutputFirst, /missing/)
+
+    let second = await host.update(source('after'))
+    let TriggerSecond = getComponent(second, 'PickerTrigger')
+    // The live tree still keys the provider entry by the first-evaluation wrapper;
+    // the new consumer looks up with the re-evaluated Picker identity.
+    let triggerOutputSecond = await renderToString(TriggerSecond(makeHandle())())
+    assert.match(triggerOutputSecond, /data-picker-id="s923"/)
+    assert.doesNotMatch(triggerOutputSecond, /missing/)
+  })
+
+  it('keeps the per-evaluation wrapper path for nested block-level for-await modules (#12157 review)', () => {
+    let source = `export function Picker(handle) {
+  return () => <div>{handle.props.children}</div>
+}
+if (globalThis.pickerItems) {
+  for await (const item of globalThis.pickerItems) {
+    console.log(item)
+  }
+}
+`
+    let result = transformComponentsForServer(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/nested-for-await.tsx',
+    })
+    assert.match(result.code, /registerComponentForHmr/, 'the server transform must still apply')
+    assert.doesNotMatch(
+      result.code,
+      /getStableComponentForHmr/,
+      'a block-nested for-await outside functions makes the module asynchronous; it must keep the original per-evaluation wrapper path',
+    )
+  })
+
   it('keeps a successful dependency update when its importer rejects', async (t) => {
     let dependency = createModuleHost(t)
     let source = `export function Component() {
