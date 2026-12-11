@@ -26,7 +26,6 @@ const anatomyCode = await highlightSource(`
 
   <autocomplete.Context
     announcement={announcement}
-    name="field-name"
     onQueryChange={(nextQuery) => {
       query = nextQuery
       void handle.update()
@@ -35,6 +34,7 @@ const anatomyCode = await highlightSource(`
     <label>
       Autocomplete label
       <input
+        name="field-name"
         mix={[
           autocomplete.input(),
           autocomplete.onAutocompleteChange((event) => {
@@ -108,7 +108,6 @@ const eventsCode = await highlightSource(`
 
 const controlledCode = await highlightSource(`
   <autocomplete.Context
-    name="header"
     value={header}
     onValueChange={(nextValue) => {
       header = nextValue
@@ -134,7 +133,6 @@ const typeDefinitions = {
   defaultValue?: string
   disabled?: boolean
   inlinePreview?: boolean
-  name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
   onQueryChange?: (query: string) => void
@@ -259,9 +257,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
       <Section id="state-and-forms" title="Controlled state and forms">
         <p>
           Both <code>value</code> and <code>open</code> support controlled and uncontrolled usage.
-          Pass <code>name</code> to <code>Context</code> or directly to the host{' '}
-          <code>&lt;input&gt;</code> to submit the input text natively with a form. No hidden input
-          is required.
+          Pass <code>name</code> directly on the host <code>&lt;input&gt;</code> to submit the input
+          text natively with a form. No hidden input is required.
         </p>
         <CodeBlock html={controlledCode} />
       </Section>
@@ -367,9 +364,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Polite screen-reader status message rendered in an always-mounted visually hidden live
             region.
           </ApiEntry>
-          <ApiEntry name="name" type="string">
-            Form field name forwarded to the input.
-          </ApiEntry>
           <ApiEntry name="ref" type="(handle: AutocompleteHandle) => void">
             Receives a live imperative handle once after mounting.
           </ApiEntry>
@@ -406,9 +400,6 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="type" type="text">
             Default. Host <code>type</code> can override it.
-          </ApiEntry>
-          <ApiEntry name="name" type="string | absent">
-            Host <code>name</code> or provider <code>name</code>.
           </ApiEntry>
           <ApiEntry name="disabled" type="true | absent">
             Provider or host disabled state.

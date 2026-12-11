@@ -83,7 +83,6 @@ export interface AutocompleteContextProps {
   defaultValue?: string
   disabled?: boolean
   inlinePreview?: boolean
-  name?: string
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
   onQueryChange?: (query: string) => void
@@ -109,7 +108,6 @@ interface AutocompleteContextValue {
   readonly inputNode: HTMLInputElement | undefined
   readonly isOpen: boolean
   readonly listId: string
-  readonly name: string | undefined
   readonly readOnly: boolean
   readonly value: string
   cancelPending: () => void
@@ -133,7 +131,7 @@ interface AutocompleteContextValue {
   registerSurface: (node: HTMLElement) => void
   selectActive: () => boolean
   setAnchorOptions: (options: AnchorOptions | undefined) => void
-  setInputReadOnly: (readOnly: boolean) => void
+  setInputState: (state: { disabled: boolean; readOnly: boolean }) => void
   syncPopoverMinWidth: () => void
   unregisterControl: (node: HTMLElement) => void
   unregisterInput: (node: HTMLInputElement) => void
@@ -174,6 +172,7 @@ function AutocompleteProvider(
   let uncontrolledOpen = false
   let lastEffectiveOpen = false
   let wasNonInteractive = false
+  let inputDisabled = false
   let inputReadOnly = false
   let activeValue: listbox.ListboxValue = null
   let activeId: string | undefined = undefined
@@ -188,16 +187,21 @@ function AutocompleteProvider(
 
   let listId = `${handle.id}-autocomplete-list`
 
+  function isDisabled() {
+    return handle.props.disabled === true || inputDisabled || inputRef?.disabled === true
+  }
+
   function isReadOnly() {
     return inputReadOnly || inputRef?.readOnly === true
   }
 
   function isNonInteractive() {
-    return handle.props.disabled === true || inputRef?.disabled === true || isReadOnly()
+    return isDisabled() || isReadOnly()
   }
 
-  function setInputReadOnly(nextReadOnly: boolean) {
-    inputReadOnly = nextReadOnly
+  function setInputState(state: { disabled: boolean; readOnly: boolean }) {
+    inputDisabled = state.disabled
+    inputReadOnly = state.readOnly
   }
 
   function setQuery(nextQuery: string) {
@@ -787,7 +791,7 @@ function AutocompleteProvider(
       return canOpenPopup()
     },
     get disabled() {
-      return handle.props.disabled === true
+      return isDisabled()
     },
     get hasOptions() {
       return hasOptions
@@ -803,9 +807,6 @@ function AutocompleteProvider(
     },
     get listId() {
       return listId
-    },
-    get name() {
-      return handle.props.name
     },
     get readOnly() {
       return isReadOnly()
@@ -840,7 +841,7 @@ function AutocompleteProvider(
     registerSurface,
     selectActive,
     setAnchorOptions,
-    setInputReadOnly,
+    setInputState,
     syncPopoverMinWidth,
     unregisterControl,
     unregisterInput,
@@ -885,7 +886,7 @@ function AutocompleteProvider(
           if (!isControlledOpen()) {
             uncontrolledOpen = false
           }
-          handle.props.onOpenChange?.(false, handle.props.disabled ? 'disabled' : 'programmatic')
+          handle.props.onOpenChange?.(false, isDisabled() ? 'disabled' : 'programmatic')
         }
         needsUpdate = true
       } else if (nowNonInteractive !== wasNonInteractive) {
@@ -1018,7 +1019,10 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
   let context = getAutocompleteContext(handle)
 
   return (props) => {
-    context.setInputReadOnly(Boolean(props.readOnly))
+    context.setInputState({
+      disabled: Boolean(props.disabled),
+      readOnly: Boolean(props.readOnly),
+    })
     return [
       attrs({
         'aria-activedescendant': context.activeId,
@@ -1030,7 +1034,6 @@ const inputMixin: MixinFactory<HTMLInputElement, [], ElementProps> = createMixin
         autocomplete: props.autocomplete ?? 'off',
         defaultValue: props.defaultValue ?? context.value,
         disabled: context.disabled ? true : props.disabled,
-        name: props.name ?? context.name,
         role: 'combobox',
         type: props.type ?? 'text',
       }),

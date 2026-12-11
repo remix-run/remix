@@ -19,14 +19,13 @@ export function TagAutocomplete(handle: Handle) {
     return (
       <autocomplete.Context
         announcement={matches.length === 0 ? 'No tags found.' : ''}
-        name="tag"
         onQueryChange={(nextQuery) => {
           query = nextQuery
           void handle.update()
         }}
       >
         <label for="tag-input">Tag</label>
-        <input id="tag-input" mix={autocomplete.input()} placeholder="Search tags" />
+        <input id="tag-input" mix={autocomplete.input()} name="tag" placeholder="Search tags" />
         <button aria-label="Clear" mix={autocomplete.clear()}>
           ×
         </button>
@@ -117,7 +116,6 @@ Options:
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
 - `disabled`: disables the input and clear controls.
 - `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).
-- `name`: applied to the input for native form submission.
 - `ref`: receives an `AutocompleteHandle` with `value`, `isOpen`, `activeOptionId`, `id`, `open()`, and `close()`.
 
 ### `autocomplete.input()`
@@ -125,7 +123,7 @@ Options:
 Turns the host `<input>` into the autocomplete combobox input.
 
 - Keeps focus on the input during list navigation and pointer selection.
-- Wires `role="combobox"`, `aria-autocomplete`, `aria-expanded`, `aria-controls`, `aria-activedescendant`, `autocomplete="off"`, and `name`.
+- Wires `role="combobox"`, `aria-autocomplete`, `aria-expanded`, `aria-controls`, `aria-activedescendant`, and `autocomplete="off"`.
 
 ### `autocomplete.PopoverContext`
 

@@ -20,7 +20,6 @@ export default function GroupedAutocomplete(handle: Handle) {
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           announcement={visibleGroups.length === 0 ? 'No standard headers match.' : ''}
-          name="header"
           openOnInputClick
           onQueryChange={(nextQuery) => {
             query = nextQuery
@@ -30,6 +29,7 @@ export default function GroupedAutocomplete(handle: Handle) {
           <label for={`${handle.id}-header`}>HTTP header</label>
           <input
             id={`${handle.id}-header`}
+            name="header"
             placeholder="Search headers"
             mix={[autocomplete.input(), styles.input]}
           />

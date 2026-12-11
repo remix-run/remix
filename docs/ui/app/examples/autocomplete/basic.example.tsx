@@ -15,7 +15,6 @@ export default function ExampleAutocomplete(handle: Handle) {
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No standard headers match.' : ''}
-          name="header"
           openOnInputClick
           onQueryChange={(nextQuery) => {
             query = nextQuery
@@ -26,6 +25,7 @@ export default function ExampleAutocomplete(handle: Handle) {
           <div mix={styles.control}>
             <input
               id={`${handle.id}-header`}
+              name="header"
               placeholder="Search or enter a header"
               mix={[autocomplete.input(), styles.input]}
             />

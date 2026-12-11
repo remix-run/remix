@@ -22,7 +22,6 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
           announcement={matches.length === 0 ? 'No named colors match.' : ''}
           defaultValue={value}
           inlinePreview
-          name="color"
           openOnInputClick
           onHighlightChange={(nextHighlighted) => {
             highlighted = nextHighlighted
@@ -47,6 +46,7 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
             />
             <input
               id={`${handle.id}-color`}
+              name="color"
               placeholder="Named color or CSS value"
               mix={[autocomplete.input(), styles.input]}
             />

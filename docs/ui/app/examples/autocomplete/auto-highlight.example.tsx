@@ -16,7 +16,6 @@ export default function AutoHighlightAutocomplete(handle: Handle) {
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No standard headers match.' : ''}
           autoHighlight
-          name="header"
           onQueryChange={(nextQuery) => {
             query = nextQuery
             void handle.update()
@@ -25,6 +24,7 @@ export default function AutoHighlightAutocomplete(handle: Handle) {
           <label for={`${handle.id}-header`}>HTTP header</label>
           <input
             id={`${handle.id}-header`}
+            name="header"
             placeholder="Search or enter a header"
             mix={[autocomplete.input(), styles.input]}
           />

@@ -828,9 +828,9 @@ function AutocompleteExample() {
   return () => (
     <>
       <button id="outside">Outside</button>
-      <autocomplete.Context name="framework">
+      <autocomplete.Context>
         <div>
-          <input id="trigger" aria-label="Framework" mix={autocomplete.input()} />
+          <input id="trigger" aria-label="Framework" mix={autocomplete.input()} name="framework" />
           <autocomplete.Portal>
             <autocomplete.PopoverContext>
               <div id="surface" mix={autocomplete.popover()}>

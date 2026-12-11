@@ -80,11 +80,12 @@ export default function Example(handle: Handle) {
           City
         </label>
 
-        <autocomplete.Context announcement={getAnnouncement(state)} name="city">
+        <autocomplete.Context announcement={getAnnouncement(state)}>
           <div mix={styles.control}>
             <input
               id={`${handle.id}-city`}
               mix={[autocomplete.input(), styles.input]}
+              name="city"
               placeholder="Search cities or countries"
             />
             <div mix={styles.actions}>

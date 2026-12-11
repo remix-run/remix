@@ -73,11 +73,12 @@ export default function AsyncAutocomplete(handle: Handle) {
           }),
         ]}
       >
-        <autocomplete.Context announcement={getAnnouncement(state)} name="city">
+        <autocomplete.Context announcement={getAnnouncement(state)}>
           <label for={`${handle.id}-city`}>City</label>
           <div mix={styles.control}>
             <input
               id={`${handle.id}-city`}
+              name="city"
               placeholder="Search cities or countries"
               mix={[autocomplete.input(), styles.input]}
             />

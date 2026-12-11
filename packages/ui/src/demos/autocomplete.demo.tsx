@@ -22,7 +22,6 @@ export default function Example(handle: Handle) {
 
         <autocomplete.Context
           announcement={matches.length === 0 ? 'No tags found.' : ''}
-          name="tag"
           openOnInputClick
           onQueryChange={(nextQuery) => {
             query = nextQuery
@@ -37,6 +36,7 @@ export default function Example(handle: Handle) {
             <input
               id={`${handle.id}-field`}
               mix={[autocomplete.input(), styles.input]}
+              name="tag"
               placeholder="e.g. component: popover"
             />
             <div mix={styles.actions}>
