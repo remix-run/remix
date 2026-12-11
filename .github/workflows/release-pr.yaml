@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           token: ${{ secrets.GH_REMIX_PAT }}
 
@@ -25,7 +25,7 @@ jobs:
         run: git fetch --no-tags --unshallow origin "$GITHUB_SHA"
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Install Node.js
         uses: ./.github/actions/setup-node-pnpm-cache
