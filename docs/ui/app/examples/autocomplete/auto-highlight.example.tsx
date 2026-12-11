@@ -25,7 +25,7 @@ export default function AutoHighlightAutocomplete(handle: Handle) {
           <label for={`${handle.id}-header`}>HTTP header</label>
           <input
             id={`${handle.id}-header`}
-            placeholder="Type e.g. cache, then press Enter"
+            placeholder="Search or enter a header"
             mix={[autocomplete.input(), styles.input]}
           />
           <autocomplete.Portal>

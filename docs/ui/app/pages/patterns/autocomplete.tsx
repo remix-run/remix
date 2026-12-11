@@ -26,14 +26,21 @@ const anatomyCode = await highlightSource(`
   import * as autocomplete from '@remix-run/ui/autocomplete'
   import { css } from 'remix/component'
 
-  <autocomplete.Context name="field-name">
+  <autocomplete.Context
+    announcement={announcement}
+    name="field-name"
+    onQueryChange={(nextQuery) => {
+      query = nextQuery
+      void handle.update()
+    }}
+  >
     <label>
       Autocomplete label
       <input
         mix={[
           autocomplete.input(),
           autocomplete.onAutocompleteChange((event) => {
-            saveQuery(event.value, event.reason)
+            saveValue(event.value, event.reason)
           }),
           css({
             '&:focus-visible': {},
@@ -106,12 +113,10 @@ const eventsCode = await highlightSource(`
 
 const controlledCode = await highlightSource(`
   <autocomplete.Context
-    value={query}
-    onValueChange={(nextValue, reason) => {
-      query = nextValue
-      if (reason === 'input') {
-        void fetchSuggestions(nextValue)
-      }
+    name="header"
+    value={header}
+    onValueChange={(nextValue) => {
+      header = nextValue
       void handle.update()
     }}
     open={open}
@@ -252,8 +257,9 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <p>
           Pass <code>inlinePreview</code> to preview the keyboard-highlighted suggestion directly in
           the input as the user arrows through the list. Previewing does not fire{' '}
-          <code>onValueChange</code>, so your filtered list stays intact. Pressing Escape, blurring,
-          or arrowing back to the input restores the user’s typed text.
+          <code>onValueChange</code> or <code>onQueryChange</code>, so your filtered list stays
+          intact. Pressing Escape, blurring, or arrowing back to the input restores the user’s typed
+          text.
         </p>
         <Example id="inline-example" example={inlineExample} />
       </Section>

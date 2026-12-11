@@ -9,13 +9,13 @@ interface City {
 
 type SearchState =
   | { status: 'idle' }
-  | { status: 'loading' }
+  | { status: 'loading'; query: string; results: City[] }
   | { status: 'ready'; query: string; results: City[] }
   | { status: 'error'; message: string }
 
 /**
  * @name Autocomplete Async Search
- * @description Server-owned async suggestions with automatic re-entry cancellation, status announcements, and auto-highlighting.
+ * @description Server-owned async suggestions with automatic re-entry cancellation, inline spinner, and polite announcements.
  * @layout center
  */
 export default function Example(handle: Handle) {
@@ -23,8 +23,14 @@ export default function Example(handle: Handle) {
   let value = ''
 
   return () => {
-    let statusText = getStatusText(state)
-    let results = state.status === 'ready' ? state.results : []
+    let isLoading = state.status === 'loading'
+    let results = 'results' in state ? state.results : []
+    let popupMessage =
+      state.status === 'error'
+        ? state.message
+        : state.status === 'ready' && state.results.length === 0
+          ? `No cities matching "${state.query}".`
+          : ''
 
     return (
       <div
@@ -33,6 +39,9 @@ export default function Example(handle: Handle) {
           autocomplete.onAutocompleteChange(async (event, signal) => {
             value = event.value
             if (event.reason === 'option-select') {
+              if (state.status === 'loading') {
+                state = { status: 'idle' }
+              }
               void handle.update()
               return
             }
@@ -44,7 +53,11 @@ export default function Example(handle: Handle) {
               return
             }
 
-            state = { status: 'loading' }
+            state = {
+              status: 'loading',
+              query: 'query' in state ? state.query : '',
+              results: 'results' in state ? state.results : [],
+            }
             void handle.update()
 
             try {
@@ -67,7 +80,7 @@ export default function Example(handle: Handle) {
           City
         </label>
 
-        <autocomplete.Context announcement={statusText} autoHighlight name="city">
+        <autocomplete.Context announcement={getAnnouncement(state)} name="city">
           <div mix={styles.control}>
             <input
               id={`${handle.id}-city`}
@@ -75,6 +88,7 @@ export default function Example(handle: Handle) {
               placeholder="Search cities or countries"
             />
             <div mix={styles.actions}>
+              {isLoading && <span aria-hidden="true" mix={styles.spinner} />}
               <button aria-label="Clear search" mix={[autocomplete.clear(), styles.clearButton]}>
                 ×
               </button>
@@ -84,16 +98,23 @@ export default function Example(handle: Handle) {
           <autocomplete.Portal>
             <autocomplete.PopoverContext>
               <div
-                aria-busy={state.status === 'loading' ? 'true' : undefined}
+                aria-busy={isLoading ? 'true' : undefined}
                 mix={[autocomplete.popover(), styles.popover]}
               >
-                {statusText && <div mix={styles.status}>{statusText}</div>}
-                <div aria-label="Cities" mix={[autocomplete.list(), styles.list]}>
+                {popupMessage && <div mix={styles.message}>{popupMessage}</div>}
+                <div
+                  aria-label="Cities"
+                  data-stale={isLoading && results.length > 0 ? 'true' : undefined}
+                  mix={[autocomplete.list(), styles.list]}
+                >
                   {results.map((city) => (
                     <div
                       key={city.id}
                       mix={[
-                        autocomplete.option({ value: `${city.name}, ${city.country}` }),
+                        autocomplete.option({
+                          disabled: isLoading,
+                          value: `${city.name}, ${city.country}`,
+                        }),
                         styles.option,
                       ]}
                     >
@@ -113,7 +134,7 @@ export default function Example(handle: Handle) {
   }
 }
 
-function getStatusText(state: SearchState) {
+function getAnnouncement(state: SearchState) {
   switch (state.status) {
     case 'idle':
       return ''
@@ -122,7 +143,7 @@ function getStatusText(state: SearchState) {
     case 'error':
       return state.message
     case 'ready':
-      if (state.results.length === 0) return `No cities matching "${state.query}"`
+      if (state.results.length === 0) return `No cities matching "${state.query}".`
       return `${state.results.length} ${state.results.length === 1 ? 'city' : 'cities'} found`
   }
 }
@@ -202,7 +223,7 @@ const styles = {
     color: 'light-dark(#151515, #ececec)',
     font: '500 13px/18px "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',
     letterSpacing: 0,
-    padding: '0 33px 0 9px',
+    padding: '0 54px 0 9px',
     '&:focus-visible, &[aria-expanded="true"]': {
       outline: 'none',
       borderColor: 'light-dark(#1A72FF, #6eaaff)',
@@ -225,6 +246,24 @@ const styles = {
     right: '4px',
     display: 'flex',
     alignItems: 'center',
+    gap: '4px',
+  }),
+  spinner: css({
+    width: '13px',
+    height: '13px',
+    flexShrink: 0,
+    borderRadius: '50%',
+    border: '1.5px solid light-dark(#6d6d6d, #b3b3b3)',
+    borderRightColor: 'transparent',
+    animation: 'autocomplete-spin 700ms linear infinite',
+    '@keyframes autocomplete-spin': {
+      to: {
+        transform: 'rotate(360deg)',
+      },
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      animation: 'none',
+    },
   }),
   clearButton: css({
     display: 'inline-grid',
@@ -266,10 +305,10 @@ const styles = {
       boxShadow: '0 -10px 24px -6px rgba(0, 0, 0, 0.14)',
     },
   }),
-  status: css({
+  message: css({
     color: 'light-dark(#6d6d6d, #b3b3b3)',
     font: '500 12px/16px "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',
-    padding: '4px 8px',
+    padding: '6px 8px',
   }),
   list: css({
     display: 'grid',
@@ -277,6 +316,10 @@ const styles = {
     maxHeight: '14rem',
     overflow: 'auto',
     outline: 0,
+    transition: 'opacity 120ms ease',
+    '&[data-stale="true"]': {
+      opacity: 0.55,
+    },
     '&[data-empty]': {
       display: 'none',
     },

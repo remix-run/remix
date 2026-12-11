@@ -15,6 +15,7 @@ export default function InlineAutocomplete(handle: Handle) {
       <div mix={[styles.theme, styles.root]}>
         <autocomplete.Context
           inlinePreview
+          openOnInputClick
           onQueryChange={(nextQuery) => {
             query = nextQuery
             void handle.update()
