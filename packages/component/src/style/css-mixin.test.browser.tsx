@@ -206,6 +206,46 @@ describe('css mixin', () => {
     container.remove()
   })
 
+  it('applies the valid part of a template that closes its class early', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    // The interpolated brace closes the class rule before the template ends.
+    root.render(
+      <div
+        mix={css`
+          color: rgb(12, 34, 56);
+          ${'}'}
+        `}
+      >
+        Recovered
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(div.textContent).toBe('Recovered')
+    expect(getComputedStyle(div).color).toBe('rgb(12, 34, 56)')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('drops template indentation and keeps whitespace after an escaped newline', () => {
+    let descriptor = css`
+      color: red;
+
+      &::after {
+        content: 'a\
+          b';
+      }
+    `
+
+    expect(descriptor.args[0]).toBe("color: red;\n&::after {\ncontent: 'a\\\n          b';\n}")
+  })
+
   it('keeps a dynamic rule alive while a mixin persists the node for an exit transition', async () => {
     // A sibling mixin can persist the host node past unmount (e.g. exit
     // transitions). The css rule must keep styling the node until the

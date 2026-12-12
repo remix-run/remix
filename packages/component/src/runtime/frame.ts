@@ -77,7 +77,7 @@ import {
   getDefaultStyleManager,
   type StyleManager,
 } from '../style/stylesheet.ts'
-import { css } from '../style/css-mixin.ts'
+import { css, cssTemplate } from '../style/css-mixin.ts'
 import { createMixin } from './mixins/mixin.ts'
 import type { CSSProps } from '../style/css-mixin.ts'
 import {
@@ -2108,7 +2108,9 @@ function reviveSerializedProps(
     if (record.$rmxMixin === 'css') {
       let args = reviveValue(record.args)
       let styles: unknown = Array.isArray(args) ? args[0] : undefined
-      return css(isCSSProps(styles) ? styles : {})
+      return typeof styles === 'string'
+        ? cssTemplate(styles)
+        : css(isCSSProps(styles) ? styles : {})
     }
 
     if (record.$rmxMixin === null) {
