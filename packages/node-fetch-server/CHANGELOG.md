@@ -2,6 +2,40 @@
 
 This is the changelog for [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server). It follows [semantic versioning](https://semver.org/).
 
+## v1.2.0
+
+### Minor Changes
+
+- Return high-throughput Node.js responses without patching `globalThis.Response` using `FastResponse`, and get faster buffered request body reads (`text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`) across `serve()`, `createRequestListener()`, and `createRequest()` while keeping native `Request` instances. ([#12510](https://github.com/remix-run/remix/pull/12510))
+
+  `FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true` and `new Response(response.body, response)` works natively), validates status, status text, null-body statuses, locked streams, iterable headers, and redirect arguments in the constructor (deferring plain-object header syntax validation until `.headers` is accessed or the response is sent), and lazily materializes a native `Response` when body inspection or cloning methods are called. When passed to `serve()`, `createRequestListener()`, or `sendResponse()`, string and binary payloads are written directly with `Content-Length`, and `Blob` and `ReadableStream` payloads stream directly without allocating a native `Response` or `Headers`.
+
+  ```ts
+  import { FastResponse, serve } from '@remix-run/node-fetch-server'
+
+  let server = await serve({
+    port: 3000,
+    async fetch(request) {
+      if (request.method === 'POST') {
+        let data = await request.json()
+        return FastResponse.json(data)
+      }
+
+      return new FastResponse('Hello, world!')
+    },
+  })
+  ```
+
+### Patch Changes
+
+- Fix request/response stream lifecycle, HTTP/2 close detection, and shutdown edge cases in `createRequestListener()`, `sendResponse()`, `FastIncomingMessage`, and `serve()`: ([#12539](https://github.com/remix-run/remix/pull/12539))
+  - Detect closed/destroyed HTTP/2 `Http2ServerResponse` streams via `res.stream.closed` / `res.stream.destroyed` (alongside HTTP/1 `res.closed` / `res.destroyed`) so `createRequestListener()`, `sendResponse()`, and `waitForDrainOrClose()` cancel streams and abort `request.signal` instead of hanging when an HTTP/2 stream is already closed.
+  - Cancel unconsumed `ReadableStream` response bodies across `HEAD` requests with standard `Response`, `writeHead()` failures, `res.write()`/`res.end()` errors, `sendResponse()` calls on already-closed/destroyed responses, and dropped `onError()` responses (when the connection closes while `onError()` runs or headers were already sent).
+  - Guard `RequestLifecycle.isAbortError()` with `this.#aborted` before checking the shared abort-reason set so another request's abort error cannot silently drop a healthy connection or stall graceful `serve().stop()`.
+  - Settle pending `FastIncomingMessage` direct body reads (`request.text()`, `json()`, `bytes()`, `arrayBuffer()`, `blob()`) with an `AbortError` when Node dumps an unread request body (`_dump()`) or emits `'close'` prematurely, and skip direct mode when `_dumped` is already set.
+  - Detach `onError` and attach a shared error-absorbing listener when cancelling an incomplete `request.body` stream or after an initial request error so late socket errors do not crash Node or retain buffered upload chunks, and avoid resuming `req` in `RequestBodySource.pull()` after a synchronous backpressure pause or abort.
+  - Fix `serve()` `pendingRequests` tracking and `stop()` completion so `onRequestEnd()` decrements immediately when `res` has already closed without `res.destroyed === true`, and `server.stop()` waits for `pendingRequests` to reach `0` before resolving.
+
 ## v1.1.0
 
 ### Minor Changes

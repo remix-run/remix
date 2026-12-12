@@ -2,6 +2,16 @@
 
 This is the changelog for [`static-middleware`](https://github.com/remix-run/remix/tree/main/packages/static-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+  - [`fs@1.0.2`](https://github.com/remix-run/remix/releases/tag/fs@1.0.2)
+  - [`html-template@1.0.1`](https://github.com/remix-run/remix/releases/tag/html-template@1.0.1)
+  - [`response@1.0.5`](https://github.com/remix-run/remix/releases/tag/response@1.0.5)
+
 ## v1.0.4
 
 ### Patch Changes

@@ -2,6 +2,16 @@
 
 This is the changelog for [`render-middleware`](https://github.com/remix-run/remix/tree/main/packages/render-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.3
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.5`](https://github.com/remix-run/remix/releases/tag/assets@1.0.5)
+  - [`component@1.4.1`](https://github.com/remix-run/remix/releases/tag/component@1.4.1)
+  - [`csp-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.3)
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+
 ## v1.1.2
 
 ### Patch Changes

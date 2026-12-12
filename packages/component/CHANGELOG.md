@@ -2,6 +2,46 @@
 
 This is the changelog for [`component`](https://github.com/remix-run/remix/tree/main/packages/component). It follows [semantic versioning](https://semver.org/).
 
+## v1.4.1
+
+### Patch Changes
+
+- Fix a memory leak that could keep components and their DOM nodes in memory after unmount. ([#12546](https://github.com/remix-run/remix/pull/12546))
+
+- `css()` now bounds cached generated rules in the browser and reuses them across server renders, instead of retaining client rules forever and regenerating every rule on each server request. ([#12548](https://github.com/remix-run/remix/pull/12548))
+  - Dynamic `css()` styles in the browser (such as interpolated values during a drag) stay bounded in memory (up to 2,000 recently used rules under 4 KB each) instead of growing without bound for the life of the page, while recently used and toggled styles remain cached.
+  - Server rendering with `renderToString()` and `renderToStream()` reuses generated `css()` rules across requests within a module instance—and skips serialization on repeat hits for deeply frozen style objects—while continuing to emit every `<style>` tag a render needs and reflecting unfrozen or shallowly frozen style objects mutated in place.
+  - Fix `css()` missing updates in the browser when a nested rule object inside a shallowly frozen style object is mutated in place.
+
+- Browser rendering, updates, hydration, and mixin-heavy trees are faster and allocate significantly less memory, with no changes to app code. In 4x CPU-throttled Chromium benchmarks, trees using `css()`, `on()`, and `ref()` are 2.4x–5x faster (including dropping dynamic `css()` frame updates from 78.6 ms to 22.2 ms total), and list, dashboard, context, and hydration workloads are 15%–50% faster. ([#12522](https://github.com/remix-run/remix/pull/12522))
+  - Built-in `css()` and `on()` mixins now compose on direct fast paths with inline single-slot state instead of falling back to full mixin runtime instances, prop cloning, and DOM `EventTarget` dispatch.
+  - Client and server-rendered `<style data-rmx-style>` `css()` rules now use a single shared `@layer rmx` block instead of creating a new `@layer rmx.<className>` sublayer per class, keeping browser rule updates on Blink's incremental style invalidation path instead of triggering full-document style recalculation.
+  - The reconciler diffs raw JSX directly into compact monomorphic VNodes and class-based component instances, trims common keyed prefixes and suffixes, skips dead-tree teardown walks on bulk clears when no cleanup is needed, and drains scheduler queues in linear time.
+
+- Fix frame reload lifecycle edge cases around disposal, pre-aborted signals, and synchronous re-entrancy: ([#12530](https://github.com/remix-run/remix/pull/12530))
+  - Calling `frame.reload()` on a disposed frame now returns an aborted `AbortSignal` immediately without mutating `frame.src`, dispatching `reloadStart`/`reloadComplete` events, or invoking `resolveFrame()`.
+  - Synchronous `reload()` or `dispose()` calls triggered inside `abort`, `reloadStart`, or commit listeners no longer allow an older or disposed reload to overwrite a newer reload, leave stale inherited reload state behind, dispatch `reloadComplete` after disposal, or call `resolveFrame()` with an already-aborted signal.
+  - Switching a client `<Frame>` to a new `src` while an ancestor reload is inherited now settles the superseded inherited reload cleanly instead of leaving it active, and pre-aborted ancestor reloads no longer eagerly flip off-screen lazy frames out of their pending state.
+
+- Fix client-side navigation interception edge cases in `run()` and `navigate()`: ([#12536](https://github.com/remix-run/remix/pull/12536))
+  - Completed navigations now keep a non-aborted `AbortSignal` on their `rmx:navigation` `event.finished` promise even when a follow-up navigation starts immediately from `navigatesuccess` or `window.navigation.navigate().finished`.
+  - Server redirects to `#hash` destinations (both same-path `/target` → `/target#section` and cross-path `/a` → `/b#section`) are no longer bypassed by same-document hash-change handling, preserve fragment scrolling under default scroll behavior while honoring `resetScroll: 'manual'`, resolve `rmx:navigation` `event.finished` with an aborted signal without unhandled `committed` rejections when prevented or aborted, and preserve non-abort redirect handler rejections.
+  - `defaultPrevented` navigate events and `downloadRequest` link clicks now return immediately before aborting active `FrameCommit` animations, updating scroll snapshots, or calling `event.intercept()`.
+  - `navigate()`, legacy `data-rmx-history="replace"` replay (on engines without precommit redirect support), and failed `event.intercept()` calls no longer leak unhandled `committed` rejections or corrupt active navigation state.
+
+- Fix three prefetch edge cases around link mutations, late-mounting named frames, and nested frame traversals: ([#12552](https://github.com/remix-run/remix/pull/12552))
+  - Pressing an intent-prefetched link whose destination (`href`, `data-rmx-src`, or `data-rmx-target`) changed while hovered or focused—or whose link became eligible after the initial intent delay—now prefetches the updated destination instead of skipping it as already prefetched.
+  - Visible `data-rmx-prefetch="viewport"` links targeting a named `<Frame>` now re-observe and prefetch when that frame registers after initial load, and in-flight anchor prefetches targeting a named frame are cancelled if the frame unmounts.
+  - Nested frame traversals in `defaultPrefetch()` no longer rejoin an unrelated later fetch for a frame already visited and completed in the same traversal.
+
+- Fix `<foreignObject>` being created in the HTML namespace in the browser, which left everything inside it unrendered. The element itself is now created as an SVG element and only its children switch to the HTML namespace, matching server rendering. Hydrating server-rendered `<foreignObject>` markup also adopts the existing element instead of reporting a tag mismatch. ([#12456](https://github.com/remix-run/remix/pull/12456))
+
+- Custom `createMixin()` mixins allocate less memory and handle edge cases more reliably, with no changes to app code. ([#12532](https://github.com/remix-run/remix/pull/12532))
+  - Host mixin runtimes now use a prototype-backed class with lazy handle properties, monomorphic lifecycle event subclasses, and a lightweight plain-JS lifecycle event dispatcher instead of allocating per-host closure bags, `Set` instances, and native DOM `EventTarget`/`Event` wrappers, and batch commit-phase `insert`, `reclaimed`, slot replacement, and `teardown` callbacks per scheduler instead of allocating a closure and array per host.
+  - Mounting many elements with one mixin uses less memory. A single listener for an event such as `insert` or `remove` needs no extra bookkeeping until you add another listener or use options.
+  - Single-mixin hosts returning a passthrough or plain element patch now skip intermediate descriptor arrays and redundant prop copies, concurrent `handle.update()` calls before flush coalesce into a single scheduled update on both components and mixin hosts, and `patchHostProps` fast-paths `data-*`, `aria-*`, `role`, `tabindex`, and `id` string attributes directly to `setAttribute`/`removeAttribute`.
+  - Reclaimed hosts now refresh their ancestor context lookup when moved under a new provider, setup failures clean up active slot state and abort signals cleanly, pre-aborted listener signals no longer flip lifecycle tracking flags, and queued `handle.update()` calls are skipped once a host begins removal.
+
 ## v1.4.0
 
 ### Minor Changes
