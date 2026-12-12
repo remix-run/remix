@@ -304,7 +304,6 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
     this.#updateDomParent = undefined
     this.#renderFn = undefined
     this.#contextValue = undefined
-    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
     return this.#dequeueTasks(sharedAbortedSignal)
   }
 
@@ -327,10 +326,8 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 }
 
-// Shared empty result and aborted signal so the common no-task removal path
-// (large subtree teardowns dispose many components at once) allocates nothing.
-// Initialized at module scope so its AbortError stack never retains a removed component.
 const EMPTY_TASKS: Array<() => void> = []
+// Create the signal here so its AbortError stack cannot retain a removed component.
 const sharedAbortedSignal = AbortSignal.abort()
 
 function syncProps(target: ElementProps, next: ElementProps, isInitial = false): void {

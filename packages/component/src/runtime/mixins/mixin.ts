@@ -1,7 +1,7 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
-  getAbortError,
+  sharedAbortError,
   invariant,
   isMixinDescriptor,
   isRemixElement,
@@ -1088,7 +1088,7 @@ class HostMixinRuntime implements MixinRuntime {
 
   cancelRemoval(): void {
     if (typeof this.#removal !== 'object') return
-    this.#removal.controller.abort(getAbortError())
+    this.#removal.controller.abort(sharedAbortError)
     this.#removal = 'active'
   }
 
@@ -1097,7 +1097,7 @@ class HostMixinRuntime implements MixinRuntime {
     this.#pendingUpdate = undefined
     this.#prepareRemoval()
     if (typeof this.#removal === 'object') {
-      this.#removal.controller.abort(getAbortError())
+      this.#removal.controller.abort(sharedAbortError)
       this.#removal = 'removing'
     }
     enqueueMixinCommit(this.#scheduler, COMMIT_TEARDOWN, this)

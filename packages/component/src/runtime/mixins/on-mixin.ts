@@ -1,5 +1,5 @@
 import type { MixinDescriptor, MixinType } from './mixin.ts'
-import { DIRECT_EVENT, getAbortError, type ElementProps } from '../vnode.ts'
+import { DIRECT_EVENT, sharedAbortError, type ElementProps } from '../vnode.ts'
 import type { EnsureEvent, EventMap } from '../event-types.ts'
 
 type SignaledListener<event extends Event> = (
@@ -77,7 +77,7 @@ export class OnBinding {
 
   abort() {
     if (this.controller) {
-      this.controller.abort(getAbortError())
+      this.controller.abort(sharedAbortError)
       this.controller = undefined
     }
   }
