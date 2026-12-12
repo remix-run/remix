@@ -2,6 +2,14 @@
 
 This is the changelog for [`compression-middleware`](https://github.com/remix-run/remix/tree/main/packages/compression-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+  - [`response@1.0.5`](https://github.com/remix-run/remix/releases/tag/response@1.0.5)
+
 ## v1.0.4
 
 ### Patch Changes

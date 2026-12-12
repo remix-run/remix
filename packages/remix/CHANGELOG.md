@@ -2,6 +2,56 @@
 
 This is the changelog for [`remix`](https://github.com/remix-run/remix/tree/main/packages/remix). It follows [semantic versioning](https://semver.org/).
 
+## v3.5.0
+
+### Minor Changes
+
+- Return high-throughput Node.js responses without patching `globalThis.Response` using `FastResponse` from `remix/node-fetch-server`, and get faster buffered request body reads across `serve()`, `createRequestListener()`, and `createRequest()` while keeping native `Request` instances. See the [`@remix-run/node-fetch-server` changelog](https://github.com/remix-run/remix/blob/main/packages/node-fetch-server/CHANGELOG.md) for details. ([#12510](https://github.com/remix-run/remix/pull/12510))
+
+### Patch Changes
+
+- Fix stylesheets served by `remix/assets` that reference the same `url()` or `@import` more than once only rewriting the first occurrence, with repeated occurrences being left with internal placeholders rather than resolved URLs. ([#12517](https://github.com/remix-run/remix/pull/12517))
+
+- `<foreignObject>` rendered with `remix/component` in the browser is now created in the SVG namespace, so its HTML children render inside the SVG. Hydrating server-rendered `<foreignObject>` markup also adopts the existing element. ([#12456](https://github.com/remix-run/remix/pull/12456))
+
+- Predicate inputs in `remix/data-table` now require predicates created by the operator helpers from the same loaded copy of the package. Plain, copied, or deserialized objects are treated as column equality filters, non-plain-object `where` inputs are rejected, and `join()`/`leftJoin()`/`rightJoin()` reject non-predicate objects. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for details and migration examples. ([#12508](https://github.com/remix-run/remix/pull/12508))
+
+- `remix/router` now exports the `ContextKey` type, so libraries that export context keys created with `createContextKey()` can emit portable declarations instead of failing with TypeScript error TS2883. ([#12518](https://github.com/remix-run/remix/pull/12518))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.5`](https://github.com/remix-run/remix/releases/tag/assets@1.0.5)
+  - [`async-context-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/async-context-middleware@1.0.3)
+  - [`auth@1.0.4`](https://github.com/remix-run/remix/releases/tag/auth@1.0.4)
+  - [`auth-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/auth-middleware@1.0.4)
+  - [`cli@1.0.5`](https://github.com/remix-run/remix/releases/tag/cli@1.0.5)
+  - [`component@1.4.1`](https://github.com/remix-run/remix/releases/tag/component@1.4.1)
+  - [`compression-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.5)
+  - [`cop-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/cop-middleware@1.0.3)
+  - [`cors-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.5)
+  - [`csp-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.3)
+  - [`csrf-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/csrf-middleware@1.0.4)
+  - [`data-table@1.2.1`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.1)
+  - [`data-table-mysql@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-mysql@1.1.2)
+  - [`data-table-postgres@1.0.3`](https://github.com/remix-run/remix/releases/tag/data-table-postgres@1.0.3)
+  - [`data-table-sqlite@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-sqlite@1.1.2)
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+  - [`file-storage@1.0.3`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.3)
+  - [`file-storage-s3@1.1.3`](https://github.com/remix-run/remix/releases/tag/file-storage-s3@1.1.3)
+  - [`form-data-middleware@1.1.4`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.4)
+  - [`fs@1.0.2`](https://github.com/remix-run/remix/releases/tag/fs@1.0.2)
+  - [`html-template@1.0.1`](https://github.com/remix-run/remix/releases/tag/html-template@1.0.1)
+  - [`logger-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/logger-middleware@1.0.3)
+  - [`method-override-middleware@1.0.3`](https://github.com/remix-run/remix/releases/tag/method-override-middleware@1.0.3)
+  - [`node-fetch-server@1.2.0`](https://github.com/remix-run/remix/releases/tag/node-fetch-server@1.2.0)
+  - [`render-middleware@1.1.3`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.3)
+  - [`response@1.0.5`](https://github.com/remix-run/remix/releases/tag/response@1.0.5)
+  - [`session@1.0.2`](https://github.com/remix-run/remix/releases/tag/session@1.0.2)
+  - [`session-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.5)
+  - [`session-storage-memcache@1.0.2`](https://github.com/remix-run/remix/releases/tag/session-storage-memcache@1.0.2)
+  - [`session-storage-redis@1.0.2`](https://github.com/remix-run/remix/releases/tag/session-storage-redis@1.0.2)
+  - [`spa@1.0.5`](https://github.com/remix-run/remix/releases/tag/spa@1.0.5)
+  - [`static-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.5)
+
 ## v3.4.0
 
 ### Minor Changes

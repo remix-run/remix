@@ -2,6 +2,17 @@
 
 This is the changelog for [`assets`](https://github.com/remix-run/remix/tree/main/packages/assets). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Fixed the asset server rejecting a project's own files when the path to the project contains glob characters such as parentheses (e.g. `app (copy)`, `Dropbox (Company)`, or `project (1)`). `allowFiles`, `denyFiles`, and `watchIgnore` values now treat the directories they share with `rootDir` literally, so only the rest of the value is interpreted as a glob. This also applies to absolute values under `rootDir` and to relative values that resolve outside it, such as `../packages/**` (see #11970). ([#11973](https://github.com/remix-run/remix/pull/11973))
+
+- Fix stylesheets that reference the same `url()` or `@import` more than once only rewriting the first occurrence, with repeated occurrences being left with internal placeholders rather than resolved URLs. ([#12517](https://github.com/remix-run/remix/pull/12517))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`file-storage@1.0.3`](https://github.com/remix-run/remix/releases/tag/file-storage@1.0.3)
+
 ## v1.0.4
 
 ### Patch Changes
