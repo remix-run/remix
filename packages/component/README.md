@@ -1045,7 +1045,7 @@ await app.ready()
 | `resolveFrame`               | Fetches frame content for navigations and reloads. See [Resolving Frames](#resolving-frames).                                                                                  |
 | `prefetch`                   | Replaces the default prefetch for `data-rmx-prefetch` links and `prefetch()` calls. See [Prefetching](#prefetching).                                                           |
 
-The returned runtime emits `error` events for component errors, and has these members:
+The returned runtime emits `error` events for component errors. The event for a failed frame navigation is cancelable: calling `event.preventDefault()` keeps the current document when a top-frame GET receives a server error (see [Resolving Frames](#resolving-frames)). The runtime has these members:
 
 | Member          | Use                                                                                 |
 | --------------- | ----------------------------------------------------------------------------------- |
@@ -1397,6 +1397,10 @@ Every request sends `X-Remix-Frame: true`. Named frames also send `X-Remix-Targe
 
 - GET form values are already encoded in `src`. POST submissions use `URLSearchParams` for `application/x-www-form-urlencoded`, CRLF-delimited text for `text/plain`, or `FormData` for `multipart/form-data`. Fetch generates multipart boundaries.
 - The resolver accepts `2xx` responses and HTML `3xx` or `4xx` responses, matching `text/html` case-insensitively. It rejects other `3xx` or `4xx` responses and all `5xx` responses with their status and status text.
+- When a top-frame GET link, form, or `navigate()` call pushes or replaces a history entry and the default resolver receives a `5xx` for it, Remix loads that URL as a document after the navigation's error listeners run. The browser shows the server’s error page in place of the failed entry and follows any redirects, and Back returns to the previous page. A custom `resolveFrame` gets the same behavior when it passes the `options` it received to `defaultResolveFrame`, directly or spread into its own, and lets the rejection through unchanged.
+  - To keep the current document, call `event.preventDefault()` in the app's [`error` listener](#client-runtime), or dispose the runtime. To show another page, start a navigation from an error listener; links with the `download` attribute don't count. Browsers don't report a navigation that ends without a new page, such as a `204` response or a server-triggered download, so one also keeps the current document under the failed URL. Remix keeps the document while the browser is offline, too.
+  - The page unloads, so `beforeunload` listeners can prompt the visitor, and error reports should use `navigator.sendBeacon()` or `fetch()` with `keepalive: true`. If a later navigation interrupts the load, `navigateerror` reports an `AbortError` for it.
+  - Use `data-rmx-document` on a form when the browser should display the server’s error document from the original submission.
 - The default fetch uses `same-origin` mode, which rejects cross-origin sources and redirects even when the destination allows CORS.
 
 To use another body encoding or response policy, provide `resolveFrame` without delegating. It can return frame content directly or a `Response` with any status to stream its body. When Fetch follows a redirect, frames other than the top frame render the final content without changing the frame source or browser URL.
