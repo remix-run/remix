@@ -302,6 +302,12 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           </li>
           <li>Keyboard navigation and dismissal are ignored during IME composition.</li>
           <li>
+            Pass <code>announcement</code> on <code>autocomplete.Context</code> to announce loading,
+            result counts, empty results, or errors politely through an always-mounted visually
+            hidden live region. Derive it from your current state so screen readers announce
+            whenever the message changes.
+          </li>
+          <li>
             If your suggestion list is static and does not filter as the user types, set{' '}
             <code>aria-autocomplete="none"</code> (or <code>"inline"</code> with{' '}
             <code>inlinePreview</code>) on the <code>&lt;input&gt;</code>.
@@ -362,7 +368,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="announcement" type="string">
             Polite screen-reader status message rendered in an always-mounted visually hidden live
-            region.
+            region. Derive it from your current state so screen readers announce whenever the text
+            changes.
           </ApiEntry>
           <ApiEntry name="ref" type="(handle: AutocompleteHandle) => void">
             Receives a live imperative handle once after mounting.
