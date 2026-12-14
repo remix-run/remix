@@ -26,6 +26,12 @@ describe('Autocomplete highlight preview example', () => {
     assert.equal(search.value, 'dodgerblue')
     assert.equal(swatch.getAttribute('data-preview-color'), 'dodgerblue')
 
+    // Pointer hover clears keyboard preview so swatch stays in sync with input text
+    let options = document.body.querySelectorAll('[role="option"]')
+    await result.act(() => options[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true })))
+    assert.equal(search.value, 'blue')
+    assert.equal(swatch.getAttribute('data-preview-color'), 'blue')
+
     await result.act(() => key(search, 'Escape'))
     assert.equal(search.value, 'blue')
     assert.equal(swatch.getAttribute('data-preview-color'), 'blue')

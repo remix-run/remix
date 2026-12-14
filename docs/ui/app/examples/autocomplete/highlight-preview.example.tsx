@@ -23,8 +23,8 @@ export default function HighlightPreviewAutocomplete(handle: Handle) {
           defaultValue={value}
           inlinePreview
           openOnInputClick
-          onHighlightChange={(nextHighlighted) => {
-            highlighted = nextHighlighted
+          onHighlightChange={(nextHighlighted, reason) => {
+            highlighted = reason === 'keyboard' ? nextHighlighted : null
             void handle.update()
           }}
           onQueryChange={(nextQuery) => {
