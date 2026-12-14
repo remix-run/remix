@@ -113,9 +113,14 @@ describe('animateLayout mixin', () => {
     document.body.innerHTML = ''
   })
 
-  it('animates when layout geometry changes', () => {
+  it('animates when layout geometry changes', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
     root.flush()
@@ -134,15 +139,21 @@ describe('animateLayout mixin', () => {
     root.render(<div data-tick="2" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
     root.flush()
 
-    expect(mockAnimations).toHaveLength(1)
+    expect(mockAnimations).toHaveLength(4)
     let animation = mockAnimations[0]
     expect(animation.options.duration).toBe(350)
     expect(animation.options.easing).toBe('linear')
+    expect(animation.options.composite).toBe('replace')
   })
 
-  it('can animate translation without scale projection', () => {
+  it('can animate translation without scale projection', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout({ size: false })]} />)
     root.flush()
@@ -161,15 +172,20 @@ describe('animateLayout mixin', () => {
     root.render(<div data-tick="2" mix={[animateLayout({ size: false })]} />)
     root.flush()
 
-    expect(mockAnimations).toHaveLength(1)
+    expect(mockAnimations).toHaveLength(4)
     let animation = mockAnimations[0]
-    expect(String(animation.keyframes[0].transform)).toContain('translate3d(')
-    expect(String(animation.keyframes[0].transform)).not.toContain('scale(')
+    expect(animation.keyframes[0]['--rmx-animation-layout-x']).toBe(-20)
+    expect(mockAnimations[2].keyframes[0]['--rmx-animation-layout-scale-x']).toBe(1)
   })
 
-  it('does not invent translation for size-only changes when size projection is disabled', () => {
+  it('does not invent translation for size-only changes when size projection is disabled', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout({ size: false })]} />)
     root.flush()
@@ -191,9 +207,14 @@ describe('animateLayout mixin', () => {
     expect(mockAnimations).toHaveLength(0)
   })
 
-  it('does not animate when geometry does not change', () => {
+  it('does not animate when geometry does not change', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout()]} />)
     root.flush()
@@ -215,9 +236,14 @@ describe('animateLayout mixin', () => {
     expect(mockAnimations).toHaveLength(0)
   })
 
-  it('starts interrupted layout animations from the current visual position', () => {
+  it('starts interrupted layout animations from the current visual position', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout()]} />)
     root.flush()
@@ -246,15 +272,20 @@ describe('animateLayout mixin', () => {
     root.flush()
 
     expect(firstAnimation.playState).toBe('idle')
-    expect(mockAnimations).toHaveLength(2)
+    expect(mockAnimations).toHaveLength(8)
 
-    let secondAnimation = mockAnimations[1]
-    expect(String(secondAnimation.keyframes[0].transform)).toBe('translate3d(-15px, 0px, 0)')
+    let secondAnimation = mockAnimations[4]
+    expect(secondAnimation.keyframes[0]['--rmx-animation-layout-x']).toBe(-45)
   })
 
-  it('keeps active layout animations when the target geometry does not change', () => {
+  it('keeps active layout animations when the target geometry does not change', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout()]} />)
     root.flush()
@@ -283,12 +314,17 @@ describe('animateLayout mixin', () => {
     root.flush()
 
     expect(active.playState).toBe('running')
-    expect(mockAnimations).toHaveLength(1)
+    expect(mockAnimations).toHaveLength(4)
   })
 
-  it('does not reuse completed animation geometry when beforeUpdate is skipped', async () => {
+  it('does not reuse completed animation geometry when beforeUpdate is skipped', async (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout()]} />)
     root.flush()
@@ -322,9 +358,14 @@ describe('animateLayout mixin', () => {
     expect(mockAnimations).toHaveLength(0)
   })
 
-  it('cancels active animation on remove', () => {
+  it('cancels active animation on remove', (t) => {
     let container = document.createElement('div')
+    document.body.append(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(<div data-tick="0" mix={[animateLayout()]} />)
     root.flush()

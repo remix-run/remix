@@ -168,6 +168,16 @@ export default function ToastPage(handle: Handle<PageProps>) {
         </>
       }
     >
+      <p>
+        Notifications form a compact stack that expands on hover, focus or touch. Swipe right to
+        dismiss, drag left to feel resistance, or use the dismiss button. F6 moves focus into the
+        stack and back. Escape dismisses the focused notification.
+      </p>
+      <p>
+        These examples compose <code>drag()</code> with entrance, exit and layout animations on each
+        toast. The swipe handler decides when to dismiss; reversing direction returns the toast to
+        the stack. See the <a href="/animation/drag/">drag examples</a> for the gesture API.
+      </p>
       <Example id="basic" example={basic} hero />
       <Section id="anatomy" title="Anatomy">
         <CodeBlock html={anatomy} />
@@ -192,7 +202,10 @@ export default function ToastPage(handle: Handle<PageProps>) {
         <Example id="programmatic-dismissal" example={dismissal} />
       </Section>
       <Section id="custom-position" title="Custom position">
-        <p>Your CSS and render logic define where toasts are rendered and how they are styled.</p>
+        <p>
+          Your CSS and render logic define where toasts are rendered and how they are styled. This
+          top-center stack uses an upward swipe to dismiss, matching its exit direction.
+        </p>
         <Example id="position" example={customPosition} />
       </Section>
       <Section id="limiting-toasts" title="Limit">
@@ -279,8 +292,8 @@ export default function ToastPage(handle: Handle<PageProps>) {
           the previous element. Make the shortcut discoverable in your application.
         </p>
         <p>
-          Provide a visible dismiss control. Essential errors and decisions should also be available
-          in the page.
+          Provide a visible dismiss control. Swiping must not be the only way to dismiss a toast.
+          Essential errors and decisions should also be available in the page.
         </p>
       </Section>
       <Section id="api-reference" title="API reference">

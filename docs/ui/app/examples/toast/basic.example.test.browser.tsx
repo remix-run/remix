@@ -49,7 +49,7 @@ describe('Toast stack', () => {
       .find(
         (animation) =>
           animation.effect instanceof KeyframeEffect &&
-          animation.effect.getKeyframes().some((keyframe) => keyframe.translate !== undefined),
+          animation.effect.getKeyframes().some((keyframe) => '--rmx-animation-x' in keyframe),
       )
     assert.ok(exit, 'Dismissal retains the slide animation')
     exit.currentTime = 70
@@ -235,9 +235,7 @@ describe('Toast stack', () => {
               animation.effect instanceof KeyframeEffect &&
               animation.effect
                 .getKeyframes()
-                .some(
-                  (keyframe) => keyframe.transform !== undefined && keyframe.transform !== 'none',
-                ),
+                .some((keyframe) => '--rmx-animation-layout-y' in keyframe),
           ),
         'The layout primitive projects the fan-out',
       ),

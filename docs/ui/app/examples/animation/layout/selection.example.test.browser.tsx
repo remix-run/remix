@@ -10,11 +10,13 @@ describe('Layout size example', () => {
     let initial = highlight.getBoundingClientRect()
     let activityButton = button(result.container, 'Activity log')
     await result.act(() => activityButton.click())
-    let [animation] = highlight.getAnimations()
-    assert.ok(animation)
-    // Seek into the animation instead of hoping a real frame lands mid-flight.
-    animation.pause()
-    animation.currentTime = Number(animation.effect?.getComputedTiming().duration) * 0.1
+    let animations = highlight.getAnimations()
+    assert.ok(animations.length > 0)
+    // Seek all transform channels to the same point in the layout animation.
+    for (let animation of animations) {
+      animation.pause()
+      animation.currentTime = Number(animation.effect?.getComputedTiming().duration) * 0.1
+    }
     let width = highlight.getBoundingClientRect().width
     assert.ok(
       width > initial.width + 1 && width < activityButton.getBoundingClientRect().width - 1,
