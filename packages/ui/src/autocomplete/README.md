@@ -114,7 +114,7 @@ Coordinates the input, popover, listbox, and optional helper controls. Supports 
 
 Options:
 
-- `onQueryChange`: called with the active query when typing or clearing. Stays frozen during option-selection close animations and resets to `''` once closed so reopening shows the full list.
+- `onQueryChange`: called when the query changes from typing, clearing, or form reset. Does not fire when an option is selected.
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`. Derive it from your current state so announcements fire whenever the message changes.
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
@@ -173,7 +173,7 @@ Listens for bubbling `AutocompleteQueryChangeEvent` (`rmx:autocomplete-query-cha
 - `Enter` selects the highlighted option and prevents form submission. When no option is highlighted, `Enter` closes the popup without preventing default so forms submit normally.
 - Keyboard navigation and dismissal are ignored during IME composition.
 - If your suggestion list is static and does not filter as the user types, set `aria-autocomplete="none"` (or `"inline"` with `inlinePreview`) on the `<input>`.
-- Selecting an option fires `onValueChange` / `onAutocompleteValueChange` with `reason: 'option-select'`, while `onQueryChange` / `onAutocompleteQueryChange` stays unchanged during the close animation and resets to `''` once closed.
+- Selecting an option fires `onValueChange` / `onAutocompleteValueChange` with `reason: 'option-select'`, and does not fire `onQueryChange` / `onAutocompleteQueryChange`.
 
 ## When To Use Something Else
 

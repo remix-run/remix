@@ -1197,7 +1197,7 @@ describe('autocomplete', () => {
     expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('keeps onQueryChange and onAutocompleteQueryChange frozen while a selection closes and resets afterward', async (t) => {
+  it('fires onQueryChange and onAutocompleteQueryChange on typing and clear, but not on option selection', async () => {
     let queries: string[] = []
     let events: AutocompleteQueryChangeEvent[] = []
     let { container, root } = renderApp(
@@ -1207,6 +1207,7 @@ describe('autocomplete', () => {
         })}
       >
         <FilterableAutocomplete
+          showClear
           onQueryChange={(nextQuery) => {
             queries.push(nextQuery)
           }}
@@ -1214,18 +1215,13 @@ describe('autocomplete', () => {
       </div>,
     )
     let input = getInput(container)
-    let popover = container.querySelector<HTMLElement>('[data-testid="popover"]')
-    ok(popover)
+    let clearButton = container.querySelector<HTMLButtonElement>('[data-testid="clear"]')
+    ok(clearButton)
 
     input.focus()
     typeIntoInput(input, 'Re')
     await settle(root)
     expect(queries).toEqual(['Re'])
-
-    // Keep an exit animation running so data-open stays set during close
-    let animation = popover.animate({ opacity: [1, 0] }, { duration: 10000 })
-    animation.pause()
-    t.after(() => animation.cancel())
 
     input.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
@@ -1236,14 +1232,15 @@ describe('autocomplete', () => {
     )
     await settle(root)
 
-    // Value committed to Remix, but query did not change during the exit animation
+    // Option selection commits the value without firing a query change
     expect(input.value).toBe('Remix')
     expect(queries).toEqual(['Re'])
+    expect(events.map((event) => event.query)).toEqual(['Re'])
 
-    // Once the exit animation finishes, query resets to '' so reopening shows the full list
-    animation.finish()
-    await animation.finished
-    await t.waitFor(() => expect(queries).toEqual(['Re', '']))
+    // Clearing fires an empty query change
+    clearButton.click()
+    await settle(root)
+    expect(queries).toEqual(['Re', ''])
     expect(events.map((event) => event.query)).toEqual(['Re', ''])
   })
 

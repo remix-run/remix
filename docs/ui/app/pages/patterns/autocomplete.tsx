@@ -335,9 +335,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Called when the input value changes from typing, option selection, or clearing.
           </ApiEntry>
           <ApiEntry name="onQueryChange" type="(query: string) => void">
-            Called when the filter query changes from typing or clearing. Stays frozen while a
-            selection closes and resets to <code>''</code> once closed so reopening shows the full
-            list.
+            Called when the query changes from typing, clearing, or form reset. Does not fire when
+            an option is selected.
           </ApiEntry>
           <ApiEntry name="open" type="boolean">
             Controlled popup open state.

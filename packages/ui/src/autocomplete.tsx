@@ -184,7 +184,6 @@ function AutocompleteProvider(
   let uncontrolledValue = ''
   let lastControlledValue: string | undefined = undefined
   let query = ''
-  let pendingQueryReset = false
   let uncontrolledOpen = false
   let lastEffectiveOpen = false
   let wasNonInteractive = false
@@ -228,15 +227,6 @@ function AutocompleteProvider(
     query = nextQuery
     handle.props.onQueryChange?.(nextQuery)
     ;(inputRef ?? surfaceRef)?.dispatchEvent(new AutocompleteQueryChangeEvent({ query: nextQuery }))
-  }
-
-  function flushPendingQueryReset() {
-    if (!pendingQueryReset || getOpen() || surfaceRef?.hasAttribute('data-open')) {
-      return
-    }
-
-    pendingQueryReset = false
-    setQuery('')
   }
 
   function setActiveHighlight(
@@ -455,12 +445,7 @@ function AutocompleteProvider(
       return
     }
 
-    if (reason === 'option-select') {
-      pendingQueryReset = true
-    }
-
     setActiveHighlight(null, undefined, 'none')
-    flushPendingQueryReset()
     void handle.update()
   }
 
@@ -468,11 +453,6 @@ function AutocompleteProvider(
     strategy: AutocompleteOpenStrategy = 'none',
     reason: AutocompleteOpenChangeReason = 'programmatic',
   ) {
-    if (pendingQueryReset) {
-      pendingQueryReset = false
-      setQuery('')
-    }
-
     if (!canOpenPopup()) {
       return
     }
@@ -529,7 +509,6 @@ function AutocompleteProvider(
 
     let autoHighlight = getAutoHighlight()
     pendingAutoHighlight = (autoHighlight === true && nextText !== '') || autoHighlight === 'always'
-    pendingQueryReset = false
     returnedToInputByKeyboard = false
 
     setActiveHighlight(null, undefined, 'none')
@@ -591,7 +570,6 @@ function AutocompleteProvider(
     }
 
     cancelPending()
-    pendingQueryReset = false
     setActiveHighlight(null, undefined, 'none')
     setQuery('')
     commitValue('', 'clear')
@@ -693,7 +671,6 @@ function AutocompleteProvider(
         'reset',
         () => {
           cancelPending()
-          pendingQueryReset = false
           inlinePreviewValue = null
           setQuery('')
           if (!isControlledValue()) {
@@ -730,10 +707,9 @@ function AutocompleteProvider(
     if (typeof MutationObserver !== 'undefined') {
       surfaceObserver = new MutationObserver(() => {
         syncPopoverSide()
-        flushPendingQueryReset()
       })
       surfaceObserver.observe(node, {
-        attributeFilter: ['data-anchor-placement', 'data-open'],
+        attributeFilter: ['data-anchor-placement'],
         attributes: true,
       })
     }
