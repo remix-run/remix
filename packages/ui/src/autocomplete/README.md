@@ -121,7 +121,7 @@ Options:
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
 - `disabled`: disables the input and clear controls.
 - `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).
-- `ref`: receives an `AutocompleteHandle` with `value`, `isOpen`, `activeOptionId`, `listId`, `open()`, and `close()`.
+- `ref`: receives an `AutocompleteHandle` with `value`, `isOpen`, `highlightedOptionId`, `listId`, `open()`, and `close()`.
 
 ### `autocomplete.input()`
 

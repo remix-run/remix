@@ -192,7 +192,7 @@ describe('autocomplete', () => {
     await api?.open('first')
     await settle(root)
     expect(api?.isOpen).toBe(true)
-    expect(api?.activeOptionId).not.toBeNull()
+    expect(api?.highlightedOptionId).not.toBeNull()
 
     api?.close()
     await settle(root)

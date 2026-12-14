@@ -185,7 +185,7 @@ const typeDefinitions = {
   ),
   AutocompleteHandle: await highlightSource(
     `export interface AutocompleteHandle {
-  readonly activeOptionId: string | null
+  readonly highlightedOptionId: string | null
   readonly isOpen: boolean
   readonly listId: string
   readonly value: string

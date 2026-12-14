@@ -83,7 +83,7 @@ export class AutocompleteQueryChangeEvent extends Event {
 }
 
 export interface AutocompleteHandle {
-  readonly activeOptionId: string | null
+  readonly highlightedOptionId: string | null
   readonly isOpen: boolean
   readonly listId: string
   readonly value: string
@@ -770,7 +770,7 @@ function AutocompleteProvider(
   }
 
   let publicHandle: AutocompleteHandle = {
-    get activeOptionId() {
+    get highlightedOptionId() {
       return activeId ?? null
     },
     get isOpen() {
