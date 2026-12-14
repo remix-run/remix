@@ -139,3 +139,12 @@ export async function expectSelectedImage(page: Page, imageNumber: number): Prom
     'eager',
   )
 }
+
+export async function waitForApp(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
+    if (!script) throw new Error('Missing app entry')
+    let { app } = await import(script.src)
+    await app.ready()
+  })
+}
