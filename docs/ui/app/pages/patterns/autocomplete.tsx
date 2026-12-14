@@ -138,7 +138,7 @@ const typeDefinitions = {
   inlinePreview?: boolean
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
-  onQueryChange?: (query: string) => void
+  onQueryChange?: (query: string, signal: AbortSignal) => void | Promise<void>
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
@@ -214,12 +214,11 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
       </Section>
       <Section id="async-search" title="Async search">
         <p>
-          Because filtering is owned by your component, server-backed search uses the same pattern
-          as local filtering, including highlighting matched text in rendered options. Attach{' '}
-          <code>autocomplete.onAutocompleteQueryChange(async (event, signal) =&gt; ...)</code> so
-          Remix aborts any pending debounce or in-flight request automatically when the query
-          changes or when the component unmounts, without triggering a request when an option is
-          selected.
+          Because filtering is owned by your component, server-backed search uses the same{' '}
+          <code>onQueryChange</code> prop as local filtering, including highlighting matched text in
+          rendered options. Its second argument is an <code>AbortSignal</code> that aborts
+          automatically when the query changes or when the component unmounts, without triggering a
+          request when an option is selected.
         </p>
         <p>
           Pass <code>announcement</code> on <code>autocomplete.Context</code> to announce loading,
@@ -334,9 +333,13 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           >
             Called when the input value changes from typing, option selection, or clearing.
           </ApiEntry>
-          <ApiEntry name="onQueryChange" type="(query: string) => void">
+          <ApiEntry
+            name="onQueryChange"
+            type="(query: string, signal: AbortSignal) => void | Promise<void>"
+          >
             Called when the query changes from typing, clearing, or form reset. Does not fire when
-            an option is selected.
+            an option is selected. The <code>signal</code> aborts automatically on the next query
+            change or unmount.
           </ApiEntry>
           <ApiEntry name="open" type="boolean">
             Controlled popup open state.

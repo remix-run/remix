@@ -1197,8 +1197,9 @@ describe('autocomplete', () => {
     expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('fires onQueryChange and onAutocompleteQueryChange on typing and clear, but not on option selection', async () => {
+  it('fires onQueryChange and onAutocompleteQueryChange on typing and clear, aborts superseded signals, and skips option selection', async () => {
     let queries: string[] = []
+    let signals: AbortSignal[] = []
     let events: AutocompleteQueryChangeEvent[] = []
     let { container, root } = renderApp(
       <div
@@ -1208,8 +1209,9 @@ describe('autocomplete', () => {
       >
         <FilterableAutocomplete
           showClear
-          onQueryChange={(nextQuery) => {
+          onQueryChange={(nextQuery, signal) => {
             queries.push(nextQuery)
+            signals.push(signal)
           }}
         />
       </div>,
@@ -1237,11 +1239,17 @@ describe('autocomplete', () => {
     expect(queries).toEqual(['Re'])
     expect(events.map((event) => event.query)).toEqual(['Re'])
 
-    // Clearing fires an empty query change
+    // Clearing fires an empty query change and aborts the previous signal
     clearButton.click()
     await settle(root)
     expect(queries).toEqual(['Re', ''])
     expect(events.map((event) => event.query)).toEqual(['Re', ''])
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+
+    // Unmounting aborts the active query signal
+    root.dispose()
+    expect(signals[1].aborted).toBe(true)
   })
 
   it('lets host aria-autocomplete override the default list and both values', () => {

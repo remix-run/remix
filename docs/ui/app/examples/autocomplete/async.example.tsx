@@ -29,12 +29,11 @@ export default function AsyncAutocomplete(handle: Handle) {
           : ''
 
     return (
-      <div
-        mix={[
-          styles.theme,
-          styles.root,
-          autocomplete.onAutocompleteQueryChange(async (event, signal) => {
-            let query = event.query.trim()
+      <div mix={[styles.theme, styles.root]}>
+        <autocomplete.Context
+          announcement={getAnnouncement(state)}
+          onQueryChange={async (nextQuery, signal) => {
+            let query = nextQuery.trim()
             if (query === '') {
               state = { status: 'idle' }
               void handle.update()
@@ -62,10 +61,8 @@ export default function AsyncAutocomplete(handle: Handle) {
               }
             }
             void handle.update()
-          }),
-        ]}
-      >
-        <autocomplete.Context announcement={getAnnouncement(state)}>
+          }}
+        >
           <label for={`${handle.id}-city`}>City</label>
           <div mix={styles.control}>
             <input

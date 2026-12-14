@@ -33,15 +33,15 @@ export default function Example(handle: Handle) {
           : ''
 
     return (
-      <div
-        mix={[
-          styles.root,
-          autocomplete.onAutocompleteValueChange((event) => {
-            value = event.value
-            void handle.update()
-          }),
-          autocomplete.onAutocompleteQueryChange(async (event, signal) => {
-            let query = event.query.trim()
+      <div mix={styles.root}>
+        <label mix={styles.label} for={`${handle.id}-city`}>
+          City
+        </label>
+
+        <autocomplete.Context
+          announcement={getAnnouncement(state)}
+          onQueryChange={async (nextQuery, signal) => {
+            let query = nextQuery.trim()
             if (query === '') {
               state = { status: 'idle' }
               void handle.update()
@@ -68,14 +68,12 @@ export default function Example(handle: Handle) {
               }
             }
             void handle.update()
-          }),
-        ]}
-      >
-        <label mix={styles.label} for={`${handle.id}-city`}>
-          City
-        </label>
-
-        <autocomplete.Context announcement={getAnnouncement(state)}>
+          }}
+          onValueChange={(nextValue) => {
+            value = nextValue
+            void handle.update()
+          }}
+        >
           <div mix={styles.control}>
             <input
               id={`${handle.id}-city`}

@@ -50,12 +50,13 @@ export function TagAutocomplete(handle: Handle) {
 }
 ```
 
-Filtering is consumer-owned, so async server-side search can use `onAutocompleteQueryChange` and its abort `signal` to cancel superseded requests automatically:
+Filtering is consumer-owned, so async server-side search uses the same `onQueryChange` prop with its abort `signal` to cancel superseded requests automatically:
 
 ```tsx
-<div
-  mix={autocomplete.onAutocompleteQueryChange(async (event, signal) => {
-    let query = event.query.trim()
+<autocomplete.Context
+  announcement={state.status === 'loading' ? 'Searching…' : ''}
+  onQueryChange={async (nextQuery, signal) => {
+    let query = nextQuery.trim()
     if (query === '') {
       state = { status: 'idle' }
       void handle.update()
@@ -67,26 +68,24 @@ Filtering is consumer-owned, so async server-side search can use `onAutocomplete
     if (signal.aborted) return
     state = { status: 'ready', results }
     void handle.update()
-  })}
+  }}
 >
-  <autocomplete.Context announcement={state.status === 'loading' ? 'Searching…' : ''}>
-    <label for="city-input">City</label>
-    <input id="city-input" mix={autocomplete.input()} placeholder="Search cities" />
-    <autocomplete.Portal>
-      <autocomplete.PopoverContext>
-        <div mix={autocomplete.popover()}>
-          <div aria-label="Cities" mix={autocomplete.list()}>
-            {(state.status === 'ready' ? state.results : []).map((city) => (
-              <div key={city.id} mix={autocomplete.option({ value: city.name })}>
-                {city.name}
-              </div>
-            ))}
-          </div>
+  <label for="city-input">City</label>
+  <input id="city-input" mix={autocomplete.input()} placeholder="Search cities" />
+  <autocomplete.Portal>
+    <autocomplete.PopoverContext>
+      <div mix={autocomplete.popover()}>
+        <div aria-label="Cities" mix={autocomplete.list()}>
+          {(state.status === 'ready' ? state.results : []).map((city) => (
+            <div key={city.id} mix={autocomplete.option({ value: city.name })}>
+              {city.name}
+            </div>
+          ))}
         </div>
-      </autocomplete.PopoverContext>
-    </autocomplete.Portal>
-  </autocomplete.Context>
-</div>
+      </div>
+    </autocomplete.PopoverContext>
+  </autocomplete.Portal>
+</autocomplete.Context>
 ```
 
 Listen for bubbled value or query changes on an ancestor:
@@ -114,7 +113,7 @@ Coordinates the input, popover, listbox, and optional helper controls. Supports 
 
 Options:
 
-- `onQueryChange`: called when the query changes from typing, clearing, or form reset. Does not fire when an option is selected.
+- `onQueryChange`: called with `(query, signal)` when the query changes from typing, clearing, or form reset. Does not fire when an option is selected. The `signal` aborts automatically on the next query change or unmount.
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`. Derive it from your current state so announcements fire whenever the message changes.
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.

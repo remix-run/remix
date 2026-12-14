@@ -101,7 +101,7 @@ export interface AutocompleteContextProps {
   inlinePreview?: boolean
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
-  onQueryChange?: (query: string) => void
+  onQueryChange?: (query: string, signal: AbortSignal) => void | Promise<void>
   onValueChange?: (value: string, reason: AutocompleteValueChangeReason) => void
   open?: boolean
   openOnInputClick?: boolean
@@ -184,7 +184,13 @@ function AutocompleteProvider(
   let uncontrolledValue = ''
   let lastControlledValue: string | undefined = undefined
   let query = ''
+  let queryController: AbortController | undefined
   let uncontrolledOpen = false
+
+  handle.signal.addEventListener('abort', () => {
+    queryController?.abort(new DOMException('', 'AbortError'))
+    queryController = undefined
+  })
   let lastEffectiveOpen = false
   let wasNonInteractive = false
   let inputDisabled = false
@@ -225,7 +231,9 @@ function AutocompleteProvider(
     }
 
     query = nextQuery
-    handle.props.onQueryChange?.(nextQuery)
+    queryController?.abort(new DOMException('', 'EventReentry'))
+    queryController = new AbortController()
+    void handle.props.onQueryChange?.(nextQuery, queryController.signal)
     ;(inputRef ?? surfaceRef)?.dispatchEvent(new AutocompleteQueryChangeEvent({ query: nextQuery }))
   }
 
