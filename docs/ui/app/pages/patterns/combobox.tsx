@@ -148,7 +148,9 @@ export default function ComboboxPage(handle: Handle<PageProps>) {
         <p>
           Combobox tracks the input text separately from the selected option’s value. The input text
           can contain an unfinished search. The selected value always identifies an accepted option.
-          Editing clears the selected value, and choosing an option sets it again.
+          Editing clears the selected value, and choosing an option sets it again. Use{' '}
+          <a href="/patterns/autocomplete">Autocomplete</a> instead when the input should keep any
+          free-form text and suggestions are optional.
         </p>
       }
     >
