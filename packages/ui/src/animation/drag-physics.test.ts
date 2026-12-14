@@ -61,4 +61,15 @@ describe('Drag return spring', () => {
     assert.ok(state.positions.every((position) => position >= 0))
     assert.ok(state.position < 1)
   })
+
+  it('falls back to default stiffness and dampingRatio for invalid values', () => {
+    let fallback = simulate({}, 0.3)
+    for (let invalid of [
+      { stiffness: 0, dampingRatio: -1 },
+      { stiffness: -50, dampingRatio: Number.NaN },
+      { stiffness: Number.POSITIVE_INFINITY, dampingRatio: Number.NEGATIVE_INFINITY },
+    ]) {
+      assert.deepEqual(simulate(invalid, 0.3), fallback)
+    }
+  })
 })

@@ -218,4 +218,170 @@ describe('drag()', () => {
     pointer(tile, 'pointerup', 20, 0)
     await waitFor(() => near(position(tile).x, 100))
   })
+
+  it('suppresses the trailing click after a recognized drag while allowing normal clicks', async (t) => {
+    let clicks = 0
+    let result = await mount(
+      t,
+      <button
+        type="button"
+        mix={[
+          drag({ momentum: false }),
+          on('click', () => {
+            clicks++
+          }),
+        ]}
+      >
+        Move
+      </button>,
+    )
+    let tile = element(result.container, 'button')
+    pointer(tile, 'pointerdown', 0, 0)
+    pointer(tile, 'pointermove', 40, 0)
+    pointer(tile, 'pointerup', 40, 0)
+    tile.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    assert.equal(clicks, 0)
+    await frame()
+    tile.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    assert.equal(clicks, 1)
+  })
+
+  it('does not throw when setPointerCapture rejects a synthetic pointer', async (t) => {
+    let result = await mount(t, <article mix={drag({ momentum: false })} />)
+    let tile = element(result.container, 'article')
+    // Dispatch without monkey-patching setPointerCapture.
+    tile.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 99,
+        isPrimary: true,
+        button: 0,
+        buttons: 1,
+        clientX: 0,
+        clientY: 0,
+      }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 99,
+        isPrimary: true,
+        button: 0,
+        buttons: 1,
+        clientX: 30,
+        clientY: 0,
+      }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 99,
+        isPrimary: true,
+        button: 0,
+        buttons: 0,
+        clientX: 30,
+        clientY: 0,
+      }),
+    )
+    near(position(tile).x, 30)
+  })
+
+  it('does not move an undragged element or locked axis when container constraints resize', async (t) => {
+    let container: HTMLElement | undefined
+    let result = await mount(
+      t,
+      <section
+        style={{ position: 'relative', width: '400px', height: '200px' }}
+        mix={ref((node) => {
+          container = node
+        })}
+      >
+        <article
+          style={{ position: 'absolute', left: '50px', top: '40px', width: '50px', height: '50px' }}
+          mix={drag({
+            axis: 'x',
+            momentum: false,
+            elasticity: 0,
+            constraints: () => container,
+          })}
+        />
+      </section>,
+    )
+    let tile = element(result.container, 'article')
+    let outer = element(result.container, 'section')
+    await frame()
+    outer.style.width = '200px'
+    outer.style.height = '120px'
+    await frame()
+    await frame()
+    near(position(tile).x, 0)
+    near(position(tile).y, 0)
+  })
+
+  it('measures the recognition threshold in client pixels under a scaled parent', async (t) => {
+    let result = await mount(
+      t,
+      <div style={{ transform: 'scale(0.1)', transformOrigin: '0 0' }}>
+        <article style={{ width: '100px', height: '100px' }} mix={drag({ momentum: false })} />
+      </div>,
+    )
+    let tile = element(result.container, 'article')
+    pointer(tile, 'pointerdown', 0, 0)
+    // 2 client px is 20 local px under scale(0.1), but still below the 4 client px threshold.
+    pointer(tile, 'pointermove', 2, 0)
+    assert.equal(tile.getAttribute('data-dragging'), null)
+    pointer(tile, 'pointermove', 5, 0)
+    assert.equal(tile.getAttribute('data-dragging'), '')
+    pointer(tile, 'pointerup', 5, 0)
+  })
+
+  it('ignores label, summary and editable descendants while allowing contenteditable="false"', async (t) => {
+    let result = await mount(
+      t,
+      <article mix={drag({ momentum: false })}>
+        <label>Label</label>
+        <details>
+          <summary>Summary</summary>
+        </details>
+        <span contenteditable="false">Draggable</span>
+      </article>,
+    )
+    let tile = element(result.container, 'article')
+    for (let selector of ['label', 'summary']) {
+      let target = element(tile, selector)
+      pointer(target, 'pointerdown', 0, 0)
+      pointer(target, 'pointermove', 30, 0)
+      pointer(target, 'pointerup', 30, 0)
+      near(position(tile).x, 0)
+    }
+    let draggable = element(tile, 'span')
+    pointer(draggable, 'pointerdown', 0, 0)
+    pointer(draggable, 'pointermove', 30, 0)
+    pointer(draggable, 'pointerup', 30, 0)
+    near(position(tile).x, 30)
+  })
+
+  it('prefers pointercancel over a preceding lostpointercapture with zero buttons', async (t) => {
+    let ended: { cancelled: boolean; sourceType?: string } | undefined
+    let result = await mount(
+      t,
+      <article
+        mix={[
+          drag({ snapToOrigin: true }),
+          on('rmx:drag-end', (event) => {
+            ended = { cancelled: event.cancelled, sourceType: event.sourceEvent?.type }
+          }),
+        ]}
+      />,
+    )
+    let tile = element(result.container, 'article')
+    pointer(tile, 'pointerdown', 0, 0)
+    pointer(tile, 'pointermove', 40, 0)
+    tile.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }))
+    pointer(tile, 'pointercancel', 40, 0)
+    assert.deepEqual(ended, { cancelled: true, sourceType: 'pointercancel' })
+  })
 })

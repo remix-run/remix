@@ -47,6 +47,18 @@ interface DragBounds {
   bottom?: number
 }
 
+/** Linear overshoot factor per edge, from 0 to 1. */
+interface DragElasticity {
+  /** Overshoot factor past the left edge, from 0 to 1 (default: 0.2). */
+  left?: number
+  /** Overshoot factor past the right edge, from 0 to 1 (default: 0.2). */
+  right?: number
+  /** Overshoot factor past the top edge, from 0 to 1 (default: 0.2). */
+  top?: number
+  /** Overshoot factor past the bottom edge, from 0 to 1 (default: 0.2). */
+  bottom?: number
+}
+
 /** Pointer dragging, constraints and release behavior for one element. */
 export interface DragOptions {
   /** Restrict movement to one axis. Both axes are enabled when omitted. */
@@ -60,7 +72,7 @@ export interface DragOptions {
    */
   constraints?: DragBounds | (() => HTMLElement | DragBounds | undefined)
   /** Linear overshoot factor from 0 to 1, optionally per edge (default: 0.2). Zero prevents boundary bounce on release too. */
-  elasticity?: number | DragBounds
+  elasticity?: number | DragElasticity
   /** Continue with release velocity (default: true). */
   momentum?: boolean
   /** Spring back to the origin, within the constraints (default: false). */
@@ -83,6 +95,35 @@ export interface DragOptions {
 
 const activePointers = new WeakMap<Window, Map<number, symbol>>()
 const VELOCITY_WINDOW = 80
+const INTERACTIVE_DESCENDANT =
+  'button, a, input, textarea, select, label, summary, [contenteditable]:not([contenteditable="false"]), [data-drag-ignore]'
+
+function isIgnoredDescendant(host: HTMLElement | undefined, target: EventTarget | null) {
+  if (!(target instanceof Element) || !host) return false
+  let control = target.closest(INTERACTIVE_DESCENDANT)
+  return Boolean(control && control !== host && host.contains(control))
+}
+
+function suppressNextClick(node: HTMLElement, window: Window, trusted: boolean) {
+  let abort = new AbortController()
+  let timer = window.setTimeout(() => abort.abort(), 0)
+  function cleanup() {
+    window.clearTimeout(timer)
+    abort.abort()
+  }
+  window.addEventListener(
+    'click',
+    (clickEvent) => {
+      if (clickEvent.isTrusted !== trusted) return
+      if (!(clickEvent.target instanceof Node) || !node.contains(clickEvent.target)) return
+      if (isIgnoredDescendant(node, clickEvent.target)) return
+      clickEvent.preventDefault()
+      clickEvent.stopImmediatePropagation()
+      cleanup()
+    },
+    { capture: true, signal: abort.signal },
+  )
+}
 
 type AnimationRegistration = ReturnType<typeof retainAnimationHost>
 type PositionClaim = NonNullable<ReturnType<AnimationRegistration['claim']>>
@@ -99,7 +140,10 @@ export function springStep(
   settings: SpringSettings,
 ): { position: number; velocity: number } {
   let stiffness = settings.stiffness ?? 158
-  let damping = 2 * (settings.dampingRatio ?? 1) * Math.sqrt(stiffness)
+  if (!Number.isFinite(stiffness) || stiffness <= 0) stiffness = 158
+  let dampingRatio = settings.dampingRatio ?? 1
+  if (!Number.isFinite(dampingRatio) || dampingRatio < 0) dampingRatio = 1
+  let damping = 2 * dampingRatio * Math.sqrt(stiffness)
   velocity += (-stiffness * (position - target) - damping * velocity) * dt
   return { position: position + velocity * dt, velocity }
 }
@@ -199,13 +243,13 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
       let previous = measuredLimits
       let next = bounds()
       measuredLimits = next
-      if (!previous || session || !registration) return
+      if (!previous || session || !registration || options.snapToOrigin) return
       if (
         (['left', 'right', 'top', 'bottom'] as const).every((edge) => previous[edge] === next[edge])
       )
         return
-      interrupt()
       for (let axis of ['x', 'y'] as const) {
+        if (options.axis && options.axis !== axis) continue
         let min: keyof DragBounds = axis === 'x' ? 'left' : 'top'
         let max: keyof DragBounds = axis === 'x' ? 'right' : 'bottom'
         let oldMin = previous[min]
@@ -219,12 +263,13 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
           newMax === undefined
         )
           continue
+        if (registration.isOwnedByOther(axis)) continue
+        let current = registration.read(axis)
+        if (current === 0 && newMin <= 0 && newMax >= 0) continue
         let claim = registration.claim(axis, 'animation')
         if (!claim) continue
         let progress =
-          oldMax === oldMin
-            ? 0.5
-            : Math.max(0, Math.min(1, (claim.read() - oldMin) / (oldMax - oldMin)))
+          oldMax === oldMin ? 0.5 : Math.max(0, Math.min(1, (current - oldMin) / (oldMax - oldMin)))
         claim.set(newMin + progress * (newMax - newMin))
         claim.release()
       }
@@ -294,7 +339,7 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
                 position: inertiaTarget - (inertiaTarget - position) * decay,
                 velocity: speed * decay,
               }
-            : springStep(position, speed, target, dt, settings)
+            : springStep(position, speed, target, dt, options)
         if (hardMin && min !== undefined && next.position < min) {
           next.position = min
           next.velocity = Math.max(0, next.velocity)
@@ -461,6 +506,7 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
         if (settling) registration?.resume()
         return
       }
+      if (!cancelled && window) suppressNextClick(node, window, sourceEvent?.isTrusted ?? false)
       if (time - previous.time > 100) {
         velocity = { x: 0, y: 0 }
         visualVelocity = { x: 0, y: 0 }
@@ -492,14 +538,16 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
     cancelSession = () => release(true, undefined, false)
     function movePointer(move: PointerEvent) {
       if (move.pointerId !== event.pointerId) return
-      refreshSpace()
-      pointer = { x: move.clientX, y: move.clientY }
-      let delta = space.toLocal({ x: move.clientX - initial.x, y: move.clientY - initial.y })
-      let dx = delta.x
-      let dy = delta.y
+      let clientDx = move.clientX - initial.x
+      let clientDy = move.clientY - initial.y
       let justStarted = false
       if (!dragging) {
-        if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return
+        if (Math.abs(clientDx) < 4 && Math.abs(clientDy) < 4) return
+        refreshSpace()
+        pointer = { x: move.clientX, y: move.clientY }
+        let delta = space.toLocal({ x: clientDx, y: clientDy })
+        let dx = delta.x
+        let dy = delta.y
         if (
           (axis === 'x' && Math.abs(dy) > Math.abs(dx)) ||
           (axis === 'y' && Math.abs(dx) > Math.abs(dy))
@@ -525,6 +573,9 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
         stream.capture(node)
         node.setAttribute('data-dragging', '')
         if (axis) node.setAttribute('data-drag-axis', axis)
+      } else {
+        refreshSpace()
+        pointer = { x: move.clientX, y: move.clientY }
       }
       move.preventDefault()
       let raw = rawPosition()
@@ -604,6 +655,7 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
   handle.addEventListener('reclaimed', () => {
     interrupt()
     for (let axis of ['x', 'y'] as const) {
+      if (registration?.isOwnedByOther(axis)) continue
       let claim = registration?.claim(axis, 'animation')
       claim?.set(0)
       claim?.release()
@@ -626,12 +678,7 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
       }),
       on('dragstart', (event) => event.preventDefault()),
       on('pointerdown', (event) => {
-        if (event.target instanceof Element) {
-          let control = event.target.closest(
-            'button, a, input, textarea, select, [contenteditable], [data-drag-ignore]',
-          )
-          if (control && control !== host && host?.contains(control)) return
-        }
+        if (isIgnoredDescendant(host, event.target)) return
         start(event)
       }),
     ]
@@ -705,7 +752,8 @@ function beginPointerSession(origin: PointerEvent, window: Window) {
     (event) => {
       if (event.pointerId !== origin.pointerId || event.target !== captureTarget) return
       if (event.buttons === 0) {
-        end(event, false)
+        // Defer one microtask so a paired pointerup or pointercancel classifies the end first.
+        queueMicrotask(() => end(event, false))
         return
       }
       // Native keyed moves can release capture without ending the pointer stream.
@@ -716,8 +764,11 @@ function beginPointerSession(origin: PointerEvent, window: Window) {
           captureTarget?.isConnected &&
           event.buttons !== 0 &&
           !captureTarget.hasPointerCapture(origin.pointerId)
-        )
-          captureTarget.setPointerCapture(origin.pointerId)
+        ) {
+          try {
+            captureTarget.setPointerCapture(origin.pointerId)
+          } catch {}
+        }
       })
     },
     { signal: controller.signal, capture: true },
@@ -733,8 +784,11 @@ function beginPointerSession(origin: PointerEvent, window: Window) {
   return {
     capture(node: HTMLElement) {
       captureTarget = node
-      if (!ended && node.isConnected && !node.hasPointerCapture(origin.pointerId))
-        node.setPointerCapture(origin.pointerId)
+      if (!ended && node.isConnected && !node.hasPointerCapture(origin.pointerId)) {
+        try {
+          node.setPointerCapture(origin.pointerId)
+        } catch {}
+      }
     },
     attach(receiver: Listener) {
       if (listener) throw new Error('Pointer session already has a receiver')

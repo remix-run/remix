@@ -47,6 +47,9 @@ function createAnimatedValue(render: (value: number, active: boolean) => void, i
   }
   return {
     read,
+    isOwnedByOther(token: symbol) {
+      return state.owner !== undefined && state.owner.token !== token
+    },
     release(token: symbol) {
       if (state.owner?.token === token) stop()
     },
@@ -198,6 +201,9 @@ function createHost(node: HTMLElement) {
         host,
         read(key: AnimationValueKey) {
           return values.get(key)?.read() ?? 0
+        },
+        isOwnedByOther(key: AnimationValueKey) {
+          return values.get(key)?.isOwnedByOther(owner) ?? false
         },
         claim(key: AnimationValueKey, priority: Priority, cancel?: () => void) {
           if (state !== 'active') return

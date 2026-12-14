@@ -1046,4 +1046,43 @@ describe('Animation mixin composition', () => {
     near(position(card).x, 100)
     near(position(card).y, 40)
   })
+
+  it('preserves animateExit reclaim animation when animateExit precedes drag', async (t) => {
+    let toggle: (() => void) | undefined
+    function Fixture(handle: Handle) {
+      let visible = true
+      toggle = () => {
+        visible = !visible
+        handle.update()
+      }
+      return () => (
+        <div>
+          {visible && (
+            <article
+              key="card"
+              mix={[
+                animateExit({
+                  translate: '200px 0',
+                  duration: 1000,
+                  easing: 'linear',
+                }),
+                drag({ momentum: false }),
+              ]}
+            />
+          )}
+        </div>
+      )
+    }
+    let result = await mount(t, <Fixture />)
+    let card = element(result.container, 'article')
+    assert.ok(toggle)
+    toggle()
+    await frame()
+    pause(card, 500)
+    near(position(card).x, 100)
+    toggle()
+    await frame()
+    pause(card, 500)
+    near(position(card).x, 50)
+  })
 })
