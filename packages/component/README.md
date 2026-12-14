@@ -1648,7 +1648,7 @@ All generated hints set `fetchpriority="low"` and preserve applicable CORS, inte
 
 Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports.
 
-`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. If the destination loads a script another way, such as from a client entry, declare a preload for it. A preload for a script that only appears as a `<script src>` tag is downloaded on frame navigation but still never runs. Declare important nonresponsive images and fonts the same way:
+`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. If the destination loads a script another way, declare it: use `<link rel="modulepreload" href="…">` for a module that client code imports, so the request matches the import, and `<link rel="preload" as="script" href="…">` for a classic script. A preload for a script that only appears as a `<script src>` tag is downloaded on frame navigation but still never runs. Declare important nonresponsive images and fonts the same way:
 
 ```html
 <link rel="preload" as="image" href="/images/product-hero.jpg" />
