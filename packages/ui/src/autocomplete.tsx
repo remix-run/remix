@@ -151,7 +151,7 @@ interface AutocompleteContextValue {
   selectActive: () => boolean
   setAnchorOptions: (options: AnchorOptions | undefined) => void
   setInputState: (state: { disabled: boolean; readOnly: boolean }) => void
-  syncPopoverMinWidth: () => void
+  syncPopoverWidth: () => void
   unregisterControl: (node: HTMLElement) => void
   unregisterInput: (node: HTMLInputElement) => void
   unregisterList: (node: HTMLElement) => void
@@ -344,7 +344,7 @@ function AutocompleteProvider(
     setInputDomValue(getValue())
   }
 
-  function syncPopoverMinWidth() {
+  function syncPopoverWidth() {
     if (!surfaceRef || !inputRef) {
       return
     }
@@ -354,7 +354,6 @@ function AutocompleteProvider(
       return
     }
 
-    surfaceRef.style.minWidth = `${width}px`
     surfaceRef.style.setProperty('--autocomplete-input-width', `${width}px`)
   }
 
@@ -683,7 +682,7 @@ function AutocompleteProvider(
     if (typeof ResizeObserver !== 'undefined') {
       inputResizeObserver = new ResizeObserver(() => {
         if (getOpen() || surfaceRef?.hasAttribute('data-open')) {
-          syncPopoverMinWidth()
+          syncPopoverWidth()
         }
       })
       inputResizeObserver.observe(node)
@@ -859,7 +858,7 @@ function AutocompleteProvider(
     selectActive,
     setAnchorOptions,
     setInputState,
-    syncPopoverMinWidth,
+    syncPopoverWidth,
     unregisterControl,
     unregisterInput,
     unregisterList,
@@ -1161,7 +1160,7 @@ const popoverMixin: MixinFactory<
       if (popoverContext?.anchor) {
         popoverContext.anchor.options = context.anchorOptions
       }
-      context.syncPopoverMinWidth()
+      context.syncPopoverWidth()
     })
     return [
       ref((node: HTMLElement, signal) => {
