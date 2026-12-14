@@ -1,7 +1,7 @@
 import { createMixin } from '@remix-run/component'
 import type { ElementProps, LayoutAnimationConfig, MixinDescriptor } from '@remix-run/component'
 
-import { createNativeAnimationPlayback, retainAnimationHost } from './animation-host.ts'
+import { retainAnimationHost } from './animation-host.ts'
 import type { AnimationHost } from './animation-host.ts'
 
 import {
@@ -10,6 +10,17 @@ import {
   measureUntransformed,
   resetTransforms,
 } from './layout-measurement.ts'
+
+const layoutTransform =
+  'translate3d(calc(var(--rmx-animation-layout-x) * 1px), calc(var(--rmx-animation-layout-y) * 1px), 0) scale(var(--rmx-animation-layout-scale-x), var(--rmx-animation-layout-scale-y))'
+
+const layoutKeys = ['layoutX', 'layoutY', 'layoutScaleX', 'layoutScaleY'] as const
+const layoutProperties: Record<(typeof layoutKeys)[number], string> = {
+  layoutX: '--rmx-animation-layout-x',
+  layoutY: '--rmx-animation-layout-y',
+  layoutScaleX: '--rmx-animation-layout-scale-x',
+  layoutScaleY: '--rmx-animation-layout-scale-y',
+}
 
 const projections = new WeakMap<AnimationHost, ReturnType<typeof createProjection>>()
 function projection(host: AnimationHost) {
@@ -21,7 +32,9 @@ function projection(host: AnimationHost) {
 function createProjection(host: AnimationHost) {
   let values = { layoutX: 0, layoutY: 0, layoutScaleX: 1, layoutScaleY: 1 }
   let origin: string | undefined
-  function render(active: boolean) {
+  let detach: (() => void) | undefined
+  let active = false
+  function render() {
     if (
       active ||
       values.layoutX ||
@@ -31,20 +44,36 @@ function createProjection(host: AnimationHost) {
     ) {
       host.setTransform(
         0,
-        `translate3d(calc(var(--rmx-animation-layout-x) * 1px), calc(var(--rmx-animation-layout-y) * 1px), 0) scale(var(--rmx-animation-layout-scale-x), var(--rmx-animation-layout-scale-y))`,
+        layoutTransform,
         origin,
+        detach
+          ? () => {
+              let callback = detach
+              detach = undefined
+              callback?.()
+            }
+          : undefined,
       )
     } else host.removeTransform(0)
   }
-  let active = false
   host.defineValues(values, (playing) => {
+    if (
+      active === playing &&
+      !values.layoutX &&
+      !values.layoutY &&
+      values.layoutScaleX === 1 &&
+      values.layoutScaleY === 1
+    )
+      return
     active = playing
-    render(active)
+    render()
   })
   return {
-    setOrigin(value: string | undefined) {
+    setOrigin(value: string | undefined, detachTransform?: () => void) {
+      if (origin === value && detach === detachTransform) return
       origin = value
-      render(active)
+      detach = detachTransform
+      render()
     },
   }
 }
@@ -163,6 +192,9 @@ export function measureUntransformedBatch(
       for (let node of group) writes.push(read(node, node.getBoundingClientRect()))
     } finally {
       for (let restore of restores) restore()
+      // Flush restored inline styles before writes start custom-property WAAPI
+      // animations so WebKit does not drop active var() CSS transitions.
+      for (let node of group) void getComputedStyle(node).transform
     }
     // Descendants must measure the projection just applied to their ancestors.
     for (let write of writes) write()
@@ -235,9 +267,11 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
 
     let clearProjectionStyles = () => {
       if (!registration) return
-      for (let key of ['layoutX', 'layoutY', 'layoutScaleX', 'layoutScaleY'] as const) {
+      for (let key of layoutKeys) {
+        let idle = key.includes('Scale') ? 1 : 0
+        if (registration.read(key) === idle) continue
         let claim = registration.claim(key, 'animation')
-        claim?.set(key.includes('Scale') ? 1 : 0)
+        claim?.set(idle)
         claim?.release()
       }
       projection(registration.host).setOrigin(undefined)
@@ -349,10 +383,7 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
         targetDelta.y.translate = remaining.y
       }
       projectionOrigin = layoutConfig.size === false ? 0 : 0.5
-      registration &&
-        projection(registration.host).setOrigin(
-          `${projectionOrigin * 100}% ${projectionOrigin * 100}%`,
-        )
+      let origin = `${projectionOrigin * 100}% ${projectionOrigin * 100}%`
 
       let duration = layoutConfig.duration ?? DEFAULT_DURATION
       let easing = layoutConfig.easing ?? DEFAULT_EASING
@@ -362,18 +393,60 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
         layoutScaleX: layoutConfig.size === false ? 1 : targetDelta.x.scale,
         layoutScaleY: layoutConfig.size === false ? 1 : targetDelta.y.scale,
       }
-      for (let key of ['layoutX', 'layoutY', 'layoutScaleX', 'layoutScaleY'] as const) {
-        let claim = registration?.claim(key, 'animation')
-        if (!claim) continue
-        let target = key.includes('Scale') ? 1 : 0
-        let playback = createNativeAnimationPlayback(htmlNode, key, values[key], target, {
-          duration,
-          easing,
-        })
-        claim.start(playback.backend)
-        releases.push(() => claim.release())
-        animations.push(playback.animation)
+      let targets = { layoutX: 0, layoutY: 0, layoutScaleX: 1, layoutScaleY: 1 }
+      let claims: Array<{
+        key: (typeof layoutKeys)[number]
+        claim: NonNullable<ReturnType<NonNullable<typeof registration>['claim']>>
+      }> = []
+      for (let key of layoutKeys) {
+        let claim = registration?.claim(key, 'animation', cancel)
+        if (claim) claims.push({ key, claim })
       }
+      if (!claims.length) {
+        snapshot = null
+        return
+      }
+      let fromFrame: Keyframe = {}
+      let toFrame: Keyframe = {}
+      for (let { key } of claims) {
+        fromFrame[layoutProperties[key]] = values[key]
+        toFrame[layoutProperties[key]] = targets[key]
+      }
+      let animation = htmlNode.animate(
+        [
+          { ...fromFrame, transform: layoutTransform, transformOrigin: origin },
+          { ...toFrame, transform: layoutTransform, transformOrigin: origin },
+        ],
+        { duration, easing, composite: 'replace', fill: 'both' },
+      )
+      // WebKit drops running CSS transitions on var() properties when inline styles mutate
+      // alongside a custom-property WAAPI animation, so keep transform in keyframes unless
+      // another transform layer composes on this host.
+      let detachTransform = () => {
+        if (animation.effect instanceof KeyframeEffect)
+          animation.effect.setKeyframes([fromFrame, toFrame])
+      }
+      registration && projection(registration.host).setOrigin(origin, detachTransform)
+      let trackReleases = claims.map(({ key }) => registration?.host.trackPlayback(key))
+      let activeOwners = claims.length
+      function stopAnimation() {
+        if (--activeOwners > 0) return
+        animation.cancel()
+        for (let release of trackReleases) release?.()
+      }
+      for (let { key, claim } of claims) {
+        let from = values[key]
+        let to = targets[key]
+        claim.start({
+          sample() {
+            return from + (to - from) * (animation.effect?.getComputedTiming().progress ?? 0)
+          },
+          stop: stopAnimation,
+          finished: animation.finished,
+        })
+        releases.push(() => claim.release())
+      }
+      animations = [animation]
       let active = animations
       animationTarget = latest
       snapshot = null

@@ -18,10 +18,10 @@ function browserBox(node: HTMLElement) {
   }
 }
 
-function sameBox(actual: DOMRect, expected: DOMRect) {
+function sameBox(actual: DOMRect, expected: DOMRect, tolerance = 0.05) {
   for (let property of ['left', 'top', 'width', 'height'] as const) {
     assert.ok(
-      Math.abs(actual[property] - expected[property]) < 0.05,
+      Math.abs(actual[property] - expected[property]) < tolerance,
       `${property}: ${actual[property]} should equal ${expected[property]}`,
     )
   }
@@ -50,7 +50,9 @@ describe('Layout measurement', () => {
     t.after(() => mutations.disconnect())
     let actual = readUntransformedRect(node)
     assert.ok(actual)
-    sameBox(actual, expected)
+    // WebKit resolves percentage transform-origin and translate against the pixel-snapped
+    // border box while reporting fractional sizes in getComputedStyle/getBoundingClientRect.
+    sameBox(actual, expected, 0.15)
     assert.equal(mutations.takeRecords().length, 0)
   })
 

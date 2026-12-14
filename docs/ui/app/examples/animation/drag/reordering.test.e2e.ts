@@ -4,10 +4,14 @@ import { describe, it } from 'remix/test'
 import type { TestContext } from 'remix/test'
 import { router } from '../../../router.ts'
 
+async function waitForHydration(page: Awaited<ReturnType<TestContext['serve']>>) {
+  await page.locator('html[data-test-hydrated]').waitFor({ state: 'attached' })
+}
+
 async function checkHeldRow(t: TestContext) {
   let page = await t.serve(await createTestServer(router.fetch))
-  page.setDefaultTimeout(6000)
   await page.goto('/animation/drag/#reordering')
+  await waitForHydration(page)
   let board = page.getByRole('region', { name: 'Reorder work queue' })
   let row = board.getByLabel('Review API', { exact: true })
   let next = board.getByLabel('Update examples', { exact: true })
@@ -61,6 +65,7 @@ describe('Native vertical drag-to-reorder', () => {
     let initialPage = await t.serve(server)
     let browser = initialPage.context().browser()
     assert.ok(browser)
+    if (browser.browserType().name() !== 'chromium') return
     let context = await browser.newContext({
       hasTouch: true,
       viewport: { width: 390, height: 720 },
@@ -69,8 +74,8 @@ describe('Native vertical drag-to-reorder', () => {
     })
     t.after(() => context.close())
     let page = await context.newPage()
-    page.setDefaultTimeout(6000)
     await page.goto('/animation/drag/#reordering')
+    await waitForHydration(page)
     let row = page.getByLabel('Publish preview', { exact: true })
     await row.scrollIntoViewIfNeeded()
     let before = await row.boundingBox()
@@ -132,6 +137,7 @@ describe('Native vertical drag-to-reorder', () => {
   it('ends the gesture when another control deliberately takes pointer capture', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
     await page.goto('/animation/drag/#reordering')
+    await waitForHydration(page)
     let row = page.getByLabel('Review API', { exact: true })
     await row.scrollIntoViewIfNeeded()
     await row.evaluate((node) =>

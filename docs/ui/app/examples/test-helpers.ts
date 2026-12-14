@@ -80,12 +80,14 @@ export async function expectAnimation(target: Element, property = 'transform'): 
       let effect = animation.effect
       if (!(effect instanceof KeyframeEffect) || effect.target !== target) return false
       let frames = effect.getKeyframes()
-      return properties.some((name) => {
+      let matched = false
+      for (let name of properties) {
         let values = frames.map((frame) => frame[name])
-        let matches = values.some((value) => value !== undefined)
-        if (matches && new Set(values).size > 1) changes = true
-        return matches
-      })
+        if (!values.some((value) => value !== undefined)) continue
+        matched = true
+        if (new Set(values).size > 1) changes = true
+      }
+      return matched
     })
     assert.ok(changes, `${property} animates on the expected element`)
   })

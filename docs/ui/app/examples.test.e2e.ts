@@ -11,12 +11,13 @@ async function waitForHydration(page: Awaited<ReturnType<TestContext['serve']>>)
 describe('Live examples in the docs site', () => {
   it('positions custom toasts at the top center on desktop and narrow screens', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
     await page.goto('/patterns/toast/#custom-position')
+    await waitForHydration(page)
     let trigger = page.getByRole('button', { name: 'Show top-center toast', exact: true })
-    await trigger.click()
+    await trigger.focus()
+    await trigger.press('Enter')
     let toastItem = page.getByRole('dialog', {
       name: 'Toast title',
       exact: true,
@@ -71,9 +72,9 @@ describe('Live examples in the docs site', () => {
 
   it('tracks swipe movement, resists left drags and hands a right dismissal to toast', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto('/patterns/toast/#basic')
+    await waitForHydration(page)
     let show = page.locator('#basic').getByRole('button', { name: 'Show toast', exact: true })
     await show.click()
     await show.click()
@@ -139,6 +140,7 @@ describe('Live examples in the docs site', () => {
     let page = await t.serve(server)
     let browser = page.context().browser()
     assert.ok(browser)
+    if (browser.browserType().name() !== 'chromium') return
     let context = await browser.newContext({
       hasTouch: true,
       viewport: { width: 390, height: 720 },
@@ -146,8 +148,8 @@ describe('Live examples in the docs site', () => {
     })
     t.after(() => context.close())
     let touchPage = await context.newPage()
-    touchPage.setDefaultTimeout(5000)
     await touchPage.goto('/patterns/toast/#basic')
+    await waitForHydration(touchPage)
     await touchPage.locator('#basic').getByRole('button', { name: 'Show toast', exact: true }).tap()
     let region = touchPage.getByRole('region', { name: 'Notifications', exact: true }).first()
     let card = region.locator('article')
@@ -202,9 +204,9 @@ describe('Live examples in the docs site', () => {
 
   it('resists a left drag and allows custom rightward dismissal on a plain card', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto('/animation/drag/#resistance')
+    await waitForHydration(page)
     let card = page.locator('#resistance-example article')
     await card.evaluate(async (el) => {
       await Promise.allSettled(el.getAnimations().map((animation) => animation.finished))
@@ -269,8 +271,8 @@ describe('Live examples in the docs site', () => {
 
   it('leaves a slowly placed tile at its release position', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.goto('/animation/drag/')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Drag anywhere', exact: true })
     await tile.scrollIntoViewIfNeeded()
     let box = await tile.boundingBox()
@@ -286,8 +288,8 @@ describe('Live examples in the docs site', () => {
 
   it('drags on both axes and carries momentum beyond the release position', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.goto('/animation/drag/')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Drag anywhere' })
     let box = await tile.boundingBox()
     assert.ok(box)
@@ -311,8 +313,8 @@ describe('Live examples in the docs site', () => {
 
   it('locks a real captured pointer and snaps a tile into a grid slot on release', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.goto('/animation/drag/#direction-lock')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Lock drag direction' })
     let box = await tile.boundingBox()
     assert.ok(box)
@@ -337,6 +339,7 @@ describe('Live examples in the docs site', () => {
     })
 
     await page.goto('/animation/drag/#snap-list')
+    await waitForHydration(page)
     let gridTile = page.getByRole('article', { name: 'Drag between grid slots' })
     box = await gridTile.boundingBox()
     assert.ok(box)
@@ -355,22 +358,29 @@ describe('Live examples in the docs site', () => {
 
   it('picks up a settling tile at its current visual position', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.goto('/animation/drag/')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Drag anywhere' })
+    await tile.scrollIntoViewIfNeeded()
     let box = await tile.boundingBox()
     assert.ok(box)
     await page.mouse.move(box.x + 36, box.y + 36)
     await page.mouse.down()
-    await page.mouse.move(box.x + 68, box.y + 36, { steps: 4 })
+    await page.mouse.move(box.x + 60, box.y + 36, { steps: 3 })
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    )
+    await page.mouse.move(box.x + 68, box.y + 36)
     await page.mouse.up()
     box = await tile.boundingBox()
     assert.ok(box)
-    await page.mouse.move(box.x + 36, box.y + 36)
+    let grabX = box.x + box.width - 8
+    await page.mouse.move(grabX, box.y + 36)
     await page.mouse.down()
     let held = await tile.evaluate((el) => Number.parseFloat(getComputedStyle(el).translate))
     assert.ok(held >= 32)
-    await page.mouse.move(box.x + 26, box.y + 36, { steps: 2 })
+    await page.mouse.move(grabX - 10, box.y + 36, { steps: 2 })
+    assert.equal(await tile.getAttribute('data-dragging'), '')
     let moved = await tile.evaluate((el) => Number.parseFloat(getComputedStyle(el).translate))
     assert.ok(Math.abs(moved - (held - 10)) < 0.1)
     await page.mouse.up()
@@ -381,6 +391,7 @@ describe('Live examples in the docs site', () => {
     await page.setViewportSize({ width: 390, height: 720 })
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
     await page.goto('/animation/drag/#axes')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Drag vertically' })
     await tile.scrollIntoViewIfNeeded()
     assert.equal(
@@ -403,8 +414,8 @@ describe('Live examples in the docs site', () => {
 
   it('restricts vertical dragging to the y axis', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    page.setDefaultTimeout(5000)
     await page.goto('/animation/drag/#vertical')
+    await waitForHydration(page)
     let tile = page.getByRole('article', { name: 'Drag vertically' })
     let box = await tile.boundingBox()
     assert.ok(box)

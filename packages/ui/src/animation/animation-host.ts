@@ -138,7 +138,8 @@ function createHost(node: HTMLElement) {
   let transformUsers = 0
   let rendered = { x: 0, y: 0, z: 0 }
   let activeTranslation = false
-  let transformLayers: Array<{ value: string; origin?: string } | undefined> = []
+  let transformLayers: Array<{ value: string; origin?: string; detach?: () => void } | undefined> =
+    []
   let ownedTranslate: string | undefined
   let ownedTransform: string | undefined
   let stylePlaybacks = new Map<string, { owner: symbol; animation: Animation }>()
@@ -155,15 +156,17 @@ function createHost(node: HTMLElement) {
     for (let key in rendered) {
       if (values.has(key)) throw new Error(`Animation value already registered: ${key}`)
       let property = valueProperty(key)
-      register(property, '<number>', String(rendered[key]))
+      let initial = rendered[key]
+      register(property, '<number>', String(initial))
       originalVariables.set(property, node.style.getPropertyValue(property))
       let value = createAnimatedValue((current, active) => {
         rendered[key] = current
-        setStyle(property, String(current))
+        if (current !== initial || node.style.getPropertyValue(property) !== '')
+          setStyle(property, String(current))
         if (active) playing.add(key)
         else playing.delete(key)
         render(playing.size > 0)
-      }, rendered[key])
+      }, initial)
       values.set(key, value)
     }
   }
@@ -192,6 +195,20 @@ function createHost(node: HTMLElement) {
       ownedTranslate = undefined
     }
     let layers = transformLayers.filter((layer) => layer !== undefined)
+    if (layers.length === 1 && layers[0].detach) {
+      if (node.style.transform === ownedTransform) {
+        setStyle('transform', originalTransform, transformPriority)
+        setStyle('transform-origin', originalOrigin, originPriority)
+        ownedTransform = undefined
+      }
+      return
+    }
+    for (let layer of layers) {
+      if (!layer.detach) continue
+      let detach = layer.detach
+      layer.detach = undefined
+      detach()
+    }
     let transform = layers.map((layer) => layer.value).join(' ')
     if (transform) {
       setStyle('transform', transform, transformPriority)
@@ -213,8 +230,8 @@ function createHost(node: HTMLElement) {
     trackPlayback,
     defineValues,
     // Layout precedes the authored transform; new transform features can add an ordered layer.
-    setTransform(order: number, value: string, origin?: string) {
-      transformLayers[order] = { value, origin }
+    setTransform(order: number, value: string, origin?: string, detach?: () => void) {
+      transformLayers[order] = { value, origin, detach }
       render()
     },
     removeTransform(order: number) {
@@ -291,7 +308,10 @@ function createHost(node: HTMLElement) {
         stop,
         useTransform() {
           if (!transformUsers)
-            baseTransform = ownedTransform !== undefined ? 'none' : getComputedStyle(node).transform
+            baseTransform =
+              ownedTransform !== undefined || transformLayers.some((layer) => layer?.detach)
+                ? originalTransform || 'none'
+                : getComputedStyle(node).transform
           transformUsers++
           setStyle(baseTransformName, baseTransform === 'none' ? 'translateX(0px)' : baseTransform)
           host.setTransform(1, `var(${baseTransformName})`)

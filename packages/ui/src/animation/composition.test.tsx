@@ -942,4 +942,115 @@ describe('Animation mixin composition', () => {
     near(position(node).y, 0)
     pointer(node, 'pointerup', 20, 0)
   })
+
+  it('preserves running var() CSS transitions when layout projection starts', async (t) => {
+    let style = document.createElement('style')
+    style.textContent = `
+      .rmx-var-transition-stack {
+        --rmx-test-gap: 12px;
+        position: fixed;
+        inset: 0 auto auto 0;
+        display: flex;
+        flex-direction: column-reverse;
+        width: 200px;
+      }
+      .rmx-var-transition-item {
+        height: 40px;
+        margin-block-end: var(--rmx-test-gap);
+        transition: margin-block-end 140ms ease-out;
+      }
+      .rmx-var-transition-item[data-front] {
+        margin-block-end: 0;
+      }
+    `
+    document.head.append(style)
+    t.after(() => style.remove())
+
+    let dismiss: (() => void) | undefined
+    function Fixture(handle: Handle) {
+      let showFront = true
+      dismiss = () => {
+        showFront = false
+        handle.update()
+      }
+      return () => (
+        <div class="rmx-var-transition-stack">
+          {showFront && <div key="front" class="rmx-var-transition-item" data-front="" />}
+          <div
+            key="survivor"
+            class="rmx-var-transition-item"
+            data-front={showFront ? undefined : ''}
+            mix={animateLayout({ duration: 160, easing: 'linear' })}
+          />
+        </div>
+      )
+    }
+    let result = await mount(t, <Fixture />)
+    let survivor = result.container.querySelectorAll('.rmx-var-transition-item')[1]
+    assert.ok(survivor instanceof HTMLElement)
+    let previousTop = survivor.getBoundingClientRect().top
+    assert.ok(dismiss)
+    await result.act(() => dismiss?.())
+    for (let animation of survivor.getAnimations()) {
+      animation.pause()
+      animation.currentTime = 0
+    }
+    assert.equal(getComputedStyle(survivor).marginBlockEnd, '12px')
+    near(survivor.getBoundingClientRect().top, previousTop)
+  })
+
+  it('composes a transform exit that starts mid-layout projection', async (t) => {
+    let move: (() => void) | undefined
+    let remove: (() => void) | undefined
+    function Fixture(handle: Handle) {
+      let moved = false
+      let visible = true
+      move = () => {
+        moved = true
+        handle.update()
+      }
+      remove = () => {
+        visible = false
+        handle.update()
+      }
+      return () => (
+        <div style={{ position: 'relative', width: '300px', height: '100px' }}>
+          {visible && (
+            <article
+              key="card"
+              style={{
+                position: 'absolute',
+                left: moved ? '100px' : '0px',
+                top: '0px',
+                width: '80px',
+                height: '80px',
+              }}
+              mix={[
+                animateLayout({ size: false, duration: 1000, easing: 'linear' }),
+                animateExit({
+                  transform: 'scale(0.5)',
+                  duration: 1000,
+                  easing: 'linear',
+                }),
+              ]}
+            />
+          )}
+        </div>
+      )
+    }
+    let result = await mount(t, <Fixture />)
+    let card = element(result.container, 'article')
+    assert.ok(move && remove)
+    move()
+    await frame()
+    pause(card, 500)
+    near(card.getBoundingClientRect().left, result.container.getBoundingClientRect().left + 50)
+    remove()
+    await frame()
+    pause(card, 500)
+    let matrix = new DOMMatrix(getComputedStyle(card).transform)
+    near(matrix.a, 0.75)
+    near(matrix.d, 0.75)
+    near(matrix.e, -50)
+  })
 })

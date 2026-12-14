@@ -139,7 +139,7 @@ describe('animateLayout mixin', () => {
     root.render(<div data-tick="2" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
     root.flush()
 
-    expect(mockAnimations).toHaveLength(4)
+    expect(mockAnimations).toHaveLength(1)
     let animation = mockAnimations[0]
     expect(animation.options.duration).toBe(350)
     expect(animation.options.easing).toBe('linear')
@@ -172,10 +172,10 @@ describe('animateLayout mixin', () => {
     root.render(<div data-tick="2" mix={[animateLayout({ size: false })]} />)
     root.flush()
 
-    expect(mockAnimations).toHaveLength(4)
+    expect(mockAnimations).toHaveLength(1)
     let animation = mockAnimations[0]
     expect(animation.keyframes[0]['--rmx-animation-layout-x']).toBe(-20)
-    expect(mockAnimations[2].keyframes[0]['--rmx-animation-layout-scale-x']).toBe(1)
+    expect(animation.keyframes[0]['--rmx-animation-layout-scale-x']).toBe(1)
   })
 
   it('does not invent translation for size-only changes when size projection is disabled', (t) => {
@@ -272,9 +272,9 @@ describe('animateLayout mixin', () => {
     root.flush()
 
     expect(firstAnimation.playState).toBe('idle')
-    expect(mockAnimations).toHaveLength(8)
+    expect(mockAnimations).toHaveLength(2)
 
-    let secondAnimation = mockAnimations[4]
+    let secondAnimation = mockAnimations[1]
     expect(secondAnimation.keyframes[0]['--rmx-animation-layout-x']).toBe(-45)
   })
 
@@ -314,7 +314,7 @@ describe('animateLayout mixin', () => {
     root.flush()
 
     expect(active.playState).toBe('running')
-    expect(mockAnimations).toHaveLength(4)
+    expect(mockAnimations).toHaveLength(1)
   })
 
   it('does not reuse completed animation geometry when beforeUpdate is skipped', async (t) => {
