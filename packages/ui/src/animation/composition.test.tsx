@@ -318,7 +318,6 @@ describe('Animation mixin composition', () => {
     assert.equal(note.style.translate, '25% 10px')
     assert.equal(note.style.transform, 'rotate(-8deg)')
     assert.equal(note.style.scale, '1.1')
-    assert.equal(note.style.getPropertyValue('--rmx-animation-x'), '')
   })
 
   it('retains exits and immediate structural styles, then reclaims the same DOM', async (t) => {
@@ -999,36 +998,28 @@ describe('Animation mixin composition', () => {
     near(survivor.getBoundingClientRect().top, previousTop)
   })
 
-  it('composes a transform exit that starts mid-layout projection', async (t) => {
-    let move: (() => void) | undefined
+  it('does not double-count translation when an additive exit interrupts entrance', async (t) => {
     let remove: (() => void) | undefined
     function Fixture(handle: Handle) {
-      let moved = false
       let visible = true
-      move = () => {
-        moved = true
-        handle.update()
-      }
       remove = () => {
         visible = false
         handle.update()
       }
       return () => (
-        <div style={{ position: 'relative', width: '300px', height: '100px' }}>
+        <div>
           {visible && (
             <article
               key="card"
-              style={{
-                position: 'absolute',
-                left: moved ? '100px' : '0px',
-                top: '0px',
-                width: '80px',
-                height: '80px',
-              }}
               mix={[
-                animateLayout({ size: false, duration: 1000, easing: 'linear' }),
+                animateEntrance({
+                  translate: '0 80px',
+                  duration: 1000,
+                  easing: 'linear',
+                }),
                 animateExit({
-                  transform: 'scale(0.5)',
+                  translate: '100px 0',
+                  composite: 'add',
                   duration: 1000,
                   easing: 'linear',
                 }),
@@ -1040,17 +1031,19 @@ describe('Animation mixin composition', () => {
     }
     let result = await mount(t, <Fixture />)
     let card = element(result.container, 'article')
-    assert.ok(move && remove)
-    move()
-    await frame()
     pause(card, 500)
-    near(card.getBoundingClientRect().left, result.container.getBoundingClientRect().left + 50)
+    near(position(card).y, 40)
+    assert.ok(remove)
     remove()
     await frame()
+    pause(card, 0)
+    near(position(card).x, 0)
+    near(position(card).y, 40)
     pause(card, 500)
-    let matrix = new DOMMatrix(getComputedStyle(card).transform)
-    near(matrix.a, 0.75)
-    near(matrix.d, 0.75)
-    near(matrix.e, -50)
+    near(position(card).x, 50)
+    near(position(card).y, 40)
+    pause(card, 1000)
+    near(position(card).x, 100)
+    near(position(card).y, 40)
   })
 })

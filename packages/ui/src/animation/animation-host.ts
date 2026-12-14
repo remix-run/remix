@@ -9,18 +9,9 @@ interface AnimationBackend {
 type Priority = 'animation' | 'gesture' | 'exit'
 const priorityOrder: Record<Priority, number> = { animation: 0, gesture: 1, exit: 2 }
 type AnimationValueKey = 'x' | 'y' | 'z' | 'layoutX' | 'layoutY' | 'layoutScaleX' | 'layoutScaleY'
+type PositionAxis = 'x' | 'y' | 'z'
 
 const hosts = new WeakMap<HTMLElement, ReturnType<typeof createHost>>()
-const registered = new Set<string>()
-function valueProperty(key: string) {
-  return `--rmx-animation-${key.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`)}`
-}
-const baseTransformName = '--rmx-animation-base-transform'
-function register(name: string, syntax = '<number>', initialValue = '0') {
-  if (registered.has(name)) return
-  CSS.registerProperty({ name, syntax, inherits: false, initialValue })
-  registered.add(name)
-}
 
 interface Owner {
   token: symbol
@@ -50,8 +41,8 @@ function createAnimatedValue(render: (value: number, active: boolean) => void, i
     if (!previous.owner) return
     let value = read()
     state = { status: 'idle' }
-    write(value)
     if (previous.status === 'playing' || previous.status === 'paused') previous.backend.stop()
+    write(value)
     if (replaced) previous.owner.cancel?.()
   }
   return {
@@ -117,66 +108,21 @@ function createAnimatedValue(render: (value: number, active: boolean) => void, i
   }
 }
 
-function formatTranslate(parts: [string, string, string]) {
-  return parts
-    .map((part, index) => `calc(${part} + var(--rmx-animation-${'xyz'[index]}) * 1px)`)
-    .join(' ')
+function axisTranslate(axis: PositionAxis, value: number) {
+  if (axis === 'x') return `${value}px 0px`
+  if (axis === 'y') return `0px ${value}px`
+  return `0px 0px ${value}px`
 }
 
 function createHost(node: HTMLElement) {
   let count = 0
   let originalTranslate = node.style.translate
   let translatePriority = node.style.getPropertyPriority('translate')
-  let originalTransform = node.style.transform
-  let transformPriority = node.style.getPropertyPriority('transform')
-  let originalOrigin = node.style.transformOrigin
-  let originPriority = node.style.getPropertyPriority('transform-origin')
-  let baseTransform = 'none'
-  let baseTranslate = 'none'
-  let translateInitialized = false
-  let baseParts: [string, string, string] = ['0px', '0px', '0px']
-  let transformUsers = 0
   let rendered = { x: 0, y: 0, z: 0 }
-  let activeTranslation = false
-  let transformLayers: Array<{ value: string; origin?: string; detach?: () => void } | undefined> =
-    []
+  let playingAxes = new Set<string>()
   let ownedTranslate: string | undefined
-  let ownedTransform: string | undefined
   let stylePlaybacks = new Map<string, { owner: symbol; animation: Animation }>()
-  let translation = formatTranslate(baseParts)
-  let originalVariables = new Map(
-    [baseTransformName].map((name) => [name, node.style.getPropertyValue(name)]),
-  )
   let values = new Map<string, ReturnType<typeof createAnimatedValue>>()
-  function defineValues<key extends AnimationValueKey>(
-    rendered: Record<key, number>,
-    render: (active: boolean) => void,
-  ) {
-    let playing = new Set<string>()
-    for (let key in rendered) {
-      if (values.has(key)) throw new Error(`Animation value already registered: ${key}`)
-      let property = valueProperty(key)
-      let initial = rendered[key]
-      register(property, '<number>', String(initial))
-      originalVariables.set(property, node.style.getPropertyValue(property))
-      let value = createAnimatedValue((current, active) => {
-        rendered[key] = current
-        if (current !== initial || node.style.getPropertyValue(property) !== '')
-          setStyle(property, String(current))
-        if (active) playing.add(key)
-        else playing.delete(key)
-        render(playing.size > 0)
-      }, initial)
-      values.set(key, value)
-    }
-  }
-  defineValues(rendered, (active) => {
-    activeTranslation = active
-    render()
-  })
-  register(baseTransformName, '<transform-list>', 'translateX(0px)')
-  setStyle(valueProperty('x'), '0')
-  setStyle(valueProperty('y'), '0')
 
   function setStyle(property: string, value: string, priority = '') {
     if (
@@ -186,40 +132,46 @@ function createHost(node: HTMLElement) {
       node.style.setProperty(property, value, priority)
   }
 
-  function render() {
-    if (rendered.x || rendered.y || rendered.z || activeTranslation) {
-      setStyle('translate', translation, translatePriority)
+  function renderTranslate() {
+    let rx = playingAxes.has('x') ? 0 : rendered.x
+    let ry = playingAxes.has('y') ? 0 : rendered.y
+    let rz = playingAxes.has('z') ? 0 : rendered.z
+    if (rx || ry || rz) {
+      let value = rz ? `${rx}px ${ry}px ${rz}px` : `${rx}px ${ry}px`
+      setStyle('translate', value, translatePriority)
       ownedTranslate = node.style.translate
     } else if (node.style.translate === ownedTranslate) {
       setStyle('translate', originalTranslate, translatePriority)
       ownedTranslate = undefined
     }
-    let layers = transformLayers.filter((layer) => layer !== undefined)
-    if (layers.length === 1 && layers[0].detach) {
-      if (node.style.transform === ownedTransform) {
-        setStyle('transform', originalTransform, transformPriority)
-        setStyle('transform-origin', originalOrigin, originPriority)
-        ownedTransform = undefined
-      }
-      return
+  }
+
+  function defineValues<key extends AnimationValueKey>(
+    target: Record<key, number>,
+    onChange?: (active: boolean) => void,
+  ) {
+    let playing = new Set<string>()
+    for (let key in target) {
+      if (values.has(key)) throw new Error(`Animation value already registered: ${key}`)
+      let initial = target[key]
+      let value = createAnimatedValue((current, active) => {
+        target[key] = current
+        if (active) playing.add(key)
+        else playing.delete(key)
+        onChange?.(playing.size > 0)
+      }, initial)
+      values.set(key, value)
     }
-    for (let layer of layers) {
-      if (!layer.detach) continue
-      let detach = layer.detach
-      layer.detach = undefined
-      detach()
-    }
-    let transform = layers.map((layer) => layer.value).join(' ')
-    if (transform) {
-      setStyle('transform', transform, transformPriority)
-      ownedTransform = node.style.transform
-      let origin = layers.find((layer) => layer.origin !== undefined)?.origin
-      setStyle('transform-origin', origin ?? originalOrigin, originPriority)
-    } else if (node.style.transform === ownedTransform) {
-      setStyle('transform', originalTransform, transformPriority)
-      setStyle('transform-origin', originalOrigin, originPriority)
-      ownedTransform = undefined
-    }
+  }
+
+  for (let axis of ['x', 'y', 'z'] as const) {
+    let value = createAnimatedValue((current, active) => {
+      rendered[axis] = current
+      if (active) playingAxes.add(axis)
+      else playingAxes.delete(axis)
+      renderTranslate()
+    }, 0)
+    values.set(axis, value)
   }
 
   function trackPlayback(key: string) {
@@ -229,15 +181,6 @@ function createHost(node: HTMLElement) {
   return {
     trackPlayback,
     defineValues,
-    // Layout precedes the authored transform; new transform features can add an ordered layer.
-    setTransform(order: number, value: string, origin?: string, detach?: () => void) {
-      transformLayers[order] = { value, origin, detach }
-      render()
-    },
-    removeTransform(order: number) {
-      delete transformLayers[order]
-      render()
-    },
     retain() {
       count++
       let owner = Symbol('animation feature')
@@ -253,20 +196,6 @@ function createHost(node: HTMLElement) {
       let host = this
       return {
         host,
-        getBaseTranslate(parse: (text: string) => [string, string, string]) {
-          if (!translateInitialized) {
-            // Presence explicitly animates this property. Read its CSS endpoint
-            // once, rather than discovering unrelated transforms on each update.
-            baseTranslate =
-              ownedTranslate !== undefined
-                ? originalTranslate || 'none'
-                : getComputedStyle(node).translate
-            baseParts = parse(baseTranslate)
-            translateInitialized = true
-            translation = formatTranslate(baseParts)
-          }
-          return baseTranslate
-        },
         read(key: AnimationValueKey) {
           return values.get(key)?.read() ?? 0
         },
@@ -306,22 +235,6 @@ function createHost(node: HTMLElement) {
           for (let channel of values.values()) channel.resume(owner)
         },
         stop,
-        useTransform() {
-          if (!transformUsers)
-            baseTransform =
-              ownedTransform !== undefined || transformLayers.some((layer) => layer?.detach)
-                ? originalTransform || 'none'
-                : getComputedStyle(node).transform
-          transformUsers++
-          setStyle(baseTransformName, baseTransform === 'none' ? 'translateX(0px)' : baseTransform)
-          host.setTransform(1, `var(${baseTransformName})`)
-          let retained = true
-          return () => {
-            if (!retained) return
-            retained = false
-            if (--transformUsers === 0) host.removeTransform(1)
-          }
-        },
         dispose() {
           if (state !== 'active') return
           state = 'disposing'
@@ -334,14 +247,6 @@ function createHost(node: HTMLElement) {
           if (count !== 0) return
           if (node.style.translate === ownedTranslate)
             setStyle('translate', originalTranslate, translatePriority)
-          if (node.style.transform === ownedTransform) {
-            setStyle('transform', originalTransform, transformPriority)
-            setStyle('transform-origin', originalOrigin, originPriority)
-          }
-          for (let [name, previous] of originalVariables) {
-            if (previous) setStyle(name, previous)
-            else node.style.removeProperty(name)
-          }
           hosts.delete(node)
         },
       }
@@ -359,25 +264,23 @@ export function retainAnimationHost(node: HTMLElement) {
   return host.retain()
 }
 
-export function transformProperty() {
-  return baseTransformName
-}
-
 export function createNativeAnimationPlayback(
   node: HTMLElement,
-  key: AnimationValueKey,
+  key: PositionAxis,
   from: number,
   to: number,
   options: KeyframeAnimationOptions,
 ) {
   let host = hosts.get(node)
   if (!host) throw new Error('Animation host not retained')
-  let property = valueProperty(key)
-  let animation = node.animate([{ [property]: from }, { [property]: to }], {
-    ...options,
-    composite: 'replace',
-    fill: 'both',
-  })
+  let animation = node.animate(
+    [{ translate: axisTranslate(key, from) }, { translate: axisTranslate(key, to) }],
+    {
+      ...options,
+      composite: 'add',
+      fill: 'both',
+    },
+  )
   let releasePlayback = host.trackPlayback(key)
   let backend: AnimationBackend = {
     sample() {

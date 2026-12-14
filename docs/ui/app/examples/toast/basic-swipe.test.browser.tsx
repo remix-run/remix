@@ -134,7 +134,7 @@ describe('Toast swipe intent', () => {
       .find(
         (animation) =>
           animation.effect instanceof KeyframeEffect &&
-          animation.effect.getKeyframes().some((keyframe) => '--rmx-animation-y' in keyframe),
+          animation.effect.getKeyframes().some((keyframe) => keyframe.translate !== undefined),
       )
     assert.ok(entrance)
     entrance.pause()

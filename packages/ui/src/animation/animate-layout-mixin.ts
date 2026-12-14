@@ -11,71 +11,29 @@ import {
   resetTransforms,
 } from './layout-measurement.ts'
 
-const layoutTransform =
-  'translate3d(calc(var(--rmx-animation-layout-x) * 1px), calc(var(--rmx-animation-layout-y) * 1px), 0) scale(var(--rmx-animation-layout-scale-x), var(--rmx-animation-layout-scale-y))'
-
 const layoutKeys = ['layoutX', 'layoutY', 'layoutScaleX', 'layoutScaleY'] as const
-const layoutProperties: Record<(typeof layoutKeys)[number], string> = {
-  layoutX: '--rmx-animation-layout-x',
-  layoutY: '--rmx-animation-layout-y',
-  layoutScaleX: '--rmx-animation-layout-scale-x',
-  layoutScaleY: '--rmx-animation-layout-scale-y',
+const layoutIdle: Record<(typeof layoutKeys)[number], number> = {
+  layoutX: 0,
+  layoutY: 0,
+  layoutScaleX: 1,
+  layoutScaleY: 1,
 }
 
-const projections = new WeakMap<AnimationHost, ReturnType<typeof createProjection>>()
-function projection(host: AnimationHost) {
-  let value = projections.get(host)
-  if (!value) projections.set(host, (value = createProjection(host)))
-  return value
+const projections = new WeakSet<AnimationHost>()
+function ensureProjection(host: AnimationHost) {
+  if (projections.has(host)) return
+  projections.add(host)
+  host.defineValues({ ...layoutIdle })
 }
 
-function createProjection(host: AnimationHost) {
-  let values = { layoutX: 0, layoutY: 0, layoutScaleX: 1, layoutScaleY: 1 }
-  let origin: string | undefined
-  let detach: (() => void) | undefined
-  let active = false
-  function render() {
-    if (
-      active ||
-      values.layoutX ||
-      values.layoutY ||
-      values.layoutScaleX !== 1 ||
-      values.layoutScaleY !== 1
-    ) {
-      host.setTransform(
-        0,
-        layoutTransform,
-        origin,
-        detach
-          ? () => {
-              let callback = detach
-              detach = undefined
-              callback?.()
-            }
-          : undefined,
-      )
-    } else host.removeTransform(0)
+function buildProjectionTransform(x: number, y: number, scaleX: number, scaleY: number): string {
+  let transform = ''
+  if (x || y) transform = `translate3d(${x}px, ${y}px, 0)`
+  if (scaleX !== 1 || scaleY !== 1) {
+    transform += transform ? ' ' : ''
+    transform += `scale(${scaleX}, ${scaleY})`
   }
-  host.defineValues(values, (playing) => {
-    if (
-      active === playing &&
-      !values.layoutX &&
-      !values.layoutY &&
-      values.layoutScaleX === 1 &&
-      values.layoutScaleY === 1
-    )
-      return
-    active = playing
-    render()
-  })
-  return {
-    setOrigin(value: string | undefined, detachTransform?: () => void) {
-      if (origin === value && detach === detachTransform) return
-      origin = value
-      detach = detachTransform
-      render()
-    },
-  }
+  return transform || 'none'
 }
 
 type LayoutConfig = true | false | null | undefined | LayoutAnimationConfig
@@ -192,9 +150,6 @@ export function measureUntransformedBatch(
       for (let node of group) writes.push(read(node, node.getBoundingClientRect()))
     } finally {
       for (let restore of restores) restore()
-      // Flush restored inline styles before writes start custom-property WAAPI
-      // animations so WebKit does not drop active var() CSS transitions.
-      for (let node of group) void getComputedStyle(node).transform
     }
     // Descendants must measure the projection just applied to their ancestors.
     for (let write of writes) write()
@@ -227,13 +182,14 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
 
     function attach(node: HTMLElement) {
       registration ??= retainAnimationHost(node)
-      projection(registration.host)
+      ensureProjection(registration.host)
     }
 
     function cancel() {
-      for (let release of releases) release()
+      let activeReleases = releases
       releases = []
       animations = []
+      for (let release of activeReleases) release()
     }
 
     function projectedBox(node: HTMLElement) {
@@ -268,13 +224,12 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
     let clearProjectionStyles = () => {
       if (!registration) return
       for (let key of layoutKeys) {
-        let idle = key.includes('Scale') ? 1 : 0
+        let idle = layoutIdle[key]
         if (registration.read(key) === idle) continue
         let claim = registration.claim(key, 'animation')
         claim?.set(idle)
         claim?.release()
       }
-      projection(registration.host).setOrigin(undefined)
     }
 
     handle.addEventListener('insert', ({ node }) => {
@@ -301,7 +256,7 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
     handle.addEventListener('commit', (event) => {
       let htmlNode = event.node as HTMLElement
       registration ??= retainAnimationHost(htmlNode)
-      projection(registration.host)
+      ensureProjection(registration.host)
       let layoutConfig = resolveLayoutConfig(currentConfig)
       cancelMeasurement?.()
       let document = htmlNode.ownerDocument
@@ -382,83 +337,118 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
         targetDelta.x.translate = remaining.x
         targetDelta.y.translate = remaining.y
       }
+      function startProjection(
+        values: Record<(typeof layoutKeys)[number], number>,
+        origin: string,
+        duration: number,
+        easing: string,
+      ) {
+        let invert = buildProjectionTransform(
+          values.layoutX,
+          values.layoutY,
+          values.layoutScaleX,
+          values.layoutScaleY,
+        )
+        if (invert === 'none') return
+        let animation = htmlNode.animate(
+          [
+            { transform: invert, transformOrigin: origin },
+            { transform: 'none', transformOrigin: origin },
+          ],
+          { duration, easing, composite: 'replace', fill: 'both' },
+        )
+        let retargeting = false
+        let stopped = false
+        let stoppedProgress = 0
+        let stoppedLocalTime = 0
+        function progress() {
+          return stopped ? stoppedProgress : (animation.effect?.getComputedTiming().progress ?? 0)
+        }
+        function sampleKey(key: (typeof layoutKeys)[number]) {
+          let from = values[key]
+          let to = layoutIdle[key]
+          return from + (to - from) * progress()
+        }
+        function stopAnimation() {
+          if (stopped) return
+          let timing = animation.effect?.getComputedTiming()
+          stoppedProgress = timing?.progress ?? 0
+          stoppedLocalTime = Number(timing?.localTime ?? 0)
+          stopped = true
+          animation.cancel()
+        }
+        function onStolen(stolenKey: (typeof layoutKeys)[number]) {
+          if (retargeting) return
+          retargeting = true
+          let activeDuration = Number(
+            animation.effect?.getComputedTiming().activeDuration ?? duration,
+          )
+          let remaining = Math.max(0, activeDuration - stoppedLocalTime)
+          let next: Record<(typeof layoutKeys)[number], number> = {
+            layoutX: stolenKey === 'layoutX' ? 0 : sampleKey('layoutX'),
+            layoutY: stolenKey === 'layoutY' ? 0 : sampleKey('layoutY'),
+            layoutScaleX: stolenKey === 'layoutScaleX' ? 1 : sampleKey('layoutScaleX'),
+            layoutScaleY: stolenKey === 'layoutScaleY' ? 1 : sampleKey('layoutScaleY'),
+          }
+          cancel()
+          if (
+            remaining > 0 &&
+            (next.layoutX || next.layoutY || next.layoutScaleX !== 1 || next.layoutScaleY !== 1)
+          ) {
+            startProjection(next, origin, remaining, easing)
+          } else {
+            clearLayoutState()
+          }
+        }
+        let claims: Array<{
+          key: (typeof layoutKeys)[number]
+          claim: NonNullable<ReturnType<NonNullable<typeof registration>['claim']>>
+        }> = []
+        for (let key of layoutKeys) {
+          let claim = registration?.claim(key, 'animation', () => onStolen(key))
+          if (claim) claims.push({ key, claim })
+        }
+        if (!claims.length) {
+          stopAnimation()
+          return
+        }
+        for (let { key, claim } of claims) {
+          claim.start({
+            sample: () => sampleKey(key),
+            stop: stopAnimation,
+            finished: animation.finished,
+          })
+          releases.push(() => claim.release())
+        }
+        animations = [animation]
+        let active = animations
+        Promise.allSettled(active.map((item) => item.finished))
+          .then(() => {
+            if (animations !== active) return
+            cancel()
+            clearProjectionStyles()
+            clearLayoutState()
+          })
+          .catch(() => {})
+      }
+
       projectionOrigin = layoutConfig.size === false ? 0 : 0.5
       let origin = `${projectionOrigin * 100}% ${projectionOrigin * 100}%`
-
       let duration = layoutConfig.duration ?? DEFAULT_DURATION
       let easing = layoutConfig.easing ?? DEFAULT_EASING
-      let values = {
-        layoutX: targetDelta.x.translate,
-        layoutY: targetDelta.y.translate,
-        layoutScaleX: layoutConfig.size === false ? 1 : targetDelta.x.scale,
-        layoutScaleY: layoutConfig.size === false ? 1 : targetDelta.y.scale,
-      }
-      let targets = { layoutX: 0, layoutY: 0, layoutScaleX: 1, layoutScaleY: 1 }
-      let claims: Array<{
-        key: (typeof layoutKeys)[number]
-        claim: NonNullable<ReturnType<NonNullable<typeof registration>['claim']>>
-      }> = []
-      for (let key of layoutKeys) {
-        let claim = registration?.claim(key, 'animation', cancel)
-        if (claim) claims.push({ key, claim })
-      }
-      if (!claims.length) {
-        snapshot = null
-        return
-      }
-      let fromFrame: Keyframe = {}
-      let toFrame: Keyframe = {}
-      for (let { key } of claims) {
-        fromFrame[layoutProperties[key]] = values[key]
-        toFrame[layoutProperties[key]] = targets[key]
-      }
-      let animation = htmlNode.animate(
-        [
-          { ...fromFrame, transform: layoutTransform, transformOrigin: origin },
-          { ...toFrame, transform: layoutTransform, transformOrigin: origin },
-        ],
-        { duration, easing, composite: 'replace', fill: 'both' },
-      )
-      // WebKit drops running CSS transitions on var() properties when inline styles mutate
-      // alongside a custom-property WAAPI animation, so keep transform in keyframes unless
-      // another transform layer composes on this host.
-      let detachTransform = () => {
-        if (animation.effect instanceof KeyframeEffect)
-          animation.effect.setKeyframes([fromFrame, toFrame])
-      }
-      registration && projection(registration.host).setOrigin(origin, detachTransform)
-      let trackReleases = claims.map(({ key }) => registration?.host.trackPlayback(key))
-      let activeOwners = claims.length
-      function stopAnimation() {
-        if (--activeOwners > 0) return
-        animation.cancel()
-        for (let release of trackReleases) release?.()
-      }
-      for (let { key, claim } of claims) {
-        let from = values[key]
-        let to = targets[key]
-        claim.start({
-          sample() {
-            return from + (to - from) * (animation.effect?.getComputedTiming().progress ?? 0)
-          },
-          stop: stopAnimation,
-          finished: animation.finished,
-        })
-        releases.push(() => claim.release())
-      }
-      animations = [animation]
-      let active = animations
       animationTarget = latest
       snapshot = null
-      Promise.allSettled(active.map((animation) => animation.finished))
-        .then(() => {
-          if (animations !== active) return
-          // Release only this projection's playbacks; gesture and presence owners survive.
-          cancel()
-          clearProjectionStyles()
-          clearLayoutState()
-        })
-        .catch(() => {})
+      startProjection(
+        {
+          layoutX: targetDelta.x.translate,
+          layoutY: targetDelta.y.translate,
+          layoutScaleX: layoutConfig.size === false ? 1 : targetDelta.x.scale,
+          layoutScaleY: layoutConfig.size === false ? 1 : targetDelta.y.scale,
+        },
+        origin,
+        duration,
+        easing,
+      )
     }
 
     handle.addEventListener('remove', () => {
@@ -466,7 +456,6 @@ const animateLayoutMixin = createMixin<Element, [config?: LayoutConfig], Element
       cancelMeasurement = undefined
       cancel()
       clearLayoutState()
-      registration && projection(registration.host).setOrigin(undefined)
       registration?.dispose()
       registration = undefined
     })

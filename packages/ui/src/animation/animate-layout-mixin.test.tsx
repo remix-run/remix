@@ -174,8 +174,7 @@ describe('animateLayout mixin', () => {
 
     expect(mockAnimations).toHaveLength(1)
     let animation = mockAnimations[0]
-    expect(animation.keyframes[0]['--rmx-animation-layout-x']).toBe(-20)
-    expect(animation.keyframes[0]['--rmx-animation-layout-scale-x']).toBe(1)
+    expect(animation.keyframes[0].transform).toBe('translate3d(-20px, -30px, 0)')
   })
 
   it('does not invent translation for size-only changes when size projection is disabled', (t) => {
@@ -275,7 +274,7 @@ describe('animateLayout mixin', () => {
     expect(mockAnimations).toHaveLength(2)
 
     let secondAnimation = mockAnimations[1]
-    expect(secondAnimation.keyframes[0]['--rmx-animation-layout-x']).toBe(-45)
+    expect(secondAnimation.keyframes[0].transform).toBe('translate3d(-45px, 0px, 0)')
   })
 
   it('keeps active layout animations when the target geometry does not change', (t) => {

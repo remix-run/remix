@@ -523,7 +523,7 @@ describe('animate entrance/exit mixins', () => {
     let node = container.firstElementChild
     assert(node)
     let animations = node.getAnimations()
-    expect(animations.length).toBe(4)
+    expect(animations.length).toBe(2)
     expect(getComputedStyle(node).opacity).toBe('1')
     expect(
       animations.some((animation) => animation.effect?.getTiming().duration === movement.duration),
@@ -586,7 +586,7 @@ describe('animate entrance/exit mixins', () => {
     await Promise.resolve()
     let exits = node.getAnimations()
     expect(exits.filter((animation) => animation.effect?.getTiming().duration === 0).length).toBe(1)
-    expect(exits.filter((animation) => animation.effect?.getTiming().duration !== 0).length).toBe(4)
+    expect(exits.filter((animation) => animation.effect?.getTiming().duration !== 0).length).toBe(3)
     for (let exit of exits) {
       exit.pause()
       exit.currentTime = 0
@@ -599,7 +599,9 @@ describe('animate entrance/exit mixins', () => {
       exits.some(
         (animation) =>
           animation.effect instanceof KeyframeEffect &&
-          animation.effect.getKeyframes().some((frame) => frame['--rmx-animation-x'] === '32'),
+          animation.effect
+            .getKeyframes()
+            .some((frame) => frame.translate === '32px' || frame.translate === '32px 0px'),
       ),
     ).toBe(true)
     for (let exit of exits) exit.currentTime = 100
@@ -771,17 +773,10 @@ function createTestRoot(t: TestContext) {
 }
 
 function animationFor(node: Element, property: string): Animation {
-  let nativeProperty =
-    property === 'translate'
-      ? '--rmx-animation-x'
-      : property === 'transform'
-        ? '--rmx-animation-layout-y'
-        : property
   let animation = node.getAnimations().find((animation) => {
     let effect = animation.effect
     return (
-      effect instanceof KeyframeEffect &&
-      effect.getKeyframes().some((frame) => nativeProperty in frame)
+      effect instanceof KeyframeEffect && effect.getKeyframes().some((frame) => property in frame)
     )
   })
   assert(animation, `Missing animation for ${property}`)

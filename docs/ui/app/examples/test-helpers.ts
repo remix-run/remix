@@ -62,32 +62,16 @@ export async function finishAnimations(target: Element): Promise<void> {
 }
 
 export async function expectAnimation(target: Element, property = 'transform'): Promise<void> {
-  let properties =
-    property === 'transform'
-      ? [
-          property,
-          '--rmx-animation-base-transform',
-          '--rmx-animation-layout-x',
-          '--rmx-animation-layout-y',
-          '--rmx-animation-layout-scale-x',
-          '--rmx-animation-layout-scale-y',
-        ]
-      : [property]
   let animations: Animation[] = []
   await waitFor(() => {
     let changes = false
     animations = target.getAnimations().filter((animation) => {
       let effect = animation.effect
       if (!(effect instanceof KeyframeEffect) || effect.target !== target) return false
-      let frames = effect.getKeyframes()
-      let matched = false
-      for (let name of properties) {
-        let values = frames.map((frame) => frame[name])
-        if (!values.some((value) => value !== undefined)) continue
-        matched = true
-        if (new Set(values).size > 1) changes = true
-      }
-      return matched
+      let values = effect.getKeyframes().map((frame) => frame[property])
+      let matches = values.some((value) => value !== undefined)
+      if (matches && new Set(values).size > 1) changes = true
+      return matches
     })
     assert.ok(changes, `${property} animates on the expected element`)
   })

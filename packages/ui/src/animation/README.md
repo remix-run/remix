@@ -212,7 +212,7 @@ function DraggableItem() {
 }
 ```
 
-Drag, entrance, exit and layout mixins can share an element. A gesture takes over its active position axes from entrance or release playback. Layout changes preserve the held position. Use `translate` for presence movement that a gesture should take over. A raw `transform` remains an independent effect. Apply custom CSS transforms to a separate wrapper or child element.
+Drag, entrance, exit and layout mixins can share an element. A gesture takes over its active position axes from entrance or release playback. Layout changes preserve the held position. `drag()` owns CSS `translate` and `animateLayout()` owns CSS `transform`, so apply static CSS `translate` or `transform` to a separate wrapper or child element. Use `translate` for presence movement that a gesture should take over.
 
 ### Constraints
 

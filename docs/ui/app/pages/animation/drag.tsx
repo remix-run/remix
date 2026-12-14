@@ -210,7 +210,11 @@ export default function DragPage(handle: Handle<PageProps>) {
           combine pointer movement with animated layout changes. The mixins coordinate their
           transforms, so layout changes can animate during a drag without interrupting the gesture.
         </p>
-        <p>Apply custom CSS transforms to a separate wrapper or child element.</p>
+        <p>
+          <code>drag()</code> owns CSS <code>translate</code> and <code>animateLayout()</code> owns
+          CSS <code>transform</code>. Apply static CSS <code>translate</code> or{' '}
+          <code>transform</code> to a separate wrapper or child element.
+        </p>
         <Example id="reordering-example" example={reordering} fullBleed />
       </Section>
       <Section id="api-reference" title="API reference">

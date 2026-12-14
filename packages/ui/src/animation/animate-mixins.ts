@@ -2,11 +2,7 @@ import { createMixin } from '@remix-run/component'
 import type { ElementProps, MixinDescriptor } from '@remix-run/component'
 import type { AnimationTransition, TransitionOptions } from './transition.ts'
 
-import {
-  createNativeAnimationPlayback,
-  retainAnimationHost,
-  transformProperty,
-} from './animation-host.ts'
+import { createNativeAnimationPlayback, retainAnimationHost } from './animation-host.ts'
 
 type AnimateTiming = {
   duration: number
@@ -101,11 +97,7 @@ function captureAnimation(node: Element): Keyframe | undefined {
   let computed = getComputedStyle(node)
   let from: Keyframe = {}
   for (let property of current.properties) {
-    from[property] = computed.getPropertyValue(
-      property === 'transform' && node instanceof HTMLElement
-        ? transformProperty()
-        : toCssPropertyName(property),
-    )
+    from[property] = computed.getPropertyValue(toCssPropertyName(property))
   }
   current.stop()
   animatingNodes.delete(node)
@@ -162,53 +154,66 @@ function startAnimation(
       if (immediate && property !== 'translate') frames = [frames[1]]
       if (property === 'translate' && registration && node instanceof HTMLElement) {
         let element = node
-        let baseTranslate = registration.getBaseTranslate(translateParts)
-        function resolveTranslate(text: string, additive: boolean) {
+        let additive = options.composite !== 'replace'
+        let baseTranslate =
+          element.style.translate === '' &&
+          !registration.read('x') &&
+          !registration.read('y') &&
+          !registration.read('z')
+            ? getComputedStyle(element).translate
+            : element.style.translate || 'none'
+        // When authored translate is present and no drag offset is active, baseTranslate
+        // holds the element's natural CSS translate; replace targets subtract it so additive
+        // per-axis WAAPI animations still land on the authored translate.
+        let activeOffset = {
+          x: registration.read('x'),
+          y: registration.read('y'),
+          z: registration.read('z'),
+        }
+        let hasActiveOffset = Boolean(activeOffset.x || activeOffset.y || activeOffset.z)
+        let naturalTranslate = hasActiveOffset ? 'none' : baseTranslate
+        function resolveTranslate(text: string, isAdditive: boolean) {
           let position = resolveTranslation(element, text)
-          let base = additive ? { x: 0, y: 0, z: 0 } : resolveTranslation(element, baseTranslate)
+          let base = isAdditive
+            ? { x: 0, y: 0, z: 0 }
+            : resolveTranslation(element, naturalTranslate)
           return { x: position.x - base.x, y: position.y - base.y, z: position.z - base.z }
         }
         let fromPosition =
-          frames[0].translate === undefined
-            ? {
-                x: registration.read('x'),
-                y: registration.read('y'),
-                z: registration.read('z'),
-              }
-            : resolveTranslate(String(frames[0].translate), options.composite !== 'replace')
+          hasActiveOffset || frames[0].translate === undefined
+            ? activeOffset
+            : resolveTranslate(String(frames[0].translate), direction === 'entrance' && additive)
         let toPosition =
           frames[1].translate === undefined
             ? { x: 0, y: 0, z: 0 }
-            : resolveTranslate(String(frames[1].translate), options.composite !== 'replace')
-        for (let axis of ['x', 'y', 'z'] as const) {
+            : additive
+              ? (() => {
+                  let delta = resolveTranslate(String(frames[1].translate), true)
+                  return {
+                    x: fromPosition.x + delta.x,
+                    y: fromPosition.y + delta.y,
+                    z: fromPosition.z + delta.z,
+                  }
+                })()
+              : resolveTranslate(String(frames[1].translate), false)
+        let axesToAnimate = (['x', 'y', 'z'] as const).filter(
+          (axis) => fromPosition[axis] !== 0 || toPosition[axis] !== 0,
+        )
+        if (!axesToAnimate.length) axesToAnimate = ['x']
+        for (let axis of axesToAnimate) {
           let claim = registration.claim(axis, direction === 'exit' ? 'exit' : 'animation')
           if (!claim) continue
-          let from = fromPosition[axis]
-          let to = toPosition[axis]
-          if (options.composite && options.composite !== 'replace') {
-            let base = claim.read()
-            from = frames[0].translate === undefined ? base : base + from
-            to = frames[1].translate === undefined ? base : base + to
-          }
-          let playback = createNativeAnimationPlayback(node, axis, from, to, options)
+          let playback = createNativeAnimationPlayback(
+            node,
+            axis,
+            fromPosition[axis],
+            toPosition[axis],
+            options,
+          )
           claim.start(playback.backend)
           releases.push(() => claim.release())
           animations.push(playback.animation)
         }
-      } else if (property === 'transform' && registration) {
-        releases.push(registration.useTransform())
-        let name = transformProperty()
-        let playback = registration.playStyle(
-          name,
-          frames.map((frame) =>
-            frame.transform === undefined
-              ? {}
-              : { [name]: frame.transform === 'none' ? 'translateX(0px)' : frame.transform },
-          ),
-          options,
-        )
-        releases.push(playback.stop)
-        animations.push(playback.animation)
       } else if (registration) {
         let playback = registration.playStyle(property, frames, options)
         releases.push(playback.stop)
@@ -329,6 +334,7 @@ function shouldSkipInitialEntrance(
 const animateEntranceMixin = createMixin<Element, [config: AnimationConfig], ElementProps>(
   (handle) => {
     let currentConfig: AnimationConfig = true
+    let active: { node: Element; state: AnimationState } | undefined
 
     handle.addEventListener('insert', (event) => {
       let node = event.node
@@ -340,7 +346,17 @@ const animateEntranceMixin = createMixin<Element, [config: AnimationConfig], Ele
       let config = resolveEnterConfig(currentConfig)
       if (!config) return
       if (shouldSkipInitialEntrance(event, config)) return
-      startAnimation(node, config, 'entrance')
+      active = { node, state: startAnimation(node, config, 'entrance') }
+    })
+
+    handle.addEventListener('remove', () => {
+      if (!active) return
+      let { node, state } = active
+      active = undefined
+      if (animatingNodes.get(node) === state) {
+        state.stop()
+        animatingNodes.delete(node)
+      }
     })
 
     return (config) => {
