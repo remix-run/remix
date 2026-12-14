@@ -47,6 +47,7 @@ export function DocsDocument(handle: Handle<DocsDocumentProps>) {
         description={handle.props.description}
         path={handle.props.path}
         head={handle.props.head}
+        searchSection="Guides"
         brandLabel="Remix Guides"
         navigation={
           <DocsNavigation

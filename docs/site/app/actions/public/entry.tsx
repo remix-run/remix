@@ -8,8 +8,11 @@ import type { FrameContent } from 'remix/component'
 import { reloadOnServerUpdate } from 'remix-docs-shared/hmr/browser'
 import { closePagefindSearch, startPagefindSearch } from 'remix-docs-shared/search/browser'
 
+import { startGroupedSearch } from './search-results.tsx'
+
 startNavigationGuard()
 startPagefindSearch()
+void startGroupedSearch()
 
 const app = run({
   async loadModule(moduleUrl: string, exportName: string) {

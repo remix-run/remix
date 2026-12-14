@@ -105,8 +105,8 @@ export interface SchemaMetadata {
 
 const schemaMetadata = Symbol('schemaMetadata')
 
-type SchemaWithMetadata<metadata extends SchemaMetadata = SchemaMetadata> = {
-  [schemaMetadata]: metadata
+type SchemaWithMetadata = {
+  [schemaMetadata]: SchemaMetadata
 }
 
 /**
@@ -134,7 +134,7 @@ export function getSchemaMetadata(schema: object): SchemaMetadata {
 /**
  * A sync, Standard Schema v1-compatible schema with a small chainable API.
  */
-export type Schema<input, output = input> = SyncStandardSchema<input, output> & {
+export interface Schema<input, output = input> extends SyncStandardSchema<input, output> {
   /**
    * Compose one or more reusable checks onto this schema.
    *
@@ -184,8 +184,10 @@ type ObjectShape = Record<string, Schema<any, any>>
 type ObjectSchema<shape extends ObjectShape> = Schema<
   unknown,
   { [key in keyof shape]: InferOutput<shape[key]> }
-> &
-  SchemaWithMetadata<SchemaMetadata & { readonly shape: shape }>
+> & {
+  // Compile-time channel for getSchemaMetadata(); runtime metadata stays behind schemaMetadata.
+  readonly '~shape': shape | undefined
+}
 
 /**
  * Infers the input type of a schema-like value.
@@ -382,10 +384,7 @@ function readSchemaMetadata(schema: object): SchemaMetadata | undefined {
   return hasSchemaMetadata(schema) ? schema[schemaMetadata] : undefined
 }
 
-function setSchemaMetadata<metadata extends SchemaMetadata>(
-  schema: object,
-  metadata: metadata,
-): asserts schema is SchemaWithMetadata<metadata> {
+function setSchemaMetadata(schema: object, metadata: SchemaMetadata): void {
   if (hasSchemaMetadata(schema)) {
     schema[schemaMetadata] = metadata
     return
@@ -978,7 +977,7 @@ export function object<shape extends ObjectShape>(
   })
 
   setSchemaMetadata(objectSchema, { ...getSchemaMetadata(objectSchema), shape })
-  return objectSchema
+  return objectSchema as ObjectSchema<shape>
 }
 
 /**

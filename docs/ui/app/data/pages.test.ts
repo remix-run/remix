@@ -11,7 +11,10 @@ describe('UI docs pages', () => {
       [
         'patterns/accordion',
         'patterns/anchor',
+        'patterns/autocomplete',
+        'patterns/button',
         'patterns/combobox',
+        'patterns/dialog',
         'patterns/form',
         'patterns/listbox',
         'patterns/menu',
@@ -20,6 +23,7 @@ describe('UI docs pages', () => {
         'patterns/tabs',
         'patterns/toast',
         'patterns/toggle',
+        'patterns/tooltip',
         'animation/entrance-exit',
         'animation/layout',
         'animation/reduced-motion',

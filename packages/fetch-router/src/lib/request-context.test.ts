@@ -3,6 +3,7 @@ import assert from '@remix-run/assert'
 import { createContextKey, RequestContext } from './request-context.ts'
 import type { ContextWithEntries, ContextWithEntry } from './request-context.ts'
 import type { IsEqual } from './type-utils.ts'
+import type { ContextKey } from '../index.ts'
 
 function expectTypeEquality<_check extends true>() {}
 
@@ -327,6 +328,28 @@ describe('new RequestContext()', () => {
     void assertContext
   })
 
+  it('lazily creates and allows overriding context.url', () => {
+    let context = new RequestContext(new Request('https://remix.run/initial?a=1'))
+
+    let firstUrl = context.url
+    assert.equal(firstUrl.pathname, '/initial')
+    assert.equal(firstUrl.searchParams.get('a'), '1')
+    assert.equal(context.url, firstUrl)
+
+    let nextUrl = new URL('https://remix.run/updated')
+    context.url = nextUrl
+
+    assert.equal(context.url, nextUrl)
+    assert.equal(context.url.pathname, '/updated')
+  })
+
+  it('keeps initial request URL even if context.request is replaced before reading context.url', () => {
+    let context = new RequestContext(new Request('https://remix.run/initial'))
+    context.request = new Request('https://remix.run/replaced')
+
+    assert.equal(context.url.pathname, '/initial')
+  })
+
   it('supports class constructors as context keys', () => {
     class Value {
       text: string
@@ -348,5 +371,25 @@ describe('new RequestContext()', () => {
     }
 
     assert.equal(storedValue, value)
+  })
+
+  it('memoizes bound get/has/set helpers', () => {
+    let context = new RequestContext(new Request('https://remix.run/test'))
+
+    assert.equal(context.get, context.get)
+    assert.equal(context.has, context.has)
+    assert.equal(context.set, context.set)
+  })
+})
+
+describe('ContextKey', () => {
+  it('is exported from the package entry so libraries can name the keys they export', () => {
+    let key = createContextKey<string>()
+    expectTypeEquality<IsEqual<typeof key, ContextKey<string>>>()
+
+    let keyWithDefault = createContextKey('default')
+    expectTypeEquality<
+      IsEqual<typeof keyWithDefault, ContextKey<string> & { defaultValue: string }>
+    >()
   })
 })

@@ -460,3 +460,337 @@ describe('exit animations with other mixins', () => {
     expect(node.isConnected).toBe(false)
   })
 })
+
+describe('exit animation callbacks', () => {
+  it('evaluates the callback lazily at exit time with the exiting node and latest state', async (t) => {
+    let { root, container } = createTestRoot(t)
+    let activeTab = 'a'
+    let direction = 1
+    let update: (() => void) | undefined
+    let receivedNode: HTMLDivElement | undefined
+    let callCount = 0
+
+    function Tabs(handle: Handle) {
+      update = () => {
+        handle.update()
+      }
+      return () => (
+        <div>
+          {activeTab === 'a' && (
+            <div
+              key="a"
+              style={{ width: '40px' }}
+              mix={animateExit((node) => {
+                callCount += 1
+                receivedNode = node
+                return {
+                  translate: `${direction * node.offsetWidth}px 0`,
+                  duration: 1000,
+                }
+              })}
+            />
+          )}
+          {activeTab === 'b' && <div key="b" />}
+        </div>
+      )
+    }
+
+    root.render(<Tabs />)
+    root.flush()
+    let panelA = container.firstElementChild?.firstElementChild
+    assert(panelA instanceof HTMLDivElement && update)
+    expect(callCount).toBe(0)
+
+    direction = -1
+    activeTab = 'b'
+    update()
+    root.flush()
+
+    expect(callCount).toBe(1)
+    expect(receivedNode).toBe(panelA)
+    expect(panelA.isConnected).toBe(true)
+
+    let slide = animationFor(panelA, 'translate')
+    slide.pause()
+    slide.currentTime = 500
+    expect(getComputedStyle(panelA).translate).toBe('-20px')
+
+    slide.finish()
+    await new Promise(requestAnimationFrame)
+    expect(panelA.isConnected).toBe(false)
+  })
+
+  it('skips exit animation when callback returns false, null, or undefined', (t) => {
+    let { root, container } = createTestRoot(t)
+    root.render(
+      <>
+        <div mix={animateExit(() => false)} />
+        <div mix={animateExit(() => null)} />
+        <div mix={animateExit(() => undefined)} />
+      </>,
+    )
+    root.flush()
+    let nodes = [...container.children]
+    expect(nodes.length).toBe(3)
+
+    root.render(null)
+    root.flush()
+
+    for (let node of nodes) {
+      expect(node.isConnected).toBe(false)
+      expect(node.getAnimations().length).toBe(0)
+    }
+  })
+
+  it('uses the default exit animation when callback returns true', async (t) => {
+    let { root, container } = createTestRoot(t)
+    root.render(<div mix={animateExit(() => true)} />)
+    root.flush()
+    let node = container.firstElementChild
+    assert(node)
+
+    root.render(null)
+    root.flush()
+    expect(node.isConnected).toBe(true)
+
+    let fade = animationFor(node, 'opacity')
+    expect(fade.effect?.getTiming().duration).toBe(150)
+    fade.finish()
+    await new Promise(requestAnimationFrame)
+    expect(node.isConnected).toBe(false)
+  })
+
+  it('reuses the resolved exit timing on reclaim without calling the exit callback again', async (t) => {
+    let { root, container } = createTestRoot(t)
+    let callCount = 0
+    let exit = animateExit(() => {
+      callCount += 1
+      return { opacity: 0, duration: 1000 }
+    })
+
+    root.render(<div key="item" style={{ opacity: 1 }} mix={exit} />)
+    root.flush()
+    let node = container.firstElementChild
+    assert(node)
+    expect(callCount).toBe(0)
+
+    root.render(null)
+    root.flush()
+    expect(callCount).toBe(1)
+
+    let fade = animationFor(node, 'opacity')
+    fade.currentTime = 500
+    let midOpacity = getComputedStyle(node).opacity
+
+    root.render(<div key="item" style={{ opacity: 1 }} mix={exit} />)
+    root.flush()
+    expect(callCount).toBe(1)
+
+    let returning = animationFor(node, 'opacity')
+    expect(returning.effect?.getTiming().duration).toBe(1000)
+    returning.pause()
+    returning.currentTime = 0
+    expect(getComputedStyle(node).opacity).toBe(midOpacity)
+
+    returning.finish()
+    await new Promise(requestAnimationFrame)
+    expect(container.firstElementChild).toBe(node)
+    expect(getComputedStyle(node).opacity).toBe('1')
+  })
+
+  it("handles callback errors without ending another mixin's deferred removal", async (t) => {
+    let { root, container } = createTestRoot(t)
+    let removal = Promise.withResolvers<void>()
+    t.after(() => removal.resolve())
+    let retain = createMixin((handle) => {
+      handle.addEventListener('beforeRemove', (event) => event.persistNode(() => removal.promise))
+    })
+
+    root.render(
+      <div
+        mix={[
+          animateExit(() => {
+            throw new Error('exit callback failed')
+          }),
+          retain(),
+        ]}
+      />,
+    )
+    root.flush()
+    let node = container.firstElementChild
+    assert(node)
+
+    root.render(null)
+    root.flush()
+    await new Promise(requestAnimationFrame)
+    expect(node.isConnected).toBe(true)
+
+    removal.resolve()
+    await new Promise(requestAnimationFrame)
+    expect(node.isConnected).toBe(false)
+  })
+
+  it('infers element node types in array, conditional, and SVG mixes and allows early return', (t) => {
+    let { root, container } = createTestRoot(t)
+    let enabled = true
+    let skip = true
+    let divNode: HTMLDivElement | undefined
+    let svgNode: SVGSVGElement | undefined
+
+    root.render(
+      <>
+        <div
+          style={{ width: '32px' }}
+          mix={[
+            animateEntrance({ opacity: 0, duration: 100 }),
+            enabled &&
+              animateExit((node) => {
+                divNode = node
+                if (skip) return
+                return { translate: `${node.offsetWidth}px 0`, duration: 150 }
+              }),
+          ]}
+        />
+        <svg
+          mix={animateExit((node) => {
+            svgNode = node
+            return false
+          })}
+        />
+      </>,
+    )
+    root.flush()
+    let [div, svg] = container.children
+    assert(div instanceof HTMLDivElement && svg instanceof SVGSVGElement)
+
+    root.render(null)
+    root.flush()
+    expect(divNode).toBe(div)
+    expect(svgNode).toBe(svg)
+    expect(div.isConnected).toBe(false)
+    expect(svg.isConnected).toBe(false)
+  })
+
+  it('handles repeated exit, reclaim, and subsequent exit with updated state and transitions', async (t) => {
+    let { root, container } = createTestRoot(t)
+    let direction = 1
+    let callCount = 0
+    let exit = animateExit(() => {
+      callCount += 1
+      return {
+        position: 'absolute',
+        opacity: 0,
+        translate: `${direction * 40}px 0`,
+        duration: 1000,
+        transition: { position: { duration: 0 } },
+      }
+    })
+
+    root.render(<div key="item" style={{ position: 'relative', opacity: 1 }} mix={exit} />)
+    root.flush()
+    let node = container.firstElementChild
+    assert(node)
+
+    // First exit (+40px)
+    root.render(null)
+    root.flush()
+    await Promise.resolve()
+    expect(callCount).toBe(1)
+    expect(getComputedStyle(node).position).toBe('absolute')
+    let firstSlide = animationFor(node, 'translate')
+    firstSlide.pause()
+    firstSlide.currentTime = 500
+    expect(getComputedStyle(node).translate).toBe('20px')
+
+    // Reclaim mid-exit: should not re-invoke callback and should restore position
+    root.render(<div key="item" style={{ position: 'relative', opacity: 1 }} mix={exit} />)
+    root.flush()
+    expect(callCount).toBe(1)
+    expect(getComputedStyle(node).position).toBe('relative')
+    let returning = animationFor(node, 'translate')
+    expect(returning.effect?.getTiming().duration).toBe(1000)
+    returning.finish()
+    await new Promise(requestAnimationFrame)
+
+    // Second exit with updated direction (-40px)
+    direction = -1
+    root.render(null)
+    root.flush()
+    expect(callCount).toBe(2)
+    let secondSlide = animationFor(node, 'translate')
+    secondSlide.pause()
+    secondSlide.currentTime = 500
+    expect(getComputedStyle(node).translate).toBe('-20px')
+
+    secondSlide.finish()
+    await new Promise(requestAnimationFrame)
+    expect(node.isConnected).toBe(false)
+  })
+
+  it('uses the latest config when updated between renders before exit', (t) => {
+    let { root, container } = createTestRoot(t)
+    let firstCalls = 0
+    let secondCalls = 0
+
+    root.render(
+      <>
+        <div
+          key="swap-cb"
+          mix={animateExit(() => {
+            firstCalls += 1
+            return { opacity: 0, duration: 1000 }
+          })}
+        />
+        <div
+          key="disable-cb"
+          mix={animateExit(() => {
+            firstCalls += 1
+            return { opacity: 0, duration: 1000 }
+          })}
+        />
+        <div key="static-to-cb" mix={animateExit({ opacity: 0, duration: 1000 })} />
+      </>,
+    )
+    root.flush()
+
+    root.render(
+      <>
+        <div
+          key="swap-cb"
+          mix={animateExit(() => {
+            secondCalls += 1
+            return false
+          })}
+        />
+        <div key="disable-cb" mix={animateExit(false)} />
+        <div key="static-to-cb" mix={animateExit(() => false)} />
+      </>,
+    )
+    root.flush()
+
+    let nodes = [...container.children]
+    root.render(null)
+    root.flush()
+
+    expect(firstCalls).toBe(0)
+    expect(secondCalls).toBe(1)
+    for (let node of nodes) {
+      expect(node.isConnected).toBe(false)
+    }
+  })
+
+  it('skips reversing an active entrance animation when the exit callback returns false', (t) => {
+    let { root, container } = createTestRoot(t)
+    root.render(
+      <div mix={[animateEntrance({ opacity: 0, duration: 1000 }), animateExit(() => false)]} />,
+    )
+    root.flush()
+    let node = container.firstElementChild
+    assert(node)
+    expect(node.getAnimations().length).toBe(1)
+
+    root.render(null)
+    root.flush()
+    expect(node.isConnected).toBe(false)
+  })
+})

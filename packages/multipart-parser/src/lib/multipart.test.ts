@@ -7,8 +7,10 @@ import { describe, it } from '@remix-run/test'
 import { concat, createMultipartMessage } from '../../test/utils.ts'
 
 import {
+  MultipartHeaderReader,
   MultipartParseError,
   MultipartParser,
+  MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
   parseMultipart,
@@ -42,9 +44,81 @@ function createChunkedStream(body: Uint8Array, chunkSize: number): ReadableStrea
   })
 }
 
+describe('MultipartHeaderReader', () => {
+  it('rejects the next header line as soon as it exceeds the size limit', () => {
+    let reader = new MultipartHeaderReader('X-A: a'.length)
+    assert.equal(reader.read(Buffer.from('X-A: a\r\n'), 0), undefined)
+    assert.throws(() => reader.read(Buffer.from('X'), 0), MaxHeaderSizeExceededError)
+  })
+
+  it('returns the header before the first complete delimiter in a read', () => {
+    let bytes = Buffer.from('ab\r\nx\n\r\r\n\r\n\r\nx\r\n\r\n')
+    for (let start = 0; start <= bytes.length; start++) {
+      for (let end = start; end <= bytes.length; end++) {
+        let reader = new MultipartHeaderReader(bytes.length)
+        let header = reader.read(bytes.subarray(0, end), start)
+        let offset = bytes.subarray(start, end).indexOf('\r\n\r\n')
+        if (offset === -1) {
+          assert.equal(header, undefined)
+        } else {
+          assert.deepEqual(header, bytes.subarray(start, start + offset))
+          assert.equal(reader.nextIndex, start + offset + 4)
+        }
+      }
+    }
+  })
+
+  it('scans no further than the delimiter or the size limit', () => {
+    let reads = 0
+    // Count indexed byte reads while keeping native methods like subarray working.
+    function countReads(bytes: Uint8Array): Uint8Array {
+      return new Proxy(bytes, {
+        get(target, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+          let value = Reflect.get(target, key, target)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+
+    let encoder = new TextEncoder()
+    let header = encoder.encode(
+      'Content-Disposition: form-data; name="field"\r\nContent-Type: text/plain',
+    )
+    let body = 'field content '.repeat(4096)
+    let reader = new MultipartHeaderReader(8192)
+    for (let chunk of createChunkedIterable(header.subarray(0, -5), 3)) {
+      assert.equal(reader.read(countReads(chunk), 0), undefined)
+    }
+    let result = reader.read(countReads(encoder.encode(`plain\r\n\r\n${body}`)), 0)
+    assert.deepEqual(result, header)
+    assert.equal(reader.nextIndex, 'plain\r\n\r\n'.length)
+    assert.ok(reads <= 2 * header.length, `read ${reads} bytes for a ${header.length}-byte header`)
+
+    reads = 0
+    let maxHeaderSize = 64
+    let oversized = new MultipartHeaderReader(maxHeaderSize)
+    assert.throws(
+      () => oversized.read(countReads(encoder.encode(body)), 0),
+      MaxHeaderSizeExceededError,
+    )
+    assert.ok(reads <= 2 * maxHeaderSize, `read ${reads} bytes with a ${maxHeaderSize}-byte limit`)
+  })
+})
+
 describe('MultipartParser', () => {
   it('accepts boundaries up to 70 characters', () => {
     assert.doesNotThrow(() => new MultipartParser('b'.repeat(70)))
+  })
+
+  it('preserves content when a long boundary spans input chunks', () => {
+    let boundary = '0123456789'.repeat(7)
+    let content = 'field value '.repeat(32)
+    let message = createMultipartMessage(boundary, { field: content })
+    let parts = Array.from(parseMultipart(createChunkedIterable(message, 79), { boundary }))
+
+    assert.equal(parts.length, 1)
+    assert.equal(parts[0].text, content)
   })
 
   it('rejects boundaries longer than 70 characters', () => {
@@ -421,6 +495,27 @@ describe('parseMultipart', async () => {
     let parts = Array.from(parseMultipart(createChunkedIterable(body, 3), { boundary }))
     assert.equal(parts.length, 1)
     assert.equal(parts[0].text, 'hello')
+  })
+
+  it('enforces maxHeaderSize at every chunk size', () => {
+    let message = createMultipartMessage(boundary, { first: 'hello', other: 'world' })
+    let maxHeaderSize = 'Content-Disposition: form-data; name=first'.length
+
+    for (let size = 1; size <= message.length; size++) {
+      let chunks = createChunkedIterable(message, size)
+      let parts = Array.from(parseMultipart(chunks, { boundary, maxHeaderSize }))
+      assert.deepEqual(
+        parts.map((part) => [part.name, part.text]),
+        [
+          ['first', 'hello'],
+          ['other', 'world'],
+        ],
+      )
+      assert.throws(
+        () => Array.from(parseMultipart(chunks, { boundary, maxHeaderSize: maxHeaderSize - 1 })),
+        MaxHeaderSizeExceededError,
+      )
+    }
   })
 
   it('throws when the number of parts exceeds maxParts', () => {

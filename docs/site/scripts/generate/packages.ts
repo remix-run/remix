@@ -7,6 +7,7 @@ import {
   isExcludedRemixPackage,
   mapToRemixPackage,
 } from '../../app/utils/package-manifest.ts'
+import { isPrivateModule } from '../../../../scripts/utils/remix-readmes.ts'
 import { info, invariant, warn } from './utils.ts'
 
 type PackageOverview = {
@@ -83,11 +84,11 @@ async function discoverPackageSubpathOverviews(
   for (let [exportPath, exportConfig] of Object.entries(exports)) {
     if (!exportPath.startsWith('./') || exportPath === './package.json') continue
 
+    let entryPath = getExportEntryPath(exportConfig)
+    if (!entryPath || isPrivateModule(path.join(packageDir, entryPath))) continue
+
     let exportSubpath = exportPath.slice(2) // e.g. "fetch-router/routes"
     let docsPackage = getDocsPackageName(`${packageJson.name}/${exportSubpath}`)
-    let entryPath = getExportEntryPath(exportConfig)
-    if (!entryPath) continue
-
     let readmePath = await findReadmePath(
       packageDir,
       entryPath,

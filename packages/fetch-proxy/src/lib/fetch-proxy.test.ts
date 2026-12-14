@@ -247,14 +247,14 @@ describe('fetch proxy', () => {
     })
   })
 
-  it('removes request headers nominated by Connection case-insensitively', async () => {
+  it('removes nominated request headers case-insensitively and ignores malformed options', async () => {
     let headers = new Headers({
       Connection: 'keep-alive, X-First-Hop, ,',
       'X-First-Hop': 'first',
       'X-Second-Hop': 'second',
       'X-End-To-End': 'preserved',
     })
-    headers.append('Connection', 'x-second-hop, CONNECTION')
+    headers.append('Connection', 'x-second-hop, invalid name, CONNECTION')
     let originalRequest = new Request('http://shopify.com/', { headers })
     let { request } = await testProxy(originalRequest, 'https://remix.run/')
 
@@ -522,6 +522,30 @@ describe('fetch proxy', () => {
       if (proxyServer) await closeServer(proxyServer)
       await closeServer(appServer)
     }
+  })
+
+  it('strips upstream connection-specific response headers', async () => {
+    let { response } = await testProxy(
+      new Request('https://proxy.example/'),
+      'https://upstream.example',
+      {
+        async fetch() {
+          return new Response(null, {
+            headers: [
+              ['Connection', 'x-Hop, , invalid name'],
+              ['Connection', 'X-Other-Hop'],
+              ['Keep-Alive', 'timeout=5'],
+              ['Proxy-Connection', 'keep-alive'],
+              ['X-Hop', 'a'],
+              ['X-Other-Hop', 'b'],
+              ['X-End-To-End', 'retained'],
+            ],
+          })
+        },
+      },
+    )
+
+    assert.deepEqual(Object.fromEntries(response.headers), { 'x-end-to-end': 'retained' })
   })
 
   it('rewrites cookie domain and path', async () => {

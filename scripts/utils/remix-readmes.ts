@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
 
+import { parseSync } from 'oxc-parser'
 import { rewriteMarkdownLinkDestinations } from 'remix-docs-shared/markdown/parser'
 import { readRemixManifest } from './manifest.ts'
 
@@ -33,7 +34,7 @@ export function getRemixReadmeMappings(): RemixReadmeCopy[] {
     }
   }
 
-  let cliReadmePath = findReadmeForSpecifier(cliPackageName, packageJsonByName)
+  let cliReadmePath = findReadmePath('cli')
   if (cliReadmePath) {
     mappings.push({
       remixPath: 'remix/cli',
@@ -143,20 +144,19 @@ async function removeRemixReadmes(): Promise<void> {
   await Promise.all(readmePaths.map((readmePath) => fsp.rm(readmePath, { force: true })))
 }
 
-export function findReadmeForSpecifier(
-  specifier: string,
-  packageJsonByName = readPackageJsonByName(),
-): string | undefined {
-  let { packageName, packageDirName, subPath } = parseSpecifier(specifier)
+export function isPrivateModule(entryPath: string): boolean {
+  if (!isFile(entryPath)) return false
 
-  if (!subPath) {
-    return findReadmePath(packageDirName)
-  }
+  let source = fs.readFileSync(entryPath, 'utf-8')
+  if (!source.includes('@module') || !source.includes('@private')) return false
 
-  let packageJson = packageJsonByName.get(packageName)
-  let exportConfig = packageJson?.exports?.[`./${subPath}`]
-  let sourceEntryPath = getSourceEntryPath(exportConfig)
-  return sourceEntryPath ? findReadmePath(packageDirName, sourceEntryPath) : undefined
+  return parseSync(entryPath, source).comments.some(
+    (comment) =>
+      comment.type === 'Block' &&
+      comment.value.startsWith('*') &&
+      /^\s*\*\s*@module(?:\s|$)/m.test(comment.value) &&
+      /^\s*\*\s*@private(?:\s|$)/m.test(comment.value),
+  )
 }
 
 function getRemixReadmeMapping(
@@ -164,15 +164,18 @@ function getRemixReadmeMapping(
   specifier: string,
   packageJsonByName: Map<string, PackageJson>,
 ): RemixReadmeCopy | undefined {
-  let sourceReadmePath = findReadmeForSpecifier(specifier, packageJsonByName)
-
-  if (!sourceReadmePath) {
-    let { packageName } = parseSpecifier(specifier)
-    sourceReadmePath = findReadmeForSpecifier(packageName, packageJsonByName)
+  let { packageName, packageDirName, subPath } = parseSpecifier(specifier)
+  let exportConfig = packageJsonByName.get(packageName)?.exports?.[subPath ? `./${subPath}` : '.']
+  let sourceEntryPath = getSourceEntryPath(exportConfig)
+  if (sourceEntryPath && isPrivateModule(path.join(packagesDir, packageDirName, sourceEntryPath))) {
+    return undefined
   }
 
+  let subpathReadme =
+    subPath && sourceEntryPath ? findReadmePath(packageDirName, sourceEntryPath) : undefined
+  let sourceReadmePath = subpathReadme ?? findReadmePath(packageDirName)
   if (!sourceReadmePath) {
-    return undefined
+    throw new Error(`Could not find README documentation for ${remixPath}`)
   }
 
   return {

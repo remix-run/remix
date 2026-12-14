@@ -2,7 +2,7 @@ import * as assert from 'remix/assert'
 import { Vary } from 'remix/headers'
 import { describe, it } from 'remix/test'
 
-import { scriptEntry } from './assets.ts'
+import { resolveScriptEntry } from './assets.ts'
 import { localeCookie, type SupportedLanguage } from './i18n/config.ts'
 import { createAppRouter } from './router.ts'
 import { routes } from './routes.ts'
@@ -67,6 +67,7 @@ describe('i18n app', () => {
   })
 
   it('serves the browser entry', async () => {
+    let scriptEntry = await resolveScriptEntry()
     let response = await createAppRouter().fetch(new Request(origin + scriptEntry.href))
 
     assert.equal(response.status, 200)

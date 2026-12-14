@@ -69,8 +69,8 @@ function extractFixtureRecord(lcov: string): string {
 }
 
 describe('coverage parity', () => {
-  // The bun test job only runs `--type server`, so it can't spawn browser/e2e
-  // sub-runs (Playwright is Node-only). The Node test job covers parity.
+  // These subprocesses explicitly run Node to compare its V8 coverage with Chromium's
+  // coverage. The Node test job covers parity, so Bun does not repeat those runs.
   it('all three runners produce identical coverage for the fixture', { skip: IS_BUN }, async () => {
     await fsp.rm(PARITY_DIR, { recursive: true, force: true })
 
