@@ -24,22 +24,13 @@ const anatomyCode = await highlightSource(`
   import * as autocomplete from '@remix-run/ui/autocomplete'
   import { css } from 'remix/component'
 
-  <autocomplete.Context
-    announcement={announcement}
-    onQueryChange={(nextQuery) => {
-      query = nextQuery
-      void handle.update()
-    }}
-  >
+  <autocomplete.Context>
     <label>
       Autocomplete label
       <input
         name="field-name"
         mix={[
           autocomplete.input(),
-          autocomplete.onAutocompleteValueChange((event) => {
-            saveValue(event.value, event.reason)
-          }),
           css({
             '&:focus-visible': {},
             '&:disabled': {},
