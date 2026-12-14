@@ -81,5 +81,12 @@ describe('Autocomplete async example', () => {
     assert.equal(search.value, 'Melbourne, Australia')
     assert.equal(search.getAttribute('aria-expanded'), 'false')
     assert.equal(document.body.querySelector('[data-testid="spinner"]'), null)
+
+    // In-flight request settles quietly without reopening the popup
+    await result.act(() => timers.advance(200))
+    await Promise.resolve()
+    await result.act(() => timers.advance(600))
+    await Promise.resolve()
+    assert.equal(search.getAttribute('aria-expanded'), 'false')
   })
 })
