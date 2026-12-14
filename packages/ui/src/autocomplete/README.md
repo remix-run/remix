@@ -117,7 +117,7 @@ Options:
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`. Derive it from your current state so announcements fire whenever the message changes.
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
-- `loopFocus`: `boolean` (default `true`). Loops `ArrowDown` and `ArrowUp` through the input when reaching either end of the list. Pass `false` to stop at the first and last enabled options.
+- `loopHighlight`: `boolean` (default `true`). Loops `ArrowDown` and `ArrowUp` through the input when reaching either end of the list. Pass `false` to stop at the first and last enabled options.
 - `openOnInputClick`: `boolean` (default `false`). Opens the popup when clicking the input.
 - `disabled`: disables the input and clear controls.
 - `onHighlightChange`: called with `(value, reason)` when the highlighted option changes (`'keyboard' | 'pointer' | 'auto' | 'none'`).

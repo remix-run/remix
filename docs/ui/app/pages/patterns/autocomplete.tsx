@@ -136,7 +136,7 @@ const typeDefinitions = {
   defaultValue?: string
   disabled?: boolean
   inlinePreview?: boolean
-  loopFocus?: boolean
+  loopHighlight?: boolean
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
   onQueryChange?: (query: string, signal: AbortSignal) => void | Promise<void>
@@ -368,7 +368,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
             Highlights the first enabled option when typing (<code>true</code>) or whenever the
             popup is open (<code>'always'</code>).
           </ApiEntry>
-          <ApiEntry name="loopFocus" type="boolean" defaultValue="true">
+          <ApiEntry name="loopHighlight" type="boolean" defaultValue="true">
             Loops keyboard navigation through the input at the start and end of the list. Set to{' '}
             <code>false</code> to stop at the first and last enabled options.
           </ApiEntry>

@@ -1253,11 +1253,11 @@ describe('autocomplete', () => {
     expect(signals[1].aborted).toBe(true)
   })
 
-  it('clamps keyboard navigation at the first and last enabled options when loopFocus is false', async () => {
+  it('clamps keyboard navigation at the first and last enabled options when loopHighlight is false', async () => {
     let { container, root } = renderApp(
       <FilterableAutocomplete
         items={[{ value: 'Remix' }, { disabled: true, value: 'Archived' }, { value: 'React' }]}
-        loopFocus={false}
+        loopHighlight={false}
         openOnInputClick
       />,
     )

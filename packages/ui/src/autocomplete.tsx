@@ -99,7 +99,7 @@ export interface AutocompleteContextProps {
   defaultValue?: string
   disabled?: boolean
   inlinePreview?: boolean
-  loopFocus?: boolean
+  loopHighlight?: boolean
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
   onQueryChange?: (query: string, signal: AbortSignal) => void | Promise<void>
@@ -613,14 +613,14 @@ function AutocompleteProvider(
       return
     }
 
-    let loopFocus = handle.props.loopFocus !== false
+    let loopHighlight = handle.props.loopHighlight !== false
     let currentIndex =
       activeValue === null ? -1 : enabledOptions.findIndex((option) => option.value === activeValue)
     let nextOption: listbox.ListboxRegisteredOption | null
 
     if (direction === 'next') {
       if (currentIndex === enabledOptions.length - 1) {
-        if (!loopFocus) return
+        if (!loopHighlight) return
         nextOption = null
       } else {
         nextOption = enabledOptions[currentIndex + 1]
@@ -628,7 +628,7 @@ function AutocompleteProvider(
     } else if (currentIndex === -1) {
       nextOption = enabledOptions[enabledOptions.length - 1]
     } else if (currentIndex === 0) {
-      if (!loopFocus) return
+      if (!loopHighlight) return
       nextOption = null
     } else {
       nextOption = enabledOptions[currentIndex - 1]
