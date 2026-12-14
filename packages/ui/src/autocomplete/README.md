@@ -136,7 +136,7 @@ Wrap the element with `autocomplete.popover()` in `autocomplete.PopoverContext` 
 
 ### `autocomplete.popover(options?)`
 
-Turns the host into the anchored autocomplete popover surface and sets the `--autocomplete-input-width` CSS variable to the input's width so you can size the popover with `width` or `min-width`. Accepts optional `AnchorOptions` (defaulting to `{ placement: 'bottom-start', preferStablePlacement: true }`). While open, the input also receives `data-popover-side` (`'bottom'` or `'top'`) reflecting the popover's resolved placement.
+Turns the host into the anchored autocomplete popover surface, accepting optional `AnchorOptions` (defaulting to `{ placement: 'bottom-start', preferStablePlacement: true }`). Keeps clicks on the input and `clear()` inside the active session, sets `--autocomplete-input-width` to the input's width so your CSS can control `width` or `min-width`, and sets `data-popover-side` (`'bottom'` or `'top'`) on the input while open.
 
 ### `autocomplete.list()`
 
