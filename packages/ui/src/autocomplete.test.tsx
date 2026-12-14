@@ -1235,17 +1235,19 @@ describe('autocomplete', () => {
     )
     await settle(root)
 
-    // Option selection commits the value without firing a query change
+    // Option selection commits the value without firing a query change, and aborts the in-flight query signal
     expect(input.value).toBe('Remix')
     expect(queries).toEqual(['Re'])
     expect(events.map((event) => event.query)).toEqual(['Re'])
+    expect(events[0].signal).toBe(signals[0])
+    expect(signals[0].aborted).toBe(true)
 
-    // Clearing fires an empty query change and aborts the previous signal
+    // Clearing fires an empty query change with a fresh signal
     clearButton.click()
     await settle(root)
     expect(queries).toEqual(['Re', ''])
     expect(events.map((event) => event.query)).toEqual(['Re', ''])
-    expect(signals[0].aborted).toBe(true)
+    expect(events[1].signal).toBe(signals[1])
     expect(signals[1].aborted).toBe(false)
 
     // Unmounting aborts the active query signal

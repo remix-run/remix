@@ -113,7 +113,7 @@ Coordinates the input, popover, listbox, and optional helper controls. Supports 
 
 Options:
 
-- `onQueryChange`: called with `(query, signal)` when the query changes from typing, clearing, or form reset. Does not fire when an option is selected. The `signal` aborts automatically on the next query change or unmount.
+- `onQueryChange`: called with `(query, signal)` when the query changes from typing, clearing, or form reset. Does not fire when an option is selected. The `signal` aborts automatically on the next query change, option selection, or unmount.
 - `announcement`: `string`. Spoken politely to screen readers via an always-mounted visually hidden `role="status"` live region owned by `Context`. Derive it from your current state so announcements fire whenever the message changes.
 - `inlinePreview`: `boolean` (default `false`). Enables temporary inline input previews on keyboard navigation and sets `aria-autocomplete="both"` (host `aria-autocomplete` can override).
 - `autoHighlight`: `boolean | 'always'` (default `false`). Pass `true` to highlight the first enabled option when typing, including when async results arrive later. Pass `'always'` to highlight the first enabled option whenever the popup is open.
@@ -163,7 +163,7 @@ Listens for bubbling `AutocompleteValueChangeEvent` (`rmx:autocomplete-value-cha
 
 ### `onAutocompleteQueryChange(handler)`
 
-Listens for bubbling `AutocompleteQueryChangeEvent` (`rmx:autocomplete-query-change`) events with `event.query`, passing Remix's abort `signal` for async search cancellation.
+Listens for bubbling `AutocompleteQueryChangeEvent` (`rmx:autocomplete-query-change`) events with `event.query` and `event.signal` (the query's abort signal, canceled on the next query change, option selection, or unmount).
 
 ## Behavior Notes
 

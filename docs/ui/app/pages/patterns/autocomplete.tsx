@@ -102,8 +102,8 @@ const eventsCode = await highlightSource(`
       autocomplete.onAutocompleteValueChange((event) => {
         console.log(event.value, event.reason)
       }),
-      autocomplete.onAutocompleteQueryChange(async (event, signal) => {
-        let results = await search(event.query, signal)
+      autocomplete.onAutocompleteQueryChange(async (event) => {
+        let results = await search(event.query, event.signal)
       }),
     ]}
   />
@@ -219,8 +219,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           Because filtering is owned by your component, server-backed search uses the same{' '}
           <code>onQueryChange</code> prop as local filtering, including highlighting matched text in
           rendered options. Its second argument is an <code>AbortSignal</code> that aborts
-          automatically when the query changes or when the component unmounts, without triggering a
-          request when an option is selected.
+          automatically when the query changes, when an option is selected, or when the component
+          unmounts.
         </p>
         <p>
           Pass <code>announcement</code> on <code>autocomplete.Context</code> to announce loading,
@@ -272,8 +272,8 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           <code>AutocompleteValueChangeEvent</code> events with <code>value</code> and{' '}
           <code>reason</code> (<code>'input'</code>, <code>'option-select'</code>, or{' '}
           <code>'clear'</code>). <code>onAutocompleteQueryChange()</code> listens for bubbling{' '}
-          <code>AutocompleteQueryChangeEvent</code> events with <code>query</code> and passes an
-          abort <code>signal</code> that cancels superseded async work automatically.
+          <code>AutocompleteQueryChangeEvent</code> events with <code>query</code> and{' '}
+          <code>signal</code> (aborted on the next query change, option selection, or unmount).
         </p>
         <CodeBlock html={eventsCode} />
       </Section>
@@ -341,7 +341,7 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           >
             Called when the query changes from typing, clearing, or form reset. Does not fire when
             an option is selected. The <code>signal</code> aborts automatically on the next query
-            change or unmount.
+            change, option selection, or unmount.
           </ApiEntry>
           <ApiEntry name="open" type="boolean">
             Controlled popup open state.
@@ -492,6 +492,9 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <ApiTable id="query-change-event-fields" label="Field">
           <ApiEntry name="query" type="string">
             The updated filter query.
+          </ApiEntry>
+          <ApiEntry name="signal" type="AbortSignal">
+            Query abort signal, canceled on the next query change, option selection, or unmount.
           </ApiEntry>
         </ApiTable>
         <h3 id="types-reference">Types</h3>

@@ -75,10 +75,12 @@ export class AutocompleteValueChangeEvent extends Event {
 
 export class AutocompleteQueryChangeEvent extends Event {
   readonly query: string
+  readonly signal: AbortSignal
 
-  constructor({ query }: { query: string }) {
+  constructor({ query, signal }: { query: string; signal: AbortSignal }) {
     super(AUTOCOMPLETE_QUERY_CHANGE_EVENT, { bubbles: true })
     this.query = query
+    this.signal = signal
   }
 }
 
@@ -234,8 +236,11 @@ function AutocompleteProvider(
     query = nextQuery
     queryController?.abort(new DOMException('', 'EventReentry'))
     queryController = new AbortController()
-    void handle.props.onQueryChange?.(nextQuery, queryController.signal)
-    ;(inputRef ?? surfaceRef)?.dispatchEvent(new AutocompleteQueryChangeEvent({ query: nextQuery }))
+    let { signal } = queryController
+    void handle.props.onQueryChange?.(nextQuery, signal)
+    ;(inputRef ?? surfaceRef)?.dispatchEvent(
+      new AutocompleteQueryChangeEvent({ query: nextQuery, signal }),
+    )
   }
 
   function setActiveHighlight(
@@ -506,6 +511,8 @@ function AutocompleteProvider(
       return
     }
 
+    queryController?.abort(new DOMException('', 'AbortError'))
+    queryController = undefined
     commitValue(option.value, 'option-select')
     closePopover('option-select')
   }
