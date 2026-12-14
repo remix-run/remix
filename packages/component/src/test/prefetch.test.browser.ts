@@ -2574,6 +2574,47 @@ describe('default frame prefetch', () => {
     expect(hints.map((link) => new URL(link.href).pathname)).toEqual(['/async.js'])
   })
 
+  it('prefetches hook-selected scripts by type and source, retaining request attributes', async (t) => {
+    stubLinkPrefetchSupport(t, true)
+    let hints = collectHints(t)
+    let { prefetch } = createPrefetch(t)
+
+    await prefetch(new URL('/page', location.href).href, undefined, {
+      fetch: async () =>
+        htmlResponse(`<script src="/classic.js"></script>
+          <script type="module" src="/credentialed.js" crossorigin="use-credentials"
+            integrity="sha256-example" referrerpolicy="no-referrer"></script>
+          <script type="module" src="/module.js"></script>
+          <script type="application/json" src="/data.json"></script>
+          <script src=""></script><script src="http://["></script>
+          <template><script src="/nested.js"></script></template>`),
+      processFrame(prefetchReferences, { fragment }) {
+        let template = fragment.querySelector('template')
+        return prefetchReferences({
+          assets: [
+            ...fragment.querySelectorAll('script'),
+            ...(template?.content.querySelectorAll('script') ?? []),
+          ],
+        })
+      },
+    })
+
+    expect(
+      hints.map((link) => [
+        new URL(link.href).pathname,
+        link.as,
+        link.crossOrigin,
+        link.integrity,
+        link.referrerPolicy,
+      ]),
+    ).toEqual([
+      ['/classic.js', 'script', null, '', ''],
+      ['/credentialed.js', 'script', 'use-credentials', 'sha256-example', 'no-referrer'],
+      ['/module.js', 'script', 'anonymous', '', ''],
+      ['/nested.js', 'script', null, '', ''],
+    ])
+  })
+
   it('honors final response URLs, skips active assets, and retains request attributes', async (t) => {
     stubLinkPrefetchSupport(t, true)
     let active = document.createElement('script')

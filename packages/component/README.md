@@ -1648,10 +1648,9 @@ All generated hints set `fetchpriority="low"` and preserve applicable CORS, inte
 
 Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports.
 
-`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. Declare a preload for any you want prefetched, along with important nonresponsive images and fonts:
+`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. If the destination loads a script another way, such as from a client entry, declare a preload for it. A preload for a script that only appears as a `<script src>` tag is downloaded on frame navigation but still never runs. Declare important nonresponsive images and fonts the same way:
 
 ```html
-<link rel="preload" as="script" href="/scripts/analytics.js" />
 <link rel="preload" as="image" href="/images/product-hero.jpg" />
 <link rel="preload" as="font" href="/fonts/body.woff2" type="font/woff2" crossorigin />
 ```
@@ -1709,7 +1708,7 @@ prefetchReferences({ frames }) // Discovered assets and selected nested frames
 prefetchReferences({ assets: [], frames }) // Selected nested frames only
 ```
 
-Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected `<script src>` and nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
+Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected `<script src>` and nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. Selected scripts need a valid HTTP(S) `src` and a type that is empty, `module`, `text/javascript`, or `application/javascript`. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
 
 Returning without delegation skips native asset and nested-frame work. Call the continuation while the hook is active; after it settles or is cancelled, further calls do nothing. Repeated calls deduplicate references. `defaultPrefetch()` awaits the hook and all delegated work, even when the hook doesn't return that work's promise. Speculative failures don't affect navigation.
 
