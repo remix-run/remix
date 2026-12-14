@@ -202,10 +202,11 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
       pages={handle.props.pages}
       intro={
         <p>
-          Autocomplete pairs a free-text input with a popup list of suggestions. Unlike{' '}
-          <a href="/patterns/combobox">Combobox</a>, the input owns a single text value and never
-          discards unmatched text on blur or Escape. Filtering is consumer-owned, so local lists and
-          server-backed search use the same composition.
+          Autocomplete pairs a free-text input with a popup list of suggestions. The input owns a
+          single text value and never discards unmatched text on blur or Escape. Filtering is
+          consumer-owned, so local lists and server-backed search use the same composition. Use{' '}
+          <a href="/patterns/combobox">Combobox</a> instead when the user must commit one discrete
+          option value.
         </p>
       }
     >
