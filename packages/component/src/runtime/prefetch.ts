@@ -69,8 +69,9 @@ export interface ProcessFrameContext {
   /** Inert HTML fragment, including templates; it is never mounted by Remix. */
   fragment: DocumentFragment
   /**
-   * Original script and link declarations supported by native prefetch hints, including inside
-   * templates. Responsive image and track preloads are omitted; query `fragment` for custom loading.
+   * Original link declarations supported by native prefetch hints, including inside templates.
+   * Scripts and responsive image and track preloads are omitted; query `fragment` to select scripts
+   * or for custom loading.
    */
   assets: readonly Element[]
   /** All discovered same-origin nested frame requests, resolved against the response's base URL. */
@@ -133,9 +134,10 @@ let prefetchAnchor = initialAnchorPrefetch
 
 /**
  * Prefetches frame content so a later navigation can reuse the response. By default this
- * fetches HTML and discovers external JavaScript, CSS, and explicit preloads. Assets use
- * `<link rel="prefetch">` hints; responsive image and track preloads require a custom
- * `processFrame` hook.
+ * fetches HTML and discovers the stylesheets, module preloads, and explicit preloads a frame
+ * navigation would load. Assets use `<link rel="prefetch">` hints; `<script src>` elements are
+ * skipped unless the page declares a preload for them, and responsive image and track preloads
+ * require a custom `processFrame` hook.
  * Responses use the browser HTTP cache; even uncacheable HTML can reveal cacheable assets. Pass
  * `prefetch` to `run()` to change this behavior, or delegate to {@link defaultPrefetch} with overrides.
  * Custom `processFrame` hooks can select nested sources to prefetch using the same strategy.
@@ -739,7 +741,9 @@ export function createDefaultPrefetch(
       }
       let elements = new Set<Element>()
       collectResponseElements(fragment, elements)
-      let assets = Array.from(elements).filter((element) => !(element instanceof HTMLImageElement))
+      // Frame navigation fetches links but never scripts from fetched HTML, which stay inert.
+      // Scripts and images are prefetched only when a hook selects them.
+      let assets = Array.from(elements).filter((element) => element instanceof HTMLLinkElement)
       let delegated = new Map<string, Promise<void>>()
       let accepting = true
 

@@ -1,0 +1,1 @@
+Link prefetching in `remix/component` no longer prefetches `<script src>` elements from destination HTML, since frame navigations never load them. Client entry modules, stylesheets, and declared preloads are still prefetched. Declare `<link rel="preload" as="script" href="…">` for any script you still want prefetched.
