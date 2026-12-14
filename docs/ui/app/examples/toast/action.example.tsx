@@ -4,8 +4,13 @@ import {
   animateExit,
   animateLayout,
   prefersReducedMotion,
+  drag,
+  onDragStart,
+  onDrag,
+  onDragEnd,
 } from '@remix-run/ui/animation'
-import { css, on, ref } from 'remix/component'
+import { css, on, ref, createMixin } from 'remix/component'
+import type { ElementProps } from 'remix/component'
 
 interface Action {
   label: string
@@ -91,6 +96,7 @@ export function ToastRegion() {
                   mix={[
                     toast.item(),
                     styles.toastLayout,
+                    swipeToDismiss(toastItem.id),
                     animateLayout(
                       reducedMotion
                         ? false
@@ -155,6 +161,48 @@ export function ToastRegion() {
     </toast.Context>
   )
 }
+
+const swipeToDismiss = createMixin<HTMLElement, [id: string], ElementProps>(() => {
+  let returning = false
+  let turningPoint = 0
+
+  function trackSwipe(offset: number) {
+    if (returning) {
+      turningPoint = Math.min(turningPoint, offset)
+      if (offset - turningPoint > 40) {
+        returning = false
+        turningPoint = offset
+      }
+    } else {
+      turningPoint = Math.max(turningPoint, offset)
+      if (turningPoint - offset >= 10) {
+        returning = true
+        turningPoint = offset
+      }
+    }
+  }
+
+  return (id) => [
+    drag({
+      snapToOrigin: true,
+      axis: 'x',
+      constraints: { left: 0 },
+      elasticity: 0.1,
+    }),
+    onDragStart(() => {
+      returning = false
+      turningPoint = 0
+    }),
+    onDrag((event) => trackSwipe(event.offset.x)),
+    onDragEnd((event) => {
+      if (event.cancelled) return
+      trackSwipe(event.offset.x)
+      if (returning || event.offset.x <= 40) return
+      event.preventDefault()
+      toastManager.close(id)
+    }),
+  ]
+})
 
 const styles = {
   hideWhenCovered: css({

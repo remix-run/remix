@@ -20,9 +20,9 @@ const presence = await loadExample('animation/layout/presence')
 const anatomyCode = await highlightSource(`
   import { animateLayout } from '@remix-run/ui/animation'
 
-  {items.map((item) => (
+  const elements = items.map((item) => (
     <div key={item.id} mix={animateLayout()}>Item content</div>
-  ))}
+  ))
 `)
 
 const optionsCode = await highlightSource(`
@@ -89,10 +89,15 @@ export default function LayoutPage(handle: Handle<PageProps>) {
 
         <Example id="selection" example={selection} />
       </Section>
-      <Section id="transforms" title="Composing transforms">
+      <Section id="transforms" title="Custom transforms">
         <p>
-          The mixin animates <code>transform</code> and sets <code>transform-origin</code>. Use a
-          wrapper when the content needs its own transform.
+          Layout, entrance, exit and drag mixins can share an element. Layout projection runs
+          alongside presence animation, and a layout change during a drag preserves the held
+          position. See <a href="/animation/drag/#reordering">Drag composition</a> for an example.
+        </p>
+        <p>
+          The mixin manages <code>transform</code> and <code>transform-origin</code>. Apply custom
+          CSS transforms to a separate wrapper or child element.
         </p>
 
         <CodeBlock html={transformsCode} />

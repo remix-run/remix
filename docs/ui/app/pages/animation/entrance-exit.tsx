@@ -135,12 +135,24 @@ export default function EntranceExitPage(handle: Handle<PageProps>) {
         <p>
           The same element type and key under the same parent let an element return during exit.
           Entrance resumes from its current appearance, and removal waits until exit finishes.
-          Removing an element while its entrance is running reverses that animation instead of
-          starting the configured exit. Returning during exit animates back to normal styles using
-          the exit configuration’s timing.
+          Removing an element during entrance starts the configured exit from its current animated
+          appearance. Returning during exit animates back to normal styles using the exit
+          configuration’s timing.
         </p>
 
         <CodeBlock html={identityCode} />
+      </Section>
+      <Section id="composition" title="Combining animation mixins">
+        <p>
+          Entrance, exit, layout and drag mixins can share an element. Use <code>translate</code>
+          for entrance or exit movement that a drag should take over. A gesture takes over its
+          active position axes while opacity and the other axis keep animating. Raw{' '}
+          <code>transform</code> animation plays independently.
+        </p>
+        <p>
+          See <a href="/animation/drag/#reordering">Drag composition</a> for layout changes during a
+          gesture.
+        </p>
       </Section>
       <Section id="initial-entrance" title="Skipping the first entrance">
         <p>

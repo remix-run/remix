@@ -24,6 +24,7 @@ describe('UI docs pages', () => {
         'patterns/toast',
         'patterns/toggle',
         'patterns/tooltip',
+        'animation/drag',
         'animation/entrance-exit',
         'animation/layout',
         'animation/reduced-motion',

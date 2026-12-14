@@ -64,13 +64,16 @@ export async function finishAnimations(target: Element): Promise<void> {
 export async function expectAnimation(target: Element, property = 'transform'): Promise<void> {
   let animations: Animation[] = []
   await waitFor(() => {
+    let changes = false
     animations = target.getAnimations().filter((animation) => {
       let effect = animation.effect
       if (!(effect instanceof KeyframeEffect) || effect.target !== target) return false
       let values = effect.getKeyframes().map((frame) => frame[property])
-      return values.some((value) => value !== undefined) && new Set(values).size > 1
+      let matches = values.some((value) => value !== undefined)
+      if (matches && new Set(values).size > 1) changes = true
+      return matches
     })
-    assert.ok(animations.length > 0, `${property} animates on the expected element`)
+    assert.ok(changes, `${property} animates on the expected element`)
   })
   await finish(animations)
 }
