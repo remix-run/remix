@@ -55,7 +55,7 @@ describe('Autocomplete async example', () => {
     assert.equal(search.getAttribute('aria-expanded'), 'false')
   })
 
-  it('disables stale rows while a newer search is loading', async (t) => {
+  it('keeps existing suggestions clickable while loading and stops the spinner on selection', async (t) => {
     let timers = t.useFakeTimers()
     let result = await mount(t, <Example />)
     let search = input(document.body, '[role="combobox"]')
@@ -70,23 +70,16 @@ describe('Autocomplete async example', () => {
     await Promise.resolve()
     await waitFor(() => assert.equal(document.body.querySelectorAll('[role="option"]').length, 2))
 
-    // Start a newer search: stale rows stay visible but disabled until new results arrive
-    await result.act(() => enterText(search, 'Japan'))
-    let staleOptions = Array.from(document.body.querySelectorAll('[role="option"]'))
-    assert.equal(staleOptions.length, 2)
-    assert.equal(staleOptions[0].getAttribute('aria-disabled'), 'true')
+    // Start a newer search and select an existing suggestion before the new request resolves
+    await result.act(() => enterText(search, 'Australiaa'))
     assert.ok(document.body.querySelector('[data-testid="spinner"]'))
+    let firstOption = document.body.querySelector<HTMLElement>('[role="option"]')
+    assert.ok(firstOption)
+    assert.equal(firstOption.getAttribute('aria-disabled'), 'false')
 
-    await result.act(() => timers.advance(200))
-    await Promise.resolve()
-    await result.act(() => timers.advance(600))
-    await Promise.resolve()
-    await waitFor(() =>
-      assert.equal(
-        document.body.querySelector('[role="option"]')?.getAttribute('aria-disabled'),
-        'false',
-      ),
-    )
+    await result.act(() => firstOption.click())
+    assert.equal(search.value, 'Melbourne, Australia')
+    assert.equal(search.getAttribute('aria-expanded'), 'false')
     assert.equal(document.body.querySelector('[data-testid="spinner"]'), null)
   })
 })

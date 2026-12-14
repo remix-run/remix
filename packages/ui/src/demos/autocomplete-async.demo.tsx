@@ -69,8 +69,11 @@ export default function Example(handle: Handle) {
             }
             void handle.update()
           }}
-          onValueChange={(nextValue) => {
+          onValueChange={(nextValue, reason) => {
             value = nextValue
+            if (reason === 'option-select' && state.status === 'loading') {
+              state = { status: 'ready', query: state.query, results: state.results }
+            }
             void handle.update()
           }}
         >
@@ -96,19 +99,12 @@ export default function Example(handle: Handle) {
                 mix={[autocomplete.popover(), styles.popover]}
               >
                 {popupMessage && <div mix={styles.message}>{popupMessage}</div>}
-                <div
-                  aria-label="Cities"
-                  data-stale={isLoading && results.length > 0 ? 'true' : undefined}
-                  mix={[autocomplete.list(), styles.list]}
-                >
+                <div aria-label="Cities" mix={[autocomplete.list(), styles.list]}>
                   {results.map((city) => (
                     <div
                       key={city.id}
                       mix={[
-                        autocomplete.option({
-                          disabled: isLoading,
-                          value: `${city.name}, ${city.country}`,
-                        }),
+                        autocomplete.option({ value: `${city.name}, ${city.country}` }),
                         styles.option,
                       ]}
                     >
@@ -312,10 +308,6 @@ const styles = {
     maxHeight: '14rem',
     overflow: 'auto',
     outline: 0,
-    transition: 'opacity 120ms ease',
-    '&[data-stale="true"]': {
-      opacity: 0.55,
-    },
     '&[data-empty]': {
       display: 'none',
     },

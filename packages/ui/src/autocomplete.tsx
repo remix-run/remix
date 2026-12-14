@@ -506,6 +506,8 @@ function AutocompleteProvider(
       return
     }
 
+    queryController?.abort(new DOMException('', 'AbortError'))
+    queryController = undefined
     commitValue(option.value, 'option-select')
     closePopover('option-select')
   }
