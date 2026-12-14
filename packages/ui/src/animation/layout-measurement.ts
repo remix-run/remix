@@ -2,7 +2,11 @@ import type { AnimationHost } from './animation-host.ts'
 
 // Recover the box before this element's transforms without changing styles.
 // Ancestor transforms remain in place, just as they do in the reset/read path.
-export function readUntransformedRect(node: HTMLElement): DOMRect | undefined {
+export function readUntransformedRect(
+  node: HTMLElement,
+  ancestor?: DOMMatrix | null,
+): DOMRect | undefined {
+  if (ancestor === null) return
   let style = getComputedStyle(node)
   if (style.transformBox !== 'view-box' && style.transformBox !== 'border-box') return
   let own = readMatrix(style)
@@ -20,11 +24,13 @@ export function readUntransformedRect(node: HTMLElement): DOMRect | undefined {
     .translate(x + origin[0], y + origin[1])
     .multiply(own)
     .translate(-origin[0], -origin[1])
-  let ancestor = new DOMMatrix()
-  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-    let matrix = readMatrix(getComputedStyle(parent))
-    if (!matrix) return
-    ancestor = matrix.multiply(ancestor)
+  if (!ancestor) {
+    ancestor = new DOMMatrix()
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      let matrix = readMatrix(getComputedStyle(parent))
+      if (!matrix) return
+      ancestor = matrix.multiply(ancestor)
+    }
   }
   let natural = bounds(ancestor, width, height)
   let transformed = bounds(ancestor.multiply(own), width, height)
@@ -139,8 +145,8 @@ export function resetTransforms(node: HTMLElement) {
   }
 }
 
-export function measureUntransformed(node: HTMLElement) {
-  let measured = readUntransformedRect(node)
+export function measureUntransformed(node: HTMLElement, ancestor?: DOMMatrix | null) {
+  let measured = readUntransformedRect(node, ancestor)
   if (measured) return measured
   let restore = resetTransforms(node)
   try {
@@ -158,17 +164,26 @@ interface Point {
 // Convert movement between client coordinates and the element's 2D ancestor transforms.
 export function measureTransformSpace(node: HTMLElement, includeSelf = false) {
   let matrix = new DOMMatrix()
+  let exact = true
   for (
     let parent = includeSelf ? node : node.parentElement;
     parent;
     parent = parent.parentElement
   ) {
-    matrix = readTransformMatrix(getComputedStyle(parent)).multiply(matrix)
+    let style = getComputedStyle(parent)
+    let parentMatrix = readMatrix(style)
+    if (parentMatrix) {
+      matrix = parentMatrix.multiply(matrix)
+    } else {
+      exact = false
+      matrix = readTransformMatrix(style).multiply(matrix)
+    }
   }
   let { a, b, c, d } = matrix
   let determinant = a * d - b * c
   return {
     basis: [a, b, c, d],
+    ancestor: exact ? matrix : null,
     toLocal(point: Point): Point {
       if (Math.abs(determinant) < 0.000001) return { x: 0, y: 0 }
       return {

@@ -155,23 +155,13 @@ function startAnimation(
       if (property === 'translate' && registration && node instanceof HTMLElement) {
         let element = node
         let additive = options.composite !== 'replace'
-        let baseTranslate =
-          element.style.translate === '' &&
-          !registration.read('x') &&
-          !registration.read('y') &&
-          !registration.read('z')
-            ? getComputedStyle(element).translate
-            : element.style.translate || 'none'
-        // When authored translate is present and no drag offset is active, baseTranslate
-        // holds the element's natural CSS translate; replace targets subtract it so additive
-        // per-axis WAAPI animations still land on the authored translate.
         let activeOffset = {
           x: registration.read('x'),
           y: registration.read('y'),
           z: registration.read('z'),
         }
         let hasActiveOffset = Boolean(activeOffset.x || activeOffset.y || activeOffset.z)
-        let naturalTranslate = hasActiveOffset ? 'none' : baseTranslate
+        let naturalTranslate = hasActiveOffset ? 'none' : getComputedStyle(element).translate
         function resolveTranslate(text: string, isAdditive: boolean) {
           let position = resolveTranslation(element, text)
           let base = isAdditive

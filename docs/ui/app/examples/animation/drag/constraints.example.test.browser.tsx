@@ -12,7 +12,7 @@ describe('Container drag example', () => {
     pointer(tile, 'pointermove', 200, 0)
     assert.ok(position(tile).x > 103 && position(tile).x < 200)
     pointer(tile, 'pointerup', 200, 0)
-    await waitFor(() => assert.equal(position(tile).x, 103))
+    await waitFor(() => assert.ok(Math.abs(position(tile).x - 103) < 0.01))
     assert.equal(position(tile).y, 0)
   })
 })

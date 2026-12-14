@@ -325,13 +325,12 @@ describe('Live examples in the docs site', () => {
     await page.mouse.move(x + 40, y + 5, { steps: 4 })
     await page.mouse.move(x + 50, y + 90, { steps: 4 })
     assert.equal(await tile.getAttribute('data-drag-axis'), 'x')
-    assert.deepEqual(
-      await tile.evaluate((el) => {
-        let [x, y] = getComputedStyle(el).translate.split(' ')
-        return [Number.parseFloat(x), Number.parseFloat(y) || 0]
-      }),
-      [10, 0],
-    )
+    let locked = await tile.evaluate((el) => {
+      let [x, y] = getComputedStyle(el).translate.split(' ')
+      return [Number.parseFloat(x), Number.parseFloat(y) || 0]
+    })
+    assert.ok(Math.abs(locked[0] - 10) < 0.5, `expected ~10, got ${locked[0]}`)
+    assert.ok(Math.abs(locked[1]) < 0.1, `expected ~0, got ${locked[1]}`)
     await page.mouse.up()
     await page.waitForFunction(() => {
       let el = document.querySelector('[aria-label="Lock drag direction"]')

@@ -12,7 +12,7 @@ import {
 function measureCoordinateSpace(node: HTMLElement, includeSelf = false) {
   let space = measureTransformSpace(node, includeSelf)
   let [a, b, c, d] = space.basis
-  let box = includeSelf ? node.getBoundingClientRect() : measureUntransformed(node)
+  let box = includeSelf ? node.getBoundingClientRect() : measureUntransformed(node, space.ancestor)
   // Bounding rects report an axis-aligned envelope. Recover the transformed
   // top-left corner before converting points back into local coordinates.
   return {
@@ -481,11 +481,12 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
       let nextOffset = rawPosition()
       rebase(nextOffset.x - offset.x, nextOffset.y - offset.y)
     }
-    let geometryFrame = requestAnimationFrame(function measure() {
+    let geometryFrame = 0
+    function watchGeometry() {
       if (controller.signal.aborted) return
       if (dragging && node.isConnected) refreshSpace()
-      geometryFrame = requestAnimationFrame(measure)
-    })
+      geometryFrame = requestAnimationFrame(watchGeometry)
+    }
     function release(cancelled: boolean, sourceEvent?: Event, settling = true) {
       let time = sourceEvent?.timeStamp ?? performance.now()
       if (dragging && node.isConnected) refreshSpace()
@@ -573,6 +574,7 @@ const dragMixin = createMixin<HTMLElement, [options: DragOptions], ElementProps>
         stream.capture(node)
         node.setAttribute('data-dragging', '')
         if (axis) node.setAttribute('data-drag-axis', axis)
+        geometryFrame = requestAnimationFrame(watchGeometry)
       } else {
         refreshSpace()
         pointer = { x: move.clientX, y: move.clientY }

@@ -89,7 +89,9 @@ describe('Drag resistance and release', () => {
   it('provides a dismiss button independently of dragging', async (t) => {
     let result = await mount(t, <Example />)
     let card = element(result.container, 'article')
+    await finishAnimations(card)
     await result.act(() => button(result.container, 'Dismiss card').click())
+    await finishAnimations(card)
     await waitFor(() => assert.equal(card.isConnected, false))
   })
 })
