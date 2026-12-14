@@ -454,6 +454,29 @@ The `css(...)` call creates a generated class and static rule, and the element's
 it or when a variant map makes the supported choices clear. Keep named styles in the component's
 module, and extract when the second use appears.
 
+`css` also works as a template tag when you would rather write the rule in CSS syntax. The template
+is the body of the generated class, so nested selectors and `@media` rules go inside it:
+
+```tsx
+<a
+  href="/shows"
+  mix={css`
+    text-underline-offset: 3px;
+
+    &:hover {
+      text-decoration-thickness: 2px;
+    }
+  `}
+>
+  Upcoming shows
+</a>
+```
+
+Interpolated strings and numbers are inserted as written, so include units and interpolate only
+values you trust. Write declarations before nested rules, because browsers released before late
+2024 apply a declaration that follows a nested rule as if it came first. Standalone rules such as
+`@keyframes` and `@font-face` belong in a style object or a stylesheet.
+
 The `style` prop is better for values such as progress, coordinates, opacity, or transforms that
 can change on every update. Putting those values in `css(...)` would create another generated rule
 for each value.
