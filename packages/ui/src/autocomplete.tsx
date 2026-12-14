@@ -355,7 +355,7 @@ function AutocompleteProvider(
     }
 
     surfaceRef.style.minWidth = `${width}px`
-    surfaceRef.style.setProperty('--anchor-width', `${width}px`)
+    surfaceRef.style.setProperty('--autocomplete-input-width', `${width}px`)
   }
 
   function commitValue(nextValue: string, reason: AutocompleteValueChangeReason) {

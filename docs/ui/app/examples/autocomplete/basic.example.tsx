@@ -192,7 +192,7 @@ const styles = {
     },
   }),
   popover: css({
-    width: 'var(--anchor-width)',
+    width: 'var(--autocomplete-input-width)',
     maxWidth: 'calc(100vw - 32px)',
     margin: '-2px 0 0',
     padding: '8px 6px',

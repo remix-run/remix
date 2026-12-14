@@ -438,10 +438,11 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         </p>
         <h3 id="popover-reference">popover(options?)</h3>
         <p>
-          Synchronizes the popup minimum width and <code>--anchor-width</code> CSS variable to the
-          input, anchors it with optional <a href="/patterns/anchor">AnchorOptions</a> (defaulting
-          to <code>placement: 'bottom-start'</code> and <code>preferStablePlacement: true</code>),
-          and keeps clicks on the input and <code>clear()</code> inside the active session.
+          Synchronizes the popup minimum width and <code>--autocomplete-input-width</code> CSS
+          variable to the input, anchors it with optional{' '}
+          <a href="/patterns/anchor">AnchorOptions</a> (defaulting to{' '}
+          <code>placement: 'bottom-start'</code> and <code>preferStablePlacement: true</code>), and
+          keeps clicks on the input and <code>clear()</code> inside the active session.
         </p>
         <h3 id="list-reference">list()</h3>
         <ApiTable id="list-attributes" label="Attribute" typeLabel="Value">

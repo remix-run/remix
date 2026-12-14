@@ -278,7 +278,7 @@ const styles = {
   }),
   popover: css({
     boxSizing: 'border-box',
-    width: 'var(--anchor-width)',
+    width: 'var(--autocomplete-input-width)',
     margin: '-2px 0 0',
     border: '2px solid light-dark(#1A72FF, #6eaaff)',
     borderTop: '1px solid light-dark(#e8e8e8, #2d2d2d)',
