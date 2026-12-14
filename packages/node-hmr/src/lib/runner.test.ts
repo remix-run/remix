@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import { get, type IncomingMessage } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 import * as assert from '@remix-run/assert'
@@ -7,12 +8,122 @@ import { describe, it } from '@remix-run/test'
 import {
   buildChildProcessEnv,
   buildChildProcessArgs,
+  createBrowserHmrEventChannel,
   createFileChangeEventDeduper,
   getBrowserHmrFileEventsForWatchedFiles,
   getWatchedDirectoriesForFiles,
   normalizeBrowserHmrFilePath,
   resolveChokidarWatchOptions,
 } from './runner.ts'
+
+describe('createBrowserHmrEventChannel', () => {
+  it('sends comments every 30 seconds while preserving update delivery', async (t) => {
+    let timers = t.useFakeTimers()
+    let channel = await createBrowserHmrEventChannel({})
+    let response = await connectEventStream(channel.url)
+    let frames = readEventFrames(response)
+
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+
+      timers.advance(29_999)
+      channel.send({ type: 'browser:reload' })
+      assert.equal((await frames.next()).value, 'data: {"type":"browser:reload"}')
+
+      timers.advance(1)
+      channel.send({ type: 'browser:update', data: { version: 1 } })
+      assert.equal((await frames.next()).value, ': heartbeat')
+      assert.equal(
+        (await frames.next()).value,
+        'data: {"type":"browser:update","data":{"version":1}}',
+      )
+
+      timers.advance(30_000)
+      assert.equal((await frames.next()).value, ': heartbeat')
+    } finally {
+      response.destroy()
+      await channel.close()
+    }
+  })
+
+  it('clears a disconnected client timer without affecting other clients', async (t) => {
+    let timers = t.useFakeTimers()
+    let setInterval = t.mock.method(globalThis, 'setInterval')
+    let clearInterval = t.mock.method(globalThis, 'clearInterval')
+    let channel = await createBrowserHmrEventChannel({})
+    let first = await connectEventStream(channel.url)
+    let second = await connectEventStream(channel.url)
+    let firstFrames = readEventFrames(first)
+    let secondFrames = readEventFrames(second)
+
+    try {
+      assert.equal((await firstFrames.next()).value, ': connected')
+      assert.equal((await secondFrames.next()).value, ': connected')
+      let firstTimer = setInterval.mock.calls[0].result
+      let secondTimer = setInterval.mock.calls[1].result
+      assert.ok(firstTimer)
+      assert.ok(secondTimer)
+      assert.equal(firstTimer.hasRef(), false)
+      assert.equal(secondTimer.hasRef(), false)
+
+      first.destroy()
+      await t.waitFor(() => {
+        assert.equal(clearInterval.mock.calls.length, 1)
+      })
+      assert.equal(clearInterval.mock.calls[0].arguments[0], firstTimer)
+
+      timers.advance(30_000)
+      assert.equal((await secondFrames.next()).value, ': heartbeat')
+    } finally {
+      first.destroy()
+      second.destroy()
+      await channel.close()
+    }
+  })
+
+  it('clears client timers and ends streams when the channel closes', async (t) => {
+    let timers = t.useFakeTimers()
+    let setInterval = t.mock.method(globalThis, 'setInterval')
+    let clearInterval = t.mock.method(globalThis, 'clearInterval')
+    let channel = await createBrowserHmrEventChannel({})
+    let closed: Promise<void> | undefined
+    let response = await connectEventStream(channel.url)
+    let frames = readEventFrames(response)
+
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+      let heartbeat = setInterval.mock.calls[0].result
+      assert.ok(heartbeat)
+
+      await (closed = channel.close())
+      assert.ok(clearInterval.mock.calls.some((call) => call.arguments[0] === heartbeat))
+      timers.advance(60_000)
+      assert.deepEqual(await frames.next(), { value: undefined, done: true })
+    } finally {
+      response.destroy()
+      await (closed ?? channel.close())
+    }
+  })
+})
+
+async function connectEventStream(url: string): Promise<IncomingMessage> {
+  return await new Promise((resolve, reject) => {
+    get(url, resolve).on('error', reject)
+  })
+}
+
+async function* readEventFrames(response: IncomingMessage): AsyncGenerator<string> {
+  response.setEncoding('utf8')
+  let buffer = ''
+  for await (let chunk of response) {
+    buffer += chunk
+    let end: number
+    while ((end = buffer.indexOf('\n\n')) !== -1) {
+      yield buffer.slice(0, end)
+      buffer = buffer.slice(end + 2)
+    }
+  }
+}
 
 describe('buildChildProcessArgs', () => {
   it('preloads the node-hmr register hook after explicit child node options', () => {

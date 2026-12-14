@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/async-context-middleware",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Middleware for storing request context in AsyncLocalStorage",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -47,7 +47,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

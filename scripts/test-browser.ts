@@ -11,8 +11,6 @@ if (refs.length !== 0 && refs.length !== 2) {
 const rootDir = process.cwd()
 const workspaces = getWorkspaceInfos(rootDir).filter(
   (workspace) =>
-    // component-hmr coverage follows separately once its WebKit reload failures are fixed.
-    workspace.dir !== 'packages/component-hmr' &&
     workspace.scripts.includes('test') &&
     ['playwright.config.ts', 'playwright.config.js'].some((file) =>
       fs.existsSync(path.join(rootDir, workspace.dir, file)),
@@ -42,7 +40,9 @@ if (selectedWorkspaces.length === 0) {
   process.exit(0)
 }
 
-const args = ['--recursive', '--no-sort', '--workspace-concurrency=4', '--stream']
+// This script runs on 3-vCPU macOS runners, and each workspace already starts one test worker
+// per CPU. Running more workspaces at once oversubscribes the runner and causes e2e timeouts.
+const args = ['--recursive', '--no-sort', '--workspace-concurrency=2', '--stream']
 for (let workspace of selectedWorkspaces) {
   args.push('--filter', `./${workspace.dir}`)
 }

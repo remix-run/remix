@@ -444,6 +444,117 @@ describe('fs session storage', () => {
       new Error(`Path "${filePath}" is not a directory`),
     )
   })
+
+  it('deletes the original session file when destroyed after regenerateId(false)', async () => {
+    let storage = createFsSessionStorage(tmpDir)
+    let initial = await storage.read(null)
+    initial.set('user', 'alice')
+    let originalId = await storage.save(initial)
+    assert.ok(originalId)
+
+    let session = await storage.read(originalId)
+    session.regenerateId(false)
+    session.destroy()
+    assert.equal(await storage.save(session), '')
+
+    assert.deepEqual(await listEntries(tmpDir), [])
+    let afterDestroy = await storage.read(originalId)
+    assert.notEqual(afterDestroy.id, originalId)
+    assert.equal(afterDestroy.get('user'), undefined)
+  })
+
+  it(
+    'serializes file deletes with overlapping atomic replacements and reads',
+    { timeout: 5_000 },
+    async (t) => {
+      let storage = createFsSessionStorage(tmpDir)
+      let session = await storage.read(null)
+      session.set('count', 1)
+      let cookie = await storage.save(session)
+      assert.ok(cookie)
+
+      let writer = await storage.read(cookie)
+      let destroyer = await storage.read(cookie)
+      writer.set('count', 2)
+      destroyer.destroy()
+
+      let order: string[] = []
+      let renameStarted = Promise.withResolvers<void>()
+      let releaseRename = Promise.withResolvers<void>()
+      let originalRename = fsp.rename
+      let originalUnlink = fsp.unlink
+
+      t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+        order.push('rename:start')
+        renameStarted.resolve()
+        await releaseRename.promise
+        let result = await originalRename(...args)
+        order.push('rename:end')
+        return result
+      })
+      t.mock.method(fsp, 'unlink', async (...args: Parameters<typeof fsp.unlink>) => {
+        order.push('unlink:start')
+        let result = await originalUnlink(...args)
+        order.push('unlink:end')
+        return result
+      })
+      t.after(() => releaseRename.resolve())
+
+      let writeSave = storage.save(writer)
+      await renameStarted.promise
+
+      let deleteSave = storage.save(destroyer)
+      let readAfterDelete = storage.read(cookie)
+      // Give queued delete microtasks a chance to enter the queue before releasing rename
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.deepEqual(order, ['rename:start'])
+
+      releaseRename.resolve()
+      assert.equal(await writeSave, cookie)
+      assert.equal(await deleteSave, '')
+      assert.deepEqual(order, ['rename:start', 'rename:end', 'unlink:start', 'unlink:end'])
+
+      let readSession = await readAfterDelete
+      assert.notEqual(readSession.id, cookie)
+      assert.deepEqual(await listEntries(tmpDir), [])
+    },
+  )
+
+  it('recovers the per-file queue when a non-ENOENT unlink error occurs', async (t) => {
+    let storage = createFsSessionStorage(tmpDir)
+    let session = await storage.read(null)
+    session.set('count', 1)
+    let cookie = await storage.save(session)
+    assert.ok(cookie)
+
+    let destroyer = await storage.read(cookie)
+    destroyer.destroy()
+
+    let failure = Object.assign(new Error('Permission denied'), { code: 'EIO' })
+    let originalUnlink = fsp.unlink
+    let failOnce = true
+    t.mock.method(fsp, 'unlink', async (...args: Parameters<typeof fsp.unlink>) => {
+      if (failOnce) {
+        failOnce = false
+        throw failure
+      }
+      return originalUnlink(...args)
+    })
+
+    await assert.rejects(() => storage.save(destroyer), failure)
+
+    // Subsequent saves and deletes on the same file must still succeed
+    let writer = await storage.read(cookie)
+    writer.set('count', 2)
+    assert.equal(await storage.save(writer), cookie)
+    assert.equal((await storage.read(cookie)).get('count'), 2)
+
+    let secondDestroyer = await storage.read(cookie)
+    secondDestroyer.destroy()
+    assert.equal(await storage.save(secondDestroyer), '')
+    assert.deepEqual(await listEntries(tmpDir), [])
+  })
 })
 
 // Session files live one subdirectory deep, named by the hash of their ID.

@@ -149,7 +149,8 @@ The same `FormData` can carry an upload:
 
 ```ts
 let formData = new FormData();
-formData.set("cover", new File(["fake image bytes"], "cover.jpg", { type: "image/jpeg" }));
+let jpegHeader = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+formData.set("cover", new File([jpegHeader], "cover.jpg", { type: "image/jpeg" }));
 ```
 
 Pass that form directly as the request body. Do not set `Content-Type` yourself because `Request` adds the multipart boundary when it serializes the `FormData`.
@@ -315,7 +316,7 @@ describe("album editing", () => {
 
 The router and browser are cleaned up automatically. Database or file-storage fixtures created outside `t.serve(...)` still need their own cleanup.
 
-Keep validation statuses, redirects, and middleware branches in router tests. One representative end-to-end flow can prove that the form, pending state, POST, redirect, and rendered result work together without repeating every server-side case in Playwright.
+Keep validation statuses, redirects, and middleware branches in router tests. One representative end-to-end flow can prove that the form, POST, redirect, and rendered result work together without repeating every server-side case in Playwright.
 
 ### End to end tests for a SPA
 
