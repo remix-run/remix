@@ -36,18 +36,13 @@ export default function Example(handle: Handle) {
       <div
         mix={[
           styles.root,
-          autocomplete.onAutocompleteChange(async (event, signal) => {
+          autocomplete.onAutocompleteValueChange((event) => {
             value = event.value
-            if (event.reason === 'option-select') {
-              if (state.status === 'loading') {
-                state = { status: 'idle' }
-              }
-              void handle.update()
-              return
-            }
-
-            let query = event.value.trim()
-            if (event.reason === 'clear' || query === '') {
+            void handle.update()
+          }),
+          autocomplete.onAutocompleteQueryChange(async (event, signal) => {
+            let query = event.query.trim()
+            if (query === '') {
               state = { status: 'idle' }
               void handle.update()
               return

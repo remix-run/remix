@@ -4,8 +4,10 @@ import { createRoot, on, type Handle, type RemixNode } from '@remix-run/componen
 import { renderToString } from '@remix-run/component/server'
 
 import {
-  onAutocompleteChange,
-  type AutocompleteChangeEvent,
+  onAutocompleteQueryChange,
+  onAutocompleteValueChange,
+  type AutocompleteQueryChangeEvent,
+  type AutocompleteValueChangeEvent,
   type AutocompleteContextProps,
   type AutocompleteHandle,
   type AutocompleteHighlightChangeReason,
@@ -263,10 +265,10 @@ describe('autocomplete', () => {
   })
 
   it('loops keyboard navigation through the input and skips disabled options', async () => {
-    let changes: AutocompleteChangeEvent[] = []
+    let changes: AutocompleteValueChangeEvent[] = []
     let { container, root } = renderApp(
       <div
-        mix={onAutocompleteChange((event) => {
+        mix={onAutocompleteValueChange((event) => {
           changes.push(event)
         })}
       >
@@ -452,10 +454,10 @@ describe('autocomplete', () => {
   })
 
   it('selects an option on pointer click without blurring the input', async () => {
-    let changes: AutocompleteChangeEvent[] = []
+    let changes: AutocompleteValueChangeEvent[] = []
     let { container, root } = renderApp(
       <div
-        mix={onAutocompleteChange((event) => {
+        mix={onAutocompleteValueChange((event) => {
           changes.push(event)
         })}
       >
@@ -716,8 +718,8 @@ describe('autocomplete', () => {
 
       return () => (
         <div
-          mix={onAutocompleteChange((event) => {
-            if (event.reason !== 'input') return
+          mix={onAutocompleteQueryChange((event) => {
+            if (event.query === '') return
             void new Promise<string[]>((resolve) => {
               resolveFetch = resolve
             }).then((nextResults) => {
@@ -990,8 +992,8 @@ describe('autocomplete', () => {
       let results: string[] = []
       return () => (
         <div
-          mix={onAutocompleteChange((event) => {
-            if (event.reason !== 'input') return
+          mix={onAutocompleteQueryChange((event) => {
+            if (event.query === '') return
             void new Promise<string[]>((resolve) => {
               resolveFetch = resolve
             }).then((next) => {
@@ -1195,14 +1197,21 @@ describe('autocomplete', () => {
     expect(editableInput.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('keeps onQueryChange frozen while a selection closes and resets it to empty afterward', async (t) => {
+  it('keeps onQueryChange and onAutocompleteQueryChange frozen while a selection closes and resets afterward', async (t) => {
     let queries: string[] = []
+    let events: AutocompleteQueryChangeEvent[] = []
     let { container, root } = renderApp(
-      <FilterableAutocomplete
-        onQueryChange={(nextQuery) => {
-          queries.push(nextQuery)
-        }}
-      />,
+      <div
+        mix={onAutocompleteQueryChange((event) => {
+          events.push(event)
+        })}
+      >
+        <FilterableAutocomplete
+          onQueryChange={(nextQuery) => {
+            queries.push(nextQuery)
+          }}
+        />
+      </div>,
     )
     let input = getInput(container)
     let popover = container.querySelector<HTMLElement>('[data-testid="popover"]')
@@ -1235,6 +1244,7 @@ describe('autocomplete', () => {
     animation.finish()
     await animation.finished
     await t.waitFor(() => expect(queries).toEqual(['Re', '']))
+    expect(events.map((event) => event.query)).toEqual(['Re', ''])
   })
 
   it('lets host aria-autocomplete override the default list and both values', () => {

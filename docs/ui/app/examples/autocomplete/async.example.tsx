@@ -33,17 +33,9 @@ export default function AsyncAutocomplete(handle: Handle) {
         mix={[
           styles.theme,
           styles.root,
-          autocomplete.onAutocompleteChange(async (event, signal) => {
-            if (event.reason === 'option-select') {
-              if (state.status === 'loading') {
-                state = { status: 'idle' }
-                void handle.update()
-              }
-              return
-            }
-
-            let query = event.value.trim()
-            if (event.reason === 'clear' || query === '') {
+          autocomplete.onAutocompleteQueryChange(async (event, signal) => {
+            let query = event.query.trim()
+            if (query === '') {
               state = { status: 'idle' }
               void handle.update()
               return

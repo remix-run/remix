@@ -37,7 +37,7 @@ const anatomyCode = await highlightSource(`
         name="field-name"
         mix={[
           autocomplete.input(),
-          autocomplete.onAutocompleteChange((event) => {
+          autocomplete.onAutocompleteValueChange((event) => {
             saveValue(event.value, event.reason)
           }),
           css({
@@ -99,8 +99,11 @@ const eventsCode = await highlightSource(`
   <input
     mix={[
       autocomplete.input(),
-      autocomplete.onAutocompleteChange((event) => {
+      autocomplete.onAutocompleteValueChange((event) => {
         console.log(event.value, event.reason)
+      }),
+      autocomplete.onAutocompleteQueryChange(async (event, signal) => {
+        let results = await search(event.query, signal)
       }),
     ]}
   />
@@ -213,16 +216,16 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
         <p>
           Because filtering is owned by your component, server-backed search uses the same pattern
           as local filtering, including highlighting matched text in rendered options. Attach{' '}
-          <code>autocomplete.onAutocompleteChange(async (event, signal) =&gt; ...)</code> so Remix
-          aborts any pending debounce or in-flight request automatically when another change arrives
-          or when the component unmounts.
+          <code>autocomplete.onAutocompleteQueryChange(async (event, signal) =&gt; ...)</code> so
+          Remix aborts any pending debounce or in-flight request automatically when the query
+          changes or when the component unmounts, without triggering a request when an option is
+          selected.
         </p>
         <p>
-          Skip <code>event.reason === 'option-select'</code> so choosing a suggestion does not start
-          another request. Pass <code>announcement</code> on <code>autocomplete.Context</code> to
-          announce loading, result counts, empty results, or errors politely through an
-          always-mounted visually hidden live region, keeping visual indicators like an inline
-          spinner separate from screen-reader announcements.
+          Pass <code>announcement</code> on <code>autocomplete.Context</code> to announce loading,
+          result counts, empty results, or errors politely through an always-mounted visually hidden
+          live region, keeping visual indicators like an inline spinner separate from screen-reader
+          announcements.
         </p>
         <Example id="async-example" example={asyncExample} />
       </Section>
@@ -264,10 +267,12 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
       </Section>
       <Section id="events" title="Change events">
         <p>
-          <code>onAutocompleteChange()</code> listens for bubbling{' '}
-          <code>AutocompleteChangeEvent</code> events from the input or an ancestor. Each event
-          includes <code>value</code> and <code>reason</code> (<code>'input'</code>,{' '}
-          <code>'option-select'</code>, or <code>'clear'</code>).
+          <code>onAutocompleteValueChange()</code> listens for bubbling{' '}
+          <code>AutocompleteValueChangeEvent</code> events with <code>value</code> and{' '}
+          <code>reason</code> (<code>'input'</code>, <code>'option-select'</code>, or{' '}
+          <code>'clear'</code>). <code>onAutocompleteQueryChange()</code> listens for bubbling{' '}
+          <code>AutocompleteQueryChangeEvent</code> events with <code>query</code> and passes an
+          abort <code>signal</code> that cancels superseded async work automatically.
         </p>
         <CodeBlock html={eventsCode} />
       </Section>
@@ -465,14 +470,20 @@ export default function AutocompletePage(handle: Handle<PageProps>) {
           Clears the input value with reason <code>'clear'</code>, closes the popup, and keeps focus
           on the input. Automatically sets <code>hidden</code> when the value is empty.
         </p>
-        <h3 id="events-reference">onAutocompleteChange()</h3>
-        <ApiTable id="change-event-fields" label="Field">
+        <h3 id="value-change-reference">onAutocompleteValueChange()</h3>
+        <ApiTable id="value-change-event-fields" label="Field">
           <ApiEntry name="value" type="string">
             The updated input value.
           </ApiEntry>
           <ApiEntry name="reason" type="AutocompleteValueChangeReason">
             Why the value changed: <code>'input'</code>, <code>'option-select'</code>, or{' '}
             <code>'clear'</code>.
+          </ApiEntry>
+        </ApiTable>
+        <h3 id="query-change-reference">onAutocompleteQueryChange()</h3>
+        <ApiTable id="query-change-event-fields" label="Field">
+          <ApiEntry name="query" type="string">
+            The updated filter query.
           </ApiEntry>
         </ApiTable>
         <h3 id="types-reference">Types</h3>

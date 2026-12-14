@@ -50,20 +50,20 @@ export function TagAutocomplete(handle: Handle) {
 }
 ```
 
-Filtering is consumer-owned, so async server-side search can use `onAutocompleteChange` and its abort `signal` to cancel superseded requests automatically:
+Filtering is consumer-owned, so async server-side search can use `onAutocompleteQueryChange` and its abort `signal` to cancel superseded requests automatically:
 
 ```tsx
 <div
-  mix={autocomplete.onAutocompleteChange(async (event, signal) => {
-    if (event.reason === 'option-select') return
-    if (event.reason === 'clear' || event.value.trim() === '') {
+  mix={autocomplete.onAutocompleteQueryChange(async (event, signal) => {
+    let query = event.query.trim()
+    if (query === '') {
       state = { status: 'idle' }
       void handle.update()
       return
     }
     state = { status: 'loading' }
     void handle.update()
-    let results = await fetchSuggestions(event.value, signal)
+    let results = await fetchSuggestions(query, signal)
     if (signal.aborted) return
     state = { status: 'ready', results }
     void handle.update()
@@ -89,13 +89,18 @@ Filtering is consumer-owned, so async server-side search can use `onAutocomplete
 </div>
 ```
 
-Listen for bubbled value changes on an ancestor:
+Listen for bubbled value or query changes on an ancestor:
 
 ```tsx
 <div
-  mix={autocomplete.onAutocompleteChange((event) => {
-    console.log(event.value, event.reason)
-  })}
+  mix={[
+    autocomplete.onAutocompleteValueChange((event) => {
+      console.log(event.value, event.reason)
+    }),
+    autocomplete.onAutocompleteQueryChange((event) => {
+      console.log(event.query)
+    }),
+  ]}
 >
   {/* autocomplete */}
 </div>
@@ -152,9 +157,13 @@ Turns a `<button>` into a clear control that hides when `value === ''`, resets t
 
 Portals the popup surface into `document.body` (or a custom light-DOM `container`) while coordinating focus navigation. Keep `autocomplete.PopoverContext` inside it.
 
-### `onAutocompleteChange(handler)`
+### `onAutocompleteValueChange(handler)`
 
-Listens for bubbling `AutocompleteChangeEvent` (`rmx:autocomplete-change`) events with `event.value` and `event.reason` (`'input' | 'option-select' | 'clear'`).
+Listens for bubbling `AutocompleteValueChangeEvent` (`rmx:autocomplete-value-change`) events with `event.value` and `event.reason` (`'input' | 'option-select' | 'clear'`).
+
+### `onAutocompleteQueryChange(handler)`
+
+Listens for bubbling `AutocompleteQueryChangeEvent` (`rmx:autocomplete-query-change`) events with `event.query`, passing Remix's abort `signal` for async search cancellation.
 
 ## Behavior Notes
 
@@ -164,7 +173,7 @@ Listens for bubbling `AutocompleteChangeEvent` (`rmx:autocomplete-change`) event
 - `Enter` selects the highlighted option and prevents form submission. When no option is highlighted, `Enter` closes the popup without preventing default so forms submit normally.
 - Keyboard navigation and dismissal are ignored during IME composition.
 - If your suggestion list is static and does not filter as the user types, set `aria-autocomplete="none"` (or `"inline"` with `inlinePreview`) on the `<input>`.
-- Selecting an option reports `reason: 'option-select'` so async search handlers can avoid firing redundant requests.
+- Selecting an option fires `onValueChange` / `onAutocompleteValueChange` with `reason: 'option-select'`, while `onQueryChange` / `onAutocompleteQueryChange` stays unchanged during the close animation and resets to `''` once closed.
 
 ## When To Use Something Else
 

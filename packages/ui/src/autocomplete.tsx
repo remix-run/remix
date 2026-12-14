@@ -18,7 +18,8 @@ import * as listbox from './listbox.ts'
 import * as popover from './popover.ts'
 import type { AnchorOptions } from './anchor.ts'
 
-const AUTOCOMPLETE_CHANGE_EVENT = 'rmx:autocomplete-change' as const
+const AUTOCOMPLETE_VALUE_CHANGE_EVENT = 'rmx:autocomplete-value-change' as const
+const AUTOCOMPLETE_QUERY_CHANGE_EVENT = 'rmx:autocomplete-query-change' as const
 
 export type AutocompleteAutoHighlight = boolean | 'always'
 
@@ -44,25 +45,40 @@ export type AutocompleteOpenChangeReason =
   | 'disabled'
   | 'programmatic'
 
-type AutocompleteChangeHandler<target extends HTMLElement> = (
-  event: Dispatched<AutocompleteChangeEvent, target>,
+type AutocompleteValueChangeHandler<target extends HTMLElement> = (
+  event: Dispatched<AutocompleteValueChangeEvent, target>,
+  signal: AbortSignal,
+) => void | Promise<void>
+
+type AutocompleteQueryChangeHandler<target extends HTMLElement> = (
+  event: Dispatched<AutocompleteQueryChangeEvent, target>,
   signal: AbortSignal,
 ) => void | Promise<void>
 
 declare global {
   interface HTMLElementEventMap {
-    [AUTOCOMPLETE_CHANGE_EVENT]: AutocompleteChangeEvent
+    [AUTOCOMPLETE_VALUE_CHANGE_EVENT]: AutocompleteValueChangeEvent
+    [AUTOCOMPLETE_QUERY_CHANGE_EVENT]: AutocompleteQueryChangeEvent
   }
 }
 
-export class AutocompleteChangeEvent extends Event {
+export class AutocompleteValueChangeEvent extends Event {
   readonly reason: AutocompleteValueChangeReason
   readonly value: string
 
   constructor({ reason, value }: { reason: AutocompleteValueChangeReason; value: string }) {
-    super(AUTOCOMPLETE_CHANGE_EVENT, { bubbles: true })
+    super(AUTOCOMPLETE_VALUE_CHANGE_EVENT, { bubbles: true })
     this.reason = reason
     this.value = value
+  }
+}
+
+export class AutocompleteQueryChangeEvent extends Event {
+  readonly query: string
+
+  constructor({ query }: { query: string }) {
+    super(AUTOCOMPLETE_QUERY_CHANGE_EVENT, { bubbles: true })
+    this.query = query
   }
 }
 
@@ -211,6 +227,7 @@ function AutocompleteProvider(
 
     query = nextQuery
     handle.props.onQueryChange?.(nextQuery)
+    ;(inputRef ?? surfaceRef)?.dispatchEvent(new AutocompleteQueryChangeEvent({ query: nextQuery }))
   }
 
   function flushPendingQueryReset() {
@@ -350,7 +367,7 @@ function AutocompleteProvider(
     if (previousValue !== nextValue) {
       handle.props.onValueChange?.(nextValue, reason)
       ;(inputRef ?? surfaceRef)?.dispatchEvent(
-        new AutocompleteChangeEvent({ reason, value: nextValue }),
+        new AutocompleteValueChangeEvent({ reason, value: nextValue }),
       )
     }
   }
@@ -1267,11 +1284,18 @@ export const list = listMixin
 export const option = optionMixin
 export { popoverMixin as popover }
 
-export function onAutocompleteChange<target extends HTMLElement>(
-  handler: AutocompleteChangeHandler<target>,
+export function onAutocompleteValueChange<target extends HTMLElement>(
+  handler: AutocompleteValueChangeHandler<target>,
   captureBoolean?: boolean,
-): ReturnType<typeof on<target, typeof AUTOCOMPLETE_CHANGE_EVENT>> {
-  return on(AUTOCOMPLETE_CHANGE_EVENT, handler, captureBoolean)
+): ReturnType<typeof on<target, typeof AUTOCOMPLETE_VALUE_CHANGE_EVENT>> {
+  return on(AUTOCOMPLETE_VALUE_CHANGE_EVENT, handler, captureBoolean)
+}
+
+export function onAutocompleteQueryChange<target extends HTMLElement>(
+  handler: AutocompleteQueryChangeHandler<target>,
+  captureBoolean?: boolean,
+): ReturnType<typeof on<target, typeof AUTOCOMPLETE_QUERY_CHANGE_EVENT>> {
+  return on(AUTOCOMPLETE_QUERY_CHANGE_EVENT, handler, captureBoolean)
 }
 
 /** Options for rendering the autocomplete surface outside its authored DOM ancestors. */
