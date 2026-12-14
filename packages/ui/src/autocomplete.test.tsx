@@ -187,6 +187,7 @@ describe('autocomplete', () => {
     expect(new FormData(form).get('framework')).toBe('Remix')
     expect(api?.value).toBe('Remix')
     expect(api?.isOpen).toBe(false)
+    expect(api?.listId).toBe(getListbox(container).id)
 
     await api?.open('first')
     await settle(root)

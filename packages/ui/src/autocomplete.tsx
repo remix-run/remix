@@ -84,8 +84,8 @@ export class AutocompleteQueryChangeEvent extends Event {
 
 export interface AutocompleteHandle {
   readonly activeOptionId: string | null
-  readonly id: string
   readonly isOpen: boolean
+  readonly listId: string
   readonly value: string
   close: () => void
   open: (strategy?: AutocompleteOpenStrategy) => Promise<void>
@@ -773,11 +773,11 @@ function AutocompleteProvider(
     get activeOptionId() {
       return activeId ?? null
     },
-    get id() {
-      return listId
-    },
     get isOpen() {
       return getOpen()
+    },
+    get listId() {
+      return listId
     },
     get value() {
       return getValue()
