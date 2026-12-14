@@ -245,56 +245,37 @@ function Clock(handle: Handle) {
 
 Use `handle.signal` for work started this way, because it's only aborted when the component is removed. Pass it to `fetch()` for a one-time load that later renders shouldn't cancel.
 
-Queue a task from render when work depends on props. A task's signal is aborted when the component renders again or is removed, so a slow request using that signal can keep restarting during renders with the same props. For a request keyed by `userId`, keep its own controller and start a new request when that ID changes:
+Queue a task from render when post-commit DOM work depends on props. Guard it with the prop value it depends on so unrelated renders don't re-run it:
 
 ```tsx
-import type { Handle } from 'remix/component'
+import { ref, type Handle } from 'remix/component'
 
-function UserCard(handle: Handle<{ userId: string }>) {
-  let user: { name: string } | undefined
-  let error: string | undefined
-  let loadedId: string | undefined
-  let requestedId: string | undefined
-  let controller: AbortController | undefined
-
-  handle.signal.addEventListener('abort', () => controller?.abort(), { once: true })
+function ErrorSummary(handle: Handle<{ error?: string }>) {
+  let banner: HTMLDivElement | undefined
+  let lastError: string | undefined
 
   return () => {
-    let { userId } = handle.props
-    let loading = userId !== loadedId
+    let { error } = handle.props
 
-    if (userId !== requestedId) {
-      handle.queueTask(async (taskSignal) => {
-        if (taskSignal.aborted || userId === requestedId) return
-
-        requestedId = userId
-        controller?.abort()
-        controller = new AbortController()
-        let { signal } = controller
-
-        try {
-          let response = await fetch(`/api/users/${userId}`, { signal })
-          let data = await response.json()
-          if (signal.aborted) return
-          user = data
-          error = undefined
-        } catch (caught) {
-          if (signal.aborted) return
-          error = caught instanceof Error ? caught.message : 'Failed to load user'
-        }
-        loadedId = userId
-        handle.update()
+    if (error && error !== lastError) {
+      handle.queueTask((signal) => {
+        if (signal.aborted) return
+        banner?.focus()
       })
     }
+    lastError = error
 
-    if (loading) return <p>Loading…</p>
-    if (error) return <p role="alert">{error}</p>
-    return <p>{user?.name}</p>
+    if (!error) return null
+    return (
+      <div mix={ref((node) => (banner = node))} role="alert" tabIndex={-1}>
+        {error}
+      </div>
+    )
   }
 }
 ```
 
-The task's signal guards the start of work after commit. The request uses its own signal, so renders for the same `userId` leave it running. Starting a request for a different ID aborts the previous one, and `handle.signal` aborts it when the component is removed. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
+A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
 
 ### Abort Signals
 
