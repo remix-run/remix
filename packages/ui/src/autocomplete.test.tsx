@@ -1252,6 +1252,50 @@ describe('autocomplete', () => {
     expect(signals[1].aborted).toBe(true)
   })
 
+  it('clamps keyboard navigation at the first and last enabled options when loopFocus is false', async () => {
+    let { container, root } = renderApp(
+      <FilterableAutocomplete
+        items={[{ value: 'Remix' }, { disabled: true, value: 'Archived' }, { value: 'React' }]}
+        loopFocus={false}
+        openOnInputClick
+      />,
+    )
+    let input = getInput(container)
+    input.focus()
+    input.click()
+    await settle(root)
+
+    let remix = getOptionByText(container, 'Remix')
+    let react = getOptionByText(container, 'React')
+    ok(remix && react)
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBe(remix.id)
+
+    // ArrowUp on first option stays on first option instead of looping to input
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBe(remix.id)
+
+    // ArrowDown to last enabled option, then ArrowDown again stays on last option
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
+
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    )
+    await settle(root)
+    expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
+  })
+
   it('lets host aria-autocomplete override the default list and both values', () => {
     let inline = renderApp(
       <autocomplete.Context inlinePreview>

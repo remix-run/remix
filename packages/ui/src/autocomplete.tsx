@@ -99,6 +99,7 @@ export interface AutocompleteContextProps {
   defaultValue?: string
   disabled?: boolean
   inlinePreview?: boolean
+  loopFocus?: boolean
   onHighlightChange?: (value: string | null, reason: AutocompleteHighlightChangeReason) => void
   onOpenChange?: (open: boolean, reason: AutocompleteOpenChangeReason) => void
   onQueryChange?: (query: string, signal: AbortSignal) => void | Promise<void>
@@ -612,18 +613,26 @@ function AutocompleteProvider(
       return
     }
 
+    let loopFocus = handle.props.loopFocus !== false
     let currentIndex =
       activeValue === null ? -1 : enabledOptions.findIndex((option) => option.value === activeValue)
-    let nextOption =
-      direction === 'next'
-        ? currentIndex === enabledOptions.length - 1
-          ? null
-          : enabledOptions[currentIndex + 1]
-        : currentIndex === -1
-          ? enabledOptions[enabledOptions.length - 1]
-          : currentIndex === 0
-            ? null
-            : enabledOptions[currentIndex - 1]
+    let nextOption: listbox.ListboxRegisteredOption | null
+
+    if (direction === 'next') {
+      if (currentIndex === enabledOptions.length - 1) {
+        if (!loopFocus) return
+        nextOption = null
+      } else {
+        nextOption = enabledOptions[currentIndex + 1]
+      }
+    } else if (currentIndex === -1) {
+      nextOption = enabledOptions[enabledOptions.length - 1]
+    } else if (currentIndex === 0) {
+      if (!loopFocus) return
+      nextOption = null
+    } else {
+      nextOption = enabledOptions[currentIndex - 1]
+    }
 
     setKeyboardHighlight(nextOption)
     void handle.update()
