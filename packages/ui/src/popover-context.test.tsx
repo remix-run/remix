@@ -5,6 +5,7 @@ import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
 import * as menu from './menu.tsx'
 import * as select from './select.tsx'
+import * as autocomplete from './autocomplete.tsx'
 import * as combobox from './combobox.tsx'
 
 let roots: ReturnType<typeof createRoot>[] = []
@@ -126,6 +127,43 @@ describe('pattern popover contexts', () => {
     expect(document.activeElement).toBe(get('#first'))
   })
 
+  it('keeps autocomplete input focus while connecting its portaled list to the modal', async () => {
+    let root = render(
+      <Modal>
+        <autocomplete.Context>
+          <input id="input" aria-label="Autocomplete" mix={autocomplete.input()} />
+          <Portal>
+            <autocomplete.PopoverContext>
+              <div id="popup" mix={autocomplete.popover()}>
+                <div id="list" mix={autocomplete.list()}>
+                  <div mix={autocomplete.option({ value: 'Option A' })}>Option A</div>
+                </div>
+              </div>
+            </autocomplete.PopoverContext>
+          </Portal>
+        </autocomplete.Context>
+      </Modal>,
+    )
+    await settle(root)
+    get('#input').focus()
+    get('#input').dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    await settle(root)
+    expect(get('#popup').hasAttribute('data-open')).toBe(true)
+    expect(document.activeElement).toBe(get('#input'))
+    expect(get('#popup').closest('[inert]')).toBe(null)
+    let after = get('#popup').nextElementSibling
+    if (!(after instanceof HTMLElement)) throw new Error('Missing popup boundary')
+    get('#list').focus()
+    after.focus()
+    expect(document.activeElement).toBe(get('#first'))
+  })
+
   it('keeps combobox input focus while connecting its portaled list to the modal', async () => {
     let root = render(
       <Modal>
@@ -194,6 +232,16 @@ describe('required surface contexts', () => {
         </popover.Context>
       </select.Context>,
       'select.popover() requires a matching select.PopoverContext ancestor',
+    )
+  })
+
+  it('rejects an autocomplete without its popover context', (t) => {
+    t.mock.method(console, 'error', () => {})
+    expectContextError(
+      <autocomplete.Context>
+        <div mix={autocomplete.popover()} />
+      </autocomplete.Context>,
+      'autocomplete.popover() requires a matching autocomplete.PopoverContext ancestor',
     )
   })
 
