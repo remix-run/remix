@@ -108,6 +108,8 @@ export async function navigate(href: string, options?: NavigationOptions) {
   }
 
   let transition = navigation.navigate(href, { state, history: options?.history })
+  // Only `finished` is marked handled by the Navigation API; suppress unhandled `committed` rejections.
+  void transition.committed?.catch(() => {})
   await transition.finished
 }
 

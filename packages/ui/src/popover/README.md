@@ -80,6 +80,7 @@ Turns the host into the controlled popover surface.
 - Restores focus to the registered hide target unless `restoreFocusOnHide: false` or focus has already moved outside the popover and its nested surfaces.
 - Accepts `closeOnAnchorClick: false` when the anchor must stay interactive while open.
 - Ignores the `click` of a press that started inside the surface, or before the surface opened. A popover opened on press therefore isn't dismissed when the mouse is released outside it.
+- Accepts `ignoreOutsideClick: (target: Node) => boolean` to return `true` for additional controls (such as sibling trigger or clear buttons) whose clicks should not dismiss the popover.
 
 Apply this to the actual floating root, not a nested child.
 

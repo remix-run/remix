@@ -828,6 +828,27 @@ describe('press DOM events', () => {
     expect(log).toEqual(['child', 'click'])
   })
 
+  it('tracks presses independently on sibling buttons', () => {
+    let log: string[] = []
+    let container = renderApp(
+      <div>
+        <button id="first" mix={press()} />
+        <button id="second" mix={press()} />
+      </div>,
+    )
+    let first = container.querySelector('#first')
+    let second = container.querySelector('#second')
+    if (!first || !second) throw new Error('Missing buttons')
+    first.addEventListener('rmx:press-start', () => log.push('first:start'))
+    first.addEventListener('rmx:press-end', () => log.push('first:end'))
+    second.addEventListener('rmx:press-start', () => log.push('second:start'))
+    second.addEventListener('rmx:press-end', () => log.push('second:end'))
+
+    mouseClick(first)
+    mouseClick(second)
+    expect(log).toEqual(['first:start', 'first:end', 'second:start', 'second:end'])
+  })
+
   it('emits once when press and repeated longPress mixins share a host', async (t) => {
     let timers = t.useFakeTimers()
     let log: string[] = []

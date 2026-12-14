@@ -1,5 +1,5 @@
 import { createMixin, on } from '@remix-run/component'
-import type { Dispatched, ElementProps, MixinHandle } from '@remix-run/component'
+import type { Dispatched, ElementProps } from '@remix-run/component'
 
 import { DISABLED, isPlainPress, isOtherLabelContent } from './lib/interaction.ts'
 
@@ -317,7 +317,7 @@ type PressHost = {
 }
 
 const pressHosts = new WeakMap<HTMLElement, PressHost>()
-const pressOwners = new WeakMap<MixinHandle<HTMLElement>['element'], PressHost>()
+const pressOwners = new Map<string, PressHost>()
 const pressInputs = new WeakSet<Event>()
 
 function commitHost(host: PressHost) {
@@ -353,48 +353,51 @@ function begin(event: PointerEvent | KeyboardEvent, node: HTMLElement) {
 function detection<args extends unknown[]>(
   read: (...args: [...args, ElementProps]) => Registration,
 ) {
-  return createMixin<HTMLElement, args, ElementProps>((handle) => {
-    let owner = pressOwners.get(handle.element)
-    if (!owner) {
-      owner = {
-        registrations: new Set(),
-        durations: new Map(),
-        controller: new AbortController(),
-        state: {},
+  return createMixin<HTMLElement, args, ElementProps>(
+    (handle) => {
+      let owner = pressOwners.get(handle.id)
+      if (!owner) {
+        owner = {
+          registrations: new Set(),
+          durations: new Map(),
+          controller: new AbortController(),
+          state: {},
+        }
+        pressOwners.set(handle.id, owner)
       }
-      pressOwners.set(handle.element, owner)
-    }
-    let host = owner
-    let registration: Registration = {}
-    host.registrations.add(registration)
-    handle.signal.addEventListener('abort', () => {
-      host.registrations.delete(registration)
-      if (!host.registrations.size) {
-        host.controller.abort()
-        pressOwners.delete(handle.element)
-        if (host.node && pressHosts.get(host.node) === host) pressHosts.delete(host.node)
+      let host = owner
+      let registration: Registration = {}
+      host.registrations.add(registration)
+      handle.signal.addEventListener('abort', () => {
+        host.registrations.delete(registration)
+        if (!host.registrations.size) {
+          host.controller.abort()
+          pressOwners.delete(handle.id)
+          if (host.node && pressHosts.get(host.node) === host) pressHosts.delete(host.node)
+        }
+      })
+      handle.addEventListener('insert', ({ node }) => {
+        if (!host.node) {
+          host.node = node
+          pressHosts.set(node, host)
+        }
+        commitHost(host)
+      })
+      handle.addEventListener('commit', () => commitHost(host))
+      // End the press while the host's DOM event listeners are still attached.
+      handle.addEventListener('beforeRemove', () => host.state.cancel?.())
+      return (...args) => {
+        registration.duration = read(...args).duration
+        if (!host.pending || host.pending.includes(registration)) host.pending = []
+        host.pending.push(registration)
+        return [
+          on('pointerdown', (event) => begin(event, event.currentTarget)),
+          on('keydown', (event) => begin(event, event.currentTarget)),
+        ]
       }
-    })
-    handle.addEventListener('insert', ({ node }) => {
-      if (!host.node) {
-        host.node = node
-        pressHosts.set(node, host)
-      }
-      commitHost(host)
-    })
-    handle.addEventListener('commit', () => commitHost(host))
-    // End the press while the host's DOM event listeners are still attached.
-    handle.addEventListener('beforeRemove', () => host.state.cancel?.())
-    return (...args) => {
-      registration.duration = read(...args).duration
-      if (!host.pending || host.pending.includes(registration)) host.pending = []
-      host.pending.push(registration)
-      return [
-        on('pointerdown', (event) => begin(event, event.currentTarget)),
-        on('keydown', (event) => begin(event, event.currentTarget)),
-      ]
-    }
-  })
+    },
+    { ssr: false },
+  )
 }
 
 /**

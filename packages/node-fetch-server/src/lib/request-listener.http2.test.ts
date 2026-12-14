@@ -217,6 +217,50 @@ describe('HTTP/2 request authority', () => {
   })
 })
 
+describe('HTTP/2 request bodies', () => {
+  it('reads POST request bodies directly over HTTP/2', async (t) => {
+    let server = http2.createServer()
+    server.on(
+      'request',
+      createRequestListener(async (request) => {
+        let payload = (await request.json()) as { hello: string }
+        return Response.json({ echoed: payload.hello })
+      }),
+    )
+    let client: http2.ClientHttp2Session | undefined
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(async () => {
+      client?.destroy()
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    })
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+
+    client = http2.connect(`http://127.0.0.1:${address.port}`)
+
+    let req = client.request({
+      ':method': 'POST',
+      ':scheme': 'http',
+      ':path': '/echo',
+      'content-type': 'application/json',
+    })
+    let status: number | undefined
+    req.on('response', (headers) => {
+      status = headers[':status']
+    })
+    req.setEncoding('utf8')
+    req.end(JSON.stringify({ hello: 'h2-direct' }))
+
+    let body = ''
+    for await (let chunk of req) body += chunk
+    assert.equal(status, 200)
+    assert.deepEqual(JSON.parse(body), { echoed: 'h2-direct' })
+  })
+})
+
 async function sendRequest(
   t: TestContext,
   handler: FetchHandler,

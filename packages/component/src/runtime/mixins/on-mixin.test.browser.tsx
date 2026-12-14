@@ -368,6 +368,36 @@ describe('on mixin', () => {
     await Promise.resolve()
   })
 
+  it('passes an AbortSignal to rest-arg handlers and aborts on unmount', () => {
+    let receivedSignal: AbortSignal | undefined
+    let container = document.createElement('div')
+    let root = createRoot(container)
+
+    root.render(
+      <button
+        mix={[
+          on('click', (...args) => {
+            receivedSignal = args[1]
+          }),
+        ]}
+      >
+        click
+      </button>,
+    )
+    root.flush()
+
+    let button = container.querySelector('button')
+    invariant(button)
+    button.click()
+    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    expect(receivedSignal!.aborted).toBe(false)
+
+    root.render(null)
+    root.flush()
+    expect(receivedSignal!.aborted).toBe(true)
+    root.dispose()
+  })
+
   // Type-only test; skip but do not delete
   it.skip('infers types in jsx for `event`, `event.currentTarget`, and `signal`', () => {
     type AccordionChangeHandler<target extends HTMLElement> = (
