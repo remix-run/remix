@@ -511,6 +511,10 @@ describe('compressResponse()', () => {
     assert.equal(result.status, 406)
     assert.equal(result.statusText, 'Not Acceptable')
     assert.equal(result.headers.get('Vary'), 'Cookie, Accept-Encoding')
+    assert.equal(
+      await result.text(),
+      "Only 'gzip', 'deflate', 'br', 'identity' encodings are supported",
+    )
   })
 
   it('handles wildcard with quality factor', async () => {
@@ -588,6 +592,7 @@ describe('compressResponse()', () => {
     // Wildcard *;q=0 also rejects identity, so should return 406 per RFC 7231
     assert.equal(result.status, 406)
     assert.equal(result.statusText, 'Not Acceptable')
+    assert.equal(await result.text(), "Only 'br', 'deflate', 'identity' encodings are supported")
   })
 
   it('allows identity when wildcard rejects compression but identity is explicit', async () => {

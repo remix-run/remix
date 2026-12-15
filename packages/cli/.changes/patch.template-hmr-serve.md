@@ -1,0 +1,1 @@
+Apps created with `remix new` now start their HMR proxy server in `hmr.ts` with `serve()` from `remix/node-fetch-server`, matching `server.ts`, and forward the bound proxy port via `HMR_PROXY_PORT` when `PORT=0` is used.

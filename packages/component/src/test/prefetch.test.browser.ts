@@ -601,6 +601,42 @@ describe('prefetch', () => {
     expect(prefetchFrame).toHaveBeenCalledTimes(1)
   })
 
+  it('prefetches a changed destination when pressed after hover intent completes', async (t) => {
+    let timers = t.useFakeTimers()
+    let prefetchFrame = mock.fn()
+    startTestPrefetching(t, prefetchFrame)
+    let anchor = createIntentLink('/products/shirt')
+
+    movePointer(document.body, anchor)
+    timers.advance(150)
+    expect(prefetchFrame).toHaveBeenCalledTimes(1)
+
+    anchor.href = '/products/shirt#reviews'
+    press(anchor)
+    expect(prefetchFrame).toHaveBeenCalledTimes(1)
+
+    anchor.href = '/products/hat'
+    press(anchor)
+    expect(prefetchFrame).toHaveBeenCalledTimes(2)
+    expectPrefetchCall(prefetchFrame, anchor.href, { element: anchor })
+  })
+
+  it('prefetches when pressed after an initially ineligible intent link becomes eligible', async (t) => {
+    let timers = t.useFakeTimers()
+    let prefetchFrame = mock.fn()
+    startTestPrefetching(t, prefetchFrame)
+    let anchor = createIntentLink(location.href)
+
+    movePointer(document.body, anchor)
+    timers.advance(150)
+    expect(prefetchFrame).not.toHaveBeenCalled()
+
+    anchor.href = '/products/hat'
+    press(anchor)
+    expect(prefetchFrame).toHaveBeenCalledTimes(1)
+    expectPrefetchCall(prefetchFrame, anchor.href, { element: anchor })
+  })
+
   it('prefetches on an early press without repeating after the hover or focus delay', async (t) => {
     let timers = t.useFakeTimers()
     let prefetchFrame = mock.fn()
@@ -949,6 +985,39 @@ describe('prefetch', () => {
       expect(await readIntersection(anchor)).toBe(true)
       expect(prefetchFrame).toHaveBeenCalledTimes(4)
       expectPrefetchCall(prefetchFrame, anchor.href, { element: anchor })
+    })
+
+    it('prefetches visible viewport links once their named target frame registers', async (t) => {
+      let prefetchFrame = mock.fn()
+      let anchor = createViewportLink('/products/shirt')
+      anchor.setAttribute('data-rmx-target', 'details')
+      document.body.innerHTML = await drain(
+        renderToStream(jsx(Frame, { name: 'host', src: '/host' }), {
+          resolveFrame: () => 'Empty host',
+        }),
+      )
+      document.body.append(anchor)
+      let app = run({
+        loadModule: mock.fn(),
+        prefetch: prefetchFrame,
+        resolveFrame: () =>
+          drain(
+            renderToStream(jsx(Frame, { name: 'details', src: '/initial-details' }), {
+              resolveFrame: () => 'Initial frame',
+            }),
+          ),
+      })
+      t.after(() => app.dispose())
+      await app.ready()
+
+      expect(await readIntersection(anchor)).toBe(true)
+      expect(prefetchFrame).not.toHaveBeenCalled()
+
+      await app.frames.get('host')?.reload()
+      expect(app.frames.get('details')).toBeDefined()
+      expect(await readIntersection(anchor)).toBe(true)
+      expect(prefetchFrame).toHaveBeenCalledTimes(1)
+      expectPrefetchCall(prefetchFrame, anchor.href, { target: 'details', element: anchor })
     })
 
     it('prefetches existing links only when they enter the viewport', async (t) => {
@@ -1358,6 +1427,40 @@ describe('anchor prefetch ownership', () => {
       element: anchor,
     })
     expect(signals[2].aborted).toBe(false)
+  })
+
+  it('cancels in-flight named-frame callers when their target frame unmounts', async (t) => {
+    let callerSignal: AbortSignal | undefined
+    let anchor = createIntentLink('/products/shirt')
+    anchor.setAttribute('data-rmx-target', 'details')
+    document.body.innerHTML = await drain(
+      renderToStream(jsx(Frame, { name: 'host', src: '/host' }), {
+        resolveFrame: () =>
+          drain(
+            renderToStream(jsx(Frame, { name: 'details', src: '/initial-details' }), {
+              resolveFrame: () => 'Initial frame',
+            }),
+          ),
+      }),
+    )
+    document.body.append(anchor)
+    let app = run({
+      loadModule: mock.fn(),
+      prefetch(_src, options) {
+        callerSignal = options?.signal
+      },
+      resolveFrame: () => 'Empty host',
+    })
+    t.after(() => app.dispose())
+    await app.ready()
+
+    expect(app.frames.get('details')).toBeDefined()
+    prefetch(anchor)
+    expect(callerSignal?.aborted).toBe(false)
+
+    await app.frames.get('host')?.reload()
+    expect(app.frames.get('details')).toBeUndefined()
+    expect(callerSignal?.aborted).toBe(true)
   })
 
   it('cancels callers when their anchors become ineligible', async (t) => {
@@ -2238,6 +2341,72 @@ describe('defaultPrefetch overrides', () => {
     expect(parsed.sort()).toEqual(['/first', '/second'])
     expect(origins.get('/first')).toBe(firstElement)
     expect(origins.get('/second')).toBe(secondElement)
+  })
+
+  it('does not rejoin an unrelated later fetch for a nested frame already visited in the same traversal', async (t) => {
+    startTestPrefetching(t)
+    let firstSharedProcessing = Promise.withResolvers<void>()
+    let releaseFirstShared = Promise.withResolvers<void>()
+    let secondSharedStarted = Promise.withResolvers<void>()
+    let releaseSibling = Promise.withResolvers<void>()
+    let secondShared = Promise.withResolvers<Response>()
+    t.after(() => {
+      releaseFirstShared.resolve()
+      releaseSibling.resolve()
+      secondShared.resolve(htmlResponse('Second shared'))
+    })
+    let sharedCalls = 0
+    let overrides: DefaultPrefetchOverrides = {
+      async fetch(url) {
+        let pathname = new URL(url).pathname
+        if (pathname === '/root') {
+          return htmlResponse(
+            `<script id="rmx-data" type="application/json">${JSON.stringify({
+              f: { a: { src: '/shared' }, b: { src: '/sibling' } },
+            })}</script>`,
+          )
+        }
+        if (pathname === '/sibling') {
+          await releaseSibling.promise
+          return htmlResponse(
+            `<script id="rmx-data" type="application/json">${JSON.stringify({
+              f: { a: { src: '/shared' } },
+            })}</script>`,
+          )
+        }
+        if (pathname === '/shared') {
+          sharedCalls++
+          if (sharedCalls === 1) return htmlResponse('First shared')
+          secondSharedStarted.resolve()
+          return secondShared.promise
+        }
+        return htmlResponse('Other')
+      },
+      async processFrame(prefetchReferences, context) {
+        let pathname = new URL(context.src).pathname
+        if (pathname === '/shared' && sharedCalls === 1) {
+          firstSharedProcessing.resolve()
+          await releaseFirstShared.promise
+          return
+        }
+        await prefetchReferences({ frames: context.frames })
+      },
+    }
+
+    let firstRoot = defaultPrefetch('/root', undefined, overrides)
+    await firstSharedProcessing.promise
+    let firstSharedDone = defaultPrefetch('/shared', undefined, overrides)
+    releaseFirstShared.resolve()
+    await firstSharedDone
+
+    let secondRoot = defaultPrefetch('/shared', undefined, overrides)
+    await secondSharedStarted.promise
+    releaseSibling.resolve()
+    await firstRoot
+    expect(sharedCalls).toBe(2)
+
+    secondShared.resolve(htmlResponse('Second shared'))
+    await secondRoot
   })
 
   it('cancels individual callers while retaining shared HTML and prevents late delegation', async (t) => {

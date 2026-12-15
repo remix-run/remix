@@ -1,1 +1,0 @@
-Reduce setup work for each multipart upload and speed up parsing when part headers span multiple chunks. Headers at the configured `maxHeaderSize` now parse consistently even when the header delimiter spans chunks.

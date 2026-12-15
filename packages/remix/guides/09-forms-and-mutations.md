@@ -137,7 +137,7 @@ export const albumForm = f.object({
 
 In the POST action, pass `context.formData` to `s.parseSafe(albumForm, context.formData)`. When `parsed.success` is false, validation errors are available in `parsed.issues`. On success, `parsed.value` contains the validated fields, with trimmed text and a numeric year.
 
-```tsx filename=app/actions/albums/edit/controller.tsx lines=[5,19-20,30-33,36-43]
+```tsx filename=app/actions/albums/edit/controller.tsx lines=[8,19-23,30-33,36-43]
 import * as s from "remix/data-schema";
 import { redirect } from "remix/response/redirect";
 import { createController } from "remix/router";
@@ -156,11 +156,11 @@ export default createController(routes.albums.edit, {
       return context.render(<AlbumEditPage album={album} />);
     },
     async action(context) {
+      let album = await context.db.find(albums, context.params.albumId);
+      if (album === null) return new Response("Album not found", { status: 404 });
+
       let parsed = s.parseSafe(albumForm, context.formData);
       if (!parsed.success) {
-        let album = await context.db.find(albums, context.params.albumId);
-        if (album === null) return new Response("Album not found", { status: 404 });
-
         let values = {
           title: readText(context.formData, "title"),
           artist: readText(context.formData, "artist"),
@@ -174,13 +174,13 @@ export default createController(routes.albums.edit, {
       }
 
       try {
-        await context.db.update(albums, context.params.albumId, parsed.value);
+        await context.db.update(albums, album.id, parsed.value);
       } catch (error) {
         console.error("Failed to save album:", error);
         return new Response("Unable to save album", { status: 500 });
       }
 
-      return redirect(routes.albums.show.href({ albumId: context.params.albumId }), 303);
+      return redirect(routes.albums.show.href({ albumId: album.id }), 303);
     },
   },
 });
@@ -199,7 +199,7 @@ Validation only checks the shape of the input. Before saving, also check that th
 
 ## Redirect after saving
 
-After parsing succeeds, `db.update(...)` saves `parsed.value` to the album selected by the route's `albumId`. If the update fails, the action logs the error on the server and returns `500` without exposing database details to the browser. The [`remix/data-table`](../src/data-table/README.md) overview covers the other read and write helpers and their error behavior.
+After checking that the album exists and parsing succeeds, `db.update(...)` saves `parsed.value` to the album selected by the route's `albumId`. If the update fails, the action logs the error on the server and returns `500` without exposing database details to the browser. The [`remix/data-table`](../src/data-table/README.md) overview covers the other read and write helpers and their error behavior.
 
 After a successful save, the action returns [`303 See Other`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/303) with the album page's URL. A `303` tells the browser to request the `Location` URL with GET, whatever method the original request used. This pattern is often called POST-redirect-GET:
 

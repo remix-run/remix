@@ -7,7 +7,7 @@ import {
 import { createMatcher } from 'remix/route-pattern/match'
 
 import { routes } from '../../routes.ts'
-import { transitionAlbumPage } from '../../ui/album-transitions.ts'
+import { getAlbumTransitionType, transitionView } from '../../ui/album-transitions.ts'
 import { installDebugBoundaries } from './debug-boundaries.ts'
 import { createFrameRequestManager } from './frame-request-manager.ts'
 import { createRelatedAlbumPrefetchManager } from './related-album-prefetch-manager.ts'
@@ -94,24 +94,21 @@ export const app = run({
         })
       },
       async commit(commitFrame, { signal, to }) {
-        let from = options?.from?.url
-        let toAlbum = albumDetailsMatcher.match(to)
-        let fromAlbum = from != null ? albumDetailsMatcher.match(from) : null
-        let faceout = fromAlbum ? document.querySelector('[data-album-faceout]') : null
-        let destinationCard = toAlbum
-          ? document
-              .querySelector(
-                `a[href="${CSS.escape(routes.albums.show.href({ slug: toAlbum.params.slug }))}"]`,
-              )
-              ?.closest('[data-album-id]')
+        let fromSlug = options?.from?.url
+          ? albumDetailsMatcher.match(options.from.url)?.params.slug
           : null
-        return transitionAlbumPage(commitFrame, {
-          target: options?.target,
+        let toSlug = albumDetailsMatcher.match(to)?.params.slug
+        let type = getAlbumTransitionType({
           navigationType: options?.navigationType,
           fromIndex: options?.from?.index,
           currentIndex: window.navigation?.currentEntry?.index,
-          faceoutAlbumId: faceout?.getAttribute('data-album-faceout'),
-          cardAlbumId: destinationCard?.getAttribute('data-album-id'),
+          fromSlug,
+          toSlug,
+        })
+        return transitionView(commitFrame, {
+          target: options?.target,
+          navigationType: options?.navigationType,
+          types: type ? [type] : [],
           reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
           signal,
           startViewTransition: document.startViewTransition?.bind(document),

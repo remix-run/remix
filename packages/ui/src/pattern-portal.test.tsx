@@ -6,6 +6,7 @@ import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
 import * as menu from './menu.tsx'
 import * as select from './select.tsx'
+import * as autocomplete from './autocomplete.tsx'
 import * as combobox from './combobox.tsx'
 
 let roots: ReturnType<typeof createRoot>[] = []
@@ -176,6 +177,26 @@ describe('Portal components', () => {
     await settle()
     expect(document.querySelector('[aria-owns]')).toBe(null)
     expect(get('[role="dialog"]').getAttribute('aria-modal')).toBe('true')
+  })
+  it('keeps autocomplete accessibility on its input instead of adding an origin owner', async () => {
+    render(
+      <autocomplete.Context>
+        <input aria-label="Autocomplete" mix={autocomplete.input()} />
+        <autocomplete.Portal>
+          <autocomplete.PopoverContext>
+            <section mix={autocomplete.popover()}>
+              <div mix={autocomplete.list()}>
+                <div mix={autocomplete.option({ value: 'Option' })}>Option</div>
+              </div>
+            </section>
+          </autocomplete.PopoverContext>
+        </autocomplete.Portal>
+      </autocomplete.Context>,
+    )
+    await settle()
+    expect(document.querySelector('[aria-owns]')).toBe(null)
+    let controlled = get('[role="combobox"]').getAttribute('aria-controls')!
+    expect(document.getElementById(controlled)).toBe(get('[role="listbox"]'))
   })
   it('keeps combobox accessibility on its input instead of adding an origin owner', async () => {
     render(

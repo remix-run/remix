@@ -1,1 +1,0 @@
-`createFetchProxy()` now removes connection-specific headers from upstream responses, including fields named by `Connection`. It ignores malformed field names in `Connection` on requests and responses.

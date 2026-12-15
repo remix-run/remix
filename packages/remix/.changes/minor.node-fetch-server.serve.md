@@ -1,1 +1,0 @@
-Start Node.js HTTP and HTTPS servers with graceful shutdown and connection draining using `serve()` from `remix/node-fetch-server`, modeled after `Bun.serve()`. Call `server.stop()` to wait for in-flight requests to finish while closing idle and speculative connections, or `server.stop(true)` to close all active connections immediately.

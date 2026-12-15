@@ -28,12 +28,11 @@ export async function* crawl<T extends RequestContext<any, any>>(
   let active = 0
   let error: unknown
 
-  let notify: () => void = () => {}
-  let gate = new Promise<void>((r) => (notify = r))
+  let gate = Promise.withResolvers<void>()
   function bump() {
-    let n = notify
-    gate = new Promise<void>((r) => (notify = r))
-    n()
+    let current = gate
+    gate = Promise.withResolvers<void>()
+    current.resolve()
   }
 
   enqueue(paths)
@@ -50,7 +49,7 @@ export async function* crawl<T extends RequestContext<any, any>>(
     }
     if (active === 0 && queue.length === 0) break
 
-    await gate
+    await gate.promise
   }
 
   function enqueue(pathnames: string[]) {

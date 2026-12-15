@@ -122,6 +122,11 @@ export class FrameRegistry {
   instances = new WeakMap<Comment, FrameInstance>()
 
   #framesByName = new Map<string, FrameHandle[]>()
+  #onNameChange: ((name: string) => void) | undefined
+
+  constructor(onNameChange?: (name: string) => void) {
+    this.#onNameChange = onNameChange
+  }
 
   register(name: string, frame: FrameHandle): void {
     let frames = this.#framesByName.get(name)
@@ -129,6 +134,7 @@ export class FrameRegistry {
       frames.push(frame)
     } else {
       this.#framesByName.set(name, [frame])
+      this.#onNameChange?.(name)
     }
   }
 
@@ -146,6 +152,7 @@ export class FrameRegistry {
 
     if (frames.length === 0) {
       this.#framesByName.delete(name)
+      this.#onNameChange?.(name)
     }
   }
 }

@@ -20,6 +20,14 @@ describe('html', () => {
     )
   })
 
+  it('escapes all five HTML entities at boundaries and consecutively', () => {
+    let value = html`<div data-x="${`&<>"'a&b"c'd<e>`}">${'plain text'}</div>`
+    assert.equal(
+      String(value),
+      '<div data-x="&amp;&lt;&gt;&quot;&#39;a&amp;b&quot;c&#39;d&lt;e&gt;">plain text</div>',
+    )
+  })
+
   it('preserves nested SafeHtml fragments without double-escaping', () => {
     let inner = html`<b>${'A & B'}</b>`
     let raw = html.raw`<i>World</i>`
@@ -37,6 +45,14 @@ describe('html', () => {
     // oxfmt-ignore
     let value = html`<ul>${items}</ul>`
     assert.equal(String(value), '<ul>&lt;li&gt;<b>A &amp; B</b>0<i>ok</i>&lt;/li&gt;</ul>')
+  })
+
+  it('flattens nested arrays and sparse arrays', () => {
+    let sparse = new Array(3)
+    sparse[0] = '<a>'
+    sparse[2] = html`<span>${'b&c'}</span>`
+    let value = html`<div>${[sparse, ['<d>']]}</div>`
+    assert.equal(String(value), '<div>&lt;a&gt;<span>b&amp;c</span>&lt;d&gt;</div>')
   })
 
   it('handles numbers, booleans, and empty strings', () => {

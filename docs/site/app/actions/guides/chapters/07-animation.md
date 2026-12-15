@@ -230,6 +230,8 @@ export const BouncySwitch = clientEntry(import.meta.url, function BouncySwitch(h
 });
 ```
 
+::frame{src="/examples/07-animation/bouncy-switch/"}
+
 Use `tween(...)` when you need a time-based value loop rather than CSS or WAAPI timing.
 
 ```ts filename=app/ui/public/count-up.ts
@@ -266,8 +268,6 @@ card.style.transform = "translateX(0)";
 The demo below releases a dragged dot with the velocity of the drag.
 
 ::frame{src="/examples/07-animation/spring-drag-release/"}
-
-::frame{src="/examples/07-animation/bouncy-switch/"}
 
 ## Interruptible interactions {#interruptible-interactions}
 
