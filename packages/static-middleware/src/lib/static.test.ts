@@ -436,7 +436,7 @@ describe('staticFiles middleware', () => {
     it('lists folders without sizes, formats metadata, escapes HTML, and handles root vs nested parent links', async () => {
       createTestFile('downloads/folder10/nested/file.txt', 'Nested file')
       fs.mkdirSync(path.join(tmpDir, 'downloads/folder2'))
-      createTestFile('downloads/a&<b>.bin', 'x'.repeat(1536))
+      createTestFile("downloads/a&'b'.bin", 'x'.repeat(1536))
       createTestFile('downloads/empty.txt', '')
       createTestFile('downloads/index.html', '<h1>Index</h1>')
 
@@ -460,8 +460,8 @@ describe('staticFiles middleware', () => {
       assert.match(rows[2], /href="\/downloads\/folder10"/)
       assert.match(rows[2], /<td class="size-cell"><\/td>/)
       assert.match(rows[2], /<td class="type-cell">Folder<\/td>/)
-      assert.match(rows[3], /href="\/downloads\/a&amp;&lt;b&gt;\.bin"/)
-      assert.match(rows[3], /a&amp;&lt;b&gt;\.bin<\/a>/)
+      assert.match(rows[3], /href="\/downloads\/a&amp;&#39;b&#39;\.bin"/)
+      assert.match(rows[3], /a&amp;&#39;b&#39;\.bin<\/a>/)
       assert.match(rows[3], /<td class="size-cell">1\.5 kB<\/td>/)
       assert.match(rows[3], /<td class="type-cell">application\/octet-stream<\/td>/)
       assert.match(rows[4], /href="\/downloads\/empty\.txt"/)
