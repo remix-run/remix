@@ -87,6 +87,34 @@ describe('staticFiles middleware', () => {
       assert.equal(await missingRootResponse.text(), 'Fallback Handler')
     })
 
+    it('serves files and directories starting with .. inside the root while blocking escapes', async () => {
+      let publicDir = path.join(tmpDir, 'public')
+      createTestFile('secret.txt', 'Secret content')
+      createTestFile('public-secret/secret.txt', 'Sibling secret')
+      createTestFile('public/..foo.txt', 'Dotdot file')
+      createTestFile('public/..dir/file.txt', 'Dotdot dir file')
+      fs.symlinkSync(
+        path.join(tmpDir, 'public-secret', 'secret.txt'),
+        path.join(publicDir, 'sibling-leak.txt'),
+      )
+
+      let router = createStaticRouter(publicDir)
+
+      let dotdotFileResponse = await router.fetch('https://remix.run/..foo.txt')
+      assert.equal(dotdotFileResponse.status, 200)
+      assert.equal(await dotdotFileResponse.text(), 'Dotdot file')
+
+      let dotdotDirResponse = await router.fetch('https://remix.run/..dir/file.txt')
+      assert.equal(dotdotDirResponse.status, 200)
+      assert.equal(await dotdotDirResponse.text(), 'Dotdot dir file')
+
+      let traversalResponse = await router.fetch('https://remix.run/../secret.txt')
+      assert.equal(traversalResponse.status, 404)
+
+      let siblingPrefixResponse = await router.fetch('https://remix.run/sibling-leak.txt')
+      assert.equal(siblingPrefixResponse.status, 404)
+    })
+
     it('ignores non-GET and non-HEAD requests', async () => {
       createTestFile('test.txt', 'Hello, World!')
 

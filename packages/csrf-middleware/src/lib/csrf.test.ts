@@ -384,4 +384,61 @@ describe('csrf middleware', () => {
       new Error('Session is not started. Use session() middleware before csrf().'),
     )
   })
+
+  it('matches stateful RegExp origin patterns consistently across repeated requests', async () => {
+    let cookie = createCookie('__session', { secrets: ['secret1'] })
+    let storage = createCookieSessionStorage()
+
+    let globalPattern = /\.trusted\.example$/g
+    let singlePatternRouter = createRouter({
+      middleware: [session(cookie, storage), csrf({ origin: globalPattern })],
+    })
+    singlePatternRouter.get('/', (context) => new Response(getCsrfToken(context)))
+    singlePatternRouter.post('/', () => new Response('ok'))
+
+    let singleTokenResponse = await singlePatternRouter.fetch('https://remix.run/')
+    let singleToken = await singleTokenResponse.text()
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let postRequest = createRequest(singleTokenResponse, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://app.trusted.example',
+          'X-Csrf-Token': singleToken,
+        },
+      })
+
+      let response = await singlePatternRouter.fetch(postRequest)
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), 'ok')
+    }
+
+    assert.equal(globalPattern.lastIndex, 0)
+
+    let stickyPattern = /https:\/\/app\.trusted\.example/y
+    let arrayPatternRouter = createRouter({
+      middleware: [session(cookie, storage), csrf({ origin: [stickyPattern] })],
+    })
+    arrayPatternRouter.get('/', (context) => new Response(getCsrfToken(context)))
+    arrayPatternRouter.post('/', () => new Response('ok'))
+
+    let arrayTokenResponse = await arrayPatternRouter.fetch('https://remix.run/')
+    let arrayToken = await arrayTokenResponse.text()
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let postRequest = createRequest(arrayTokenResponse, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://app.trusted.example',
+          'X-Csrf-Token': arrayToken,
+        },
+      })
+
+      let response = await arrayPatternRouter.fetch(postRequest)
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), 'ok')
+    }
+
+    assert.equal(stickyPattern.lastIndex, 0)
+  })
 })

@@ -163,6 +163,14 @@ describe('expect.toHaveProperty', () => {
     })
     expectFails(() => expect({ a: 1 }).toHaveProperty('a', undefined), 'toHaveProperty')
   })
+
+  it('fails with AssertionError for primitive values', () => {
+    expectFails(() => expect(42).toHaveProperty('a'))
+    expectFails(() => expect('hi').toHaveProperty('a'))
+    expectFails(() => expect(true).toHaveProperty('a'))
+    expectFails(() => expect({ a: 42 }).toHaveProperty('a.b'))
+    expect(42).not.toHaveProperty('a')
+  })
 })
 
 describe('expect.toMatchObject', () => {
@@ -189,6 +197,7 @@ describe('expect.toThrow', () => {
     expect(throwRender).toThrow()
     expect(throwRender).toThrow('Render')
     expect(throwRender).toThrow(/render/i)
+    expect(throwRender).toThrow(Error)
     expect(throwRender).toThrow(TypeError)
     expect(throwRender).toThrow(new Error('Render error!'))
     expect(throwRender).toThrow((err: unknown) => err instanceof TypeError)
@@ -215,6 +224,17 @@ describe('expect.toThrow', () => {
       operator: 'toThrow',
       expected: TypeError,
     })
+    expectFails(
+      () =>
+        expect(() => {
+          throw 'not an error'
+        }).toThrow(Error),
+      {
+        operator: 'toThrow',
+        expected: Error,
+        message: /an instance of Error/,
+      },
+    )
   })
 })
 
@@ -263,7 +283,13 @@ describe('expect.rejects / resolves', () => {
   it('asserts on rejected promises and thunks', async () => {
     await expect(Promise.reject(new Error('Render error!'))).rejects.toThrow('Render error!')
     await expect(Promise.reject(new Error('Render error!'))).rejects.toThrow(/render/i)
+    await expect(Promise.reject(new Error('x'))).rejects.toThrow(Error)
     await expect(Promise.reject(new TypeError('x'))).rejects.toThrow(TypeError)
+    await expectFailsAsync(() => expect(Promise.reject('not an error')).rejects.toThrow(Error), {
+      operator: 'rejects.toThrow',
+      expected: Error,
+      message: /an instance of Error/,
+    })
     await expect(() => Promise.reject(new Error('boom'))).rejects.toThrow('boom')
     await expect(Promise.reject('reason')).rejects.toBe('reason')
 

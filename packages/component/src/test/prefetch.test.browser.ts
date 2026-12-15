@@ -1964,7 +1964,7 @@ describe('defaultPrefetch overrides', () => {
   it('prepares custom fetches and exposes original inert elements with response context', async (t) => {
     startTestPrefetching(t)
     let response = htmlResponse(`<base href="../assets/">
-      <script src="entry.js"></script>
+      <link rel="preload" as="script" href="entry.js">
       <script>document.documentElement.dataset.prefetchExecuted = 'yes'</script>
       <template><link rel="preload" as="image" imagesrcset="small.jpg 1x, large.jpg 2x"
         imagesizes="100vw" crossorigin referrerpolicy="no-referrer"></template>`)
@@ -1998,7 +1998,7 @@ describe('defaultPrefetch overrides', () => {
     expect('baseURL' in context).toBe(false)
     expect(context.fragment.isConnected).toBe(false)
     expect(context.assets).toHaveLength(1)
-    expect(context.assets[0]).toBe(context.fragment.querySelector('script[src]'))
+    expect(context.assets[0]).toBe(context.fragment.querySelector('link[as="script"]'))
     let template = context.fragment.querySelector('template')
     expect(template?.content.firstElementChild?.getAttribute('imagesrcset')).toBe(
       'small.jpg 1x, large.jpg 2x',
@@ -2013,7 +2013,8 @@ describe('defaultPrefetch overrides', () => {
     await defaultPrefetch('/page', undefined, {
       fetch: async () =>
         htmlResponse(`<base href="https://assets.example/resources/">
-          <script id="script" src="entry.js"></script>
+          <link id="module" rel="modulepreload" href="entry.js">
+          <script src="classic.js"></script>
           <script src=""></script><script src="   "></script>
           <script src="http://["></script><script src="data:text/javascript,"></script>
           <link id="style" rel="stylesheet" href="style.css">
@@ -2034,8 +2035,8 @@ describe('defaultPrefetch overrides', () => {
     })
     if (!context) throw new Error('Expected parsed frame context')
     let { assets, fragment } = context
-    expect(assets.map((element) => element.id)).toEqual(['script', 'style', 'data'])
-    expect(assets[0].getAttribute('src')).toBe('entry.js')
+    expect(assets.map((element) => element.id)).toEqual(['module', 'style', 'data'])
+    expect(assets[0].getAttribute('href')).toBe('entry.js')
     expect(fragment.querySelector('#responsive')?.hasAttribute('href')).toBe(false)
     expect(fragment.querySelector('#responsive')?.getAttribute('media')).toBe('not all')
     expect(fragment.querySelector('#responsive-with-fallback')?.getAttribute('href')).toBe(
@@ -2072,7 +2073,7 @@ describe('defaultPrefetch overrides', () => {
     let transport = mock.fn(async (url: RequestInfo | URL, _init?: RequestInit) =>
       new URL(String(url)).pathname === '/page'
         ? htmlResponse(`<base href="/resources/">${html}
-            <script src="keep.js"></script><script src="skip.js"></script>
+            <link rel="preload" as="script" href="keep.js"><link rel="preload" as="script" href="skip.js">
             <img src="extra.jpg" data-prefetch><img src="ignored.jpg">`)
         : htmlResponse('<link rel="stylesheet" href="nested.css">'),
     )
@@ -2094,7 +2095,7 @@ describe('defaultPrefetch overrides', () => {
         let image = fragment.querySelector('img[data-prefetch]')
         return prefetchReferences({
           assets: [
-            ...assets.filter((element) => element.getAttribute('src') === 'keep.js'),
+            ...assets.filter((element) => element.getAttribute('href') === 'keep.js'),
             ...(image ? [image] : []),
           ],
           frames: frames
@@ -2124,7 +2125,7 @@ describe('defaultPrefetch overrides', () => {
   it('exposes frame references from nested templates without starting default nested fetches', async (t) => {
     startTestPrefetching(t)
     stubLinkPrefetchSupport(t, true)
-    let html = `<script src="/entry.js"></script>
+    let html = `<link rel="preload" as="script" href="/entry.js">
       <script id="rmx-data" type="application/json">{"f":{
         "eager":{"src":"/eager","name":"details","status":"resolved"},
         "fallback":{"src":"/fallback","name":"sidebar","status":"pending"},
@@ -2227,7 +2228,9 @@ describe('defaultPrefetch overrides', () => {
     startTestPrefetching(t)
     stubLinkPrefetchSupport(t, true)
     let hints = collectHints(t)
-    let transport = mock.fn(async () => htmlResponse('<script src="/entry.js"></script>'))
+    let transport = mock.fn(async () =>
+      htmlResponse('<link rel="preload" as="script" href="/entry.js">'),
+    )
     await defaultPrefetch('/page', undefined, { fetch: transport, processFrame() {} })
     await defaultPrefetch('/page', undefined, {
       fetch: transport,
@@ -2246,7 +2249,7 @@ describe('defaultPrefetch overrides', () => {
     stubLinkPrefetchSupport(t, true)
     let transport = mock.fn(async (url: RequestInfo | URL) =>
       new URL(String(url)).pathname === '/page'
-        ? htmlResponse(`<script src="/one.js"></script><script src="/two.js"></script>
+        ? htmlResponse(`<link rel="preload" as="script" href="/one.js"><link rel="preload" as="script" href="/two.js">
             <script id="rmx-data" type="application/json">{"f":{"child":{"src":"/child"}}}</script>`)
         : htmlResponse('<main>Child</main>'),
     )
@@ -2277,7 +2280,7 @@ describe('defaultPrefetch overrides', () => {
     let hints = collectHints(t)
     let completed = false
     let first = defaultPrefetch('/first', undefined, {
-      fetch: async () => htmlResponse('<script src="/first.js"></script>'),
+      fetch: async () => htmlResponse('<link rel="preload" as="script" href="/first.js">'),
       async processFrame(prefetchReferences) {
         void prefetchReferences()
         firstParsed.resolve()
@@ -2291,7 +2294,7 @@ describe('defaultPrefetch overrides', () => {
     await firstParsed.promise
     expect(hints.map((link) => new URL(link.href).pathname)).toEqual(['/first.js'])
     expect(completed).toBe(false)
-    second.resolve(htmlResponse('<script src="/second.js"></script>'))
+    second.resolve(htmlResponse('<link rel="preload" as="script" href="/second.js">'))
     await other
     expect(completed).toBe(false)
     custom.resolve()
@@ -2440,7 +2443,7 @@ describe('defaultPrefetch overrides', () => {
     firstController.abort()
     await first
     expect(requestSignal?.aborted).toBe(false)
-    response.resolve(htmlResponse('<script src="/entry.js"></script>'))
+    response.resolve(htmlResponse('<link rel="preload" as="script" href="/entry.js">'))
     let hookSignal = await parsed.promise
     secondController.abort()
     await second
@@ -2455,7 +2458,7 @@ describe('defaultPrefetch overrides', () => {
   it('lets a custom fetch handle failed responses before validation and skips failed discovery', async (t) => {
     startTestPrefetching(t)
     let processFrame = mock.fn()
-    let failed = new Response('<script src="/error.js"></script>', {
+    let failed = new Response('<link rel="preload" as="script" href="/error.js">', {
       status: 503,
       headers: { 'Content-Type': 'text/html', 'Retry-After': '5' },
     })
@@ -2537,7 +2540,7 @@ describe('defaultPrefetch overrides', () => {
       '/first',
       { signal: firstController.signal },
       {
-        fetch: async () => htmlResponse('<script src="/shared.js"></script>'),
+        fetch: async () => htmlResponse('<link rel="preload" as="script" href="/shared.js">'),
       },
     )
     await idle.waitFor()
@@ -2545,7 +2548,7 @@ describe('defaultPrefetch overrides', () => {
       '/second',
       { signal: secondController.signal },
       {
-        fetch: async () => htmlResponse('<script src="/shared.js"></script>'),
+        fetch: async () => htmlResponse('<link rel="preload" as="script" href="/shared.js">'),
         processFrame(prefetchReferences) {
           let ready = prefetchReferences()
           secondParsed.resolve()
@@ -2582,7 +2585,7 @@ describe('defaultPrefetch overrides', () => {
       loadModule: mock.fn(),
       prefetch(src, options) {
         return defaultPrefetch(src, options, {
-          fetch: async () => htmlResponse('<script src="/pending.js"></script>'),
+          fetch: async () => htmlResponse('<link rel="preload" as="script" href="/pending.js">'),
           processFrame(prefetchReferences) {
             void prefetchReferences()
           },
@@ -2617,7 +2620,7 @@ describe('defaultPrefetch overrides', () => {
     t.after(() => observer.disconnect())
     let delegated = false
     let ready = defaultPrefetch('/page', undefined, {
-      fetch: async () => htmlResponse('<script src="/pending.js"></script>'),
+      fetch: async () => htmlResponse('<link rel="preload" as="script" href="/pending.js">'),
       async processFrame(prefetchReferences) {
         void prefetchReferences()
         await prefetchReferences()
@@ -2637,7 +2640,7 @@ describe('default frame prefetch', () => {
     let idle = stubIdleCallbacks(t)
     stubLinkPrefetchSupport(t, true)
     let fetch = t.mock.method(globalThis, 'fetch', async () =>
-      htmlResponse('<script src="/entry.js"></script>'),
+      htmlResponse('<link rel="preload" as="script" href="/entry.js">'),
     )
     let hints = collectHints(t)
     let { prefetch } = createPrefetch(t)
@@ -2656,7 +2659,7 @@ describe('default frame prefetch', () => {
     let idle = stubIdleCallbacks(t)
     stubLinkPrefetchSupport(t, true)
     t.mock.method(globalThis, 'fetch', async () =>
-      htmlResponse('<script src="/entry.js"></script>'),
+      htmlResponse('<link rel="preload" as="script" href="/entry.js">'),
     )
     let hints = collectHints(t)
     let { prefetch, controller } = createPrefetch(t)
@@ -2695,17 +2698,91 @@ describe('default frame prefetch', () => {
     await prefetch(new URL('/page', location.href).href)
 
     expect(hints.map((link) => new URL(link.href).pathname).sort()).toEqual([
-      '/resources/classic.js',
-      '/resources/entry.js',
       '/resources/module.js',
       '/resources/nested.js',
       '/resources/styles.css',
     ])
-    expect(hints.map((link) => link.as)).toEqual(['script', 'script', 'script', 'style', 'script'])
+    expect(hints.map((link) => link.as)).toEqual(['script', 'style', 'script'])
     expect(hints.every((link) => !link.isConnected)).toBe(true)
     expect(document.documentElement.dataset.executed).toBe(undefined)
     expect(getComputedStyle(document.body).getPropertyValue('--prefetch-style')).toBe('')
     expect(document.querySelectorAll('script[type=importmap]').length).toBe(importMaps)
+  })
+
+  it('skips scripts unless the page preloads them or a hook selects them', async (t) => {
+    stubLinkPrefetchSupport(t, true)
+    t.mock.method(globalThis, 'fetch', async () =>
+      htmlResponse(`<script src="/blocking.js"></script>
+        <script type="module" src="/module.js"></script>
+        <script async src="/async.js"></script>
+        <template><script defer src="/nested-defer.js"></script></template>
+        <script src="/preloaded.js"></script>
+        <link rel="preload" as="script" href="/preloaded.js">
+        <link rel="modulepreload" href="/module-preload.js">`),
+    )
+    let hints = collectHints(t)
+    let { prefetch } = createPrefetch(t)
+    let src = new URL('/page', location.href).href
+    let discovered: (string | null)[] = []
+
+    await prefetch(src)
+
+    expect(hints.map((link) => new URL(link.href).pathname)).toEqual([
+      '/preloaded.js',
+      '/module-preload.js',
+    ])
+
+    hints.length = 0
+    await prefetch(src, undefined, {
+      processFrame(prefetchReferences, { assets, fragment }) {
+        discovered = assets.map((element) => element.getAttribute('href'))
+        return prefetchReferences({ assets: [...fragment.querySelectorAll('script[async]')] })
+      },
+    })
+
+    expect(discovered).toEqual(['/preloaded.js', '/module-preload.js'])
+    expect(hints.map((link) => new URL(link.href).pathname)).toEqual(['/async.js'])
+  })
+
+  it('prefetches hook-selected scripts by type and source, retaining request attributes', async (t) => {
+    stubLinkPrefetchSupport(t, true)
+    let hints = collectHints(t)
+    let { prefetch } = createPrefetch(t)
+
+    await prefetch(new URL('/page', location.href).href, undefined, {
+      fetch: async () =>
+        htmlResponse(`<script src="/classic.js"></script>
+          <script type="module" src="/credentialed.js" crossorigin="use-credentials"
+            integrity="sha256-example" referrerpolicy="no-referrer"></script>
+          <script type="module" src="/module.js"></script>
+          <script type="application/json" src="/data.json"></script>
+          <script src=""></script><script src="http://["></script>
+          <template><script src="/nested.js"></script></template>`),
+      processFrame(prefetchReferences, { fragment }) {
+        let template = fragment.querySelector('template')
+        return prefetchReferences({
+          assets: [
+            ...fragment.querySelectorAll('script'),
+            ...(template?.content.querySelectorAll('script') ?? []),
+          ],
+        })
+      },
+    })
+
+    expect(
+      hints.map((link) => [
+        new URL(link.href).pathname,
+        link.as,
+        link.crossOrigin,
+        link.integrity,
+        link.referrerPolicy,
+      ]),
+    ).toEqual([
+      ['/classic.js', 'script', null, '', ''],
+      ['/credentialed.js', 'script', 'use-credentials', 'sha256-example', 'no-referrer'],
+      ['/module.js', 'script', 'anonymous', '', ''],
+      ['/nested.js', 'script', null, '', ''],
+    ])
   })
 
   it('honors final response URLs, skips active assets, and retains request attributes', async (t) => {
@@ -2715,9 +2792,9 @@ describe('default frame prefetch', () => {
     active.src = new URL('/products/active.js', location.href).href
     document.head.append(active)
     t.after(() => active.remove())
-    let response = htmlResponse(`<script type="module" src="./active.js"></script>
-      <script type="module" src="./entry.js" crossorigin="use-credentials"
-        integrity="sha256-example" referrerpolicy="no-referrer"></script>
+    let response = htmlResponse(`<link rel="modulepreload" href="./active.js">
+      <link rel="modulepreload" href="./entry.js" crossorigin="use-credentials"
+        integrity="sha256-example" referrerpolicy="no-referrer">
       <link rel="stylesheet" href="data:text/css,body{}">`)
     Object.defineProperty(response, 'url', {
       value: new URL('/products/final', location.href).href,
@@ -2908,7 +2985,7 @@ describe('default frame prefetch', () => {
       prefetch(new URL('/second', location.href).href),
       prefetch(new URL('/first', location.href).href, { target: 'details' }),
     ])
-    html.resolve('<script src="/shared.js"></script>')
+    html.resolve('<link rel="preload" as="script" href="/shared.js">')
     await idle.waitFor(3)
     idle.flush()
     await linked.promise
@@ -2921,18 +2998,20 @@ describe('default frame prefetch', () => {
 
   it('ignores non-HTML and failed responses and allows later attempts', async (t) => {
     stubLinkPrefetchSupport(t, true)
-    let response = new Response('<script src="/ignored.js"></script>', { status: 503 })
+    let response = new Response('<link rel="preload" as="script" href="/ignored.js">', {
+      status: 503,
+    })
     let fetch = t.mock.method(globalThis, 'fetch', async () => response)
     let hints = collectHints(t)
     let { prefetch } = createPrefetch(t)
     let src = new URL('/page', location.href).href
 
     await prefetch(src)
-    response = new Response('<script src="/ignored.js"></script>', {
+    response = new Response('<link rel="preload" as="script" href="/ignored.js">', {
       headers: { 'Content-Type': 'text/plain' },
     })
     await prefetch(src)
-    response = htmlResponse('<script src="/recovered.js"></script>')
+    response = htmlResponse('<link rel="preload" as="script" href="/recovered.js">')
     await prefetch(src)
 
     expect(fetch).toHaveBeenCalledTimes(3)
@@ -2942,7 +3021,9 @@ describe('default frame prefetch', () => {
   it('prefetches only the HTML in browsers that cannot prefetch links', async (t) => {
     stubLinkPrefetchSupport(t, false)
     let fetch = t.mock.method(globalThis, 'fetch', async () =>
-      htmlResponse('<script src="/entry.js"></script><link rel="stylesheet" href="/styles.css">'),
+      htmlResponse(
+        '<link rel="preload" as="script" href="/entry.js"><link rel="stylesheet" href="/styles.css">',
+      ),
     )
     let hints = collectHints(t)
     let { prefetch } = createPrefetch(t)
@@ -2958,7 +3039,7 @@ describe('default frame prefetch', () => {
     let fetchedSignal: AbortSignal | null | undefined
     t.mock.method(globalThis, 'fetch', async (_src: RequestInfo | URL, init?: RequestInit) => {
       fetchedSignal = init?.signal
-      return htmlResponse('<script src="/pending.js"></script>')
+      return htmlResponse('<link rel="preload" as="script" href="/pending.js">')
     })
     let { prefetch, controller } = createPrefetch(t)
     let linked = Promise.withResolvers<HTMLLinkElement>()

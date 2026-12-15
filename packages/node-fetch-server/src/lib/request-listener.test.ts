@@ -799,8 +799,7 @@ describe('createRequestListener', () => {
   })
 
   it('does not attach data listeners when the handler does not read the body', async () => {
-    let handler: FetchHandler = async (_request) => new Response('ok')
-    let listener = createRequestListener(handler)
+    let listener = createRequestListener(async () => new Response('ok'))
 
     let req = createPendingMockRequest()
     let { res } = createMockResponse({ req })
@@ -812,11 +811,10 @@ describe('createRequestListener', () => {
 
   it('applies backpressure and pauses the request when the body stream queue fills', async (t) => {
     let reader!: ReadableStreamDefaultReader<Uint8Array>
-    let handler: FetchHandler = async (request) => {
+    let listener = createRequestListener(async (request) => {
       reader = request.body!.getReader()
       return new Response('ok')
-    }
-    let listener = createRequestListener(handler)
+    })
 
     let req = createPendingMockRequest()
     let pause = t.mock.method(req, 'pause')

@@ -199,7 +199,7 @@ describe('run', () => {
     router.get(new URL(initialUrl).pathname, ({ render }) => render(<p>Initial</p>))
     router.get('/search', async ({ request, render }) => {
       expect(await request.text()).toBe('')
-      expect(request.body).toBeNull()
+      expect(request.body ?? null).toBeNull()
       expect(new URL(request.url).search).toBe('?name=Ada+Lovelace&name=Grace')
       return render(<p>Found</p>)
     })

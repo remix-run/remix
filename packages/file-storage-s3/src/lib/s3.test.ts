@@ -49,17 +49,15 @@ describe('s3 file storage', () => {
     let retrieved = await storage.get('hello')
     assert.ok(retrieved)
     assert.equal(retrieved.name, 'résumé (1).txt')
-    assert.equal(retrieved.type, 'text/plain')
+    assert.equal(retrieved.type, file.type)
     assert.equal(retrieved.lastModified, lastModified)
     assert.equal(retrieved.size, 13)
     assert.equal(await retrieved.text(), 'Hello, world!')
 
-    let putFile = await storage.put(
-      'copied',
-      new File(['Copied!'], 'copy.txt', { type: 'text/plain', lastModified }),
-    )
+    let copySource = new File(['Copied!'], 'copy.txt', { type: 'text/plain', lastModified })
+    let putFile = await storage.put('copied', copySource)
     assert.equal(putFile.name, 'copy.txt')
-    assert.equal(putFile.type, 'text/plain')
+    assert.equal(putFile.type, copySource.type)
     assert.equal(putFile.lastModified, lastModified)
     assert.equal(await putFile.text(), 'Copied!')
     assert.equal(await (await storage.get('copied'))?.text(), 'Copied!')
@@ -98,10 +96,8 @@ describe('s3 file storage', () => {
     })
 
     let lastModified = 1_700_000_000_000
-    await storage.set(
-      'hello',
-      new File(['Hello, world!'], 'résumé.txt', { type: 'text/plain', lastModified }),
-    )
+    let helloFile = new File(['Hello, world!'], 'résumé.txt', { type: 'text/plain', lastModified })
+    await storage.set('hello', helloFile)
 
     let retrieved = await storage.get('dir/report.csv')
     assert.ok(retrieved)
@@ -123,7 +119,7 @@ describe('s3 file storage', () => {
       {
         key: 'hello',
         name: 'résumé.txt',
-        type: 'text/plain',
+        type: helloFile.type,
         lastModified,
         size: 13,
       },

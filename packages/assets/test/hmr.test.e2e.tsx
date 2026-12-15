@@ -2741,7 +2741,7 @@ function createTestHmrEventStream() {
         start(controller) {
           client = controller
           clients.add(controller)
-          controller.enqueue(encoder.encode('retry: 50\n: connected\n\n'))
+          controller.enqueue(encoder.encode(': connected\n\n'))
         },
         cancel() {
           clients.delete(client)
