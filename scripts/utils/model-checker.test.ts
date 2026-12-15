@@ -262,10 +262,17 @@ describe('model-checker', () => {
       maxStates: 2,
     })
     assert.equal(initLimit.ok, false)
-    if (!initLimit.ok) {
-      assert.equal(initLimit.violation.kind, 'state_limit_exceeded')
-    }
+    assert.equal(initLimit.violation?.kind, 'state_limit_exceeded')
     assert.equal(initLimit.stats.distinctStates, 2)
+
+    let exploreLimit = checkModel<number, 'inc'>({
+      init: () => 0,
+      next: (s) => [{ action: 'inc', next: s + 1 }],
+      maxStates: 2,
+    })
+    assert.equal(exploreLimit.ok, false)
+    assert.equal(exploreLimit.violation?.kind, 'state_limit_exceeded')
+    assert.equal(exploreLimit.stats.distinctStates, 2)
 
     let depthZero = checkModel<number, never>({
       init: () => -1,
@@ -273,12 +280,9 @@ describe('model-checker', () => {
       invariants: { nonNegative: (s) => s >= 0 },
     })
     assert.equal(depthZero.ok, false)
-    if (!depthZero.ok) {
-      assert.equal(depthZero.violation.kind, 'safety')
-      if (depthZero.violation.kind === 'safety') {
-        assert.equal(depthZero.violation.trace.length, 1)
-      }
-    }
+    assert.equal(depthZero.violation?.kind, 'safety')
+    if (depthZero.violation?.kind !== 'safety') return
+    assert.equal(depthZero.violation.trace.length, 1)
 
     assert.throws(
       () => checkModel<number, never>({ init: () => 0, next: () => [], maxStates: 0 }),
@@ -290,10 +294,7 @@ describe('model-checker', () => {
     // NaN state in liveness trap must not corrupt trapId lookup
     let nanLiveness = checkModel<number, number>({
       init: () => 0,
-      next: (s) =>
-        Number.isNaN(s)
-          ? [{ action: Number.NaN, next: Number.NaN }]
-          : [{ action: Number.NaN, next: Number.NaN }],
+      next: () => [{ action: Number.NaN, next: Number.NaN }],
       liveness: {
         eventuallyOne: {
           kind: 'eventually',
@@ -302,11 +303,11 @@ describe('model-checker', () => {
       },
     })
     assert.equal(nanLiveness.ok, false)
-    if (!nanLiveness.ok && nanLiveness.violation.kind === 'liveness') {
-      assert.equal(nanLiveness.violation.cycle.length, 1)
-      assert.ok(Number.isNaN(nanLiveness.violation.cycle[0].state))
-      assert.ok(Number.isNaN(nanLiveness.violation.cycle[0].action))
-    }
+    assert.equal(nanLiveness.violation?.kind, 'liveness')
+    if (nanLiveness.violation?.kind !== 'liveness') return
+    assert.equal(nanLiveness.violation.cycle.length, 1)
+    assert.ok(Number.isNaN(nanLiveness.violation.cycle[0].state))
+    assert.ok(Number.isNaN(nanLiveness.violation.cycle[0].action))
 
     // Passing leadsTo + custom isTerminal + NaN action coverage
     let cyclic = checkModel<'a' | 'b' | 'c', number>({
@@ -331,9 +332,13 @@ describe('model-checker', () => {
     })
     assert.equal(cyclic.ok, true)
     let traces = extractTransitionCoveringTraces(cyclic.graph, (s) => s === 'c')
-    assert.ok(traces.length >= 2)
+    let covered = new Set<string>()
     for (let trace of traces) {
       assert.equal(trace[trace.length - 1].state, 'c')
+      for (let i = 1; i < trace.length; i++) {
+        covered.add(`${trace[i - 1].state}:${String(trace[i].action)}:${trace[i].state}`)
+      }
     }
+    assert.deepEqual(Array.from(covered).sort(), ['a:NaN:b', 'b:1:c', 'b:2:a'])
   })
 })
