@@ -8,18 +8,18 @@ import { serve } from 'remix/node-fetch-server'
 import { createHmrReadyFetch, run } from 'remix/node-hmr'
 
 // Same-origin on your main proxy server
-const runner = run('./server.ts', {
+const hmrRunner = run('./server.ts', {
   env: { ...process.env, PORT: String(appPort) },
   browserHmrChannel: 'fetch',
 })
 
-const appFetch = createHmrReadyFetch(
-  runner,
+const hmrProxyFetch = createHmrReadyFetch(
+  hmrRunner,
   createFetchProxy(`http://127.0.0.1:${appPort}`, { xForwardedHeaders: true }),
 )
 
-const server = await serve({
+const hmrProxyServer = await serve({
   port: hmrProxyPort,
-  fetch: (request) => runner.fetch(request) ?? appFetch(request),
+  fetch: (request) => hmrRunner.fetch(request) ?? hmrProxyFetch(request),
 })
 ```

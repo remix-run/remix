@@ -3,7 +3,7 @@ Added the `browserHmrChannel.publicUrl` option to `run()` to set the EventSource
 ```ts
 import { run } from 'remix/node-hmr'
 
-const runner = run('./server.ts', {
+const hmrRunner = run('./server.ts', {
   browserHmrChannel: { port: 44101, publicUrl: '/hmr' },
 })
 ```
