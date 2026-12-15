@@ -464,12 +464,14 @@ hydrates. When two `css(...)` styles on one element set the same property, their
 doesn't decide which one wins, so
 [put variants behind a selector in a single style](../src/component/README.md#combining-styles).
 
-Each `css(...)` style also gets its own
-[cascade layer](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), ordered by when the page
-first inserts it. A later layer wins regardless of selector specificity, and a parent's style is
-usually inserted before its children's. That means a nested selector in a parent's style, such as
-`"&:hover .title"`, can't override a property the child's own style sets. Put that state selector in
-the child's style instead. In the card below, the card's style changes the title color because the
+All `css(...)` rules share one
+[cascade layer](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), `rmx`, so the normal
+cascade decides between them: the more specific selector wins, and between equally specific
+selectors the rule the page inserted later wins. A parent's style is usually inserted before its
+children's, so a child's own style wins over an equally specific parent rule. A nested selector in a
+parent's style, such as `"&:hover .title"`, is more specific than the child's own class, so it does
+override a property the child's style sets. To keep a child's look in one place, put that state
+selector in the child's style instead. In the card below, the card's style changes the title color because the
 title's style doesn't set `color`, while the button sets its own background and reacts to the
 hovered card with `":where(article:hover) &"`.
 
@@ -648,8 +650,7 @@ function HeadphonesIcon() {
 
 A [cascade layer](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer) is a named group of CSS
 rules declared with `@layer`. The order of layers decides which rules win, before selector
-specificity is compared. Generated `css(...)` rules live in the `rmx` layer, with each style in its
-own sublayer. If your app uses its own layers, declare the complete order once:
+specificity is compared. Generated `css(...)` rules all live in one shared `rmx` layer. If your app uses its own layers, declare the complete order once:
 
 ```css filename=app/actions/public/app.css
 @layer base, rmx, app;
@@ -676,7 +677,8 @@ own sublayer. If your app uses its own layers, declare the complete order once:
 
 Layers before `rmx` provide defaults that generated styles can override. Layers after `rmx` can
 override generated styles deliberately. Unlayered CSS outranks every layer, including `rmx`, so an
-unlayered rule overrides generated styles no matter how the layers are ordered.
+unlayered rule overrides generated styles no matter how the layers are ordered. For `!important`
+declarations the order is reversed: a layered `!important` declaration beats an unlayered one.
 
 Keep brand colors, spacing, typography, radii, and other design tokens in app-owned CSS custom
 properties or TypeScript values.

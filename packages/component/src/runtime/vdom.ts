@@ -178,7 +178,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 
   #doUpdate(): Promise<AbortSignal> {
-    if (this.#removed) return Promise.resolve((sharedAbortedSignal ??= AbortSignal.abort()))
+    if (this.#removed) return Promise.resolve(sharedAbortedSignal)
     let name = this.#type.name || 'Anonymous'
     if (this.#phase === 1) {
       console.warn(
@@ -236,8 +236,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
         }
       }
     }
-    let resolved =
-      signal ?? this.#renderController?.signal ?? (sharedAbortedSignal ??= AbortSignal.abort())
+    let resolved = signal ?? this.#renderController?.signal ?? sharedAbortedSignal
     let out = new Array<() => void>(tasks.length)
     for (let i = 0; i < tasks.length; i++) {
       let task = tasks[i]
@@ -299,8 +298,13 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
       this.#renderController.abort()
       this.#renderController = undefined
     }
-    if (!this.#tasks || this.#tasks.length === 0) return EMPTY_TASKS
-    return this.#dequeueTasks((sharedAbortedSignal ??= AbortSignal.abort()))
+    this.#vParent = undefined
+    this.#updateQueue = undefined
+    this.#updateVNode = undefined
+    this.#updateDomParent = undefined
+    this.#renderFn = undefined
+    this.#contextValue = undefined
+    return this.#dequeueTasks(sharedAbortedSignal)
   }
 
   clearPendingUpdate(): void {
@@ -322,10 +326,9 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 }
 
-// Shared empty result and aborted signal so the common no-task removal path
-// (large subtree teardowns dispose many components at once) allocates nothing.
 const EMPTY_TASKS: Array<() => void> = []
-let sharedAbortedSignal: AbortSignal | undefined
+// Create the signal here so its AbortError stack cannot retain a removed component.
+const sharedAbortedSignal = AbortSignal.abort()
 
 function syncProps(target: ElementProps, next: ElementProps, isInitial = false): void {
   if (!isInitial) {

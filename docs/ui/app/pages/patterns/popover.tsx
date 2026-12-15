@@ -177,6 +177,7 @@ const typeDefinitions = {
   open: boolean
   onHide: (request?: PopoverHideRequest) => void
   closeOnAnchorClick?: boolean
+  ignoreOutsideClick?: (target: Node) => boolean
   restoreFocusOnHide?: boolean
   stopOutsideClickPropagation?: boolean
 }`,
@@ -328,6 +329,10 @@ export default function PopoverPage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="closeOnAnchorClick" type="boolean" defaultValue="true">
             False excludes anchor clicks from outside dismissal.
+          </ApiEntry>
+          <ApiEntry name="ignoreOutsideClick" type="(target: Node) => boolean">
+            Returns true for extra targets (such as sibling controls) whose clicks should not
+            dismiss the popover.
           </ApiEntry>
           <ApiEntry name="restoreFocusOnHide" type="boolean" defaultValue="true">
             Returns focus to the registered hide target.

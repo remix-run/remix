@@ -1055,4 +1055,54 @@ describe('Combobox', () => {
     expect(getComputedStyle(local).display).not.toBe('none')
     expect(input.getAttribute('aria-activedescendant')).toBe(null)
   })
+
+  it('keeps a flipped popup above the input while filtering narrows the list', async (t) => {
+    let { container, root } = renderApp(
+      <TestCombobox
+        inputId="city"
+        name="city"
+        placeholder="Search a city"
+        style={{ position: 'fixed', bottom: '80px', left: '20px' }}
+      >
+        <TestComboboxOption label="Adelaide" value="adelaide" />
+        <TestComboboxOption label="Auckland" value="auckland" />
+        <TestComboboxOption label="Austin" value="austin" />
+        <TestComboboxOption label="Berlin" value="berlin" />
+        <TestComboboxOption label="Boston" value="boston" />
+        <TestComboboxOption label="Chicago" value="chicago" />
+        <TestComboboxOption label="Dublin" value="dublin" />
+        <TestComboboxOption label="Kyoto" value="kyoto" />
+        <TestComboboxOption label="Lisbon" value="lisbon" />
+        <TestComboboxOption label="London" value="london" />
+        <TestComboboxOption label="Melbourne" value="melbourne" />
+        <TestComboboxOption label="Montreal" value="montreal" />
+      </TestCombobox>,
+    )
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+
+    input.focus()
+    input.click()
+    await settle(root)
+
+    let spaceBelow = window.innerHeight - input.getBoundingClientRect().bottom - 16
+    expect(surface.getBoundingClientRect().height).toBeGreaterThan(spaceBelow)
+    expect(surface.getAttribute('data-anchor-placement')).toBe('top-start')
+    let initialTop = surface.getBoundingClientRect().top
+
+    changeInputValue(input, 'Ky')
+    await settle(root)
+
+    // Precondition: the narrowed list now fits below, so default flipping would move it there.
+    expect(surface.getBoundingClientRect().height).toBeLessThanOrEqual(spaceBelow)
+
+    // Wait for anchor() to reposition after the list shrinks to one option.
+    await t.waitFor(() => {
+      let inputRect = input.getBoundingClientRect()
+      let surfaceRect = surface.getBoundingClientRect()
+      expect(surfaceRect.top).toBeGreaterThan(initialTop)
+      expect(Math.abs(surfaceRect.bottom - inputRect.top)).toBeLessThan(1)
+      expect(surface.getAttribute('data-anchor-placement')).toBe('top-start')
+    })
+  })
 })

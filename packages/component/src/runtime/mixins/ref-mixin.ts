@@ -1,5 +1,5 @@
 import { createMixin, type MixinFactory, type MixinType } from './mixin.ts'
-import { getAbortError, type ElementProps } from '../vnode.ts'
+import { sharedAbortError, type ElementProps } from '../vnode.ts'
 
 /**
  * Callback invoked with the bound node and a lifetime signal.
@@ -18,7 +18,7 @@ const refMixinSetup: MixinType<Element, [callback: RefCallback<Element>], Elemen
 
   handle.addEventListener('remove', () => {
     if (controller) {
-      controller.abort(getAbortError())
+      controller.abort(sharedAbortError)
       controller = undefined
     }
   })

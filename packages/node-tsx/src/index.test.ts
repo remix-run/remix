@@ -275,6 +275,70 @@ describe('node-tsx', () => {
     })
   })
 
+  it('loads package-less CommonJS TypeScript files with type-only imports and exports', async () => {
+    await withPackageLessProject(async (projectPath) => {
+      await linkRemixPackage(projectPath)
+      await writeProjectFile(
+        projectPath,
+        'types.ts',
+        ['export type Status = "ready"', ''].join('\n'),
+      )
+      await writeProjectFile(
+        projectPath,
+        'server.ts',
+        [
+          "import type { Status } from './types.ts'",
+          'export type Result = { status: Status }',
+          '',
+          'let value: Result = { status: "ready" }',
+          'module.exports = value',
+          'console.log(module.exports.status)',
+          '// trailing comment',
+          '',
+        ].join('\n'),
+      )
+
+      let result = await runNode(['--import', 'remix/node-tsx', './server.ts'], projectPath)
+
+      assert.equal(result.exitCode, 0, result.stderr)
+      assert.equal(result.stderr, '')
+      assert.equal(result.stdout.trim(), 'ready')
+    })
+  })
+
+  it('loads CommonJS package TypeScript files with type-only imports and exports', async () => {
+    await withProject(
+      async (projectPath) => {
+        await linkRemixPackage(projectPath)
+        await writeProjectFile(
+          projectPath,
+          'types.ts',
+          ['export type Status = "ready"', ''].join('\n'),
+        )
+        await writeProjectFile(
+          projectPath,
+          'server.ts',
+          [
+            "import type { Status } from './types.ts'",
+            'export type Result = { status: Status }',
+            '',
+            'let value: Result = { status: "ready" }',
+            'module.exports = value',
+            'console.log(module.exports.status)',
+            '',
+          ].join('\n'),
+        )
+
+        let result = await runNode(['--import', 'remix/node-tsx', './server.ts'], projectPath)
+
+        assert.equal(result.exitCode, 0, result.stderr)
+        assert.equal(result.stderr, '')
+        assert.equal(result.stdout.trim(), 'ready')
+      },
+      { packageType: 'commonjs' },
+    )
+  })
+
   it('rejects JSX syntax in ts files', async () => {
     await withProject(async (projectPath) => {
       await linkRemixPackage(projectPath)

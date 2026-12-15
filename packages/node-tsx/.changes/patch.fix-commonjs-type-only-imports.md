@@ -1,0 +1,1 @@
+Fix CommonJS `.ts` files with type-only `import type` or `export type` declarations failing to load on Node.js 24 (`ERR_REQUIRE_CYCLE_MODULE` for package-less files and `SyntaxError: Unexpected token 'export'` in `"type": "commonjs"` packages) due to the synthetic trailing `export {};` emitted by `oxc-transform`.
