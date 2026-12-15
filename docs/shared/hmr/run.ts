@@ -10,6 +10,7 @@ const hmrProxyPort = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 
 
 let shuttingDown = false
 let hmrProxyServer: FetchServer | undefined
+let hmrEventServer: FetchServer | undefined
 let hmrRunner: ReturnType<typeof run> | undefined
 
 process.once('SIGINT', () => {
@@ -30,6 +31,17 @@ try {
     },
   })
 
+  hmrEventServer = await serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(request) {
+      let response = hmrRunner?.fetch?.(request)
+      if (!response) return new Response(null, { status: 404 })
+      response.headers.set('Access-Control-Allow-Origin', '*')
+      return response
+    },
+  })
+
   let appPort = await findAvailablePort()
 
   if (!shuttingDown) {
@@ -40,6 +52,11 @@ try {
         PORT: String(appPort),
       },
       nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'],
+      browserHmrChannel: {
+        mode: 'fetch',
+        pathname: '/hmr',
+        publicUrl: `http://127.0.0.1:${hmrEventServer.port}/hmr`,
+      },
     })
 
     hmrProxyFetch = createHmrReadyFetch(
@@ -57,7 +74,7 @@ async function shutdown(exitCode = 0) {
   shuttingDown = true
 
   try {
-    await hmrProxyServer?.stop(true)
+    await Promise.allSettled([hmrProxyServer?.stop(true), hmrEventServer?.stop(true)])
     await hmrRunner?.close()
   } finally {
     process.exit(exitCode)

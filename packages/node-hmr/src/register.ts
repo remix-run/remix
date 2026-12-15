@@ -71,7 +71,7 @@ function getRegisterUrlParam(name: string): string | undefined {
 function getBrowserEventUrl(): string | undefined {
   let eventUrl = getRegisterUrlParam('browserEventUrl')
   if (eventUrl === undefined) return undefined
-  return isHttpUrl(eventUrl) ? eventUrl : undefined
+  return eventUrl.startsWith('/') || isHttpUrl(eventUrl) ? eventUrl : undefined
 }
 
 function isHttpUrl(value: string): boolean {
