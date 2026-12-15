@@ -1,7 +1,7 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { throwIfRequestAborted } from './request-abort.ts'
+import { getRejectionReason, throwIfRequestAborted } from './request-abort.ts'
 
 describe('throwIfRequestAborted', () => {
   it('leaves the response alone when the request has not aborted', async () => {
@@ -28,5 +28,23 @@ describe('throwIfRequestAborted', () => {
 
     assert.throws(() => throwIfRequestAborted(controller.signal, response), reason)
     assert.equal(await cancelled.promise, reason)
+  })
+})
+
+describe('getRejectionReason', () => {
+  it('returns the original error when the signal is not aborted', () => {
+    let controller = new AbortController()
+    let error = new Error('Handler failed')
+
+    assert.equal(getRejectionReason(controller.signal, error), error)
+  })
+
+  it('returns the abort reason when the signal is aborted', () => {
+    let controller = new AbortController()
+    let reason = new Error('Request cancelled')
+    let error = new Error('Handler failed')
+    controller.abort(reason)
+
+    assert.equal(getRejectionReason(controller.signal, error), reason)
   })
 })

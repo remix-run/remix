@@ -171,102 +171,59 @@ describe('SuperHeaders', () => {
     assert.equal(getResponseHeaders(headers).get('X-Test'), 'yes')
   })
 
-  it('parses typed headers lazily', () => {
-    let original = ContentType.from
-    let calls = 0
+  it('parses typed headers lazily', (t) => {
+    let spy = t.mock.method(ContentType, 'from')
+    let headers = new SuperHeaders({ 'Content-Type': 'text/html' })
 
-    ContentType.from = function from(value) {
-      calls++
-      return original(value)
-    }
+    assert.equal(headers.has('Content-Type'), true)
+    assert.equal(headers.get('Content-Type'), 'text/html')
+    assert.deepEqual(Array.from(headers), [['content-type', 'text/html']])
+    assert.equal(spy.mock.callCount(), 0)
 
-    try {
-      let headers = new SuperHeaders({ 'Content-Type': 'text/html' })
+    assert.equal(headers.contentType.mediaType, 'text/html')
+    assert.equal(spy.mock.callCount(), 1)
 
-      assert.equal(headers.has('Content-Type'), true)
-      assert.equal(headers.get('Content-Type'), 'text/html')
-      assert.deepEqual(Array.from(headers), [['content-type', 'text/html']])
-      assert.equal(calls, 0)
-
-      assert.equal(headers.contentType.mediaType, 'text/html')
-      assert.equal(calls, 1)
-
-      assert.equal(headers.contentType.mediaType, 'text/html')
-      assert.equal(calls, 1)
-    } finally {
-      ContentType.from = original
-    }
+    assert.equal(headers.contentType.mediaType, 'text/html')
+    assert.equal(spy.mock.callCount(), 1)
   })
 
-  it('does not parse typed string initializer properties before access', () => {
-    let original = ContentType.from
-    let calls = 0
+  it('does not parse typed string initializer properties before access', (t) => {
+    let spy = t.mock.method(ContentType, 'from')
+    let headers = new SuperHeaders({ contentType: 'text/html; charset=utf-8' })
 
-    ContentType.from = function from(value) {
-      calls++
-      return original(value)
-    }
+    assert.equal(headers.get('Content-Type'), 'text/html; charset=utf-8')
+    assert.equal(spy.mock.callCount(), 0)
 
-    try {
-      let headers = new SuperHeaders({ contentType: 'text/html; charset=utf-8' })
-
-      assert.equal(headers.get('Content-Type'), 'text/html; charset=utf-8')
-      assert.equal(calls, 0)
-
-      assert.equal(headers.contentType.charset, 'utf-8')
-      assert.equal(calls, 1)
-      assert.equal(headers.contentType.mediaType, 'text/html')
-      assert.equal(calls, 1)
-    } finally {
-      ContentType.from = original
-    }
+    assert.equal(headers.contentType.charset, 'utf-8')
+    assert.equal(spy.mock.callCount(), 1)
+    assert.equal(headers.contentType.mediaType, 'text/html')
+    assert.equal(spy.mock.callCount(), 1)
   })
 
-  it('does not cache failed typed parses', () => {
-    let original = ContentType.from
-    let calls = 0
+  it('does not cache failed typed parses', (t) => {
+    let spy = t.mock.method(ContentType, 'from')
+    spy.mock.mockImplementationOnce(() => {
+      throw new Error('parse failed')
+    })
 
-    ContentType.from = function from(value) {
-      calls++
-      if (calls === 1) {
-        throw new Error('parse failed')
-      }
-      return original(value)
-    }
+    let headers = new SuperHeaders({ 'Content-Type': 'text/html' })
 
-    try {
-      let headers = new SuperHeaders({ 'Content-Type': 'text/html' })
-
-      assert.throws(() => headers.contentType, /parse failed/)
-      assert.equal(calls, 1)
-      assert.equal(headers.contentType.mediaType, 'text/html')
-      assert.equal(calls, 2)
-    } finally {
-      ContentType.from = original
-    }
+    assert.throws(() => headers.contentType, /parse failed/)
+    assert.equal(spy.mock.callCount(), 1)
+    assert.equal(headers.contentType.mediaType, 'text/html')
+    assert.equal(spy.mock.callCount(), 2)
   })
 
-  it('sets string property values without parsing', () => {
-    let original = ContentType.from
-    let calls = 0
+  it('sets string property values without parsing', (t) => {
+    let spy = t.mock.method(ContentType, 'from')
+    let headers = new SuperHeaders()
 
-    ContentType.from = function from(value) {
-      calls++
-      return original(value)
-    }
+    headers.contentType = 'text/html'
+    assert.equal(headers.get('Content-Type'), 'text/html')
+    assert.equal(spy.mock.callCount(), 0)
 
-    try {
-      let headers = new SuperHeaders()
-
-      headers.contentType = 'text/html'
-      assert.equal(headers.get('Content-Type'), 'text/html')
-      assert.equal(calls, 0)
-
-      assert.equal(headers.contentType.mediaType, 'text/html')
-      assert.equal(calls, 1)
-    } finally {
-      ContentType.from = original
-    }
+    assert.equal(headers.contentType.mediaType, 'text/html')
+    assert.equal(spy.mock.callCount(), 1)
   })
 
   it('does not create headers when accessing absent typed values', () => {
