@@ -1,130 +1,172 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { html } from './safe-html.ts'
+import { html, isSafeHtml } from './safe-html.ts'
 
 describe('html', () => {
   it('returns a SafeHtml value', () => {
     let value = html`<h1>Hello</h1>`
+    assert.equal(isSafeHtml(value), true)
     assert.equal(String(value), '<h1>Hello</h1>')
   })
 
-  it('escapes special characters', () => {
-    let value = html`<h1>${'<script>alert(1)</script>'}</h1>`
-    assert.equal(String(value), '<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1>')
+  it('escapes all HTML special characters', () => {
+    let attr = `"a" & 'b'`
+    let body = `<script>alert("1") & '2'</script>`
+    let value = html`<p title="${attr}">${body}</p>`
+    assert.equal(
+      String(value),
+      '<p title="&quot;a&quot; &amp; &#39;b&#39;">&lt;script&gt;alert(&quot;1&quot;) &amp; &#39;2&#39;&lt;/script&gt;</p>',
+    )
   })
 
-  it('preserves nested SafeHtml fragments', () => {
-    let value = html`<h1>${html.raw`<b>Hello</b>`} World</h1>`
-    assert.equal(String(value), '<h1><b>Hello</b> World</h1>')
+  it('preserves nested SafeHtml fragments without double-escaping', () => {
+    let inner = html`<b>${'A & B'}</b>`
+    let raw = html.raw`<i>World</i>`
+    let value = html`<h1>${inner} ${raw}</h1>`
+    assert.equal(String(value), '<h1><b>A &amp; B</b> <i>World</i></h1>')
   })
 
-  it('flattens arrays and preserves nested escapes', () => {
+  it('flattens nested arrays while escaping untrusted items and preserving SafeHtml', () => {
+    let items = [
+      '<li>',
+      [html`<b>${'A & B'}</b>`, null, undefined, 0],
+      html.raw`<i>ok</i>`,
+      '</li>',
+    ]
     // oxfmt-ignore
-    let value = html`<ul>${['<li>', html.raw`<b>Hello</b>`, '</li>']}</ul>`
-    assert.equal(String(value), '<ul>&lt;li&gt;<b>Hello</b>&lt;/li&gt;</ul>')
+    let value = html`<ul>${items}</ul>`
+    assert.equal(String(value), '<ul>&lt;li&gt;<b>A &amp; B</b>0<i>ok</i>&lt;/li&gt;</ul>')
   })
 
-  it('handles numbers and booleans', () => {
-    let value = html`<div>${42} ${true} ${false}</div>`
-    assert.equal(String(value), '<div>42 true false</div>')
+  it('handles numbers, booleans, and empty strings', () => {
+    let value = html`<div>${0} ${42} ${true} ${false} [${''}]</div>`
+    assert.equal(String(value), '<div>0 42 true false []</div>')
   })
 
-  it('handles null and undefined', () => {
+  it('omits null and undefined', () => {
     let value = html`<div>${null}${undefined}</div>`
     assert.equal(String(value), '<div></div>')
   })
 
-  it('throws when not used as a template tag', () => {
+  it('coerces and escapes non-primitive values at runtime', () => {
+    let custom = {
+      toString() {
+        return '<img onerror="alert(1)">'
+      },
+    }
+    // @ts-expect-error - Testing runtime coercion of non-primitive values
+    let value = html`<div>${custom}</div>`
+    assert.equal(String(value), '<div>&lt;img onerror=&quot;alert(1)&quot;&gt;</div>')
+  })
+
+  it('throws a TypeError when not used as a template tag', () => {
     assert.throws(
       () => {
         // @ts-expect-error - Testing runtime behavior
         html('<div>test</div>')
       },
-      { message: 'html must be used as a template tag' },
+      { name: 'TypeError', message: 'html must be used as a template tag' },
+    )
+    assert.throws(
+      () => {
+        // @ts-expect-error - Testing runtime behavior with plain array lacking raw
+        html(['<div>test</div>'])
+      },
+      { name: 'TypeError', message: 'html must be used as a template tag' },
     )
   })
 })
 
 describe('html.raw', () => {
-  it('does not escape interpolated strings', () => {
-    let rawHtml = '<b>Bold</b>'
-    let value = html.raw`<div>${rawHtml}</div>`
-    assert.equal(String(value), '<div><b>Bold</b></div>')
+  it('returns a SafeHtml value without escaping interpolated strings', () => {
+    let attr = `"a" & 'b'`
+    let dangerous = '<script>alert("XSS")</script>'
+    let value = html.raw`<div data-x=${attr}>${dangerous}</div>`
+    assert.equal(isSafeHtml(value), true)
+    assert.equal(String(value), `<div data-x="a" & 'b'><script>alert("XSS")</script></div>`)
   })
 
-  it('does not escape numbers', () => {
-    let num = 42
-    let value = html.raw`<div>${num}</div>`
-    assert.equal(String(value), '<div>42</div>')
+  it('preserves nested SafeHtml fragments', () => {
+    let escaped = html`<b>${'A & B'}</b>`
+    let raw = html.raw`<i>icon</i>`
+    let value = html.raw`<div>${escaped} ${raw}</div>`
+    assert.equal(String(value), '<div><b>A &amp; B</b> <i>icon</i></div>')
   })
 
-  it('does not escape boolean values', () => {
-    let bool = true
-    let value = html.raw`<div>${bool}</div>`
-    assert.equal(String(value), '<div>true</div>')
+  it('flattens nested arrays without escaping', () => {
+    let nested = [
+      ['<li>A</li>', null],
+      [undefined, '<li>B</li>', html`<li>${'C & D'}</li>`],
+    ]
+    // oxfmt-ignore
+    let value = html.raw`<ul>${nested}</ul>`
+    assert.equal(String(value), '<ul><li>A</li><li>B</li><li>C &amp; D</li></ul>')
   })
 
-  it('handles null and undefined', () => {
+  it('handles numbers, booleans, and empty strings', () => {
+    let value = html.raw`<div>${0} ${42} ${true} ${false} [${''}]</div>`
+    assert.equal(String(value), '<div>0 42 true false []</div>')
+  })
+
+  it('omits null and undefined', () => {
     let value = html.raw`<div>${null}${undefined}</div>`
     assert.equal(String(value), '<div></div>')
   })
 
-  it('handles false', () => {
-    let value = html.raw`<div>${false}</div>`
-    assert.equal(String(value), '<div>false</div>')
+  it('coerces non-primitive values without escaping at runtime', () => {
+    let custom = {
+      toString() {
+        return '<b>raw</b>'
+      },
+    }
+    // @ts-expect-error - Testing runtime coercion of non-primitive values
+    let value = html.raw`<div>${custom}</div>`
+    assert.equal(String(value), '<div><b>raw</b></div>')
   })
 
-  it('preserves SafeHtml fragments', () => {
-    let icon = html.raw`<i>icon</i>`
-    let value = html.raw`<div>${icon}</div>`
-    assert.equal(String(value), '<div><i>icon</i></div>')
-  })
-
-  it('does not escape dangerous HTML characters', () => {
-    let dangerous = '<script>alert("XSS")</script>'
-    let value = html.raw`<div>${dangerous}</div>`
-    assert.equal(String(value), '<div><script>alert("XSS")</script></div>')
-  })
-
-  it('flattens arrays without escaping', () => {
-    let items = ['<li>A</li>', '<li>B</li>', '<li>C</li>']
-    // oxfmt-ignore
-    let value = html.raw`<ul>${items}</ul>`
-    assert.equal(String(value), '<ul><li>A</li><li>B</li><li>C</li></ul>')
-  })
-
-  it('handles nested arrays', () => {
-    let nested = [
-      ['<a>', '<b>'],
-      ['</b>', '</a>'],
-    ]
-    let value = html.raw`<div>${nested}</div>`
-    assert.equal(String(value), '<div><a><b></b></a></div>')
-  })
-
-  it('can be used to build pre-escaped HTML snippets', () => {
-    let userInput = '<script>alert(1)</script>'
-    let escaped = userInput.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    let value = html.raw`<div class="content">${escaped}</div>`
-    assert.equal(String(value), '<div class="content">&lt;script&gt;alert(1)&lt;/script&gt;</div>')
-  })
-
-  it('works with multiple interpolations', () => {
-    let title = '<h1>Title</h1>'
-    let body = '<p>Content</p>'
-    let footer = '<footer>Footer</footer>'
-    let value = html.raw`<div>${title}${body}${footer}</div>`
-    assert.equal(String(value), '<div><h1>Title</h1><p>Content</p><footer>Footer</footer></div>')
-  })
-
-  it('throws when not used as a template tag', () => {
+  it('throws a TypeError when not used as a template tag', () => {
     assert.throws(
       () => {
         // @ts-expect-error - Testing runtime behavior
         html.raw('<div>test</div>')
       },
-      { message: 'html.raw must be used as a template tag' },
+      { name: 'TypeError', message: 'html.raw must be used as a template tag' },
     )
+    assert.throws(
+      () => {
+        // @ts-expect-error - Testing runtime behavior with plain array lacking raw
+        html.raw(['<div>test</div>'])
+      },
+      { name: 'TypeError', message: 'html.raw must be used as a template tag' },
+    )
+  })
+})
+
+describe('isSafeHtml', () => {
+  it('returns true for values created by html and html.raw', () => {
+    assert.equal(isSafeHtml(html`<div>ok</div>`), true)
+    assert.equal(isSafeHtml(html.raw`<div>ok</div>`), true)
+  })
+
+  it('returns false for plain strings and boxed String objects', () => {
+    assert.equal(isSafeHtml('<div>ok</div>'), false)
+    assert.equal(isSafeHtml(new String('<div>ok</div>')), false)
+  })
+
+  it('returns false for non-string primitives and objects', () => {
+    assert.equal(isSafeHtml(null), false)
+    assert.equal(isSafeHtml(undefined), false)
+    assert.equal(isSafeHtml(42), false)
+    assert.equal(isSafeHtml(true), false)
+    assert.equal(isSafeHtml({}), false)
+    assert.equal(isSafeHtml([]), false)
+  })
+
+  it('rejects objects with spoofed symbol properties', () => {
+    let fakeLocal = Object.assign(new String('<b>fake</b>'), { [Symbol('safeHtml')]: true })
+    let fakeGlobal = Object.assign(new String('<b>fake</b>'), { [Symbol.for('safeHtml')]: true })
+    assert.equal(isSafeHtml(fakeLocal), false)
+    assert.equal(isSafeHtml(fakeGlobal), false)
   })
 })
