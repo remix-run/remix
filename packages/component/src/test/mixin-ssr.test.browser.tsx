@@ -1,7 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { createMixin, createRoot, on, ref } from '../index.ts'
-import type { ElementProps, MixinHandle, MixinOptions } from '../index.ts'
+import { createMixin, createRoot, on, ref, toMixin } from '../index.ts'
+import type { ElementProps, Mixable, MixinHandle, MixinOptions } from '../index.ts'
 import { renderToString } from '../server/stream.ts'
 import { invariant } from '../runtime/vnode.ts'
 
@@ -210,6 +210,53 @@ describe('createMixin server rendering options', () => {
       expect(nodes).toEqual([node])
       node.click()
       expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('resolves Mixable objects during SSR and hydrates cleanly', async () => {
+    let clicks = 0
+    let serverAttr = createMixin<HTMLButtonElement>((handle) => (props) => (
+      <handle.element {...props} data-ssr="yes" />
+    ))
+    let clientOnly = createMixin<HTMLButtonElement>(
+      (handle) => {
+        handle.addEventListener('insert', () => {
+          clicks += 10
+        })
+        return () =>
+          on('click', () => {
+            clicks += 1
+          })
+      },
+      { ssr: false },
+    )
+
+    function makePart(): Mixable<HTMLButtonElement> {
+      return {
+        [toMixin]() {
+          return [serverAttr(), clientOnly()]
+        },
+      }
+    }
+
+    let container = document.createElement('div')
+    let html = await renderToString(<button mix={makePart()}>Save</button>)
+    expect(html).toBe('<button data-ssr="yes">Save</button>')
+    expect(clicks).toBe(0)
+
+    container.innerHTML = html
+    let root = createRoot(container)
+    try {
+      root.render(<button mix={makePart()}>Save</button>)
+      root.flush()
+      let node = container.querySelector('button')
+      invariant(node)
+      expect(node.getAttribute('data-ssr')).toBe('yes')
+      expect(clicks).toBe(10)
+      node.click()
+      expect(clicks).toBe(11)
     } finally {
       root.dispose()
     }

@@ -2,12 +2,13 @@ import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import type { Assert, Equal } from './utils.ts'
 import type { FrameProps, Handle, RemixNode } from '../runtime/component.ts'
-import { createMixin, Frame, on, ref, unsafeHTML } from '../index.ts'
+import { createMixin, Frame, on, ref, toMixin, unsafeHTML } from '../index.ts'
 
 import type {
   Dispatched,
   NavigationEvent,
   FrameReloadStartEvent,
+  Mixable,
   MixInput,
   MixinDescriptor,
   MixinHandle,
@@ -139,6 +140,31 @@ describe('jsx', () => {
       let element = <button mix={mix}>Click me</button>
 
       expect(element.props.mix).toEqual([descriptor])
+    })
+
+    it('accepts Mixable objects and enforces host node variance', () => {
+      let buttonOnly = createMixin<HTMLButtonElement>((_handle) => {})
+      let anyElement = createMixin<HTMLElement>((_handle) => {})
+
+      let buttonPart: Mixable<HTMLButtonElement> = {
+        [toMixin]() {
+          return buttonOnly()
+        },
+      }
+      let genericPart: Mixable<HTMLElement> = {
+        [toMixin]() {
+          return anyElement()
+        },
+      }
+
+      let okButton = <button mix={[genericPart, buttonPart]}>Click</button>
+      let okDiv = <div mix={genericPart} />
+      // @ts-expect-error buttonPart requires an HTMLButtonElement host
+      let badDiv = <div mix={buttonPart} />
+
+      expect(okButton.props.mix).toHaveLength(2)
+      expect(okDiv.props.mix).toHaveLength(1)
+      void badDiv
     })
 
     it('does not accept children for textarea elements', () => {

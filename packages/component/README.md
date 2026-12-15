@@ -940,6 +940,42 @@ Consumers listen for it like any DOM event:
 - Put the data consumers need on the event object.
 - Keep state the gesture needs in setup scope, and clean up timers and global listeners in a `remove` listener.
 
+### Mixin Protocol
+
+Objects that hold state, methods, or child helpers alongside a mixin can implement the `[toMixin]()` protocol (`Mixable`) so callers can pass them straight to `mix` without unwrapping a descriptor property or mutating a `MixinDescriptor`:
+
+```tsx
+import { createMixin, on, toMixin, type Mixable } from 'remix/component'
+
+const countClicks = createMixin<HTMLButtonElement, [onClick: () => void]>(
+  () => (onClick) => on('click', onClick),
+)
+
+class CounterButton implements Mixable<HTMLButtonElement> {
+  count = 0
+  #onChange: () => void
+
+  constructor(onChange: () => void) {
+    this.#onChange = onChange
+  }
+
+  [toMixin]() {
+    return countClicks(() => {
+      this.count++
+      this.#onChange()
+    })
+  }
+}
+
+function App(handle: Handle) {
+  let button = new CounterButton(() => handle.update())
+  return () => <button mix={button}>Clicked {button.count} times</button>
+}
+```
+
+- `[toMixin]()` may return any `MixInput`: a single descriptor, an array of descriptors, a falsy value to attach nothing, or another `Mixable`.
+- `toMixin` is backed by `Symbol.for('remix.toMixin')`, so libraries and apps share the same protocol key across module boundaries.
+
 ## Rendering
 
 The same component can render in the browser, on the server, or both:

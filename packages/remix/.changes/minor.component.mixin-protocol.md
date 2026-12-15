@@ -1,0 +1,1 @@
+Exposed the `toMixin` protocol symbol and `Mixable` type from `remix/component`, allowing objects and class instances implementing `[toMixin]()` to be passed directly to host `mix` props and composed in custom mixins.

@@ -57,7 +57,9 @@ export type {
 } from './runtime/vnode.ts'
 export type { HostProps, LayoutAnimationConfig } from './runtime/dom.ts'
 export { createMixin } from './runtime/mixins/mixin.ts'
+export { toMixin } from './runtime/vnode.ts'
 export type {
+  Mixable,
   MixinDescriptor,
   MixinFactory,
   MixinHandle,
