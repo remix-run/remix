@@ -551,5 +551,111 @@ describe('vdom error handling', () => {
       expect(String(warnSpy.mock.calls[0]!.arguments[0])).toContain('Counter x50')
       expect(container.querySelector('[data-index="59"]')?.textContent).toBe('count: 1')
     })
+
+    it('allows a skipped child component to update after its parent throws in the same batch', async (t) => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      let errorSpy = t.mock.method(console, 'error', () => {})
+      let errorHandler = t.mock.fn()
+      root.addEventListener('error', errorHandler)
+
+      let shouldParentThrow = false
+      let childCount = 0
+      let updateParent: (() => Promise<AbortSignal>) | undefined
+      let updateChild: (() => Promise<AbortSignal>) | undefined
+
+      function Child(handle: Handle) {
+        updateChild = handle.update
+        return () => <span>child: {childCount}</span>
+      }
+
+      function Parent(handle: Handle) {
+        updateParent = handle.update
+        return () => {
+          if (shouldParentThrow) throw new Error('parent boom')
+          return (
+            <div>
+              <Child />
+            </div>
+          )
+        }
+      }
+
+      root.render(<Parent />)
+      root.flush()
+      expect(container.innerHTML).toBe('<div><span>child: 0</span></div>')
+
+      shouldParentThrow = true
+      childCount = 1
+      void updateParent!()
+      let skippedUpdate = updateChild!()
+      root.flush()
+
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+      expect(errorHandler).toHaveBeenCalledTimes(1)
+      expect(container.innerHTML).toBe('<div><span>child: 0</span></div>')
+
+      childCount = 2
+      let recoveredUpdate = updateChild!()
+      expect(recoveredUpdate).not.toBe(skippedUpdate)
+      root.flush()
+
+      let [s1, s2] = await Promise.all([skippedUpdate, recoveredUpdate])
+      expect(s1).toBe(s2)
+      expect(s1.aborted).toBe(false)
+      expect(container.innerHTML).toBe('<div><span>child: 2</span></div>')
+      root.dispose()
+    })
+
+    it('allows a component to update again after hitting the cascading update limit', async (t) => {
+      let timers = t.useFakeTimers()
+      let container = document.createElement('div')
+      let root = createRoot(container)
+      let errorSpy = t.mock.method(console, 'error', () => {})
+      let warnSpy = t.mock.method(console, 'warn', () => {})
+      let errorDispatched = Promise.withResolvers<void>()
+      let errorHandler = t.mock.fn((_event: Event) => errorDispatched.resolve())
+      root.addEventListener('error', errorHandler)
+
+      let renderCount = 0
+      let shouldLoop = false
+      let triggerUpdate: (() => Promise<AbortSignal>) | undefined
+
+      function InfiniteLoop(handle: Handle) {
+        triggerUpdate = handle.update
+        return () => {
+          renderCount++
+          if (shouldLoop) {
+            handle.queueTask(() => {
+              void handle.update()
+            })
+          }
+          return <div>count: {renderCount}</div>
+        }
+      }
+
+      root.render(<InfiniteLoop />)
+      root.flush()
+      expect(renderCount).toBe(1)
+
+      shouldLoop = true
+      void triggerUpdate!()
+      await errorDispatched.promise
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      let countAfterLoop = renderCount
+      shouldLoop = false
+      timers.advance(1)
+
+      let recovered = triggerUpdate!()
+      root.flush()
+      let signal = await recovered
+
+      expect(signal.aborted).toBe(false)
+      expect(renderCount).toBe(countAfterLoop + 1)
+      expect(container.innerHTML).toBe(`<div>count: ${countAfterLoop + 1}</div>`)
+      root.dispose()
+    })
   })
 })

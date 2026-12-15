@@ -1493,6 +1493,145 @@ describe('node-hmr', () => {
   )
 
   it(
+    'restarts and shuts down cleanly when the child closes its own handles on SIGTERM',
+    { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
+    async () => {
+      let getGracefulServerSource = (message: string) => {
+        let nodeHmrRuntimeUrl = pathToFileURL(
+          path.join(packageRoot, 'src/runtime.node-hmr.ts'),
+        ).href
+
+        return [
+          `import { appendFileSync } from 'node:fs'`,
+          `import { createServer } from 'node:http'`,
+          `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+          ``,
+          `let channel = await createBrowserHmrChannel()`,
+          `channel.updateWatchedFiles({ add: ['client.ts'], remove: [] })`,
+          ``,
+          `let server = createServer((_request, response) => {`,
+          `  response.end(${JSON.stringify(message)})`,
+          `})`,
+          ``,
+          `process.on('exit', (code) => {`,
+          `  appendFileSync('exits.log', \`\${process.pid}:\${code}\\n\`)`,
+          `})`,
+          ``,
+          `process.on('SIGTERM', () => {`,
+          `  server.closeAllConnections()`,
+          `  server.close(() => {`,
+          `    channel.close()`,
+          `  })`,
+          `})`,
+          ``,
+          `server.listen(0, '127.0.0.1', () => {`,
+          `  let address = server.address()`,
+          `  if (address && typeof address === 'object') {`,
+          `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
+          `  }`,
+          `  emitServerReady()`,
+          `})`,
+        ].join('\n')
+      }
+
+      await using fixture = await createFixture({
+        'server.ts': getGracefulServerSource('one'),
+      })
+      let server = startFixtureServer(fixture.path)
+
+      try {
+        let ready = await server.waitForReady(0)
+        assert.equal(await fetchText(ready.port), 'one')
+
+        await writeFileAtomically(fixture.entryPath, getGracefulServerSource('two'))
+
+        let restarted = await server.waitForReady(1)
+        assert.notEqual(restarted.pid, ready.pid)
+        assert.equal(await fetchText(restarted.port), 'two')
+        assert.throws(() => process.kill(ready.pid, 0), { code: 'ESRCH' })
+
+        await server.stop()
+
+        let exitLog = (await fs.readFile(path.join(fixture.path, 'exits.log'), 'utf-8'))
+          .trim()
+          .split('\n')
+        assert.deepEqual(exitLog, [`${ready.pid}:0`, `${restarted.pid}:0`])
+        assert.doesNotMatch(server.output, /ERR_IPC_CHANNEL_CLOSED/)
+      } finally {
+        await server.stop()
+      }
+    },
+  )
+
+  it(
+    'allows a process.once SIGTERM handler to finish async cleanup before exiting',
+    { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
+    async () => {
+      let getOnceShutdownServerSource = (message: string) => {
+        let nodeHmrRuntimeUrl = pathToFileURL(
+          path.join(packageRoot, 'src/runtime.node-hmr.ts'),
+        ).href
+
+        return [
+          `import { appendFileSync } from 'node:fs'`,
+          `import { writeFile } from 'node:fs/promises'`,
+          `import { createServer } from 'node:http'`,
+          `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+          ``,
+          `let server = createServer((_request, response) => {`,
+          `  response.end(${JSON.stringify(message)})`,
+          `})`,
+          ``,
+          `process.on('exit', (code) => {`,
+          `  appendFileSync('exits.log', \`\${process.pid}:\${code}\\n\`)`,
+          `})`,
+          ``,
+          `process.once('SIGTERM', () => {`,
+          `  server.closeAllConnections()`,
+          `  server.close(() => {`,
+          `    void writeFile('cleaned-up.txt', String(process.pid))`,
+          `  })`,
+          `})`,
+          ``,
+          `server.listen(0, '127.0.0.1', () => {`,
+          `  let address = server.address()`,
+          `  if (address && typeof address === 'object') {`,
+          `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
+          `  }`,
+          `  emitServerReady()`,
+          `})`,
+        ].join('\n')
+      }
+
+      await using fixture = await createFixture({
+        'server.ts': getOnceShutdownServerSource('one'),
+      })
+      let server = startFixtureServer(fixture.path)
+
+      try {
+        let ready = await server.waitForReady(0)
+        assert.equal(await fetchText(ready.port), 'one')
+
+        await writeFileAtomically(fixture.entryPath, getOnceShutdownServerSource('two'))
+
+        let restarted = await server.waitForReady(1)
+        assert.notEqual(restarted.pid, ready.pid)
+        assert.equal(await fetchText(restarted.port), 'two')
+        assert.equal(
+          await fs.readFile(path.join(fixture.path, 'cleaned-up.txt'), 'utf-8'),
+          String(ready.pid),
+        )
+        let exitLog = (await fs.readFile(path.join(fixture.path, 'exits.log'), 'utf-8'))
+          .trim()
+          .split('\n')
+        assert.deepEqual(exitLog, [`${ready.pid}:0`])
+      } finally {
+        await server.stop()
+      }
+    },
+  )
+
+  it(
     'waits for a force-killed child process before completing shutdown',
     { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
     async () => {

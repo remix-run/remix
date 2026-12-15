@@ -14,6 +14,7 @@ export const meta = {
 } satisfies PageMeta
 
 const example0 = await loadExample('anchor/chart')
+const stablePlacementExample = await loadExample('anchor/stable-placement')
 
 const anatomyCode = await highlightSource(`
   import { anchor } from '@remix-run/ui/anchor'
@@ -97,6 +98,7 @@ const typeDefinitions = {
     | 'right'
     | 'right-start'
     | 'right-end'
+  preferStablePlacement?: boolean
   inset?: boolean
   relativeTo?: string
   offset?: number | ((floating: HTMLElement) => number)
@@ -131,6 +133,30 @@ export default function AnchorPage(handle: Handle<PageProps>) {
           <code>data-anchor-placement</code> reports the resolved placement.
         </p>
         <CodeBlock html={placementCode} />
+      </Section>
+      <Section id="stable-placement" title="Stable placement">
+        <p>
+          When a resizing surface such as a filtered suggestion list opens near the bottom of the
+          viewport, it may flip above its anchor to fit. By default, Anchor checks{' '}
+          <code>placement</code> on every update, so shrinking the list as the user types makes it
+          jump below the anchor once it fits there, and growing it again flips it back above.
+        </p>
+        <p>
+          Pass <code>preferStablePlacement: true</code> to avoid jumping across the anchor while the
+          surface stays open. Anchor keeps the resolved placement while it still fits and only flips
+          again if that side overflows. Calling cleanup and anchoring again starts from{' '}
+          <code>placement</code>.
+        </p>
+        <p>
+          To try this in the example below, scroll the input toward the bottom of the viewport so
+          the list opens above it, then type to filter. With <code>preferStablePlacement</code> on,
+          the list stays above the input as it shrinks and grows. With it off, the list jumps below
+          the input once fewer matches fit there, and flips back above when you delete characters.
+          This example uses <code>anchor()</code> directly. Use{' '}
+          <a href="/patterns/combobox/">Combobox</a> for full combobox semantics and keyboard
+          navigation, which enables <code>preferStablePlacement</code> by default.
+        </p>
+        <Example id="stable-placement-demo" example={stablePlacementExample} />
       </Section>
       <Section id="offsets" title="Offsets">
         <p>
@@ -202,6 +228,11 @@ export default function AnchorPage(handle: Handle<PageProps>) {
             defaultValue="'bottom'"
           >
             All four sides accept aligned variants.
+          </ApiEntry>
+          <ApiEntry name="preferStablePlacement" type="boolean" defaultValue="false">
+            Keeps the resolved placement across updates while it still fits instead of flipping back
+            to <code>placement</code>. Still flips if that side overflows. Resets on the next{' '}
+            <code>anchor()</code> call.
           </ApiEntry>
           <ApiEntry name="inset" type="boolean" defaultValue="false">
             Aligns inside the target edge.
