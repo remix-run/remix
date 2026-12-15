@@ -557,6 +557,74 @@ console.log('AFTER_ADJACENT_ENTRIES')`
     assertMapped(result, source, browserOptions.moduleUrl, 'TEMPLATE_RENDER_FIRST')
     assertMapped(result, source, browserOptions.moduleUrl, 'TEMPLATE_RENDER_LAST')
   })
+
+  it('maps skipped non-component PascalCase exports and transformed components in browser modules', () => {
+    let source = `import { clientEntry } from '@remix-run/component'
+export async function FetchUser() {
+  return await Promise.resolve('ASYNC_VALUE')
+}
+export function* Items() {
+  yield 'GENERATOR_VALUE'
+}
+export const Badge = function (name: string) {
+  return <span>{name + 'HELPER_VALUE'}</span>
+}, Counter = function () {
+  let value = 'COMPONENT_SETUP'
+  return (() => value + 'COMPONENT_RENDER') as () => string
+}
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('TODO_ERROR')
+})`
+    let result = transformComponentsForBrowser(source, browserOptions)
+    assert.equal(result.transformed, true)
+    assertMapped(result, source, browserOptions.moduleUrl, 'ASYNC_VALUE')
+    assertMapped(result, source, browserOptions.moduleUrl, 'GENERATOR_VALUE')
+    assertMapped(result, source, browserOptions.moduleUrl, 'HELPER_VALUE')
+    assertMapped(result, source, browserOptions.moduleUrl, 'COMPONENT_SETUP')
+    assertMapped(result, source, browserOptions.moduleUrl, 'COMPONENT_RENDER')
+    assertMapped(result, source, browserOptions.moduleUrl, 'TODO_ERROR')
+  })
+
+  it('maps skipped non-component PascalCase exports and transformed components in server modules', () => {
+    let source = `import { clientEntry } from '@remix-run/component'
+export async function FetchUser() {
+  return await Promise.resolve('SERVER_ASYNC_VALUE')
+}
+export function Badge(name: string) {
+  return <span>{name + 'SERVER_HELPER_VALUE'}</span>
+}
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('SERVER_TODO_ERROR')
+})
+export function Counter() {
+  let value = 'SERVER_COMPONENT_SETUP'
+  return function render() {
+    return value + 'SERVER_COMPONENT_RENDER'
+  }
+}`
+    let result = transformComponentsForServer(source, serverOptions)
+    assert.equal(result.transformed, true)
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ASYNC_VALUE')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_HELPER_VALUE')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_TODO_ERROR')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_COMPONENT_SETUP')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_COMPONENT_RENDER')
+  })
+
+  it('omits source maps when all PascalCase exports are skipped as non-components', () => {
+    let source = `export async function FetchUser() {
+  return await Promise.resolve('ok')
+}
+export function Badge(name: string) {
+  return <span>{name}</span>
+}`
+    let browser = transformComponentsForBrowser(source, browserOptions)
+    let server = transformComponentsForServer(source, serverOptions)
+    assert.equal(browser.transformed, false)
+    assert.equal(browser.map, null)
+    assert.equal(server.transformed, false)
+    assert.equal(server.map, null)
+  })
 })
 
 function assertMapped(

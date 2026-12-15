@@ -61,15 +61,9 @@ type AstNode = {
   [key: string]: unknown
 }
 
-type ComponentMatch = {
+type ComponentFunctionMatch = {
   bodyEnd: number
   bodyStart: number
-  directExport: boolean
-  statementStart: number | null
-  statementEnd: number | null
-  fullEnd: number
-  fullStart: number
-  name: string
   params: SourceFragment
   wrapperParams: string
   functionExpressionName: string | null
@@ -78,19 +72,20 @@ type ComponentMatch = {
   setupStatements: AstNode[]
 }
 
-type ClientEntryMatch = {
-  bodyEnd: number
-  bodyStart: number
+type ComponentMatch = ComponentFunctionMatch & {
+  directExport: boolean
+  statementStart: number | null
+  statementEnd: number | null
+  fullEnd: number
+  fullStart: number
+  name: string
+}
+
+type ClientEntryMatch = ComponentFunctionMatch & {
   functionEnd: number
   functionName: string
   functionStart: number
   name: string
-  params: SourceFragment
-  wrapperParams: string
-  functionExpressionName: string | null
-  renderArgument: AstNode
-  setupHash: string
-  setupStatements: AstNode[]
   statementEnd: number
   statementStart: number
 }
@@ -812,17 +807,18 @@ function getFunctionDeclarationMatch(
   let name = getIdentifierName(getNode(node, 'id'))
   if (!isComponentExport(name, options)) return null
 
-  return createComponentMatch({
-    body: getNode(node, 'body'),
+  let fn = getComponentFunctionMatch(node, source)
+  if (!fn) return null
+
+  return {
+    ...fn,
     directExport: options.directExport,
+    statementStart: null,
+    statementEnd: null,
     fullEnd: options.fullEnd,
     fullStart: options.fullStart,
     name,
-    params: getParamsSource(node, source),
-    wrapperParams: getWrapperParamsSource(node, source),
-    functionExpressionName: null,
-    source,
-  })
+  }
 }
 
 function getVariableComponentMatch(
@@ -843,19 +839,18 @@ function getVariableComponentMatch(
   let init = getNode(node, 'init')
   if (!init || init.type !== 'FunctionExpression') return null
 
-  return createComponentMatch({
-    body: getNode(init, 'body'),
+  let fn = getComponentFunctionMatch(init, source)
+  if (!fn) return null
+
+  return {
+    ...fn,
     directExport: options.directExport,
-    fullEnd: options.fullEnd,
-    fullStart: options.fullStart,
     statementStart: options.statementStart,
     statementEnd: options.statementEnd,
+    fullEnd: options.fullEnd,
+    fullStart: options.fullStart,
     name,
-    params: getParamsSource(init, source),
-    wrapperParams: getWrapperParamsSource(init, source),
-    functionExpressionName: getIdentifierName(getNode(init, 'id')),
-    source,
-  })
+  }
 }
 
 function getClientEntryMatch(
@@ -877,27 +872,15 @@ function getClientEntryMatch(
   let componentFunction = getClientEntryComponentFunction(init)
   if (!componentFunction) return null
 
-  let body = getNode(componentFunction, 'body')
-  if (!body) return null
+  let fn = getComponentFunctionMatch(componentFunction, source)
+  if (!fn) return null
 
   return {
-    bodyEnd: body.end,
-    bodyStart: body.start,
+    ...fn,
     functionEnd: componentFunction.end,
-    functionName: getIdentifierName(getNode(componentFunction, 'id')) ?? name,
+    functionName: fn.functionExpressionName ?? name,
     functionStart: componentFunction.start,
     name,
-    params: getParamsSource(componentFunction, source),
-    wrapperParams: getWrapperParamsSource(componentFunction, source),
-    functionExpressionName: getIdentifierName(getNode(componentFunction, 'id')),
-    renderArgument: getRenderArgument(body)!,
-    setupHash: getSetupHash(
-      body,
-      source,
-      getParamsSource(componentFunction, source),
-      getIdentifierName(getNode(componentFunction, 'id')),
-    ),
-    setupStatements: getSetupStatements(body),
     statementEnd: options.statementEnd,
     statementStart: options.statementStart,
   }
@@ -915,43 +898,28 @@ function getClientEntryComponentFunction(call: AstNode): AstNode | null {
   return firstArgument?.type === 'FunctionExpression' ? firstArgument : null
 }
 
-function createComponentMatch(options: {
-  body: AstNode | null
-  directExport: boolean
-  statementStart?: number
-  statementEnd?: number
-  fullEnd: number
-  fullStart: number
-  name: string
-  params: SourceFragment
-  wrapperParams: string
-  functionExpressionName: string | null
-  source: string
-}): ComponentMatch | null {
-  if (!options.body) return null
-  let renderArgument = getRenderArgument(options.body)
+function getComponentFunctionMatch(fn: AstNode, source: string): ComponentFunctionMatch | null {
+  if (!isSynchronousFunction(fn)) return null
+
+  let body = getNode(fn, 'body')
+  if (!body) return null
+
+  let renderArgument = getRenderArgument(body)
   if (!renderArgument) return null
 
+  let params = getParamsSource(fn, source)
+  let functionExpressionName =
+    fn.type === 'FunctionExpression' ? getIdentifierName(getNode(fn, 'id')) : null
+
   return {
-    bodyEnd: options.body.end,
-    bodyStart: options.body.start,
-    directExport: options.directExport,
-    statementStart: options.statementStart ?? null,
-    statementEnd: options.statementEnd ?? null,
-    fullEnd: options.fullEnd,
-    fullStart: options.fullStart,
-    name: options.name,
-    params: options.params,
-    wrapperParams: options.wrapperParams,
-    functionExpressionName: options.functionExpressionName,
+    bodyEnd: body.end,
+    bodyStart: body.start,
+    params,
+    wrapperParams: getWrapperParamsSource(fn, source),
+    functionExpressionName,
     renderArgument,
-    setupHash: getSetupHash(
-      options.body,
-      options.source,
-      options.params,
-      options.functionExpressionName,
-    ),
-    setupStatements: getSetupStatements(options.body),
+    setupHash: getSetupHash(body, source, params, functionExpressionName),
+    setupStatements: getSetupStatements(body),
   }
 }
 
@@ -1460,7 +1428,34 @@ function getRenderArgument(body: AstNode): AstNode | null {
   let returnStatement = getNodeArray(body, 'body').find(
     (statement) => statement.type === 'ReturnStatement',
   )
-  return returnStatement ? getNode(returnStatement, 'argument') : null
+  let argument = returnStatement ? getNode(returnStatement, 'argument') : null
+  return argument && isRenderFunctionExpression(argument) ? argument : null
+}
+
+function isSynchronousFunction(node: AstNode): boolean {
+  return node.async !== true && node.generator !== true
+}
+
+function isRenderFunctionExpression(node: AstNode): boolean {
+  let expression: AstNode | null = node
+  while (
+    expression &&
+    [
+      'ParenthesizedExpression',
+      'TSAsExpression',
+      'TSSatisfiesExpression',
+      'TSTypeAssertion',
+      'TSNonNullExpression',
+      'TSInstantiationExpression',
+    ].includes(expression.type)
+  ) {
+    expression = getNode(expression, 'expression')
+  }
+  return (
+    expression !== null &&
+    (expression.type === 'ArrowFunctionExpression' || expression.type === 'FunctionExpression') &&
+    isSynchronousFunction(expression)
+  )
 }
 
 function getExportDeclaration(node: AstNode): AstNode | null {
