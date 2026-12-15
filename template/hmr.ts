@@ -51,7 +51,7 @@ try {
     )
   }
 } catch (error) {
-  console.error(`Failed to start HMR on http://127.0.0.1:${server?.port ?? hmrProxyPort}:`, error)
+  console.error('Failed to start HMR:', error)
   await shutdown(1)
 }
 

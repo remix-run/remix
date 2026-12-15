@@ -44,7 +44,7 @@ try {
     )
   }
 } catch (error) {
-  console.error(`Failed to start HMR on http://localhost:${server?.port ?? port}:`, error)
+  console.error('Failed to start HMR:', error)
   await shutdown(1)
 }
 
