@@ -160,22 +160,52 @@
     object-fit: cover;
   }
 
+  /* Sequential page fade: the old snapshot fades out fully, then the new one fades in. The
+     keyframes replace the UA fade and plus-lighter blend animations, which would otherwise
+     override mix-blend-mode. */
+  @keyframes record-store-page-fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  @keyframes record-store-page-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   ::view-transition-old(record-store-page) {
-    animation-duration: 200ms;
+    animation-name: record-store-page-fade-out;
+    animation-duration: 150ms;
     animation-timing-function: ease-in;
     animation-fill-mode: both;
+    mix-blend-mode: normal;
   }
 
   ::view-transition-new(record-store-page) {
-    animation-duration: 200ms;
+    animation-name: record-store-page-fade-in;
+    animation-duration: 150ms;
+    /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
+    animation-delay: 150ms;
     animation-timing-function: ease-out;
     animation-fill-mode: both;
+    mix-blend-mode: normal;
   }
 
   @media (prefers-reduced-motion: reduce) {
+    /* The named page rules set animation-name and outrank the (*) selectors, so list them too. */
     ::view-transition-group(*),
     ::view-transition-old(*),
-    ::view-transition-new(*) {
+    ::view-transition-new(*),
+    ::view-transition-old(record-store-page),
+    ::view-transition-new(record-store-page) {
       animation: none;
     }
   }
