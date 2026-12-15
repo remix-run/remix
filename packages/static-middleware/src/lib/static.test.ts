@@ -373,6 +373,40 @@ describe('staticFiles middleware', () => {
     assert.equal(traversalResponse.status, 404)
   })
 
+  it('serves files and directories starting with .. inside the root while blocking escapes', async () => {
+    let publicDir = path.join(tmpDir, 'public')
+    createTestFile('secret.txt', 'Secret content')
+    createTestFile('public-secret/secret.txt', 'Sibling secret')
+    createTestFile('public/..foo.txt', 'Dotdot file')
+    createTestFile('public/..dir/file.txt', 'Dotdot dir file')
+    fs.symlinkSync(
+      path.join(tmpDir, 'public-secret', 'secret.txt'),
+      path.join(publicDir, 'sibling-leak.txt'),
+    )
+
+    let router = createRouter()
+    router.get('/*', {
+      middleware: [staticFiles(publicDir)],
+      handler() {
+        return new Response('Fallback Handler', { status: 404 })
+      },
+    })
+
+    let dotdotFileResponse = await router.fetch('https://remix.run/..foo.txt')
+    assert.equal(dotdotFileResponse.status, 200)
+    assert.equal(await dotdotFileResponse.text(), 'Dotdot file')
+
+    let dotdotDirResponse = await router.fetch('https://remix.run/..dir/file.txt')
+    assert.equal(dotdotDirResponse.status, 200)
+    assert.equal(await dotdotDirResponse.text(), 'Dotdot dir file')
+
+    let traversalResponse = await router.fetch('https://remix.run/../secret.txt')
+    assert.equal(traversalResponse.status, 404)
+
+    let siblingPrefixResponse = await router.fetch('https://remix.run/sibling-leak.txt')
+    assert.equal(siblingPrefixResponse.status, 404)
+  })
+
   it('does not support absolute paths in the URL', async () => {
     let parentDir = path.dirname(tmpDir)
     let secretFileName = `${path.basename(tmpDir)}-secret-outside-root.txt`

@@ -1329,6 +1329,45 @@ describe('vnode mixins', () => {
     root.dispose()
   })
 
+  it('keeps capture and once separate when a second listener joins the first', () => {
+    let calls: string[] = []
+    let listen = createMixin((handle) => {
+      let record = () => calls.push('called')
+      handle.addEventListener('custom', record)
+      handle.removeEventListener('custom', record, { capture: true })
+      handle.addEventListener('custom', record, { once: true })
+      handle.addEventListener('custom', record, { capture: true, once: true })
+      handle.dispatchEvent(new Event('custom'))
+      calls.push('again')
+      handle.dispatchEvent(new Event('custom'))
+      handle.removeEventListener('custom', record)
+      handle.dispatchEvent(new Event('custom'))
+    })
+
+    let root = createRoot(document.createElement('div'))
+    root.render(<div mix={listen()} />)
+    expect(calls).toEqual(['called', 'called', 'again', 'called'])
+    root.dispose()
+  })
+
+  it('handles event names that also exist on Object.prototype', () => {
+    let calls: string[] = []
+    let listen = createMixin((handle) => {
+      let record = (event: Event) => calls.push(event.type)
+      handle.addEventListener('__proto__', record)
+      handle.addEventListener('constructor', record)
+      handle.dispatchEvent(new Event('__proto__'))
+      handle.removeEventListener('__proto__', record)
+      handle.dispatchEvent(new Event('__proto__'))
+      handle.dispatchEvent(new Event('constructor'))
+    })
+
+    let root = createRoot(document.createElement('div'))
+    root.render(<div mix={listen()} />)
+    expect(calls).toEqual(['__proto__', 'constructor'])
+    root.dispose()
+  })
+
   it('preserves EventTarget semantics for custom mixin lifecycle and dispatched events', () => {
     let calls: string[] = []
     let ac = new AbortController()

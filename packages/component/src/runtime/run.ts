@@ -188,7 +188,8 @@ export function run(init: RunInit): AppRuntime {
   let scheduler = createScheduler(document, errorTarget)
 
   let resolveFrame = init.resolveFrame ?? defaultResolveFrame
-  let registry = new FrameRegistry()
+  let onFrameNameChange: ((name: string) => void) | undefined
+  let registry = new FrameRegistry((name) => onFrameNameChange?.(name))
 
   let topFrame = createFrame(document, {
     src: document.location.href,
@@ -225,7 +226,7 @@ export function run(init: RunInit): AppRuntime {
     })
   }
   startNavigationListener(signal, frames)
-  startPrefetching(signal, init.prefetch)
+  onFrameNameChange = startPrefetching(signal, init.prefetch)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
     throw error

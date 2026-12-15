@@ -121,6 +121,8 @@ Mirrors the committed value into a hidden input for forms. Apply it to an `<inpu
 
 ## When To Use Something Else
 
+Use `autocomplete` when the input should keep any user-typed text and suggestions only optionally fill it.
+
 Use `select` when you want a button-triggered single-select control.
 
 Use `listbox` when you need listbox semantics without an editable text input.

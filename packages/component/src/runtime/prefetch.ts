@@ -129,7 +129,7 @@ const initialPrefetch = createDefaultPrefetch()
 let defaultPrefetchFrame = initialPrefetch
 let prefetchFrame: (src: string, options?: PrefetchFrameOptions) => void | Promise<void> =
   defaultPrefetch
-const initialAnchorPrefetch = createAnchorPrefetching()
+const initialAnchorPrefetch = createAnchorPrefetching().prefetch
 let prefetchAnchor = initialAnchorPrefetch
 
 /**
@@ -189,7 +189,10 @@ function dispatchPrefetch(request: PrefetchRequest): void | Promise<void> {
 function createAnchorPrefetching(
   signal?: AbortSignal,
   updateViewport?: (anchor: HTMLAnchorElement) => void,
-): (request: PrefetchRequest, anchor: HTMLAnchorElement, declarative?: boolean) => void {
+): {
+  prefetch: (request: PrefetchRequest, anchor: HTMLAnchorElement, declarative?: boolean) => void
+  updateTarget: (name: string) => void
+} {
   interface Caller {
     controller: AbortController
     src: string
@@ -262,7 +265,20 @@ function createAnchorPrefetching(
     scan(document.documentElement)
   }
 
-  return function prefetch([src, options], anchor, declarative = false) {
+  function updateTarget(name: string): void {
+    if (signal?.aborted) return
+    for (let anchor of document.querySelectorAll('a[data-rmx-target]')) {
+      if (anchor instanceof HTMLAnchorElement && anchor.getAttribute('data-rmx-target') === name) {
+        update(anchor)
+      }
+    }
+  }
+
+  function prefetch(
+    [src, options]: PrefetchRequest,
+    anchor: HTMLAnchorElement,
+    declarative = false,
+  ) {
     if (signal?.aborted || options?.signal?.aborted || !anchor.isConnected) return
     observe()
     let controller = new AbortController()
@@ -304,6 +320,8 @@ function createAnchorPrefetching(
       finish()
     }
   }
+
+  return { prefetch, updateTarget }
 }
 
 /**
@@ -311,15 +329,20 @@ function createAnchorPrefetching(
  *
  * @param signal Abort signal used to remove the listeners.
  * @param prefetchOverride Replaces how pages are prefetched while the listeners are active.
+ * @returns Callback to re-evaluate links targeting a named frame whose registration changed.
  */
-export function startPrefetching(signal: AbortSignal, prefetchOverride?: PrefetchFrame): void {
-  if (signal.aborted) return
+export function startPrefetching(
+  signal: AbortSignal,
+  prefetchOverride?: PrefetchFrame,
+): (name: string) => void {
+  if (signal.aborted) return () => {}
   let canIntercept = getInterceptableNavigation()
   let strategy = createDefaultPrefetch(signal)
-  prefetchAnchor = createAnchorPrefetching(
+  let anchorPrefetching = createAnchorPrefetching(
     signal,
     canIntercept ? startViewportPrefetching(signal) : undefined,
   )
+  prefetchAnchor = anchorPrefetching.prefetch
   defaultPrefetchFrame = strategy
   prefetchFrame = prefetchOverride ?? defaultPrefetch
   signal.addEventListener(
@@ -333,13 +356,13 @@ export function startPrefetching(signal: AbortSignal, prefetchOverride?: Prefetc
     },
     { once: true },
   )
-  if (!canIntercept) return
+  if (!canIntercept) return anchorPrefetching.updateTarget
 
   // Hover and focus share an intent on the same link until both inputs leave it.
   interface Intent {
     anchor: HTMLAnchorElement
     timer: ReturnType<typeof setTimeout> | undefined
-    prefetched: boolean
+    prefetched: string | undefined
   }
   let intents: { pointer?: Intent; focus?: Intent } = {}
   function enter(kind: keyof typeof intents, target: EventTarget | null): Intent | undefined {
@@ -347,7 +370,7 @@ export function startPrefetching(signal: AbortSignal, prefetchOverride?: Prefetc
     if (!anchor) return
     let intent = intents.pointer?.anchor === anchor ? intents.pointer : intents.focus
     if (intent?.anchor !== anchor) {
-      intent = { anchor, timer: undefined, prefetched: false }
+      intent = { anchor, timer: undefined, prefetched: undefined }
       let next = intent
       intent.timer = setTimeout(() => trigger(next), INTENT_DELAY_MS)
     }
@@ -364,15 +387,17 @@ export function startPrefetching(signal: AbortSignal, prefetchOverride?: Prefetc
     clearTimeout(intent.timer)
     intent.timer = undefined
     if (
-      intent.prefetched ||
       intent.anchor.getAttribute('data-rmx-prefetch') !== 'intent' ||
       !canPrefetchAutomatically()
     ) {
       return
     }
-    intent.prefetched = true
     let request = getAnchorPrefetchRequest(intent.anchor)
-    if (request && hasPrefetchTarget(request)) prefetchAnchor(request, intent.anchor, true)
+    if (!request || !hasPrefetchTarget(request)) return
+    let key = JSON.stringify(request)
+    if (intent.prefetched === key) return
+    intent.prefetched = key
+    prefetchAnchor(request, intent.anchor, true)
   }
   function leave(kind: keyof typeof intents, event: PointerEvent | FocusEvent) {
     let anchor = intents[kind]?.anchor
@@ -418,6 +443,7 @@ export function startPrefetching(signal: AbortSignal, prefetchOverride?: Prefetc
     },
     { once: true },
   )
+  return anchorPrefetching.updateTarget
 }
 
 function startViewportPrefetching(
@@ -690,7 +716,7 @@ export function createDefaultPrefetch(
     target: string | undefined,
     overrides: DefaultPrefetchOverrides | undefined,
     entry: FramePrefetchEntry,
-    visited: Set<string>,
+    visited: Map<string, FramePrefetchEntry>,
   ): Promise<void> {
     let jobSignal = entry.signal
     try {
@@ -823,22 +849,22 @@ export function createDefaultPrefetch(
     target: string | undefined,
     owner: PrefetchOwner,
     overrides: DefaultPrefetchOverrides | undefined,
-    visited: Set<string>,
+    visited: Map<string, FramePrefetchEntry>,
     parent?: FramePrefetchEntry,
   ): Promise<void> {
     if (signal?.aborted || owner.signal.aborted) return Promise.resolve()
     let key = JSON.stringify([src, target])
     let existing = pending.get(key)
+    let seen = visited.get(key)
+    if (seen && existing !== seen) return Promise.resolve()
     if (existing) {
-      visited.add(key)
+      visited.set(key, existing)
       // Concurrent roots can discover one another; avoid waiting on a dependency cycle.
       if (parent && dependsOn(existing, parent)) return Promise.resolve()
       parent?.dependencies.add(existing)
       existing.add(owner.signal)
       return existing.ready
     }
-    if (visited.has(key)) return Promise.resolve()
-    visited.add(key)
     let controller = new AbortController()
     let cancel = () => controller.abort()
     let entry: FramePrefetchEntry = {
@@ -847,6 +873,7 @@ export function createDefaultPrefetch(
       element: owner.element,
       dependencies: new Set(),
     }
+    visited.set(key, entry)
     function finish() {
       if (pending.get(key) === entry) pending.delete(key)
       signal?.removeEventListener('abort', cancel)
@@ -870,7 +897,7 @@ export function createDefaultPrefetch(
       signal: options?.signal ?? AbortSignal.any([]),
       element: options?.element,
     }
-    let ready = traverse(src, options?.target, owner, overrides, new Set())
+    let ready = traverse(src, options?.target, owner, overrides, new Map())
     if (!options?.signal || owner.signal.aborted) return ready
     return new Promise((resolve) => {
       let finish = () => {
