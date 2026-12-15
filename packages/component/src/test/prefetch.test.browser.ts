@@ -2418,6 +2418,7 @@ describe('defaultPrefetch overrides', () => {
     let response = Promise.withResolvers<Response>()
     let release = Promise.withResolvers<void>()
     let parsed = Promise.withResolvers<AbortSignal>()
+    let hookDone = Promise.withResolvers<void>()
     let firstController = new AbortController()
     let secondController = new AbortController()
     let requestSignal: AbortSignal | null | undefined
@@ -2434,6 +2435,7 @@ describe('defaultPrefetch overrides', () => {
           parsed.resolve(signal)
           await release.promise
           await prefetchReferences()
+          hookDone.resolve()
         },
       },
     )
@@ -2448,7 +2450,7 @@ describe('defaultPrefetch overrides', () => {
     expect(hookSignal.aborted).toBe(true)
     let hints = collectHints(t)
     release.resolve()
-    await Promise.resolve()
+    await hookDone.promise
     expect(hints).toEqual([])
     expect(transport).toHaveBeenCalledTimes(1)
   })
@@ -2626,7 +2628,6 @@ describe('defaultPrefetch overrides', () => {
       },
     })
     let link = await linked.promise
-    await Promise.resolve()
     expect(delegated).toBe(false)
     link.dispatchEvent(new Event('load'))
     await ready

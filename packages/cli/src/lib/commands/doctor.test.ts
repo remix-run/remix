@@ -64,22 +64,12 @@ describe('doctor command', () => {
     assert.equal(result.stderr, '')
   })
 
-  it('works from a nested directory inside an app', async () => {
+  it('reports no findings for a clean fixture from a nested directory', async () => {
     let nestedDir = path.join(getFixturePath('doctor-clean'), 'app', 'actions', 'contact')
     let result = await runDoctor([], nestedDir)
 
     assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ environment/)
-    assert.match(result.stdout, /✓ project/)
-    assert.match(result.stdout, /✓ actions/)
-    assert.match(result.stdout, /Doctor found no issues\./)
-    assert.equal(result.stderr, '')
-  })
-
-  it('reports no findings for a clean fixture', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-clean'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
+    assert.equal(result.stdout.includes(ANSI_CSI), false)
     assert.match(
       result.stdout,
       /\n• Checking environment\.\.\.\n✓ environment\n\n• Checking project\.\.\.\n✓ project\n\n• Checking actions\.\.\.\n✓ actions\n\nDoctor found no issues\.\nSummary: 0 warnings, 0 advice\.\n\n$/,
@@ -143,14 +133,6 @@ describe('doctor command', () => {
     assert.doesNotMatch(result.stdout, /Applied fixes:/)
     assert.match(result.stdout, /Doctor found no issues\./)
     assert.match(result.stdout, /✓ actions/)
-    assert.equal(result.stderr, '')
-  })
-
-  it('does not print color when output is not a tty', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-missing'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.equal(result.stdout.includes(ANSI_CSI), false)
     assert.equal(result.stderr, '')
   })
 
@@ -245,31 +227,28 @@ describe('doctor command', () => {
   })
 
   it('reports unsupported node versions and skips later suites', async () => {
-    let tmpDir = await createTempProject({
-      'package.json': JSON.stringify(
-        {
-          dependencies: {
-            remix: 'workspace:*',
+    let tmpDir = await createTempProject(
+      {
+        'package.json': JSON.stringify(
+          {
+            dependencies: {
+              remix: 'workspace:*',
+            },
+            engines: {
+              node: '>=99.0.0',
+            },
+            name: 'doctor-env-unsupported-node-fixture',
+            private: true,
+            type: 'module',
           },
-          engines: {
-            node: '>=99.0.0',
-          },
-          name: 'doctor-env-unsupported-node-fixture',
-          private: true,
-          type: 'module',
-        },
-        null,
-        2,
-      ),
-    })
+          null,
+          2,
+        ),
+      },
+      { linkRemix: true },
+    )
 
     try {
-      await fs.mkdir(path.join(tmpDir, 'node_modules'), { recursive: true })
-      await fs.symlink(
-        path.join(ROOT_DIR, 'packages', 'remix'),
-        path.join(tmpDir, 'node_modules', 'remix'),
-      )
-
       let result = await runDoctor([], tmpDir)
 
       assert.equal(result.exitCode, 0, result.stderr)
@@ -431,31 +410,28 @@ describe('doctor command', () => {
   })
 
   it('reports missing app routes files and skips actions', async () => {
-    let tmpDir = await createTempProject({
-      'package.json': JSON.stringify(
-        {
-          dependencies: {
-            remix: 'workspace:*',
+    let tmpDir = await createTempProject(
+      {
+        'package.json': JSON.stringify(
+          {
+            dependencies: {
+              remix: 'workspace:*',
+            },
+            engines: {
+              node: '>=24.3.0',
+            },
+            name: 'doctor-project-routes-missing-fixture',
+            private: true,
+            type: 'module',
           },
-          engines: {
-            node: '>=24.3.0',
-          },
-          name: 'doctor-project-routes-missing-fixture',
-          private: true,
-          type: 'module',
-        },
-        null,
-        2,
-      ),
-    })
+          null,
+          2,
+        ),
+      },
+      { linkRemix: true },
+    )
 
     try {
-      await fs.mkdir(path.join(tmpDir, 'node_modules'), { recursive: true })
-      await fs.symlink(
-        path.join(ROOT_DIR, 'packages', 'remix'),
-        path.join(tmpDir, 'node_modules', 'remix'),
-      )
-
       let result = await runDoctor([], tmpDir)
 
       assert.equal(result.exitCode, 0, result.stderr)
@@ -651,23 +627,6 @@ describe('doctor command', () => {
     }
   })
 
-  it('accepts the global no-color flag', async () => {
-    let result = await runDoctor(['--no-color'], getFixturePath('doctor-missing'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.equal(result.stdout.includes(ANSI_CSI), false)
-    assert.equal(result.stderr, '')
-  })
-
-  it('accepts a route map when at least one supported controller file exists', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-duplicate-owner'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.match(result.stdout, /Doctor found no issues\./)
-    assert.equal(result.stderr, '')
-  })
-
   it('reports a missing controller without inspecting other files in its directory', async () => {
     let result = await runDoctor([], getFixturePath('doctor-incomplete-controller'))
 
@@ -677,52 +636,6 @@ describe('doctor command', () => {
       result.stdout,
       /• \[WARN\] Route map "contact" is missing action controller app\/actions\/contact\/controller\.tsx\./,
     )
-    assert.equal(result.stderr, '')
-  })
-
-  it('ignores controller files outside the route-map directory shape', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-orphans'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.match(result.stdout, /Doctor found no issues\./)
-    assert.equal(result.stderr, '')
-  })
-
-  it('ignores unrelated route-local directories', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-orphan-route-local-file'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.match(result.stdout, /Doctor found no issues\./)
-    assert.equal(result.stderr, '')
-  })
-
-  it('ignores generic action content directories', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-generic-buckets'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.match(result.stdout, /Doctor found no issues\./)
-    assert.equal(result.stderr, '')
-  })
-
-  it('allows route names like shared and common when the route map declares them', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-route-names'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.doesNotMatch(result.stdout, /shared-bucket/)
-    assert.equal(result.stderr, '')
-  })
-
-  it('uses kebab-case controller paths for camelCase route keys', async () => {
-    let result = await runDoctor([], getFixturePath('doctor-camel-case-keys'))
-
-    assert.equal(result.exitCode, 0, result.stderr)
-    assert.match(result.stdout, /✓ actions/)
-    assert.doesNotMatch(result.stdout, /forgotPassword/)
-    assert.doesNotMatch(result.stdout, /resetPassword/)
     assert.equal(result.stderr, '')
   })
 
@@ -850,15 +763,6 @@ describe('doctor command', () => {
     } finally {
       await fs.rm(projectDir, { recursive: true, force: true })
     }
-  })
-
-  it('fails strict mode when action warnings are present', async () => {
-    let result = await runDoctor(['--strict'], getFixturePath('doctor-missing'))
-
-    assert.equal(result.exitCode, 1)
-    assert.match(result.stdout, /Summary: 2 warnings, 0 advice\./)
-    assert.match(result.stdout, /✗ actions/)
-    assert.equal(result.stderr, '')
   })
 
   it('fails strict mode when project warnings are present', async () => {

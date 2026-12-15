@@ -47,11 +47,19 @@ describe('formatFingerprintedPathname', () => {
     )
   })
 
-  it('appends the fingerprint when there is no file extension', () => {
+  it('appends the fingerprint when there is no file extension or only a leading dot', () => {
     assert.equal(
       formatFingerprintedPathname('/assets/app/entry', 'abc123'),
       '/assets/app/entry.@abc123',
     )
+    assert.equal(
+      formatFingerprintedPathname('/assets/app/.env', 'abc123'),
+      '/assets/app/.env.@abc123',
+    )
+  })
+
+  it('returns the original pathname when the fingerprint is null', () => {
+    assert.equal(formatFingerprintedPathname('/assets/app/entry.ts', null), '/assets/app/entry.ts')
   })
 })
 
@@ -71,6 +79,17 @@ describe('parseFingerprintSuffix', () => {
     assert.deepEqual(parseFingerprintSuffix('/assets/app/entry.@abc123'), {
       pathname: '/assets/app/entry',
       requestedFingerprint: 'abc123',
+    })
+  })
+
+  it('returns null requestedFingerprint for non-fingerprinted paths', () => {
+    assert.deepEqual(parseFingerprintSuffix('/assets/app/entry.ts'), {
+      pathname: '/assets/app/entry.ts',
+      requestedFingerprint: null,
+    })
+    assert.deepEqual(parseFingerprintSuffix('/assets/app/entry'), {
+      pathname: '/assets/app/entry',
+      requestedFingerprint: null,
     })
   })
 })

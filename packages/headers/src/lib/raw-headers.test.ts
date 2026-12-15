@@ -22,7 +22,7 @@ describe('parseRawHeaders', () => {
 
   it('handles multiple values for the same header', () => {
     let headers = parseRawHeaders('Set-Cookie: a=1\r\nSet-Cookie: b=2')
-    assert.equal(headers.get('Set-Cookie'), 'a=1, b=2')
+    assert.deepEqual(headers.getSetCookie(), ['a=1', 'b=2'])
   })
 
   it('ignores malformed lines', () => {
@@ -63,10 +63,7 @@ describe('stringifyRawHeaders', () => {
     let headers = new Headers()
     headers.set('Content-Type', 'text/html')
     headers.set('Cache-Control', 'no-cache')
-    let result = stringifyRawHeaders(headers)
-    assert.ok(result.includes('Content-Type: text/html'))
-    assert.ok(result.includes('Cache-Control: no-cache'))
-    assert.ok(result.includes('\r\n'))
+    assert.equal(stringifyRawHeaders(headers), 'Cache-Control: no-cache\r\nContent-Type: text/html')
   })
 
   it('returns empty string for empty Headers', () => {
@@ -84,10 +81,10 @@ describe('stringifyRawHeaders', () => {
     headers.set('ETag', '"abc"')
     headers.set('WWW-Authenticate', 'Basic')
     headers.set('X-Custom-Header', 'value')
-    let result = stringifyRawHeaders(headers)
-    assert.ok(result.includes('ETag: "abc"'))
-    assert.ok(result.includes('WWW-Authenticate: Basic'))
-    assert.ok(result.includes('X-Custom-Header: value'))
+    assert.equal(
+      stringifyRawHeaders(headers),
+      'ETag: "abc"\r\nWWW-Authenticate: Basic\r\nX-Custom-Header: value',
+    )
   })
 
   it('round-trips with parseRawHeaders', () => {
@@ -98,7 +95,6 @@ describe('stringifyRawHeaders', () => {
     let stringified = stringifyRawHeaders(original)
     let parsed = parseRawHeaders(stringified)
 
-    assert.equal(parsed.get('Content-Type'), 'text/html')
-    assert.equal(parsed.get('Cache-Control'), 'no-cache')
+    assert.deepEqual(Array.from(parsed), Array.from(original))
   })
 })

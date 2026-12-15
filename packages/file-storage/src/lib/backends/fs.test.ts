@@ -37,7 +37,14 @@ function findMetadataPath(directory: string): string {
   assert.fail('Expected metadata file')
 }
 
-describe('fs file storage', () => {
+function listEntries(directory: string): string[] {
+  return fs
+    .readdirSync(directory, { recursive: true })
+    .map((entry) => String(entry))
+    .sort()
+}
+
+describe('createFsFileStorage', () => {
   let tmpDir: string
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-file-storage-test-'))
@@ -47,48 +54,103 @@ describe('fs file storage', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  it('stores and retrieves files', async () => {
+  it('creates missing directories recursively and rejects file paths', async () => {
+    let nestedDir = path.join(tmpDir, 'nested', 'storage')
+    let storage = createFsFileStorage(nestedDir)
+    await storage.set('hello', new File(['Hello!'], 'hello.txt', { type: 'text/plain' }))
+    assert.equal(await (await storage.get('hello'))?.text(), 'Hello!')
+
+    let filePath = path.join(tmpDir, 'not-a-directory')
+    fs.writeFileSync(filePath, 'I am a file')
+    assert.throws(
+      () => createFsFileStorage(filePath),
+      new Error(`Path "${filePath}" is not a directory`),
+    )
+  })
+
+  it('stores, replaces, and removes files', async () => {
     let storage = createFsFileStorage(tmpDir)
-    let lastModified = Date.now()
+
+    assert.equal(await storage.has('missing'), false)
+    assert.equal(await storage.get('missing'), null)
+    await storage.remove('missing')
+    assert.deepEqual(await storage.list(), { cursor: undefined, files: [] })
+
     let file = new File(['Hello, world!'], 'hello.txt', {
       type: 'text/plain',
-      lastModified,
+      lastModified: 1700000000000,
     })
-
     await storage.set('hello', file)
-
-    assert.ok(await storage.has('hello'))
+    assert.equal(await storage.has('hello'), true)
+    assert.ok(listEntries(tmpDir).length > 0)
 
     let retrieved = await storage.get('hello')
-
     assert.ok(retrieved)
     assert.equal(retrieved instanceof LazyFile, true)
     assert.equal(retrieved.name, 'hello.txt')
     assert.equal(retrieved.type, file.type)
-    assert.equal(retrieved.lastModified, lastModified)
+    assert.equal(retrieved.lastModified, 1700000000000)
     assert.equal(retrieved.size, 13)
+    assert.equal(await retrieved.text(), 'Hello, world!')
 
-    let text = await retrieved.text()
-
-    assert.equal(text, 'Hello, world!')
+    let replacement = new File(['short'], 'new.json', {
+      type: 'application/json',
+      lastModified: 1700000000100,
+    })
+    let stored = await storage.put('hello', replacement)
+    assert.equal(stored instanceof LazyFile, true)
+    assert.equal(stored.name, 'new.json')
+    assert.equal(stored.type, replacement.type)
+    assert.equal(stored.lastModified, 1700000000100)
+    assert.equal(stored.size, 5)
+    assert.equal(await stored.text(), 'short')
+    assert.equal(await (await storage.get('hello'))?.text(), 'short')
+    assert.deepEqual((await storage.list({ includeMetadata: true })).files, [
+      {
+        key: 'hello',
+        name: 'new.json',
+        size: 5,
+        type: replacement.type,
+        lastModified: 1700000000100,
+      },
+    ])
 
     await storage.remove('hello')
-
-    assert.ok(!(await storage.has('hello')))
+    assert.equal(await storage.has('hello'), false)
     assert.equal(await storage.get('hello'), null)
+    assert.deepEqual(listEntries(tmpDir), [])
   })
 
-  it('stores file size in metadata', async () => {
+  it('round-trips binary, empty, and special-character keys', async () => {
     let storage = createFsFileStorage(tmpDir)
-    let file = new File(['Hello, world!'], 'hello.txt', { type: 'text/plain' })
+    let bytes = new Uint8Array([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff])
+    let specialKey = '../escape/../../file:name?*'
 
-    await storage.set('hello', file)
+    await storage.set(
+      'bin',
+      new File([bytes], 'data.bin', { type: 'application/octet-stream', lastModified: 100 }),
+    )
+    await storage.set('empty', new File([], 'empty.bin', { lastModified: 200 }))
+    await storage.set(specialKey, new File(['safe'], 'avatar.txt', { type: 'text/plain' }))
+    await storage.set('users/bob/avatar', new File(['bob'], 'avatar.txt', { type: 'text/plain' }))
 
-    let metadata: unknown = JSON.parse(fs.readFileSync(findMetadataPath(tmpDir), 'utf-8'))
+    let bin = await storage.get('bin')
+    assert.ok(bin)
+    assert.equal(bin.size, bytes.byteLength)
+    assert.deepEqual(new Uint8Array(await bin.arrayBuffer()), bytes)
 
-    assert.ok(metadata != null && typeof metadata === 'object')
-    assert.ok('size' in metadata)
-    assert.equal(metadata.size, file.size)
+    let empty = await storage.get('empty')
+    assert.ok(empty)
+    assert.equal(empty.size, 0)
+    assert.deepEqual(new Uint8Array(await empty.arrayBuffer()), new Uint8Array())
+
+    let special = await storage.get(specialKey)
+    let bob = await storage.get('users/bob/avatar')
+    assert.ok(special && bob)
+    assert.equal(await special.text(), 'safe')
+    assert.equal(await bob.text(), 'bob')
+    assert.equal(special.name, 'avatar.txt')
+    assert.equal(bob.name, 'avatar.txt')
   })
 
   it('preserves the previous entry when an upload stream fails', async () => {
@@ -98,7 +160,7 @@ describe('fs file storage', () => {
       lastModified: 123,
     })
     await storage.set('file', original)
-    let entries = fs.readdirSync(tmpDir, { recursive: true })
+    let entries = listEntries(tmpDir)
     let failure = new Error('Upload interrupted')
     let upload = new LazyFile(
       {
@@ -125,13 +187,13 @@ describe('fs file storage', () => {
     assert.equal(stored.name, original.name)
     assert.equal(stored.type, original.type)
     assert.equal(stored.lastModified, original.lastModified)
-    assert.deepEqual(fs.readdirSync(tmpDir, { recursive: true }), entries)
+    assert.deepEqual(listEntries(tmpDir), entries)
   })
 
   it('preserves the previous entry when metadata staging fails', async (t) => {
     let storage = createFsFileStorage(tmpDir)
     await storage.set('file', new File(['original'], 'original.txt'))
-    let entries = fs.readdirSync(tmpDir, { recursive: true })
+    let entries = listEntries(tmpDir)
     let failure = new Error('Cannot create temporary metadata')
     let originalOpen = fsp.open
     let opens = 0
@@ -149,7 +211,7 @@ describe('fs file storage', () => {
     assert.ok(stored)
     assert.equal(await stored.text(), 'original')
     assert.equal(stored.name, 'original.txt')
-    assert.deepEqual(fs.readdirSync(tmpDir, { recursive: true }), entries)
+    assert.deepEqual(listEntries(tmpDir), entries)
   })
 
   it('retains new content with old metadata after a failed publication and repairs it on retry', async (t) => {
@@ -169,6 +231,10 @@ describe('fs file storage', () => {
     })
 
     await assert.rejects(async () => storage.set('file', replacement), failure)
+    assert.equal(
+      listEntries(tmpDir).some((entry) => entry.endsWith('.upload')),
+      false,
+    )
 
     let stored = await storage.get('file')
     assert.ok(stored)
@@ -205,6 +271,10 @@ describe('fs file storage', () => {
     assert.equal(await storage.get('file'), null)
     assert.equal(await storage.has('file'), false)
     assert.deepEqual((await storage.list()).files, [])
+    assert.equal(
+      listEntries(tmpDir).some((entry) => entry.endsWith('.upload')),
+      false,
+    )
   })
 
   it('preserves separate content and metadata modes when replacing files', async () => {
@@ -235,19 +305,19 @@ describe('fs file storage', () => {
     let dataPath = path.join(directory, `${hash}.dat`)
     let metaPath = path.join(directory, `${hash}.meta.json`)
     fs.mkdirSync(directory)
-    let originalMetadata = {
-      key: 'file',
-      name: 'old.txt',
-      type: 'text/plain',
-      size: 3,
-      lastModified: 123,
-    }
     fs.writeFileSync(dataPath, 'old')
-    fs.writeFileSync(metaPath, JSON.stringify(originalMetadata))
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({
+        key: 'file',
+        name: 'old.txt',
+        type: 'text/plain',
+        size: 3,
+        lastModified: 123,
+      }),
+    )
     let storage = createFsFileStorage(tmpDir)
-    let original = await storage.get('file')
-    assert.ok(original)
-    assert.equal(await original.text(), 'old')
+    assert.equal(await (await storage.get('file'))?.text(), 'old')
 
     await storage.put(
       'file',
@@ -265,152 +335,110 @@ describe('fs file storage', () => {
     assert.deepEqual(fs.readdirSync(directory).sort(), [`${hash}.dat`, `${hash}.meta.json`])
   })
 
-  it('removes empty hash directories after removing files', async () => {
+  it('lists files with pagination, prefixes, and metadata', async () => {
     let storage = createFsFileStorage(tmpDir)
-    let file = new File(['Test content'], 'test.txt', { type: 'text/plain' })
-
-    // Set a file
-    await storage.set('test-key', file)
-
-    // Verify subdirectories exist
-    let subdirs = fs
-      .readdirSync(tmpDir)
-      .filter((name) => fs.statSync(path.join(tmpDir, name)).isDirectory())
-    assert.ok(subdirs.length > 0)
-
-    // Remove the file
-    await storage.remove('test-key')
-
-    // Verify no subdirectories remain
-    let subdirsAfter = fs
-      .readdirSync(tmpDir)
-      .filter((name) => fs.statSync(path.join(tmpDir, name)).isDirectory())
-    assert.equal(subdirsAfter.length, 0)
-  })
-
-  it('lists files with pagination', async () => {
-    let storage = createFsFileStorage(tmpDir)
-    let allKeys = ['a', 'b', 'c', 'd', 'e']
-
+    let fileType = normalizeFileType('text/plain')
+    let fixtures = [
+      { key: 'a', name: 'a.txt', content: 'A', lastModified: 1001 },
+      { key: 'b', name: 'b.txt', content: 'BB', lastModified: 1002 },
+      { key: 'b/c', name: 'bc.txt', content: 'CCC', lastModified: 1003 },
+      { key: 'b/d', name: 'bd.txt', content: 'DDDD', lastModified: 1004 },
+      { key: 'c', name: 'c.txt', content: 'EEEEE', lastModified: 1005 },
+    ]
+    let byKey = <item extends { key: string }>(items: item[]) =>
+      [...items].sort((a, b) => a.key.localeCompare(b.key))
     await Promise.all(
-      allKeys.map((key) =>
-        storage.set(key, new File([`Hello ${key}!`], `hello.txt`, { type: 'text/plain' })),
+      fixtures.map((item) =>
+        storage.set(
+          item.key,
+          new File([item.content], item.name, {
+            type: 'text/plain',
+            lastModified: item.lastModified,
+          }),
+        ),
       ),
     )
 
-    let { cursor, files } = await storage.list()
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 5)
-    assert.deepEqual(files.map((f) => f.key).sort(), allKeys)
+    let expectedKeys = fixtures.map(({ key }) => ({ key }))
+    let all = await storage.list()
+    assert.equal(all.cursor, undefined)
+    assert.deepEqual(byKey(all.files), expectedKeys)
 
-    let { cursor: cursor1, files: files1 } = await storage.list({ limit: 0 })
-    assert.equal(cursor1, undefined)
-    assert.equal(files1.length, 0)
+    let exact = await storage.list({ limit: 5 })
+    assert.equal(exact.cursor, undefined)
+    assert.deepEqual(byKey(exact.files), expectedKeys)
 
-    let { cursor: cursor2, files: files2 } = await storage.list({ limit: 2 })
-    assert.notEqual(cursor2, undefined)
-    assert.equal(files2.length, 2)
+    assert.deepEqual(await storage.list({ limit: 0 }), { cursor: undefined, files: [] })
+    assert.deepEqual(await storage.list({ cursor: 'nonexistent' }), {
+      cursor: undefined,
+      files: [],
+    })
 
-    let { cursor: cursor3, files: files3 } = await storage.list({ cursor: cursor2 })
-    assert.equal(cursor3, undefined)
-    assert.equal(files3.length, 3)
-
-    assert.deepEqual([...files2, ...files3].map((f) => f.key).sort(), allKeys)
-  })
-
-  it('lists files by key prefix', async () => {
-    let storage = createFsFileStorage(tmpDir)
-    let allKeys = ['a', 'b', 'b/c', 'c', 'd']
-
-    await Promise.all(
-      allKeys.map((key) =>
-        storage.set(key, new File([`Hello ${key}!`], `hello.txt`, { type: 'text/plain' })),
-      ),
+    let withMeta = await storage.list({ includeMetadata: true })
+    assert.equal(withMeta.cursor, undefined)
+    assert.deepEqual(
+      byKey(withMeta.files),
+      fixtures.map((item) => ({
+        key: item.key,
+        name: item.name,
+        size: item.content.length,
+        type: fileType,
+        lastModified: item.lastModified,
+      })),
     )
 
-    let { cursor, files } = await storage.list({ prefix: 'b' })
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 2)
-    assert.deepEqual(files.map((f) => f.key).sort(), ['b', 'b/c'])
+    let page1 = await storage.list({ limit: 2 })
+    assert.notEqual(page1.cursor, undefined)
+    assert.equal(page1.files.length, 2)
+
+    let page2 = await storage.list({ cursor: page1.cursor })
+    assert.equal(page2.cursor, undefined)
+    assert.equal(page2.files.length, 3)
+    assert.deepEqual(byKey([...page1.files, ...page2.files]), expectedKeys)
+
+    let prefixed = await storage.list({ prefix: 'b' })
+    assert.equal(prefixed.cursor, undefined)
+    assert.deepEqual(byKey(prefixed.files), [{ key: 'b' }, { key: 'b/c' }, { key: 'b/d' }])
+
+    let p1 = await storage.list({ prefix: 'b', limit: 2 })
+    assert.notEqual(p1.cursor, undefined)
+    assert.equal(p1.files.length, 2)
+
+    let p2 = await storage.list({ prefix: 'b', limit: 2, cursor: p1.cursor })
+    assert.equal(p2.cursor, undefined)
+    assert.equal(p2.files.length, 1)
+    assert.deepEqual(byKey([...p1.files, ...p2.files]), [
+      { key: 'b' },
+      { key: 'b/c' },
+      { key: 'b/d' },
+    ])
   })
 
-  it('lists files with metadata', async () => {
+  it('handles concurrent writes to different keys', async () => {
     let storage = createFsFileStorage(tmpDir)
-    let allKeys = ['a', 'b', 'c', 'd', 'e']
-
-    await Promise.all(
-      allKeys.map((key) =>
-        storage.set(key, new File([`Hello ${key}!`], `hello.txt`, { type: 'text/plain' })),
-      ),
-    )
-
-    let { cursor, files } = await storage.list({ includeMetadata: true })
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 5)
-    assert.deepEqual(files.map((f) => f.key).sort(), allKeys)
-    files.forEach((f) => assert.ok('lastModified' in f))
-    files.forEach((f) => assert.ok('name' in f))
-    files.forEach((f) => assert.ok('size' in f))
-    files.forEach((f) => assert.ok('type' in f))
-  })
-
-  it('handles race conditions', async () => {
-    let storage = createFsFileStorage(tmpDir)
-    let lastModified = Date.now()
-
     let file1 = new File(['Hello, world!'], 'hello1.txt', {
       type: 'text/plain',
-      lastModified,
+      lastModified: 1700000000000,
     })
-
     let file2 = new File(['Hello, universe!'], 'hello2.txt', {
       type: 'text/plain',
-      lastModified,
+      lastModified: 1700000000001,
     })
-
-    let setOnePromise = storage.set('one', file1)
-    let setTwoPromise = storage.set('two', file2)
-    await Promise.all([setOnePromise, setTwoPromise])
+    await Promise.all([storage.set('one', file1), storage.set('two', file2)])
 
     let retrieved1 = await storage.get('one')
-    assert.ok(retrieved1)
-    assert.equal(await retrieved1.text(), 'Hello, world!')
-
     let retrieved2 = await storage.get('two')
-    assert.ok(retrieved2)
+    assert.ok(retrieved1 && retrieved2)
+    assert.equal(await retrieved1.text(), 'Hello, world!')
+    assert.equal(retrieved1.name, 'hello1.txt')
+    assert.equal(retrieved1.type, file1.type)
+    assert.equal(retrieved1.lastModified, 1700000000000)
+    assert.equal(retrieved1.size, 13)
     assert.equal(await retrieved2.text(), 'Hello, universe!')
-  })
-
-  it('throws if directory is a file', () => {
-    fs.mkdirSync(tmpDir, { recursive: true })
-    let filePath = path.join(tmpDir, 'not-a-directory')
-    fs.writeFileSync(filePath, 'I am a file')
-
-    assert.throws(
-      () => {
-        createFsFileStorage(filePath)
-      },
-      new Error(`Path "${filePath}" is not a directory`),
-    )
-  })
-
-  it('puts files', async () => {
-    let storage = createFsFileStorage(tmpDir)
-    let lastModified = Date.now()
-    let file = new File(['Hello, world!'], 'hello.txt', {
-      type: 'text/plain',
-      lastModified,
-    })
-
-    let retrieved = await storage.put('hello', file)
-
-    assert.ok(await storage.has('hello'))
-    assert.ok(retrieved instanceof LazyFile)
-    assert.equal(retrieved.name, 'hello.txt')
-    assert.equal(retrieved.type, file.type)
-    assert.equal(retrieved.lastModified, lastModified)
-    assert.equal(retrieved.size, 13)
-    assert.equal(await retrieved.text(), 'Hello, world!')
+    assert.equal(retrieved2.name, 'hello2.txt')
+    assert.equal(retrieved2.type, file2.type)
+    assert.equal(retrieved2.lastModified, 1700000000001)
+    assert.equal(retrieved2.size, 16)
   })
 
   describe('integration with form-data-parser', () => {
@@ -438,38 +466,28 @@ describe('fs file storage', () => {
 
     it('stores and lists file uploads', async () => {
       let storage = createFsFileStorage(tmpDir)
-
-      let boundary = '----WebKitFormBoundary7MA4YWxkTrZu0gW'
       let fileType = normalizeFileType('text/plain')
-      let request = new Request('http://example.com', {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
-          'Content-Disposition: form-data; name="hello"; filename="hello.txt"',
-          `Content-Type: ${fileType}`,
-          '',
-          'Hello, world!',
-          `--${boundary}--`,
-        ].join('\r\n'),
-      })
+      let body = new FormData()
+      body.set('hello', new File(['Hello, world!'], 'hello.txt', { type: 'text/plain' }))
+      let request = new Request('http://example.com', { method: 'POST', body })
 
       await parseFormData(request, async (file) => {
         await storage.set('hello', file)
       })
 
-      assert.ok(await storage.has('hello'))
+      assert.equal(await storage.has('hello'), true)
+      let stored = await storage.get('hello')
+      assert.ok(stored)
+      assert.equal(await stored.text(), 'Hello, world!')
 
       let { files } = await storage.list({ includeMetadata: true })
-
       assert.equal(files.length, 1)
       assert.equal(files[0].key, 'hello')
       assert.equal(files[0].name, 'hello.txt')
       assert.equal(files[0].size, 13)
       assert.equal(files[0].type, fileType)
-      assert.ok(files[0].lastModified)
+      assert.equal(typeof files[0].lastModified, 'number')
+      assert.ok(files[0].lastModified > 0)
     })
   })
 })

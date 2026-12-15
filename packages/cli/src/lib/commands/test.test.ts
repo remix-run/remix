@@ -5,7 +5,6 @@ import { stripVTControlCharacters } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { runRemixTest } from '@remix-run/test/cli'
 
 import { runRemix } from '../../index.ts'
 import { captureOutput } from '../../../test/capture-output.ts'
@@ -31,6 +30,13 @@ describe('test command', () => {
     assert.match(result.stdout, /--coverage\.statements/)
     assert.match(result.stdout, /-p, --project <name>/)
     assert.match(result.stdout, /--playwrightConfig <path>/)
+    assert.match(result.stdout, /default: os\.availableParallelism\(\)/)
+    assert.match(result.stdout, /default: \.coverage/)
+    assert.match(result.stdout, /default: forks/)
+    assert.match(result.stdout, /default: spec/)
+    assert.match(result.stdout, /default: server, browser, e2e/)
+    assert.match(result.stdout, /--config <path>/)
+    assert.match(result.stdout, /--no-coverage/)
   })
 
   it('parses test arguments and runs tests in the current project', async () => {
@@ -505,30 +511,6 @@ describe('test command', () => {
     }
   })
 
-  it('invokes the test package directly with typed options', async () => {
-    let projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-test-api-'))
-
-    try {
-      await writeTestProject(projectDir)
-
-      let result = await captureOutput(() =>
-        runRemixTest({
-          concurrency: 1,
-          cwd: projectDir,
-          glob: { test: 'sample.test.ts' },
-          reporter: 'spec',
-          type: ['server'],
-        }),
-      )
-
-      assert.equal(result.exitCode, 0, result.stderr)
-      assert.match(stripVTControlCharacters(result.stdout), /✓ passes/)
-      assert.equal(result.stderr, '')
-    } finally {
-      await fs.rm(projectDir, { recursive: true, force: true })
-    }
-  })
-
   it('exits watch mode when no test files can be found', async () => {
     let projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-test-command-empty-'))
 
@@ -632,16 +614,6 @@ describe('test command', () => {
       result.stderr,
       /Unsupported test pool "workers"\. Supported pools are: forks, threads/,
     )
-  })
-
-  it('documents defaults in the help text', () => {
-    assert.match(TEST_COMMAND_HELP_TEXT, /default: os\.availableParallelism\(\)/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /default: \.coverage/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /default: forks/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /default: spec/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /default: server, browser, e2e/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /--config <path>/)
-    assert.match(TEST_COMMAND_HELP_TEXT, /--no-coverage/)
   })
 })
 

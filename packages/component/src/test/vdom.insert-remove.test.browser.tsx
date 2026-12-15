@@ -4,58 +4,28 @@ import { createRoot } from '../runtime/vdom.ts'
 
 describe('vnode rendering', () => {
   describe('inserts', () => {
-    it('renders text', () => {
+    it('renders text, number, 0, and bigint values', () => {
       let container = document.createElement('div')
       let { render } = createRoot(container)
       render('Hello, world!')
       expect(container.innerHTML).toBe('Hello, world!')
-    })
-
-    it('renders number', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(42)
       expect(container.innerHTML).toBe('42')
-    })
-
-    it('renders 0', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(0)
       expect(container.innerHTML).toBe('0')
-    })
-
-    it('renders bigint', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(BigInt(9007199254740991))
       expect(container.innerHTML).toBe('9007199254740991')
     })
 
-    it('renders true', () => {
+    it('renders nothing for booleans, null, and undefined', () => {
       let container = document.createElement('div')
       let { render } = createRoot(container)
       render(true)
       expect(container.innerHTML).toBe('')
-    })
-
-    it('renders false', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(false)
       expect(container.innerHTML).toBe('')
-    })
-
-    it('renders null', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(null)
       expect(container.innerHTML).toBe('')
-    })
-
-    it('renders undefined', () => {
-      let container = document.createElement('div')
-      let { render } = createRoot(container)
       render(undefined)
       expect(container.innerHTML).toBe('')
     })

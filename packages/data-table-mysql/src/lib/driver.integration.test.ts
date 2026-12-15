@@ -47,7 +47,9 @@ describe('mysql driver integration', { skip: typeof DATABASE_URL !== 'string' },
     await assert.rejects(
       db.exec(sql`select json_type(${settings})`),
       (error: unknown) =>
-        error instanceof DataTableDatabaseError && error.cause instanceof TypeError,
+        error instanceof DataTableDatabaseError &&
+        error.cause instanceof TypeError &&
+        error.cause.message === 'MySQL object parameters must be Date or typed array instances',
     )
     let result = await db.exec(sql`
       select '?' as mark,
@@ -91,10 +93,14 @@ describe('mysql driver integration', { skip: typeof DATABASE_URL !== 'string' },
 
   it('wipes the configured database and reconnects', async () => {
     let db = createMysqlDatabase({ uri: DATABASE_URL! })
-    await db.exec('create table data_table_wipe_test (id integer primary key)')
+    try {
+      await db.exec('create table data_table_wipe_test (id integer primary key)')
 
-    await db.wipe()
+      await db.wipe()
 
-    assert.equal(await db.hasTable({ name: 'data_table_wipe_test' }), false)
+      assert.equal(await db.hasTable({ name: 'data_table_wipe_test' }), false)
+    } finally {
+      await db.close()
+    }
   })
 })

@@ -22,32 +22,26 @@ describe('transformComponentsForBrowser', () => {
   })
 
   it('derives browser runtime imports from the import source', () => {
-    let result = transformComponentsForBrowser(
-      `export function Counter() {
+    let source = `export function Counter() {
   return () => <button>Count</button>
 }
-`,
-      { importSource: 'remix', moduleUrl: '/app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), [
+`
+    let remixResult = transformComponentsForBrowser(source, {
+      importSource: 'remix',
+      moduleUrl: '/app/Counter.tsx',
+    })
+    assert.equal(remixResult.transformed, true)
+    assert.deepEqual(getImportSources(remixResult.code), [
       'remix/component-hmr/runtime/browser',
       'remix/component/dev/refresh',
     ])
-  })
 
-  it('supports custom browser runtime import sources', () => {
-    let result = transformComponentsForBrowser(
-      `export function Counter() {
-  return () => <button>Count</button>
-}
-`,
-      { importSource: '@acme/remix', moduleUrl: '/app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), [
+    let customResult = transformComponentsForBrowser(source, {
+      importSource: '@acme/remix',
+      moduleUrl: '/app/Counter.tsx',
+    })
+    assert.equal(customResult.transformed, true)
+    assert.deepEqual(getImportSources(customResult.code), [
       '@acme/remix/component-hmr/runtime/browser',
       '@acme/remix/component/dev/refresh',
     ])
@@ -1444,29 +1438,25 @@ describe('transformComponentsForServer', () => {
   })
 
   it('derives server runtime imports from the import source', () => {
-    let result = transformComponentsForServer(
-      `export function Counter() {
+    let source = `export function Counter() {
   return () => <button>Count</button>
 }
-`,
-      { importSource: 'remix', moduleUrl: 'file:///app/Counter.tsx' },
-    )
+`
+    let remixResult = transformComponentsForServer(source, {
+      importSource: 'remix',
+      moduleUrl: 'file:///app/Counter.tsx',
+    })
+    assert.equal(remixResult.transformed, true)
+    assert.deepEqual(getImportSources(remixResult.code), ['remix/component-hmr/runtime/server'])
 
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), ['remix/component-hmr/runtime/server'])
-  })
-
-  it('supports custom server runtime import sources', () => {
-    let result = transformComponentsForServer(
-      `export function Counter() {
-  return () => <button>Count</button>
-}
-`,
-      { importSource: '@acme/remix', moduleUrl: 'file:///app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), ['@acme/remix/component-hmr/runtime/server'])
+    let customResult = transformComponentsForServer(source, {
+      importSource: '@acme/remix',
+      moduleUrl: 'file:///app/Counter.tsx',
+    })
+    assert.equal(customResult.transformed, true)
+    assert.deepEqual(getImportSources(customResult.code), [
+      '@acme/remix/component-hmr/runtime/server',
+    ])
   })
 
   it('supports exported client entry function components without retaining setup state', async (t) => {

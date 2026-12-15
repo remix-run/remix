@@ -4,188 +4,164 @@ import { describe, it } from 'node:test'
 import { AssertionError } from './assert.ts'
 import { expect } from './expect.ts'
 
-function captureSync(fn: () => void): unknown {
-  try {
-    fn()
-    return null
-  } catch (e) {
-    return e
-  }
-}
-
-async function captureAsync(fn: () => Promise<void>): Promise<unknown> {
-  try {
-    await fn()
-    return null
-  } catch (e) {
-    return e
-  }
-}
-
-function expectFails(fn: () => void) {
-  let err = captureSync(fn)
-  nodeAssert.ok(err instanceof AssertionError, `expected AssertionError, got ${err}`)
-}
-
-async function expectFailsAsync(fn: () => Promise<void>) {
-  let err = await captureAsync(fn)
-  nodeAssert.ok(err instanceof AssertionError, `expected AssertionError, got ${err}`)
-}
-
 describe('expect.toBe', () => {
-  it('passes for strict equality', () => {
+  it('uses Object.is equality and supports .not negation', () => {
     expect(1).toBe(1)
     expect('a').toBe('a')
-    expect(NaN).toBe(NaN) // Object.is
-  })
-
-  it('fails for non-equal values', () => {
-    expectFails(() => expect(1).toBe(2))
-    expectFails(() => expect({} as any).toBe({}))
-  })
-
-  it('supports .not', () => {
+    expect(NaN).toBe(NaN)
     expect(1).not.toBe(2)
-    expectFails(() => expect(1).not.toBe(1))
+    expect(0).not.toBe(-0)
+
+    expectFails(() => expect(1).toBe(2), {
+      operator: 'toBe',
+      actual: 1,
+      expected: 2,
+      message: 'expected 1 to be 2',
+    })
+    expectFails(() => expect({}).toBe({}), 'toBe')
+    expectFails(() => expect(0).toBe(-0), 'toBe')
+    expectFails(() => expect(1).not.toBe(1), {
+      operator: 'toBe',
+      message: 'expected not 1 to be 1',
+    })
   })
 })
 
 describe('expect.toEqual', () => {
-  it('passes for deeply equal objects', () => {
+  it('uses strict deep equality for objects, arrays, and built-ins', () => {
     expect({ a: 1, b: [2, 3] }).toEqual({ a: 1, b: [2, 3] })
-  })
-
-  it('fails for type-coerced values', () => {
-    expectFails(() => expect({ a: 1 }).toEqual({ a: '1' }))
-  })
-
-  it('fails for structurally unequal objects', () => {
-    expectFails(() => expect({ a: 1 }).toEqual({ a: 2 }))
-  })
-
-  it('uses strict deep equality for built-in objects', () => {
     expect(new Date(1)).toEqual(new Date(1))
-    expectFails(() => expect(new Date(1)).toEqual(new Date(2)))
+
+    expectFails(() => expect({ a: 1 }).toEqual({ a: '1' }), 'toEqual')
+    expectFails(() => expect({ a: 1 }).toEqual({ a: 2 }), {
+      operator: 'toEqual',
+      actual: { a: 1 },
+      expected: { a: 2 },
+    })
+    expectFails(() => expect(new Date(1)).toEqual(new Date(2)), 'toEqual')
+    expectFails(() => expect({ a: undefined }).toEqual({ b: undefined }), 'toEqual')
   })
 
-  it('fails when undefined-valued keys are missing', () => {
-    expectFails(() => expect({ a: undefined }).toEqual({ b: undefined }))
-  })
-
-  it('supports objectContaining partial matches', () => {
+  it('supports expect.objectContaining partial matches', () => {
     expect({ a: 1, b: 2 }).toEqual(expect.objectContaining({ a: 1 }))
-  })
+    expect({ a: { b: 1, c: 2 }, d: 3 }).toEqual(expect.objectContaining({ a: { b: 1 } }))
 
-  it('objectContaining requires undefined-valued keys to exist', () => {
-    expectFails(() => expect({}).toEqual(expect.objectContaining({ a: undefined })))
+    expectFails(() => expect({}).toEqual(expect.objectContaining({ a: undefined })), 'toEqual')
+    expectFails(() => expect({ a: 2 }).toEqual(expect.objectContaining({ a: 1 })), 'toEqual')
   })
 })
 
-describe('expect.toBeNull / toBeUndefined / toBeDefined / toBeTruthy', () => {
-  it('toBeNull', () => {
+describe('expect nullish and truthy matchers', () => {
+  it('checks toBeNull, toBeUndefined, toBeDefined, and toBeTruthy', () => {
     expect(null).toBeNull()
-    expectFails(() => expect(undefined).toBeNull())
     expect(undefined).not.toBeNull()
-  })
+    expectFails(() => expect(undefined).toBeNull(), { operator: 'toBeNull', expected: null })
 
-  it('toBeUndefined', () => {
     expect(undefined).toBeUndefined()
-    expectFails(() => expect(null).toBeUndefined())
-  })
+    expectFails(() => expect(null).toBeUndefined(), 'toBeUndefined')
 
-  it('toBeDefined', () => {
     expect(0).toBeDefined()
-    expectFails(() => expect(undefined).toBeDefined())
-  })
+    expect(null).toBeDefined()
+    expectFails(() => expect(undefined).toBeDefined(), 'toBeDefined')
 
-  it('toBeTruthy', () => {
     expect(1).toBeTruthy()
     expect('hi').toBeTruthy()
-    expectFails(() => expect(0).toBeTruthy())
-    expectFails(() => expect('').toBeTruthy())
+    expectFails(() => expect(0).toBeTruthy(), { operator: 'toBeTruthy', expected: true })
+    expectFails(() => expect('').toBeTruthy(), 'toBeTruthy')
   })
 })
 
 describe('expect.toBeInstanceOf', () => {
-  it('passes for instances', () => {
+  it('checks constructor instances', () => {
     expect(new Error('x')).toBeInstanceOf(Error)
     expect([]).toBeInstanceOf(Array)
-  })
-
-  it('fails for non-instances', () => {
-    expectFails(() => expect({}).toBeInstanceOf(Error))
+    expectFails(() => expect({}).toBeInstanceOf(Error), {
+      operator: 'toBeInstanceOf',
+      expected: Error,
+    })
   })
 })
 
-describe('expect.toBeGreaterThan / toBeLessThan family', () => {
-  it('numeric comparisons', () => {
+describe('expect numeric comparison matchers', () => {
+  it('checks greater/less than comparisons and rejects non-numbers', () => {
     expect(2).toBeGreaterThan(1)
     expect(1).toBeGreaterThanOrEqual(1)
     expect(1).toBeLessThan(2)
     expect(1).toBeLessThanOrEqual(1)
 
-    expectFails(() => expect(1).toBeGreaterThan(1))
-    expectFails(() => expect(1).toBeLessThan(1))
+    expectFails(() => expect(1).toBeGreaterThan(1), 'toBeGreaterThan')
+    expectFails(() => expect(1).toBeGreaterThanOrEqual(2), 'toBeGreaterThanOrEqual')
+    expectFails(() => expect(1).toBeLessThan(1), 'toBeLessThan')
+    expectFails(() => expect(2).toBeLessThanOrEqual(1), 'toBeLessThanOrEqual')
+    expectFails(() => expect('2').toBeGreaterThan(1), 'toBeGreaterThan')
   })
-})
 
-describe('expect.toBeCloseTo', () => {
-  it('passes for values within precision', () => {
+  it('checks toBeCloseTo with default and custom precision', () => {
     expect(0.1 + 0.2).toBeCloseTo(0.3)
     expect(0.1 + 0.2).toBeCloseTo(0.3, 5)
-  })
-
-  it('fails for values outside precision', () => {
-    expectFails(() => expect(1).toBeCloseTo(2))
+    expectFails(() => expect(1).toBeCloseTo(2), { operator: 'toBeCloseTo', expected: 2 })
+    expectFails(() => expect(0.305).toBeCloseTo(0.3, 2), 'toBeCloseTo')
+    expectFails(() => expect('0.3').toBeCloseTo(0.3), 'toBeCloseTo')
   })
 })
 
 describe('expect.toContain', () => {
-  it('strings', () => {
+  it('checks strings, arrays, sets, and custom iterables', () => {
     expect('hello world').toContain('world')
-    expectFails(() => expect('hello').toContain('foo'))
-  })
-
-  it('arrays', () => {
-    expect([1, 2, 3]).toContain(2)
-    expectFails(() => expect([1, 2]).toContain(3))
-  })
-
-  it('supports .not', () => {
     expect('hello').not.toContain('xyz')
+    expectFails(() => expect('hello').toContain('foo'), { operator: 'toContain', expected: 'foo' })
+
+    expect([1, 2, NaN]).toContain(2)
+    expect([1, 2, NaN]).toContain(NaN)
+    expectFails(() => expect([1, 2]).toContain(3), 'toContain')
+
+    expect(new Set(['a', 'b'])).toContain('b')
+    expect(new Map([['k', 1]]).keys()).toContain('k')
+    expectFails(() => expect(123).toContain(1), 'toContain')
   })
 })
 
 describe('expect.toMatch', () => {
-  it('regex', () => {
+  it('matches regexes and escaped literal strings', () => {
     expect('hello').toMatch(/ell/)
-    expectFails(() => expect('hello').toMatch(/foo/))
-  })
+    expectFails(() => expect('hello').toMatch(/foo/), { operator: 'toMatch', expected: /foo/ })
 
-  it('string', () => {
-    expect('hello world').toMatch('world')
-    expectFails(() => expect('hello').toMatch('foo'))
+    expect('a.b').toMatch('a.b')
+    expectFails(() => expect('axb').toMatch('a.b'), { operator: 'toMatch', expected: 'a.b' })
+    expectFails(() => expect(123).toMatch(/123/), 'toMatch')
   })
 })
 
 describe('expect.toHaveLength', () => {
-  it('arrays and strings', () => {
+  it('checks .length on arrays and strings and fails when missing', () => {
     expect([1, 2, 3]).toHaveLength(3)
     expect('abc').toHaveLength(3)
-    expectFails(() => expect([1, 2]).toHaveLength(3))
+    expectFails(() => expect([1, 2]).toHaveLength(3), {
+      operator: 'toHaveLength',
+      expected: 3,
+      message: /got 2/,
+    })
+    expectFails(() => expect(null).toHaveLength(0), {
+      operator: 'toHaveLength',
+      message: /got undefined/,
+    })
   })
 })
 
 describe('expect.toHaveProperty', () => {
-  it('checks property presence', () => {
+  it('checks nested presence and optional deep value equality', () => {
     expect({ a: { b: 1 } }).toHaveProperty('a.b')
-    expect({ a: 1 }).toHaveProperty('a')
-    expectFails(() => expect({ a: 1 }).toHaveProperty('b'))
-  })
-
-  it('checks property value', () => {
     expect({ a: 1 }).toHaveProperty('a', 1)
-    expectFails(() => expect({ a: 1 }).toHaveProperty('a', 2))
+    expect({ a: { b: [1, 2] } }).toHaveProperty('a.b', [1, 2])
+    expect({ a: undefined }).toHaveProperty('a', undefined)
+
+    expectFails(() => expect({ a: 1 }).toHaveProperty('b'), 'toHaveProperty')
+    expectFails(() => expect({ a: null }).toHaveProperty('a.b'), 'toHaveProperty')
+    expectFails(() => expect({ a: 1 }).toHaveProperty('a', 2), {
+      operator: 'toHaveProperty',
+      expected: 2,
+    })
+    expectFails(() => expect({ a: 1 }).toHaveProperty('a', undefined), 'toHaveProperty')
   })
 
   it('fails with AssertionError for primitive values', () => {
@@ -198,65 +174,66 @@ describe('expect.toHaveProperty', () => {
 })
 
 describe('expect.toMatchObject', () => {
-  it('passes for recursive partial matches', () => {
-    expect({ a: { b: 1, c: 2 } }).toMatchObject({ a: { b: 1 } })
-  })
+  it('performs recursive partial matching on plain objects and arrays', () => {
+    expect({ a: { b: 1, c: 2 }, d: new Date(1) }).toMatchObject({ a: { b: 1 }, d: new Date(1) })
+    expect([
+      { a: 1, b: 2 },
+      { c: 3, d: 4 },
+    ]).toMatchObject([{ a: 1 }, { c: 3 }])
 
-  it('requires undefined-valued keys to exist', () => {
-    expectFails(() => expect({}).toMatchObject({ a: undefined }))
+    expectFails(() => expect({}).toMatchObject({ a: undefined }), 'toMatchObject')
+    expectFails(() => expect({ a: { b: 1 } }).toMatchObject({ a: { b: 2 } }), 'toMatchObject')
+    expectFails(() => expect([{ a: 1 }]).toMatchObject([{ a: 1 }, { b: 2 }]), 'toMatchObject')
+    expectFails(() => expect({ d: new Date(1) }).toMatchObject({ d: new Date(2) }), 'toMatchObject')
   })
 })
 
 describe('expect.toThrow', () => {
-  it('passes when function throws', () => {
-    expect(() => {
+  it('matches thrown errors by presence, string, regex, subclass, Error instance, and validator', () => {
+    let throwRender = () => {
+      throw new TypeError('Render error!')
+    }
+
+    expect(throwRender).toThrow()
+    expect(throwRender).toThrow('Render')
+    expect(throwRender).toThrow(/render/i)
+    expect(throwRender).toThrow(Error)
+    expect(throwRender).toThrow(TypeError)
+    expect(throwRender).toThrow(new Error('Render error!'))
+    expect(throwRender).toThrow((err: unknown) => err instanceof TypeError)
+    expect(() => {}).not.toThrow()
+  })
+
+  it('fails for non-functions, non-throwing functions, and mismatched errors', () => {
+    let throwOops = () => {
       throw new Error('oops')
-    }).toThrow()
-  })
-
-  it('matches message string', () => {
-    expect(() => {
-      throw new Error('Render error!')
-    }).toThrow('Render error!')
-  })
-
-  it('matches regex', () => {
-    expect(() => {
-      throw new Error('Render error!')
-    }).toThrow(/render/i)
-  })
-
-  it('matches error class', () => {
-    expect(() => {
-      throw new Error('oops')
-    }).toThrow(Error)
-    expect(() => {
-      throw new TypeError('bad')
-    }).toThrow(Error)
-    expect(() => {
-      throw new TypeError('bad')
-    }).toThrow(TypeError)
-  })
-
-  it('fails with AssertionError when toThrow(Error) catches a non-Error value', () => {
-    let err = captureSync(() =>
-      expect(() => {
-        throw 'not an error'
-      }).toThrow(Error),
-    )
-    nodeAssert.ok(err instanceof AssertionError, `expected AssertionError, got ${err}`)
-    nodeAssert.match(err.message, /an instance of Error/)
-  })
-
-  it('fails when function does not throw', () => {
-    expectFails(() => expect(() => {}).toThrow())
-  })
-
-  it('fails when message does not match', () => {
-    expectFails(() =>
-      expect(() => {
-        throw new Error('oops')
-      }).toThrow('different'),
+    }
+    expectFails(() => expect('not a fn').toThrow(), {
+      operator: 'toThrow',
+      message: /requires a function/,
+    })
+    expectFails(() => expect(() => {}).toThrow(), {
+      operator: 'toThrow',
+      message: 'expected function to throw an error',
+    })
+    expectFails(() => expect(throwOops).toThrow('different'), {
+      operator: 'toThrow',
+      expected: 'different',
+    })
+    expectFails(() => expect(throwOops).toThrow(TypeError), {
+      operator: 'toThrow',
+      expected: TypeError,
+    })
+    expectFails(
+      () =>
+        expect(() => {
+          throw 'not an error'
+        }).toThrow(Error),
+      {
+        operator: 'toThrow',
+        expected: Error,
+        message: /an instance of Error/,
+      },
     )
   })
 })
@@ -271,76 +248,115 @@ describe('expect mock matchers', () => {
     return fn
   }
 
-  it('toHaveBeenCalled', () => {
+  it('checks call presence, call counts, call arguments, and rejects non-mocks', () => {
     let fn = createMockFn()
     expect(fn).not.toHaveBeenCalled()
-    fn(1)
-    expect(fn).toHaveBeenCalled()
-  })
+    expectFails(() => expect(fn).toHaveBeenCalled(), 'toHaveBeenCalled')
 
-  it('toHaveBeenCalledTimes', () => {
-    let fn = createMockFn()
-    fn(1)
-    fn(2)
-    expect(fn).toHaveBeenCalledTimes(2)
-    expectFails(() => expect(fn).toHaveBeenCalledTimes(1))
-  })
-
-  it('toHaveBeenCalledWith', () => {
-    let fn = createMockFn()
-    fn('a', 1)
-    expect(fn).toHaveBeenCalledWith('a', 1)
-    expectFails(() => expect(fn).toHaveBeenCalledWith('a', 2))
-  })
-
-  it('toHaveBeenNthCalledWith', () => {
-    let fn = createMockFn()
-    fn('first')
+    fn('first', { id: 1 })
     fn('second')
-    expect(fn).toHaveBeenNthCalledWith(1, 'first')
-    expect(fn).toHaveBeenNthCalledWith(2, 'second')
-    expectFails(() => expect(fn).toHaveBeenNthCalledWith(2, 'first'))
-  })
 
-  it('throws when received is not a mock', () => {
-    let err = captureSync(() => expect(() => {}).toHaveBeenCalled())
-    nodeAssert.ok(err instanceof AssertionError)
+    expect(fn).toHaveBeenCalled()
+    expect(fn).toHaveBeenCalledTimes(2)
+    expect(fn).toHaveBeenCalledWith('first', { id: 1 })
+    expect(fn).toHaveBeenNthCalledWith(1, 'first', { id: 1 })
+    expect(fn).toHaveBeenNthCalledWith(2, 'second')
+
+    expectFails(() => expect(fn).toHaveBeenCalledTimes(1), {
+      operator: 'toHaveBeenCalledTimes',
+      expected: 1,
+    })
+    expectFails(() => expect(fn).toHaveBeenCalledWith('first', { id: 2 }), 'toHaveBeenCalledWith')
+    expectFails(() => expect(fn).toHaveBeenNthCalledWith(2, 'first'), 'toHaveBeenNthCalledWith')
+    expectFails(() => expect(fn).toHaveBeenNthCalledWith(3, 'third'), {
+      operator: 'toHaveBeenNthCalledWith',
+      message: /<no call>/,
+    })
+    expectFails(() => expect(() => {}).toHaveBeenCalled(), {
+      operator: 'toHaveBeenCalled',
+      message: /requires a mock function/,
+    })
   })
 })
 
 describe('expect.rejects / resolves', () => {
-  it('rejects.toThrow with string', async () => {
+  it('asserts on rejected promises and thunks', async () => {
     await expect(Promise.reject(new Error('Render error!'))).rejects.toThrow('Render error!')
-  })
-
-  it('rejects.toThrow with regex', async () => {
     await expect(Promise.reject(new Error('Render error!'))).rejects.toThrow(/render/i)
-  })
-
-  it('rejects.toThrow with error class', async () => {
     await expect(Promise.reject(new Error('x'))).rejects.toThrow(Error)
     await expect(Promise.reject(new TypeError('x'))).rejects.toThrow(TypeError)
-    await expectFailsAsync(() => expect(Promise.reject('not an error')).rejects.toThrow(Error))
-  })
-
-  it('rejects.toThrow accepts a thunk returning a rejecting promise', async () => {
+    await expectFailsAsync(() => expect(Promise.reject('not an error')).rejects.toThrow(Error), {
+      operator: 'rejects.toThrow',
+      expected: Error,
+      message: /an instance of Error/,
+    })
     await expect(() => Promise.reject(new Error('boom'))).rejects.toThrow('boom')
+    await expect(Promise.reject('reason')).rejects.toBe('reason')
+
+    await expectFailsAsync(() => expect(Promise.resolve(1)).rejects.toThrow(), {
+      operator: 'rejects.toThrow',
+      actual: 1,
+      message: /expected promise to reject/,
+    })
+    await expectFailsAsync(
+      () => expect(Promise.reject(new Error('oops'))).rejects.toThrow('different'),
+      { operator: 'rejects.toThrow', expected: 'different' },
+    )
   })
 
-  it('rejects fails when promise resolves', async () => {
-    await expectFailsAsync(() => expect(Promise.resolve()).rejects.toThrow())
-  })
-
-  it('resolves.toBeUndefined', async () => {
+  it('asserts on resolved promises and thunks', async () => {
     await expect(Promise.resolve(undefined)).resolves.toBeUndefined()
-  })
-
-  it('resolves fails when promise rejects', async () => {
-    await expectFailsAsync(() => expect(Promise.reject(new Error('x'))).resolves.toBeUndefined())
-  })
-
-  it('resolves.toBe', async () => {
     await expect(Promise.resolve(42)).resolves.toBe(42)
-    await expectFailsAsync(() => expect(Promise.resolve(42)).resolves.toBe(43))
+    await expect(() => Promise.resolve(42)).resolves.toBe(42)
+
+    await expectFailsAsync(() => expect(Promise.resolve(42)).resolves.toBe(43), {
+      operator: 'toBe',
+      actual: 42,
+      expected: 43,
+    })
+    await expectFailsAsync(() => expect(Promise.reject(new Error('x'))).resolves.toBeUndefined(), {
+      operator: 'resolves.toBeUndefined',
+      message: /expected promise to resolve/,
+    })
   })
 })
+
+interface ExpectedFailure {
+  operator?: string
+  actual?: unknown
+  expected?: unknown
+  message?: string | RegExp
+}
+
+function verifyFailure(err: unknown, expected?: string | ExpectedFailure) {
+  nodeAssert.ok(err instanceof AssertionError, `expected AssertionError, got ${err}`)
+  if (typeof expected === 'string') {
+    nodeAssert.equal(err.operator, expected)
+  } else if (expected) {
+    if ('operator' in expected) nodeAssert.equal(err.operator, expected.operator)
+    if ('actual' in expected) nodeAssert.deepEqual(err.actual, expected.actual)
+    if ('expected' in expected) nodeAssert.deepEqual(err.expected, expected.expected)
+    if (expected.message instanceof RegExp) nodeAssert.match(err.message, expected.message)
+    else if (expected.message !== undefined) nodeAssert.equal(err.message, expected.message)
+  }
+}
+
+function expectFails(fn: () => void, expected?: string | ExpectedFailure) {
+  let err: unknown = null
+  try {
+    fn()
+  } catch (e) {
+    err = e
+  }
+  verifyFailure(err, expected)
+}
+
+async function expectFailsAsync(fn: () => Promise<void>, expected?: string | ExpectedFailure) {
+  let err: unknown = null
+  try {
+    await fn()
+  } catch (e) {
+    err = e
+  }
+  verifyFailure(err, expected)
+}

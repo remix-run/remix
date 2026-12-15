@@ -290,40 +290,23 @@ describe('Portal components', () => {
     expect(html.includes('tabindex="0"')).toBe(false)
     expect(html.includes('<template')).toBe(false)
   })
-  it('requires the owning dialog context', (t) => {
+  it('requires the owning pattern context', (t) => {
     t.mock.method(console, 'error', () => {})
-    let { errors } = render(<dialog.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'dialog.Portal requires a dialog.Context ancestor',
-    )
-  })
-  it('requires the owning popover context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<popover.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'popover.Portal requires a popover.Context ancestor',
-    )
-  })
-  it('requires the owning menu context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<menu.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'menu.Portal requires a menu.Context ancestor',
-    )
-  })
-  it('requires the owning select context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<select.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'select.Portal requires a select.Context ancestor',
-    )
-  })
-  it('requires the owning combobox context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<combobox.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'combobox.Portal requires a combobox.Context ancestor',
-    )
+    expect(render(<dialog.Portal />).errors[0]).toMatchObject({
+      message: 'dialog.Portal requires a dialog.Context ancestor',
+    })
+    expect(render(<popover.Portal />).errors[0]).toMatchObject({
+      message: 'popover.Portal requires a popover.Context ancestor',
+    })
+    expect(render(<menu.Portal />).errors[0]).toMatchObject({
+      message: 'menu.Portal requires a menu.Context ancestor',
+    })
+    expect(render(<select.Portal />).errors[0]).toMatchObject({
+      message: 'select.Portal requires a select.Context ancestor',
+    })
+    expect(render(<combobox.Portal />).errors[0]).toMatchObject({
+      message: 'combobox.Portal requires a combobox.Context ancestor',
+    })
   })
   it('rejects a shadow-tree destination whose accessibility ownership cannot reach its origin', async (t) => {
     t.mock.method(console, 'error', () => {})

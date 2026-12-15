@@ -110,10 +110,16 @@ describe('OAuth flow integration', () => {
       createRequest('https://app.example.com/dashboard', callbackResponse),
     )
 
+    assert.equal(dashboardResponse.status, 200)
     assert.deepEqual(await dashboardResponse.json(), {
       ok: true,
       identity: { id: 'oauth-user-1', email: 'oauth@example.com' },
       method: 'session',
     })
+
+    let staleSessionResponse = await router.fetch(
+      createRequest('https://app.example.com/dashboard', loginResponse),
+    )
+    assert.equal(staleSessionResponse.status, 401)
   })
 })

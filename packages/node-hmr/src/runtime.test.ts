@@ -31,18 +31,18 @@ void (undefined as unknown as NodeRuntimeAssignableToDefaultRuntime)
 void (undefined as unknown as RuntimeBrowserHmrChannelTypeMatches)
 
 describe('runtime', () => {
-  it('lists the node-hmr runtime condition before the default runtime export', async () => {
+  it('lists the node-hmr runtime condition first in source and published exports', async () => {
     let packageJson = await readPackageJson()
-    let runtimeExport = getRuntimeExportConfig(packageJson.exports)
 
-    assert.deepEqual(Object.keys(runtimeExport), ['node-hmr', 'default'])
-  })
-
-  it('lists the published node-hmr runtime condition before other runtime conditions', async () => {
-    let packageJson = await readPackageJson()
-    let runtimeExport = getRuntimeExportConfig(packageJson.publishConfig?.exports)
-
-    assert.deepEqual(Object.keys(runtimeExport), ['node-hmr', 'types', 'default'])
+    assert.deepEqual(Object.keys(getRuntimeExportConfig(packageJson.exports)), [
+      'node-hmr',
+      'default',
+    ])
+    assert.deepEqual(Object.keys(getRuntimeExportConfig(packageJson.publishConfig?.exports)), [
+      'node-hmr',
+      'types',
+      'default',
+    ])
   })
 
   it('throws when the default runtime module is imported outside node-hmr', async () => {

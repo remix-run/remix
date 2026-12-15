@@ -56,10 +56,6 @@ function key(target: HTMLElement, keyValue: string, options: KeyboardEventInit =
   return event
 }
 
-async function settle(root: ReturnType<typeof createRoot>) {
-  root.flush()
-}
-
 afterEach(() => {
   for (let root of roots) {
     root.render(null)
@@ -122,7 +118,7 @@ describe('matchNextItemBySearchText', () => {
 })
 
 describe('hiddenTypeahead', () => {
-  it('does not change the query for keyboard events excluded by its scope', async () => {
+  it('does not change the query for keyboard events excluded by its scope', () => {
     let calls: string[] = []
     let { container, root } = renderApp(
       <div
@@ -143,12 +139,12 @@ describe('hiddenTypeahead', () => {
     key(input, 'Backspace')
     key(input, 'Escape')
     key(scope, 'e')
-    await settle(root)
+    root.flush()
 
     expect(calls).toEqual(['r', 're'])
   })
 
-  it('builds a lowercase query from printable key presses and ignores modified and non-printable keys', async () => {
+  it('builds a lowercase query from printable key presses and ignores modified and non-printable keys', () => {
     let calls: string[] = []
     let { container, root } = renderTypeahead((text) => {
       calls.push(text)
@@ -156,22 +152,17 @@ describe('hiddenTypeahead', () => {
     let scope = getById<HTMLDivElement>(container, 'scope')
 
     key(scope, 'R')
-    await settle(root)
     key(scope, 'e')
-    await settle(root)
     key(scope, 'ArrowDown')
-    await settle(root)
     key(scope, 'x', { ctrlKey: true })
-    await settle(root)
     key(scope, 'y', { altKey: true })
-    await settle(root)
     key(scope, 'z', { metaKey: true })
-    await settle(root)
+    root.flush()
 
     expect(calls).toEqual(['r', 're'])
   })
 
-  it('trims the current query with Backspace and lets Escape clear it without emitting', async () => {
+  it('trims the current query with Backspace and lets Escape clear a non-empty query without emitting', () => {
     let calls: string[] = []
     let { container, root } = renderTypeahead((text) => {
       calls.push(text)
@@ -179,19 +170,15 @@ describe('hiddenTypeahead', () => {
     let scope = getById<HTMLDivElement>(container, 'scope')
 
     key(scope, 'R')
-    await settle(root)
     key(scope, 'e')
-    await settle(root)
     key(scope, 'Backspace')
-    await settle(root)
-    key(scope, 'Backspace')
-    await settle(root)
+    // Press Escape while the query is still 'r' so clearing it is observable on the next key.
     key(scope, 'Escape')
-    await settle(root)
     key(scope, 'a')
-    await settle(root)
+    key(scope, 'Backspace')
+    root.flush()
 
-    expect(calls).toEqual(['r', 're', 'r', '', 'a'])
+    expect(calls).toEqual(['r', 're', 'r', 'a', ''])
   })
 
   it('clears the query after the timeout so the next key starts a new search', async (t) => {
@@ -204,18 +191,14 @@ describe('hiddenTypeahead', () => {
     let scope = getById<HTMLDivElement>(container, 'scope')
 
     key(scope, 'r')
-    await settle(root)
-
     await timers.advanceAsync(typeaheadTimeoutMs + 1)
-    await settle(root)
-
     key(scope, 'e')
-    await settle(root)
+    root.flush()
 
     expect(calls).toEqual(['r', 'e'])
   })
 
-  it('keeps the query when focus stays inside the subtree and clears it when focus moves outside', async () => {
+  it('keeps the query when focus stays inside the subtree and clears it when focus moves outside', () => {
     let calls: string[] = []
     let { container, root } = renderTypeahead((text) => {
       calls.push(text)
@@ -225,18 +208,14 @@ describe('hiddenTypeahead', () => {
     let outside = getById<HTMLButtonElement>(container, 'outside')
 
     key(scope, 'r')
-    await settle(root)
-
     scope.dispatchEvent(
       new FocusEvent('focusout', {
         bubbles: true,
         relatedTarget: insideB,
       }),
     )
-    await settle(root)
-
     key(scope, 'e')
-    await settle(root)
+    root.flush()
 
     expect(calls).toEqual(['r', 're'])
 
@@ -246,10 +225,8 @@ describe('hiddenTypeahead', () => {
         relatedTarget: outside,
       }),
     )
-    await settle(root)
-
     key(scope, 'a')
-    await settle(root)
+    root.flush()
 
     expect(calls).toEqual(['r', 're', 'a'])
   })
