@@ -23,5 +23,3 @@ const server = await serve({
   fetch: (request) => runner.fetch(request) ?? appFetch(request),
 })
 ```
-
-`browserHmrChannel: 'server'` is also accepted as shorthand for the default server mode.
