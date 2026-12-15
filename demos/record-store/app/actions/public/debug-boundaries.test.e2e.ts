@@ -3,7 +3,7 @@ import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 import type { Page } from 'playwright'
 
-import { createTestRouter } from '../../../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../../../test/helpers.ts'
 import { installDebugBoundaries } from './debug-boundaries.ts'
 
 const bookmarklet =
@@ -53,14 +53,11 @@ describe('frame debug bookmarklet', () => {
   })
 
   it('reuses the record store inspector and preserves Cmd-D', async (t) => {
-    let page = await t.serve(await createTestServer((await createTestRouter()).fetch))
+    let page = await t.serve(
+      await createTestServer((await createTestRouter({ albumIds: [1] })).fetch),
+    )
     await page.goto('/albums/overpass-stereo')
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
     let errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let overlay = page.locator('#record-store-debug-boundaries')
