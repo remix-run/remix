@@ -134,9 +134,16 @@
   }
 
   ::view-transition-group(root),
-  ::view-transition-group(record-store-page) {
+  ::view-transition-group(record-store-page),
+  ::view-transition-group(now-playing-bar),
+  ::view-transition-old(now-playing-bar),
+  ::view-transition-new(now-playing-bar) {
     /* Page snapshots can differ greatly in height and scroll position. */
     animation: none;
+  }
+
+  ::view-transition-group(now-playing-bar) {
+    z-index: 2;
   }
 
   ::view-transition-group(album-cover) {

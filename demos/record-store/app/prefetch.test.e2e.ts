@@ -28,6 +28,9 @@ describe('record store prefetching', () => {
     await page.getByRole('textbox', { name: 'Email', exact: true }).fill('customer@example.com')
     await page.getByLabel('Password', { exact: true }).fill('password123')
     await page.getByRole('button', { name: 'Login', exact: true }).click()
+    // The redirected page renders before the replacement navigation to `/account` aborts the login
+    // transition, so wait for that navigation before awaiting the current transition.
+    await page.waitForURL((url) => url.pathname === '/account')
     await page.getByRole('heading', { name: 'My Account', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation.transition?.finished)
 

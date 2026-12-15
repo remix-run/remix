@@ -7,17 +7,20 @@ import { getAlbumGenreLabel } from '../../data/album-genres.ts'
 import { routes } from '../../routes.ts'
 import { ImageCarousel, faceoutImageSizes } from './public/image-carousel.tsx'
 import { Layout } from '../../ui/layout.tsx'
+import type { PlayerAlbum } from '../../ui/public/now-playing-store.ts'
+import { PlayPreviewButton } from '../../ui/public/play-controls.tsx'
 
 export interface ShowPageProps {
   album: Album
   tracks: AlbumTrack[]
   imageUrls: AlbumImage[]
+  preview: PlayerAlbum | undefined
   startIndex: number
 }
 
 export function ShowPage(handle: Handle<ShowPageProps>) {
   return () => {
-    let { album, tracks, imageUrls, startIndex } = handle.props
+    let { album, tracks, imageUrls, preview, startIndex } = handle.props
     let mainImage = imageUrls[startIndex]
 
     return (
@@ -49,6 +52,12 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               position: 'relative',
               minHeight: '300px',
               '@media (max-width: 768px)': { gridColumn: 1 },
+              // The preview button sits outside the tracklist, so highlight its track from here.
+              '&:has([data-play-album][data-playing]) [data-preview-track]': {
+                background: '#dcfce7',
+                color: '#14532d',
+                fontWeight: 600,
+              },
             })}
           >
             <h1>{album.title}</h1>
@@ -83,6 +92,23 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               })}
             >
               <ImageCarousel albumSlug={album.slug} images={imageUrls} startIndex={startIndex} />
+              {preview ? (
+                // Covers the carousel's square image, not its dots, so the button sits in the
+                // image's corner. Clicks elsewhere pass through to the carousel.
+                <div
+                  mix={css({
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    aspectRatio: '1 / 1',
+                    pointerEvents: 'none',
+                    '& button': { pointerEvents: 'auto' },
+                  })}
+                >
+                  <PlayPreviewButton album={preview} overlay />
+                </div>
+              ) : null}
             </div>
 
             <p class="price" mix={css({ fontSize: '2rem', margin: '1rem 0' })}>
@@ -119,7 +145,18 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
                         </h3>
                         <ol mix={css({ listStylePosition: 'inside' })}>
                           {sideTracks.map((track) => (
-                            <li key={track.position} value={track.position}>
+                            <li
+                              key={track.position}
+                              value={track.position}
+                              data-preview-track={
+                                preview && track.audio_url === preview.previewUrl ? '' : undefined
+                              }
+                              mix={css({
+                                margin: '0.25rem 0',
+                                padding: '0.15rem 0.35rem',
+                                borderRadius: '3px',
+                              })}
+                            >
                               {track.title}
                             </li>
                           ))}
