@@ -26,6 +26,9 @@ describe('fs session storage', () => {
     let storage = createFsSessionStorage(tmpDir, { useUnknownIds: true })
     let session = await storage.read('unknown')
     assert.equal(session.id, 'unknown')
+
+    let emptySession = await storage.read('')
+    assert.notEqual(emptySession.id, '')
   })
 
   it('persists session data across requests', async () => {
@@ -44,9 +47,11 @@ describe('fs session storage', () => {
     assert.equal(response1.session.get('count'), 1)
 
     let response2 = await requestIndex(response1.cookie)
+    assert.equal(response2.session.id, response1.session.id)
     assert.equal(response2.session.get('count'), 2)
 
     let response3 = await requestIndex(response2.cookie)
+    assert.equal(response3.session.id, response1.session.id)
     assert.equal(response3.session.get('count'), 3)
   })
 
@@ -78,10 +83,17 @@ describe('fs session storage', () => {
     assert.equal(response2.session.get('count'), 2)
 
     let response3 = await requestDestroy(response2.cookie)
-    assert.ok(response3.session.destroyed)
+    assert.equal(response3.session.destroyed, true)
+    assert.equal(response3.cookie, '')
+    assert.deepEqual(await listEntries(tmpDir), [])
 
     let response4 = await requestIndex(response3.cookie)
     assert.equal(response4.session.get('count'), 1)
+    assert.notEqual(response4.session.id, response2.session.id)
+
+    let staleResponse = await requestIndex(response2.cookie)
+    assert.equal(staleResponse.session.get('count'), 1)
+    assert.notEqual(staleResponse.session.id, response2.session.id)
   })
 
   it('does not set a cookie when session data is not changed', async () => {
@@ -95,9 +107,18 @@ describe('fs session storage', () => {
       }
     }
 
-    let response = await requestIndex()
-    assert.equal(response.session.dirty, false)
-    assert.equal(response.cookie, null)
+    let newResponse = await requestIndex()
+    assert.equal(newResponse.session.dirty, false)
+    assert.equal(newResponse.cookie, null)
+
+    let session = await storage.read(null)
+    session.set('count', 1)
+    let savedCookie = await storage.save(session)
+
+    let unchangedResponse = await requestIndex(savedCookie)
+    assert.equal(unchangedResponse.session.get('count'), 1)
+    assert.equal(unchangedResponse.session.dirty, false)
+    assert.equal(unchangedResponse.cookie, null)
   })
 
   it('makes flash data available only on the next request', async () => {
@@ -122,15 +143,19 @@ describe('fs session storage', () => {
 
     let response1 = await requestIndex()
     assert.equal(response1.session.get('message'), undefined)
+    assert.equal(response1.cookie, null)
 
     let response2 = await requestFlash(response1.cookie)
     assert.equal(response2.session.get('message'), undefined)
+    assert.notEqual(response2.cookie, null)
 
     let response3 = await requestIndex(response2.cookie)
     assert.equal(response3.session.get('message'), 'success!')
+    assert.equal(response3.cookie, response2.cookie)
 
     let response4 = await requestIndex(response3.cookie)
     assert.equal(response4.session.get('message'), undefined)
+    assert.equal(response4.cookie, null)
   })
 
   it('leaves old session data in storage by default when the id is regenerated', async () => {
@@ -138,7 +163,7 @@ describe('fs session storage', () => {
 
     async function requestIndex(cookie: string | null = null) {
       let session = await storage.read(cookie)
-      session.set('count', ((session.get('count') as number | undefined) ?? 0) + 1)
+      session.set('count', Number(session.get('count') ?? 0) + 1)
       return {
         cookie: await storage.save(session),
         session,
@@ -193,11 +218,13 @@ describe('fs session storage', () => {
 
     let response2 = await requestLoginAndDeleteOldSession(response1.cookie)
     assert.notEqual(response2.session.id, response1.session.id)
+    assert.equal((await listEntries(tmpDir)).length, 1)
 
     let response3 = await requestIndex(response2.cookie)
     assert.equal(response3.session.get('count'), 2)
 
     let response4 = await requestIndex(response1.cookie)
+    assert.notEqual(response4.session.id, response1.session.id)
     assert.equal(response4.session.get('count'), 1, 'old session should be deleted')
   })
 
@@ -433,6 +460,19 @@ describe('fs session storage', () => {
     recovered.set('count', 2)
     await storage.save(recovered)
     assert.equal((await storage.read(cookie)).get('count'), 2)
+  })
+
+  it('creates the session directory if it does not exist', async () => {
+    let nestedDir = path.join(tmpDir, 'nested', 'sessions')
+    let storage = createFsSessionStorage(nestedDir)
+
+    let session = await storage.read(null)
+    session.set('count', 1)
+    let cookie = await storage.save(session)
+
+    let saved = await storage.read(cookie)
+    assert.equal(saved.id, session.id)
+    assert.equal(saved.get('count'), 1)
   })
 
   it('throws error if session directory is a file', async () => {
