@@ -2,31 +2,45 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { minLength } from './checks.ts'
-import { number, object, parse, parseSafe, string } from './schema.ts'
+import { number, object, parse, parseSafe, string, ValidationError } from './schema.ts'
 import type { ErrorMapContext } from './schema.ts'
 
 describe('parse', () => {
   it('returns validated output', () => {
     let schema = object({ name: string(), age: number() })
-    let result = parse(schema, { name: 'Ada', age: 37 })
-
-    assert.deepEqual(result, { name: 'Ada', age: 37 })
+    assert.deepEqual(parse(schema, { name: 'Ada', age: 37 }), { name: 'Ada', age: 37 })
   })
 
-  it('throws ValidationError with issues', () => {
+  it('throws ValidationError with issues and forwards parse options', () => {
     let schema = object({ name: string(), age: number() })
 
     assert.throws(
-      function () {
-        parse(schema, { name: 123, age: 'x' })
+      () => parse(schema, { name: 123, age: 'x' }),
+      (error: unknown) => {
+        assert.ok(error instanceof ValidationError)
+        assert.deepEqual(error.issues, [
+          { message: 'Expected string', path: ['name'] },
+          { message: 'Expected number', path: ['age'] },
+        ])
+        return true
       },
-      function (error: unknown) {
-        return (
-          error instanceof Error &&
-          error.name === 'ValidationError' &&
-          'issues' in error &&
-          Array.isArray((error as { issues: unknown }).issues)
-        )
+    )
+
+    assert.throws(
+      () =>
+        parse(
+          schema,
+          { name: 123, age: 'x' },
+          {
+            abortEarly: true,
+            errorMap: (context) =>
+              context.code === 'type.string' ? 'Name must be text' : undefined,
+          },
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof ValidationError)
+        assert.deepEqual(error.issues, [{ message: 'Name must be text', path: ['name'] }])
+        return true
       },
     )
   })
@@ -46,7 +60,10 @@ describe('parseSafe', () => {
     let result = parseSafe(schema, { name: 123, age: 'x' })
 
     assert.ok(!result.success)
-    assert.equal(result.issues.length, 2)
+    assert.deepEqual(result.issues, [
+      { message: 'Expected string', path: ['name'] },
+      { message: 'Expected number', path: ['age'] },
+    ])
   })
 
   it('supports abortEarly option', () => {
@@ -54,7 +71,7 @@ describe('parseSafe', () => {
     let result = parseSafe(schema, { name: 123, age: 'x' }, { abortEarly: true })
 
     assert.ok(!result.success)
-    assert.equal(result.issues.length, 1)
+    assert.deepEqual(result.issues, [{ message: 'Expected string', path: ['name'] }])
   })
 
   it('supports errorMap for custom issue messages', () => {
@@ -147,36 +164,22 @@ describe('parseSafe', () => {
     )
   })
 
-  it('falls back to default message when errorMap returns undefined', () => {
-    let schema = number()
-    let result = parseSafe(schema, 'x', {
-      errorMap() {
-        return undefined
-      },
-    })
+  it('preserves explicit and empty refinement messages without calling errorMap', () => {
+    let explicit = string().refine(() => false, 'Original message')
+    assert.deepEqual(
+      parseSafe(explicit, 'value', {
+        errorMap() {
+          throw new Error('Explicit refinement messages must bypass errorMap')
+        },
+      }),
+      { success: false, issues: [{ message: 'Original message' }] },
+    )
 
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, 'Expected number')
-  })
-
-  it('preserves explicit refinement messages without calling errorMap', () => {
-    let schema = string().refine(() => false, 'Original message')
-    let result = parseSafe(schema, 'value', {
-      errorMap() {
-        throw new Error('Explicit refinement messages must bypass errorMap')
-      },
+    let empty = string().refine(() => false, '')
+    assert.deepEqual(parseSafe(empty, 'value', { errorMap: () => 'Mapped message' }), {
+      success: false,
+      issues: [{ message: '' }],
     })
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, 'Original message')
-  })
-
-  it('preserves an explicitly empty refinement message', () => {
-    let schema = string().refine(() => false, '')
-    let result = parseSafe(schema, 'value', {
-      errorMap: () => 'Mapped message',
-    })
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, '')
   })
 
   it('maps refinements without explicit messages and falls back when the map declines', () => {
@@ -188,31 +191,29 @@ describe('parseSafe', () => {
         return 'Mapped message'
       },
     })
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, 'Mapped message')
-    let fallback = parseSafe(schema, 'value', { errorMap: () => undefined })
-    assert.ok(!fallback.success)
-    assert.equal(fallback.issues[0].message, 'Refinement failed')
+    assert.deepEqual(result, { success: false, issues: [{ message: 'Mapped message' }] })
+    assert.deepEqual(parseSafe(schema, 'value', { errorMap: () => undefined }), {
+      success: false,
+      issues: [{ message: 'Refinement failed' }],
+    })
   })
 
-  it('preserves uncoded check messages without calling errorMap', () => {
-    let schema = string().pipe({ check: () => false, message: 'Original check' })
-    let result = parseSafe(schema, 'value', {
-      errorMap() {
-        throw new Error('Uncoded checks must bypass errorMap')
-      },
-    })
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, 'Original check')
-  })
+  it('preserves uncoded check messages and defaults without calling errorMap', () => {
+    let withMessage = string().pipe({ check: () => false, message: 'Original check' })
+    assert.deepEqual(
+      parseSafe(withMessage, 'value', {
+        errorMap() {
+          throw new Error('Uncoded checks must bypass errorMap')
+        },
+      }),
+      { success: false, issues: [{ message: 'Original check' }] },
+    )
 
-  it('preserves the default message of uncoded checks', () => {
-    let schema = string().pipe({ check: () => false })
-    let result = parseSafe(schema, 'value', {
-      errorMap: () => 'Mapped check',
+    let withDefault = string().pipe({ check: () => false })
+    assert.deepEqual(parseSafe(withDefault, 'value', { errorMap: () => 'Mapped check' }), {
+      success: false,
+      issues: [{ message: 'Check failed' }],
     })
-    assert.ok(!result.success)
-    assert.equal(result.issues[0].message, 'Check failed')
   })
 
   it('continues mapping coded checks with explicit messages', () => {

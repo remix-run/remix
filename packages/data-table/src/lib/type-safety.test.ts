@@ -98,6 +98,13 @@ const projects = table({
   },
 })
 
+const tasks = table({
+  name: 'tasks',
+  columns: {
+    id: column.integer(),
+  },
+})
+
 const accountProjects = hasMany(accounts, projects)
 
 const inferredColumns = table({
