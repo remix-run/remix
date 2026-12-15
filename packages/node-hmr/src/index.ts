@@ -274,6 +274,9 @@ function shouldRetrySafeUnavailableRequest({
 function normalizeBrowserHmrChannelOptions(
   options: RunOptions['browserHmrChannel'],
 ): BrowserHmrChannelOptions | null {
+  // TODO(next-major): Once fetch mode is the only mode, simplify `BrowserHmrChannelOptions` to
+  // `{ pathname?: string; publicUrl?: string }` (or consider `publicOrigin` + `publicPathname`)
+  // and remove `mode` / `'server'` / `'fetch'` handling.
   if (options === false) return null
   if (options === undefined || options === true || options === 'server') return {}
   if (options === 'fetch') return { mode: 'fetch' }
