@@ -153,9 +153,38 @@ server.listen(port, () => {
 
 ### Serving the Browser HMR Event Stream
 
-By default, `node-hmr` hosts the browser HMR event stream on a separate `http://127.0.0.1:<port>/hmr` server. Keeping the stream on a separate origin avoids sharing the browser's per-origin HTTP/1.1 connection limit with your app's own requests during local development.
+You can host the browser HMR event stream on your own HTTP server by enabling fetch mode. `runner.fetch(request)` returns a `Response` for requests owned by the runner and `null` for everything else.
 
-When your app runs behind an HTTPS/HTTP/2 proxy or enforces a strict Content Security Policy (`connect-src 'self'`, `upgrade-insecure-requests`), set `browserHmrChannel: 'fetch'` to handle the browser HMR event stream through `runner.fetch(request)` instead of starting a separate HTTP server. `runner.fetch(request)` returns a `Response` for requests owned by the runner and `null` for everything else. Mount it before `createHmrReadyFetch()` so EventSource connections attach immediately without waiting for child restarts:
+For local HTTP/1.1 development, serve it on a separate port so persistent EventSource streams do not share the browser's per-origin HTTP/1.1 connection limit with your app's own requests:
+
+```ts
+import { serve } from 'remix/node-fetch-server'
+import { run } from 'remix/node-hmr'
+
+let hmrRunner: ReturnType<typeof run> | undefined
+
+const hmrEventServer = await serve({
+  port: 44101,
+  hostname: '127.0.0.1',
+  fetch(request) {
+    let response = hmrRunner?.fetch?.(request)
+    if (!response) return new Response(null, { status: 404 })
+    response.headers.set('Access-Control-Allow-Origin', '*')
+    return response
+  },
+})
+
+hmrRunner = run('./server.ts', {
+  nodeArgs: ['--import', 'remix/node-tsx'],
+  browserHmrChannel: {
+    mode: 'fetch',
+    pathname: '/hmr',
+    publicUrl: `http://127.0.0.1:${hmrEventServer.port}/hmr`,
+  },
+})
+```
+
+You can also serve the event stream from your main proxy server on the same origin by passing `browserHmrChannel: 'fetch'`. This avoids allocating an extra port and works behind HTTPS/HTTP/2 proxies and strict Content Security Policies (`connect-src 'self'`, `upgrade-insecure-requests`). Mount `hmrRunner.fetch(request)` before `createHmrReadyFetch()` so EventSource connections attach immediately without waiting for child restarts:
 
 ```ts
 const hmrRunner = run('./server.ts', {
@@ -171,7 +200,9 @@ const appFetch = createHmrReadyFetch(hmrRunner, proxyFetch)
 const handler = (request: Request) => hmrRunner.fetch(request) ?? appFetch(request)
 ```
 
-In fetch mode, the stream is served at `'/__remix_hmr'` by default and can be customized with `browserHmrChannel: { mode: 'fetch', pathname: '/custom-hmr' }`. If an external reverse proxy routes a same-origin path to the standalone event server (or strips a path prefix in front of `runner.fetch()`), pass `publicUrl` to control the URL advertised to browser clients:
+In fetch mode, the stream defaults to `'/__remix_hmr'` and can be customized with `pathname` and `publicUrl`.
+
+When `browserHmrChannel` is omitted (or set to `'server'` / `{ mode: 'server' }`), `node-hmr` starts its own `http://127.0.0.1:<port>/hmr` server automatically. If an external reverse proxy routes a same-origin path to that server, pass `publicUrl` to control the URL advertised to browser clients:
 
 ```ts
 const hmrRunner = run('./server.ts', {
