@@ -5,46 +5,6 @@ import { hasNodeHmrParentProcess } from './process-state.ts'
 export const defaultBrowserHmrPathname = '/hmr'
 export const defaultBrowserHmrFetchPathname = '/__remix_hmr'
 
-const browserEventBaseOrigin = 'https://remix.run'
-
-export function isValidBrowserEventPathname(value: string): boolean {
-  if (!value.startsWith('/') || value.startsWith('//') || /[\\\s]/.test(value)) {
-    return false
-  }
-
-  try {
-    let url = new URL(value, browserEventBaseOrigin)
-    return (
-      url.origin === browserEventBaseOrigin &&
-      url.pathname === value &&
-      url.search === '' &&
-      url.hash === ''
-    )
-  } catch {
-    return false
-  }
-}
-
-export function isValidBrowserEventUrl(value: string): boolean {
-  if (value.startsWith('/')) {
-    if (value.startsWith('//') || /[\\\s]/.test(value)) return false
-    try {
-      return new URL(value, browserEventBaseOrigin).origin === browserEventBaseOrigin
-    } catch {
-      return false
-    }
-  }
-
-  if (!/^https?:\/\//i.test(value)) return false
-
-  try {
-    let url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
 /** Value that can be serialized as JSON for delivery to browser HMR clients. */
 export type BrowserHmrData =
   | null
