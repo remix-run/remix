@@ -1,0 +1,1 @@
+Child servers that shut down on `SIGINT` or `SIGTERM` by closing their own handles without calling `process.exit()` now exit cleanly instead of hanging during HMR restarts or waiting for a forced kill on runner shutdown. Apps that register shutdown cleanup with `process.once()` also finish async cleanup before the child exits.
