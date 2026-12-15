@@ -57,7 +57,7 @@ function readPackageType(packageJsonPath: string): ModuleFormat {
   }
 }
 
-function hasModuleSyntax(source: string): boolean {
+export function hasModuleSyntax(source: string): boolean {
   if (/\bimport\.meta\b/.test(source)) {
     return true
   }
