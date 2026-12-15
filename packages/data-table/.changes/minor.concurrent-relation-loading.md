@@ -1,0 +1,3 @@
+The relations of one `with()` now load at the same time on databases that can run queries concurrently, instead of one after another. A query with three sibling relations waits for the slowest of their queries rather than for all three in turn, and each of those queries uses its own connection while it runs. Relations still load one after another inside a transaction, where every query shares one connection.
+
+Drivers opt in with the new optional `concurrentQueries` capability, which declares that queries outside a transaction can run at the same time, such as on separate connections from a pool. Drivers that do not report it keep loading relations one after another.

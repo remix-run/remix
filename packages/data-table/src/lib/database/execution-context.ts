@@ -10,6 +10,7 @@ export const runInTransaction = Symbol('runInTransaction')
 
 export type QueryExecutionContext<dialect extends string = string> = {
   capabilities: DatabaseCapabilities
+  inTransaction: boolean
   now(): unknown
   [executeOperation](operation: DataManipulationOperation): Promise<DataManipulationResult>
   [runInTransaction]<result>(

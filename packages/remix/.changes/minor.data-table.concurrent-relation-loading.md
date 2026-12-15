@@ -1,0 +1,1 @@
+`remix/data-table` now loads the relations of one `with()` at the same time on databases backed by a PostgreSQL or MySQL pool, instead of one after another. Relations still load one after another inside a transaction. See the [`data-table` changelog](https://github.com/remix-run/remix/blob/main/packages/data-table/CHANGELOG.md) for details.

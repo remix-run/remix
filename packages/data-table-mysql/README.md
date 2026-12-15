@@ -14,6 +14,7 @@ MySQL database driver for [`remix/data-table`](https://github.com/remix-run/remi
   - `upsert: true`
   - `transactionalDdl: false`
   - `migrationLock: true`
+  - `concurrentQueries: true` for a pool
 
 ## Installation
 
@@ -49,6 +50,9 @@ The driver binds parameters itself instead of using mysql2's placeholder substit
 - `upsert: true`
 - `transactionalDdl: false`
 - `migrationLock: true`
+- `concurrentQueries: true` for a pool, `false` for a single connection
+
+With a pool, the relations of one `with()` load at the same time, each on its own connection. Inside a transaction, and on a database created from a single connection, they load one after another.
 
 ## Advanced Usage
 
