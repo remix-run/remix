@@ -2,7 +2,7 @@ import { transformSync, type OxcError, type TransformOptions } from 'oxc-transfo
 import { getTsconfig, type TsConfigResult } from 'get-tsconfig'
 import * as path from 'node:path'
 
-import { getModuleFormat } from './package-type.ts'
+import { getModuleFormat, hasModuleSyntax } from './package-type.ts'
 
 const tsconfigCache = new Map<string, TsConfigResult | null>()
 const tsconfigTransformCompilerOptionKeys = [
@@ -25,9 +25,10 @@ type TsconfigTransformCompilerOptionsIssue = {
 
 export function transformModule(filePath: string, source: string): string {
   let compilerOptions = getTsconfigCompilerOptions(filePath)
+  let sourceType = getSourceType(filePath, source)
   let result = transformSync(filePath, source, {
     lang: getLanguage(filePath),
-    sourceType: getSourceType(filePath, source),
+    sourceType,
     sourcemap: true,
     ...getJsxTransformOptions(filePath, compilerOptions),
   })
@@ -36,13 +37,28 @@ export function transformModule(filePath: string, source: string): string {
     throw createTransformError(result.errors)
   }
 
+  let code =
+    sourceType === 'commonjs' && !hasModuleSyntax(source)
+      ? stripSyntheticExport(result.code)
+      : result.code
+
   if (result.map == null) {
-    return result.code
+    return code
   }
 
-  return `${result.code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(
+  return `${code}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(
     JSON.stringify(result.map),
   ).toString('base64')}`
+}
+
+// oxc-transform appends a synthetic `export {};` when all top-level imports/exports are
+// erased as type-only, even with `sourceType: 'commonjs'`. Remove it for CommonJS output
+// so Node does not re-enter ESM loading or fail with a syntax error.
+function stripSyntheticExport(code: string): string {
+  return code.replace(
+    /(^|\n)export \{\};(?:\r?\n|$)((?:\s*(?:\/\/[^\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/(?:\r?\n|$)))*\s*)$/,
+    '$1$2',
+  )
 }
 
 function createTransformError(errors: OxcError[]): SyntaxError {
