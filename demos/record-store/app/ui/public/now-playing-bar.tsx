@@ -123,11 +123,13 @@ export function NowPlayingBar(handle: Handle) {
               wrapperEl = node
             }),
             css({
-              // Out of flow, so the bar slides over the page instead of pushing it down.
+              // Out of flow, so the bar slides over the page instead of pushing it down. Clicks beside
+              // the bar reach the page.
               position: 'absolute',
               top: 0,
               left: 0,
               right: 0,
+              pointerEvents: 'none',
               display: 'grid',
               gridTemplateRows: '1fr',
               animation: 'now-playing-open 220ms cubic-bezier(0.22, 1, 0.36, 1)',

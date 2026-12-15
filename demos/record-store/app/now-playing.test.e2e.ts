@@ -279,7 +279,7 @@ describe('now playing', () => {
     )
   })
 
-  it('drops down under the header, stays in view when scrolled, and spans narrow screens', async (t) => {
+  it('drops down under the header clear of the content, stays in view when scrolled, spans narrow screens, and shows on the login page', async (t) => {
     let page = await t.serve(
       await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
     )
@@ -313,28 +313,66 @@ describe('now playing', () => {
             document.querySelector('header')!.getBoundingClientRect().bottom,
           ),
           mainTop: Math.round(document.querySelector('main')!.getBoundingClientRect().top),
+          contentTop: Math.round(
+            document.querySelector('main > div > *')!.getBoundingClientRect().top,
+          ),
           bottom: Math.round(rect.bottom),
         }
       })
     }
 
     // Wide screens: centered directly under the header, only as wide as its content, over the
-    // page instead of pushing it down.
+    // page's top padding instead of pushing the page down or covering its content.
     let wide = await measure()
     assert.equal(wide.top, wide.headerBottom)
     assert.ok(wide.centerOffset <= 1, `Expected a centered bar, got offset ${wide.centerOffset}`)
     assert.ok(wide.width < 600, `Expected a compact bar, got width ${wide.width}`)
     assert.equal(wide.mainTop, wide.headerBottom)
+    assert.ok(
+      wide.contentTop >= wide.bottom,
+      `Expected content below the bar's bottom at ${wide.bottom}, got ${wide.contentTop}`,
+    )
 
     // Once the header scrolls away the bar sticks to the top of the window.
     await page.evaluate(() => window.scrollTo(0, 400))
     assert.equal((await measure()).top, 0)
+    await page.evaluate(() => window.scrollTo(0, 0))
 
-    // Narrow screens: full width.
+    // Narrow screens: full width, still clear of the content.
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForFunction(() => {
       let rect = document.querySelector('[data-now-playing-bar]')!.getBoundingClientRect()
       return rect.left === 0 && rect.width === document.documentElement.clientWidth
     })
+    let narrow = await measure()
+    assert.ok(
+      narrow.contentTop >= narrow.bottom,
+      `Expected content below the bar's bottom at ${narrow.bottom}, got ${narrow.contentTop}`,
+    )
+
+    // Pages without the store header, such as login, show the bar at the top of the page.
+    await page.getByRole('banner').getByRole('link', { name: 'Login', exact: true }).click()
+    await page.getByRole('heading', { name: 'Login', exact: true }).waitFor()
+    await page.evaluate(async () => window.navigation?.transition?.finished)
+    await bar.waitFor()
+    await bar.evaluate((el) =>
+      Promise.all(el.parentElement!.parentElement!.getAnimations().map((a) => a.finished)),
+    )
+    let login = await page.evaluate(() => {
+      let rect = document.querySelector('[data-now-playing-bar]')!.getBoundingClientRect()
+      return {
+        top: Math.round(rect.top),
+        bottom: Math.round(rect.bottom),
+        cardTop: Math.round(document.querySelector('.card')!.getBoundingClientRect().top),
+      }
+    })
+    assert.equal(login.top, 0)
+    assert.ok(
+      login.cardTop >= login.bottom,
+      `Expected the card below the bar, got ${login.cardTop}`,
+    )
+    assert.equal(await bar.getAttribute('data-state'), 'playing')
+    await bar.getByRole('button', { name: 'Pause', exact: true }).click()
+    assert.equal(await bar.getAttribute('data-state'), 'paused')
   })
 })

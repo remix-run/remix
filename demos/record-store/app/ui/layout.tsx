@@ -4,7 +4,6 @@ import { css } from 'remix/component'
 import { routes } from '../routes.ts'
 import { getCurrentUserSafely } from '../utils/context.ts'
 import { Document } from './document.tsx'
-import { NowPlaying } from './public/now-playing.tsx'
 
 const containerStyle = css({ maxWidth: '1200px', margin: '0 auto', padding: '0 20px' })
 
@@ -136,7 +135,8 @@ export function Layout(handle: Handle<LayoutProps>) {
         <main
           tabIndex={-1}
           mix={css({
-            padding: '2rem 0',
+            // Leaves room under the header for the player bar, which slides over the page.
+            padding: '4.5rem 0 2rem',
             minHeight: 'calc(100vh - 200px)',
             viewTransitionName: 'record-store-page',
             '&:focus': { outline: 'none' },
@@ -156,7 +156,6 @@ export function Layout(handle: Handle<LayoutProps>) {
             <p>&copy; {new Date().getFullYear()} Record Store Demo. Built with Remix.</p>
           </div>
         </footer>
-        <NowPlaying />
       </Document>
     )
   }
