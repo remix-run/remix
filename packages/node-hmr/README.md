@@ -153,7 +153,7 @@ server.listen(port, () => {
 
 ### Serving the Browser HMR Event Stream
 
-You can host the browser HMR event stream on your own HTTP server by enabling fetch mode. `runner.fetch(request)` returns a `Response` for requests owned by the runner and `null` for everything else.
+To host the browser HMR event stream on your own HTTP server, pass `browserHmrChannel: 'fetch'` (or `{ mode: 'fetch', ... }`) to `run()`. This exposes `runner.fetch(request)`, which returns a `Response` for requests owned by the runner and `null` for everything else.
 
 For local HTTP/1.1 development, serve it on a separate port so persistent EventSource streams do not share the browser's per-origin HTTP/1.1 connection limit with your app's own requests:
 
