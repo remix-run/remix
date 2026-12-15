@@ -187,6 +187,14 @@ describe('expect.toHaveProperty', () => {
     expect({ a: 1 }).toHaveProperty('a', 1)
     expectFails(() => expect({ a: 1 }).toHaveProperty('a', 2))
   })
+
+  it('fails with AssertionError for primitive values', () => {
+    expectFails(() => expect(42).toHaveProperty('a'))
+    expectFails(() => expect('hi').toHaveProperty('a'))
+    expectFails(() => expect(true).toHaveProperty('a'))
+    expectFails(() => expect({ a: 42 }).toHaveProperty('a.b'))
+    expect(42).not.toHaveProperty('a')
+  })
 })
 
 describe('expect.toMatchObject', () => {
@@ -220,8 +228,24 @@ describe('expect.toThrow', () => {
 
   it('matches error class', () => {
     expect(() => {
+      throw new Error('oops')
+    }).toThrow(Error)
+    expect(() => {
+      throw new TypeError('bad')
+    }).toThrow(Error)
+    expect(() => {
       throw new TypeError('bad')
     }).toThrow(TypeError)
+  })
+
+  it('fails with AssertionError when toThrow(Error) catches a non-Error value', () => {
+    let err = captureSync(() =>
+      expect(() => {
+        throw 'not an error'
+      }).toThrow(Error),
+    )
+    nodeAssert.ok(err instanceof AssertionError, `expected AssertionError, got ${err}`)
+    nodeAssert.match(err.message, /an instance of Error/)
   })
 
   it('fails when function does not throw', () => {
@@ -294,7 +318,9 @@ describe('expect.rejects / resolves', () => {
   })
 
   it('rejects.toThrow with error class', async () => {
+    await expect(Promise.reject(new Error('x'))).rejects.toThrow(Error)
     await expect(Promise.reject(new TypeError('x'))).rejects.toThrow(TypeError)
+    await expectFailsAsync(() => expect(Promise.reject('not an error')).rejects.toThrow(Error))
   })
 
   it('rejects.toThrow accepts a thunk returning a rejecting promise', async () => {

@@ -89,10 +89,14 @@ function getMockCalls(received: unknown, matcherName: string): Array<{ arguments
   return received.mock.calls
 }
 
+function isErrorConstructor(fn: Function): boolean {
+  return fn === Error || (fn.prototype != null && fn.prototype instanceof Error)
+}
+
 function checkErrorMatch(error: any, expected: unknown): boolean {
   if (expected === undefined) return true
   if (typeof expected === 'function') {
-    if (expected.prototype != null && expected.prototype instanceof Error) {
+    if (isErrorConstructor(expected)) {
       return error instanceof (expected as new (...args: any[]) => Error)
     }
     return Boolean((expected as (e: unknown) => unknown)(error))
@@ -112,7 +116,7 @@ function checkErrorMatch(error: any, expected: unknown): boolean {
 function describeExpectedError(expected: unknown): string {
   if (expected === undefined) return 'an error'
   if (typeof expected === 'function') {
-    if (expected.prototype != null && expected.prototype instanceof Error) {
+    if (isErrorConstructor(expected)) {
       return `an instance of ${(expected as Function).name}`
     }
     return 'an error matching the validator'
@@ -347,7 +351,11 @@ function createMatchers(received: unknown, negated: boolean): Matchers {
       let current: any = received
       let exists = true
       for (let segment of path) {
-        if (current == null || !(segment in current)) {
+        if (
+          current == null ||
+          (typeof current !== 'object' && typeof current !== 'function') ||
+          !(segment in current)
+        ) {
           exists = false
           break
         }
