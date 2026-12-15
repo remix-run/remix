@@ -275,8 +275,11 @@ function normalizeBrowserHmrChannelOptions(
   options: RunOptions['browserHmrChannel'],
 ): BrowserHmrChannelOptions | null {
   // TODO(next-major): Once fetch mode is the only mode, simplify `BrowserHmrChannelOptions` to
-  // `{ pathname?: string; publicUrl?: string }` (or consider `publicOrigin` + `publicPathname`)
-  // and remove `mode` / `'server'` / `'fetch'` handling.
+  // `{ pathname?: string; publicUrl?: string }` and remove `mode` / `'server'` / `'fetch'`
+  // handling. Also consider replacing `publicUrl` with `publicOrigin` + `publicPathname` (where
+  // `publicPathname` defaults to `pathname`): in `1.x`, `publicUrl` kept server and fetch modes
+  // uniform, but in a fetch-only API `publicOrigin` avoids repeating the pathname or knowing the
+  // `'/__remix_hmr'` default when hosting `runner.fetch()` on a separate port.
   if (options === false) return null
   if (options === undefined || options === true || options === 'server') return {}
   if (options === 'fetch') return { mode: 'fetch' }
