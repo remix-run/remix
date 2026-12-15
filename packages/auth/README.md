@@ -350,10 +350,10 @@ let xProvider = createXAuthProvider({
 Notes:
 
 - OIDC providers use discovery by default at `/.well-known/openid-configuration`
-- Pass `metadata` when you want to skip discovery or `discoveryUrl` when the metadata document lives elsewhere
+- Pass `metadata` to supply the provider configuration inline or `discoveryUrl` to load it from a different URL
 - Default OIDC scopes are `openid profile email`
 - `createGoogleAuthProvider()` uses the same OIDC runtime with Google's published endpoints wired in directly, so it does not need a discovery request
-- `createMicrosoftAuthProvider()` adds the `tenant` option and builds the issuer from it
+- `createMicrosoftAuthProvider()` accepts a tenant alias, domain, or GUID. Microsoft resolves tenant domains during default discovery. With a tenant domain and custom `discoveryUrl` or `metadata`, use a trusted configuration for that tenant. Use the tenant GUID to match the issuer when the document identifies the tenant by GUID.
 - `createOktaAuthProvider()` expects the full Okta issuer URL, usually something like `https://example.okta.com/oauth2/default`
 - `createAuth0AuthProvider()` expects your Auth0 domain and derives the issuer URL for you
 - `refreshExternalAuth()` supports built-in OIDC providers and X when the stored token bundle includes a refresh token
@@ -373,6 +373,8 @@ GitHub uses the email returned in the profile when present. Otherwise, it select
 ## Custom Auth Providers
 
 Use `createOIDCAuthProvider()` directly for custom external auth providers. This is the extension point for providers that support OpenID Connect discovery, authorization code flow, and a userinfo endpoint. Reach for a custom OAuth provider implementation only when the provider does not support OIDC.
+
+Copy `issuer` from your provider's metadata, including when supplying the document with `discoveryUrl` or `metadata`. String values match exactly. If you pass a `URL`, Remix compares normalized origins and uses the path as written in the document, with an optional trailing slash at the origin root. The provider's endpoints can use separate origins.
 
 ```ts
 import {

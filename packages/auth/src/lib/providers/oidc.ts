@@ -93,7 +93,10 @@ export interface OIDCAuthProviderOptions<
 > {
   /** Provider name exposed in callback results and persisted transactions. */
   name?: provider
-  /** Issuer base URL used for discovery and validation. */
+  /**
+   * Issuer identifier published in the provider's metadata. Strings match exactly.
+   * Pass a `URL` to allow equivalent origins with the same path and an optional slash at the root.
+   */
   issuer: string | URL
   /** OAuth client identifier for your application. */
   clientId: string
@@ -103,7 +106,7 @@ export interface OIDCAuthProviderOptions<
   redirectUri: string | URL
   /** Requested scopes for the login flow. */
   scopes?: string[]
-  /** Optional override for the discovery document URL. */
+  /** URL of the provider's discovery document when it lives outside the default location. */
   discoveryUrl?: string | URL
   /** Optional inline discovery metadata used instead of fetching it. */
   metadata?: OIDCAuthProviderMetadata
@@ -128,17 +131,49 @@ export function createOIDCAuthProvider<
   profile extends OIDCAuthProfile = OIDCAuthProfile,
   provider extends string = 'oidc',
 >(options: OIDCAuthProviderOptions<profile, provider>): OAuthProvider<profile, provider> {
+  return createOIDCProvider(options)
+}
+
+interface OIDCIssuerPolicy {
+  matchesMetadataIssuer(issuer: string): boolean
+}
+
+export function createOIDCProvider<
+  profile extends OIDCAuthProfile = OIDCAuthProfile,
+  provider extends string = 'oidc',
+>(
+  options: OIDCAuthProviderOptions<profile, provider>,
+  issuerPolicy: OIDCIssuerPolicy = {
+    matchesMetadataIssuer(issuer) {
+      let configuredIssuer = options.issuer
+      let expectedIssuer = toURLString(configuredIssuer)
+      if (issuer === expectedIssuer) return true
+      if (typeof configuredIssuer === 'string') return false
+
+      // Parse only the origin so issuer paths are compared as written.
+      let match = /^(https?:\/\/[^/?#@\\\s]+)(\/[^?#]*)?$/i.exec(issuer)
+      if (match == null) return false
+      let [, origin, pathname = '/'] = match
+      if (expectedIssuer !== `${configuredIssuer.origin}${pathname}`) return false
+      try {
+        return new URL(origin).origin === configuredIssuer.origin
+      } catch {
+        return false
+      }
+    },
+  },
+): OAuthProvider<profile, provider> {
   let name = options.name ?? ('oidc' as provider)
   let scopes = options.scopes ?? DEFAULT_OIDC_SCOPES
   let metadataPromise: Promise<OIDCAuthProviderMetadata> | undefined
 
-  function getMetadata(): Promise<OIDCAuthProviderMetadata> {
+  async function getMetadata(): Promise<OIDCAuthProviderMetadata> {
     if (options.metadata != null) {
-      return Promise.resolve(validateOIDCMetadata(options.metadata, name))
+      return Promise.resolve(validateOIDCMetadata(options.metadata, name, issuerPolicy))
     }
 
     if (metadataPromise == null) {
-      metadataPromise = discoverOIDCMetadata(options, name).catch((error) => {
+      metadataPromise = discoverOIDCMetadata(options, name, issuerPolicy).catch((error) => {
         metadataPromise = undefined
         throw error
       })
@@ -205,8 +240,9 @@ export function createOIDCAuthProvider<
 }
 
 async function discoverOIDCMetadata(
-  options: OIDCAuthProviderOptions<any, any>,
+  options: Pick<OIDCAuthProviderOptions, 'issuer' | 'discoveryUrl'>,
   name: string,
+  issuerPolicy: OIDCIssuerPolicy,
 ): Promise<OIDCAuthProviderMetadata> {
   let metadata = await fetchJson<OIDCAuthProviderMetadata>(
     options.discoveryUrl ?? createDiscoveryURL(options.issuer),
@@ -214,7 +250,7 @@ async function discoverOIDCMetadata(
     `Failed to load OIDC metadata for "${name}".`,
   )
 
-  return validateOIDCMetadata(metadata, name)
+  return validateOIDCMetadata(metadata, name, issuerPolicy)
 }
 
 async function fetchOIDCProfile(
@@ -283,9 +319,14 @@ function toURLString(value: string | URL): string {
 function validateOIDCMetadata(
   metadata: OIDCAuthProviderMetadata,
   name: string,
+  issuerPolicy: OIDCIssuerPolicy,
 ): OIDCAuthProviderMetadata {
   if (typeof metadata.issuer !== 'string' || metadata.issuer.length === 0) {
     throw new Error(`OIDC metadata for "${name}" did not include an issuer.`)
+  }
+
+  if (!issuerPolicy.matchesMetadataIssuer(metadata.issuer)) {
+    throw new Error(`OIDC metadata for "${name}" did not match the configured issuer.`)
   }
 
   if (
