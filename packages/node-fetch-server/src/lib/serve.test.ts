@@ -550,7 +550,11 @@ describe('serve()', () => {
     clientSocket.write('Host: 127.0.0.1\r\n\r\n')
 
     let rawResponse = await responseBody
-    assert.ok(rawResponse.includes('completed /partial'))
+    assert.match(rawResponse, /^HTTP\/1\.1 200 [^\r\n]*\r\n/)
+    assert.equal(
+      rawResponse.slice(rawResponse.indexOf('\r\n\r\n') + 4),
+      '12\r\ncompleted /partial\r\n0\r\n\r\n',
+    )
     await stopPromise
     assert.equal(stopped, true)
   })
@@ -567,8 +571,12 @@ describe('serve()', () => {
     t.after(() => server.stop(true))
 
     assert.equal(server.server.keepAliveTimeout, 12_345)
+    let unrefSpy = t.mock.method(server.server, 'unref')
+    let refSpy = t.mock.method(server.server, 'ref')
     server.unref()
     server.ref()
+    assert.equal(unrefSpy.mock.callCount(), 1)
+    assert.equal(refSpy.mock.callCount(), 1)
 
     let socketClosed = createDeferred()
     let responseClosed = createDeferred()

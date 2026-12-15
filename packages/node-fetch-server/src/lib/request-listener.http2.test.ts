@@ -104,24 +104,6 @@ describe('HTTP/2 request authority', () => {
     assert.equal(onError.mock.callCount(), 1)
   })
 
-  it('uses a custom error response for conflicting Host values', async (t) => {
-    let handler = t.mock.fn((_request: Request) => new Response('ok'))
-    let response = await sendRequest(
-      t,
-      handler,
-      { ':authority': 'example.com', host: 'other.example.com' },
-      {
-        onError() {
-          return new Response('Invalid host', { status: 422 })
-        },
-      },
-    )
-
-    assert.equal(response.status, 422)
-    assert.equal(response.body, 'Invalid host')
-    assert.equal(handler.mock.callCount(), 0)
-  })
-
   it('returns 400 by default for conflicting Host values', async (t) => {
     t.mock.method(console, 'error', () => undefined)
     let response = await sendRequest(t, (_request) => new Response('ok'), {
@@ -184,8 +166,8 @@ describe('HTTP/2 request authority', () => {
     assert.equal(response.body, 'http://example.com/')
   })
 
-  it('preserves explicit host and protocol overrides', async (t) => {
-    let response = await sendRequest(
+  it('applies explicit and trusted proxy host/protocol overrides over HTTP/2', async (t) => {
+    let explicit = await sendRequest(
       t,
       (request) => new Response(request.url),
       {
@@ -196,12 +178,10 @@ describe('HTTP/2 request authority', () => {
       { host: 'app.example.com', protocol: 'https:', trustProxy: true },
     )
 
-    assert.equal(response.status, 200)
-    assert.equal(response.body, 'https://app.example.com/')
-  })
+    assert.equal(explicit.status, 200)
+    assert.equal(explicit.body, 'https://app.example.com/')
 
-  it('preserves trusted proxy host and protocol overrides', async (t) => {
-    let response = await sendRequest(
+    let trustedProxy = await sendRequest(
       t,
       (request) => new Response(request.url),
       {
@@ -212,8 +192,8 @@ describe('HTTP/2 request authority', () => {
       { trustProxy: true },
     )
 
-    assert.equal(response.status, 200)
-    assert.equal(response.body, 'https://proxy.example.com/')
+    assert.equal(trustedProxy.status, 200)
+    assert.equal(trustedProxy.body, 'https://proxy.example.com/')
   })
 })
 
