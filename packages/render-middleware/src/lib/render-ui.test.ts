@@ -46,7 +46,10 @@ describe('render', () => {
         headers: { 'Content-Type': 'application/xhtml+xml; charset=utf-8' },
       }),
     )
-    router.get('/plain', () => new Response('plain text', { status: 202 }))
+    router.get(
+      '/plain',
+      () => new Response('plain text', { status: 202, headers: { 'Content-Type': 'text/plain' } }),
+    )
 
     let response = await router.fetch('https://remix.run/')
     assert.equal(response.status, 201)
@@ -64,7 +67,7 @@ describe('render', () => {
 
     let plain = await router.fetch('https://remix.run/plain')
     assert.equal(plain.status, 202)
-    assert.equal(plain.headers.get('Content-Type'), 'text/plain;charset=UTF-8')
+    assert.equal(plain.headers.get('Content-Type'), 'text/plain')
     assert.equal(await plain.text(), 'plain text')
   })
 
