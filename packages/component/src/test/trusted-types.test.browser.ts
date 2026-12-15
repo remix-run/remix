@@ -218,6 +218,8 @@ describe('Trusted Types enforcement', () => {
 
   it('preserves streamed frames, late client entries, import maps, inert scripts, and response nonces', async (t) => {
     let moduleUrl = new URL('./fixtures/trusted-types-entry.ts', import.meta.url).href
+    let loaderUrl = new URL('../../../multiple-import-maps-polyfill/src/index.ts', import.meta.url)
+      .href
     let Island = clientEntry('trusted-island#Island', function Island() {
       return () => jsx('p', { id: 'island', children: 'Server island' })
     })
@@ -275,8 +277,15 @@ describe('Trusted Types enforcement', () => {
         },
         createScriptURL(value, purpose) { calls.push(purpose); return value },
       })
+      // The import map arrives with the frame response, after the document's initial import map.
+      let { detectMultipleImportMapSupport, importModule, preloadShim } = await import(${JSON.stringify(loaderUrl)})
       let app = run({ trustedTypesPolicy: policy,
-        async loadModule(url, name) { return (await import(url))[name] },
+        async loadModule(url, name) { return (await importModule(url))[name] },
+        async processClientEntryPreloads(preloads) {
+          if (await detectMultipleImportMapSupport()) return preloads
+          await preloadShim(preloads)
+          return []
+        },
         resolveFrame: () => new Response(new ReadableStream({
           start(controller) {
             let bytes = new TextEncoder().encode(${JSON.stringify(response)})
@@ -879,7 +888,7 @@ async function renderTrustedTypesDocument(
   let server = new URL('../server/stream.ts', import.meta.url).href
   let message = crypto.randomUUID()
   let html = `<!doctype html><html><head>
-    <meta http-equiv="Content-Security-Policy" content="${options.enforce === false ? '' : `require-trusted-types-for 'script'; `}trusted-types app-html app-runtime; script-src 'self' 'nonce-document-nonce'; style-src 'nonce-document-nonce'">
+    <meta http-equiv="Content-Security-Policy" content="${options.enforce === false ? '' : `require-trusted-types-for 'script'; `}trusted-types app-html app-runtime remix/multiple-import-maps-polyfill; script-src 'self' blob: 'nonce-document-nonce'; style-src 'nonce-document-nonce'">
     <base href="${location.origin}/">
     <meta name="rmx-nonce" nonce="document-nonce">
     <script type="module" nonce="document-nonce">
