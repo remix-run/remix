@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import * as fs from 'node:fs/promises'
+import * as net from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as process from 'node:process'
@@ -61,7 +62,42 @@ describe('bootstrapProject', () => {
     let output = await runGeneratedScript(t, 'hmr')
 
     assert.match(output, /server\.ts ran with NODE_ENV=development/)
+    assert.match(output, /HMR_PROXY_PORT=[1-9]\d*/)
   })
+
+  it(
+    'exits without starting server.ts when the HMR proxy port is in use',
+    { timeout: 30_000 },
+    async (t) => {
+      let blocker = net.createServer()
+      t.after(
+        () =>
+          new Promise<void>((resolve) => {
+            blocker.close(() => resolve())
+          }),
+      )
+      await new Promise<void>((resolve, reject) => {
+        blocker.once('error', reject)
+        blocker.listen(0, '127.0.0.1', () => resolve())
+      })
+      let { port } = blocker.address() as net.AddressInfo
+
+      let { spawned, closed } = await spawnGeneratedScript(t, 'hmr', { PORT: String(port) })
+      let output = ''
+      spawned.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString()
+      })
+      spawned.stderr.on('data', (chunk: Buffer) => {
+        output += chunk.toString()
+      })
+
+      let exitCode = await closed
+
+      assert.equal(exitCode, 1)
+      assert.match(output, /Failed to start HMR/)
+      assert.doesNotMatch(output, /server\.ts ran/)
+    },
+  )
 
   it('runs server.ts with the generated start script', { timeout: 30_000 }, async (t) => {
     let output = await runGeneratedScript(t, 'start')
@@ -95,13 +131,13 @@ async function scaffoldPackageJson(platform: NodeJS.Platform): Promise<ScaffoldP
 }
 
 // Scaffolds an app for the current platform, links the workspace `remix` and `cross-env` packages
-// in place of `npm install`, and runs `npm run <script>` the way users do. `server.ts` is replaced
-// with a stub so the test covers how the scripts launch Node, not the app itself.
-async function runGeneratedScript(t: TestContext, script: string): Promise<string> {
+// in place of `npm install`, and spawns `npm run <script>` the way users do. `server.ts` is
+// replaced with a stub so the test covers how the scripts launch Node, not the app itself.
+async function spawnGeneratedScript(t: TestContext, script: string, extraEnv?: NodeJS.ProcessEnv) {
   let isWindows = process.platform === 'win32'
   let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-bootstrap-'))
   let child: ChildProcess | undefined
-  let closed: Promise<void> | undefined
+  let closed: Promise<number | null> | undefined
 
   // One cleanup callback so the process tree is stopped before its working directory is removed,
   // which Windows otherwise rejects with EBUSY.
@@ -138,7 +174,7 @@ async function runGeneratedScript(t: TestContext, script: string): Promise<strin
   )
   await fs.writeFile(
     path.join(targetDir, 'server.ts'),
-    'console.log(`server.ts ran with NODE_ENV=${process.env.NODE_ENV}`)\n',
+    'console.log(`server.ts ran with NODE_ENV=${process.env.NODE_ENV} HMR_PROXY_PORT=${process.env.HMR_PROXY_PORT ?? ""}`)\n',
   )
 
   let env: NodeJS.ProcessEnv = {
@@ -146,6 +182,7 @@ async function runGeneratedScript(t: TestContext, script: string): Promise<strin
     PORT: '0',
     HMR_PORT: '0',
     APP_PORT: '0',
+    ...extraEnv,
   }
   let pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
   env[pathKey] = [path.join(ROOT_DIR, 'packages/cli/node_modules/.bin'), env[pathKey]].join(
@@ -159,10 +196,17 @@ async function runGeneratedScript(t: TestContext, script: string): Promise<strin
     shell: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  let spawnedClosed = new Promise<void>((resolve) => spawned.once('close', () => resolve()))
+  let spawnedClosed = new Promise<number | null>((resolve) =>
+    spawned.once('close', (code) => resolve(code)),
+  )
   child = spawned
   closed = spawnedClosed
 
+  return { spawned, closed: spawnedClosed }
+}
+
+async function runGeneratedScript(t: TestContext, script: string): Promise<string> {
+  let { spawned, closed } = await spawnGeneratedScript(t, script)
   let output = ''
 
   return new Promise<string>((resolve, reject) => {
@@ -174,7 +218,7 @@ async function runGeneratedScript(t: TestContext, script: string): Promise<strin
     spawned.stdout.on('data', onData)
     spawned.stderr.on('data', onData)
     spawned.once('error', reject)
-    spawnedClosed.then(() =>
+    closed.then(() =>
       reject(new Error(`npm run ${script} exited without running server.ts:\n${output}`)),
     )
   })
