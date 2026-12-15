@@ -1,14 +1,14 @@
 import type { Handle } from 'remix/component'
 import { clientEntry } from 'remix/component'
 
-import type { NowPlayingDock } from './now-playing-dock.tsx'
+import type { NowPlayingBar } from './now-playing-bar.tsx'
 import type { NowPlayingStore, PlayerAlbum } from './now-playing-store.ts'
 
-// This module loads on every page, so it only owns the lazy-loading boundary. The store and dock
+// This module loads on every page, so it only owns the lazy-loading boundary. The store and bar
 // download on the first play intent.
 
 interface Player {
-  NowPlayingDock: typeof NowPlayingDock
+  NowPlayingBar: typeof NowPlayingBar
   nowPlayingStore: NowPlayingStore
 }
 
@@ -21,12 +21,9 @@ let pendingContext: AudioContext | null = null
 /** Starts downloading the player, e.g. on hover or focus of a play button. */
 export function loadPlayer(): Promise<Player> {
   if (!playerPromise) {
-    playerPromise = Promise.all([
-      import('./now-playing-dock.tsx'),
-      import('./now-playing-store.ts'),
-    ])
-      .then(([dock, store]) => {
-        player = { NowPlayingDock: dock.NowPlayingDock, nowPlayingStore: store.nowPlayingStore }
+    playerPromise = Promise.all([import('./now-playing-bar.tsx'), import('./now-playing-store.ts')])
+      .then(([bar, store]) => {
+        player = { NowPlayingBar: bar.NowPlayingBar, nowPlayingStore: store.nowPlayingStore }
         playerEvents.dispatchEvent(new Event('load'))
         return player
       })
@@ -83,8 +80,8 @@ export const NowPlaying = clientEntry(import.meta.url, function NowPlaying(handl
   })
 
   return () => {
-    // The dock renders into a Portal, so this layout-owned host keeps it mounted across navigations.
-    let Dock = player?.NowPlayingDock
-    return Dock ? <Dock /> : null
+    // The bar renders into a Portal, so this layout-owned host keeps it mounted across navigations.
+    let Bar = player?.NowPlayingBar
+    return Bar ? <Bar /> : null
   }
 })

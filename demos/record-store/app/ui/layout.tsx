@@ -122,6 +122,17 @@ export function Layout(handle: Handle<LayoutProps>) {
             </nav>
           </div>
         </header>
+        <div
+          id="now-playing-slot"
+          mix={css({
+            // The player renders its bar here. It stays in view once the header scrolls away, and
+            // clicks beside the bar reach the page.
+            position: 'sticky',
+            top: 0,
+            zIndex: 100,
+            pointerEvents: 'none',
+          })}
+        />
         <main
           tabIndex={-1}
           mix={css({

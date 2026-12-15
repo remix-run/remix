@@ -15,7 +15,6 @@ export interface NowPlayingStore {
   readonly status: PlayerStatus
   readonly elapsed: number
   readonly duration: number
-  getLevels(barCount: number): number[]
   playAlbum(album: PlayerAlbum, context?: AudioContext): void
   toggle(): void
   stop(): void
@@ -27,12 +26,12 @@ export interface CreateNowPlayingStoreOptions {
   loadClip?: (context: AudioContext, url: string) => Promise<AudioBuffer>
 }
 
-function playClip(context: AudioContext, buffer: AudioBuffer, destination: AudioNode) {
+function playClip(context: AudioContext, buffer: AudioBuffer) {
   let source = context.createBufferSource()
   let ended = Promise.withResolvers<void>()
   let startTime = context.currentTime
   source.buffer = buffer
-  source.connect(destination)
+  source.connect(context.destination)
   source.onended = () => ended.resolve()
   source.start()
   return {
@@ -59,8 +58,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
   let target = new EventTarget()
 
   let audioContext: AudioContext | null = null
-  let analyser: AnalyserNode | null = null
-  let analyserBins: Uint8Array<ArrayBuffer> | null = null
   let activeHandle: ReturnType<typeof playClip> | null = null
   let album: PlayerAlbum | null = null
   let status: PlayerStatus = 'idle'
@@ -116,16 +113,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
       void gestureContext?.close().catch(() => {})
     } else {
       audioContext = gestureContext ?? createContext()
-      if (typeof audioContext.createAnalyser === 'function') {
-        analyser = audioContext.createAnalyser()
-        analyser.fftSize = 64
-        analyser.smoothingTimeConstant = 0.72
-        analyser.connect(audioContext.destination)
-        analyserBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
-      } else {
-        analyser = null
-        analyserBins = null
-      }
     }
     return audioContext
   }
@@ -154,7 +141,7 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
         if (gen !== generation || status === 'idle') return
 
         duration = buffer.duration
-        let handle = playClip(ctx, buffer, analyser ?? ctx.destination)
+        let handle = playClip(ctx, buffer)
         activeHandle = handle
         notify()
 
@@ -217,25 +204,6 @@ export function createNowPlayingStore(options: CreateNowPlayingStoreOptions = {}
     },
     get duration() {
       return status === 'idle' ? 0 : duration || 30
-    },
-    getLevels(barCount) {
-      let levels = Array.from<number>({ length: barCount }).fill(0)
-      if (status !== 'playing' || !analyser || !analyserBins || barCount <= 0) return levels
-      analyser.getByteFrequencyData(analyserBins)
-      // Focus on the lower 24 bins where musical bass, chords, and leads have energy.
-      let usableBins = Math.min(24, analyserBins.length)
-      let step = Math.max(1, Math.floor(usableBins / barCount))
-      for (let i = 0; i < barCount; i++) {
-        let sum = 0
-        let start = i * step
-        let end = Math.min(usableBins, start + step)
-        for (let b = start; b < end; b++) {
-          sum += analyserBins[b]!
-        }
-        let avg = end > start ? sum / (end - start) : 0
-        levels[i] = Math.min(1, avg / 210)
-      }
-      return levels
     },
     playAlbum(nextAlbum, context) {
       if (status !== 'idle' && album?.slug === nextAlbum.slug) {

@@ -20,40 +20,28 @@ async function waitForAppReady(page: Page) {
   })
 }
 
-async function assertDockState(
-  page: Page,
-  expected: { track: string; state: 'playing' | 'paused' },
-) {
+async function assertBarState(page: Page, expected: { text: string; state: 'playing' | 'paused' }) {
   let info = await page.evaluate(() => {
-    let dock = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
-      '[data-now-playing-dock]',
+    let bar = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
+      '[data-now-playing-bar]',
     )
     let disc = document.querySelector<HTMLElement>('[data-now-playing-disc]')
-    let spacer = document.querySelector<HTMLElement>('[data-now-playing-spacer]')
-    let footer = document.querySelector('footer')
     return {
-      dockCount: document.querySelectorAll('[data-now-playing-dock]').length,
-      nodeId: dock?.__nowPlayingNodeId,
-      state: dock?.getAttribute('data-state'),
-      track: document.querySelector('[data-now-playing-track]')?.textContent?.trim(),
+      barCount: document.querySelectorAll('[data-now-playing-bar]').length,
+      nodeId: bar?.__nowPlayingNodeId,
+      state: bar?.getAttribute('data-state'),
+      text: document.querySelector('[data-now-playing-text]')?.textContent?.trim(),
       discPlayState: disc ? getComputedStyle(disc).animationPlayState : null,
-      spacerAfterFooter:
-        footer != null &&
-        spacer != null &&
-        Boolean(footer.compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING),
-      spacerParentTag: spacer?.parentElement?.tagName,
-      viewTransitionName: dock ? getComputedStyle(dock).viewTransitionName : null,
+      viewTransitionName: bar ? getComputedStyle(bar).viewTransitionName : null,
     }
   })
 
-  assert.equal(info.dockCount, 1)
-  assert.equal(info.nodeId, 'original-dock')
+  assert.equal(info.barCount, 1)
+  assert.equal(info.nodeId, 'original-bar')
   assert.equal(info.state, expected.state)
-  assert.equal(info.track, expected.track)
+  assert.equal(info.text, expected.text)
   assert.equal(info.discPlayState, expected.state === 'playing' ? 'running' : 'paused')
-  assert.equal(info.spacerAfterFooter, true)
-  assert.equal(info.spacerParentTag, 'BODY')
-  assert.equal(info.viewTransitionName, 'now-playing-dock')
+  assert.equal(info.viewTransitionName, 'now-playing-bar')
 }
 
 describe('now playing', () => {
@@ -64,7 +52,7 @@ describe('now playing', () => {
 
     let lazyRequests: string[] = []
     page.on('request', (request) => {
-      let match = /(now-playing-store|now-playing-dock|last-bell-first-kiss-a-1\.mp3)/.exec(
+      let match = /(now-playing-store|now-playing-bar|last-bell-first-kiss-a-1\.mp3)/.exec(
         request.url(),
       )
       if (match) lazyRequests.push(match[1]!)
@@ -86,11 +74,12 @@ describe('now playing', () => {
     await page.goto('/albums/last-bell-first-kiss')
     await waitForAppReady(page)
 
-    // Dock is hidden when idle, and the store, dock, and clip are not downloaded on initial load.
-    assert.equal(await page.locator('[data-now-playing-dock]').count(), 0)
+    // The bar is absent when idle, and the store, bar, and clip are not downloaded on initial load.
+    assert.equal(await page.locator('[data-now-playing-bar]').count(), 0)
     assert.deepEqual(lazyRequests, [])
 
     let previewTitle = 'Call Me Again'
+    let barText = `Locker Row Five - ${previewTitle}`
     let playLabel = `Play preview: ${previewTitle} from Last Bell, First Kiss`
     let pauseLabel = `Pause preview: ${previewTitle} from Last Bell, First Kiss`
 
@@ -129,8 +118,8 @@ describe('now playing', () => {
     )
     await previewButton.click()
 
-    let dock = page.locator('[data-now-playing-dock]')
-    await dock.waitFor()
+    let bar = page.locator('[data-now-playing-bar]')
+    await bar.waitFor()
     await clipResponse
     // Firefox on the Linux CI runners decodes the clip but never starts its AudioContext
     // (`resume()` stays pending), so live playback is only checked in the other browsers.
@@ -141,32 +130,24 @@ describe('now playing', () => {
         let progress = document.querySelector<HTMLProgressElement>('[data-now-playing-progress]')
         return progress == null || progress.value > 0
       })
-      assert.equal(await dock.count(), 1, 'The player closed before the preview started playing')
-      await page.waitForFunction(
-        () => document.querySelector('[data-now-playing-time]')?.textContent?.trim() !== '0:00',
-      )
-      await page.waitForFunction(() =>
-        [...document.querySelectorAll('[data-meter-bar]')].some(
-          (bar) => Number(bar.getAttribute('data-level')) > 0,
-        ),
-      )
+      assert.equal(await bar.count(), 1, 'The player closed before the preview started playing')
     }
     assert.deepEqual([...new Set(lazyRequests)].sort(), [
       'last-bell-first-kiss-a-1.mp3',
-      'now-playing-dock',
+      'now-playing-bar',
       'now-playing-store',
     ])
 
     await page.evaluate(() => {
       let node = document.querySelector<HTMLElement & { __nowPlayingNodeId?: string }>(
-        '[data-now-playing-dock]',
+        '[data-now-playing-bar]',
       )
-      if (!node) throw new Error('Missing dock')
-      node.__nowPlayingNodeId = 'original-dock'
+      if (!node) throw new Error('Missing bar')
+      node.__nowPlayingNodeId = 'original-bar'
     })
 
-    await assertDockState(page, {
-      track: previewTitle,
+    await assertBarState(page, {
+      text: barText,
       state: 'playing',
     })
     assert.equal(await previewButton.getAttribute('aria-label'), pauseLabel)
@@ -174,27 +155,27 @@ describe('now playing', () => {
     // The preview track's row is highlighted while it plays.
     assert.equal(await previewRow.evaluate((row) => getComputedStyle(row).fontWeight), '600')
 
-    // The dock only has play/pause and close controls.
+    // The bar only has play/pause and close controls, in that order.
     assert.deepEqual(
-      await dock
+      await bar
         .getByRole('button')
         .evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label'))),
-      ['Move player', 'Close player', 'Pause'],
+      ['Pause', 'Close player'],
     )
 
-    // Pausing from the dock is reflected on the page, and the page's button resumes.
-    await dock.getByRole('button', { name: 'Pause', exact: true }).click()
-    await assertDockState(page, { track: previewTitle, state: 'paused' })
+    // Pausing from the bar is reflected on the page, and the page's button resumes.
+    await bar.getByRole('button', { name: 'Pause', exact: true }).click()
+    await assertBarState(page, { text: barText, state: 'paused' })
     assert.equal(await previewButton.getAttribute('aria-label'), playLabel)
     await previewButton.click()
-    await assertDockState(page, { track: previewTitle, state: 'playing' })
+    await assertBarState(page, { text: barText, state: 'playing' })
 
-    // Navigate to /albums, Back, Forward — dock stays the same DOM node and keeps playing.
+    // Navigate to /albums, Back, Forward — the bar stays the same DOM node and keeps playing.
     await page.getByRole('banner').getByRole('link', { name: 'Records', exact: true }).click()
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
-    await assertDockState(page, {
-      track: previewTitle,
+    await assertBarState(page, {
+      text: barText,
       state: 'playing',
     })
 
@@ -203,16 +184,16 @@ describe('now playing', () => {
       .getByRole('heading', { level: 1, name: 'Last Bell, First Kiss', exact: true })
       .waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
-    await assertDockState(page, {
-      track: previewTitle,
+    await assertBarState(page, {
+      text: barText,
       state: 'playing',
     })
 
     await page.goForward()
     await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
-    await assertDockState(page, {
-      track: previewTitle,
+    await assertBarState(page, {
+      text: barText,
       state: 'playing',
     })
 
@@ -220,8 +201,8 @@ describe('now playing', () => {
     await page.getByRole('banner').getByRole('link', { name: 'About', exact: true }).click()
     await page.getByRole('heading', { name: 'About Our Record Store', exact: true }).waitFor()
     await page.evaluate(async () => window.navigation?.transition?.finished)
-    await dock.getByRole('button', { name: 'Close player', exact: true }).click()
-    await dock.waitFor({ state: 'detached' })
+    await bar.getByRole('button', { name: 'Close player', exact: true }).click()
+    await bar.waitFor({ state: 'detached' })
     assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'MAIN')
 
     let vtCalls = await page.evaluate(() => window.__vtCalls ?? 0)
@@ -262,13 +243,14 @@ describe('now playing', () => {
     )
     await cardButton.click()
 
-    let dock = page.locator('[data-now-playing-dock]')
-    await dock.waitFor()
+    let bar = page.locator('[data-now-playing-bar]')
+    await bar.waitFor()
     await page.waitForFunction(
       () =>
-        document.querySelector('[data-now-playing-dock]')?.getAttribute('data-state') ===
+        document.querySelector('[data-now-playing-bar]')?.getAttribute('data-state') ===
           'playing' &&
-        document.querySelector('[data-now-playing-track]')?.textContent?.trim() === 'Call Me Again',
+        document.querySelector('[data-now-playing-text]')?.textContent?.trim() ===
+          'Locker Row Five - Call Me Again',
     )
     assert.equal(await page.url().endsWith('/albums'), true)
     assert.equal(
@@ -280,7 +262,8 @@ describe('now playing', () => {
     await page.locator('[data-play-album="shred-till-dawn"]').click()
     await page.waitForFunction(
       () =>
-        document.querySelector('[data-now-playing-track]')?.textContent?.trim() === 'Blown Fuse',
+        document.querySelector('[data-now-playing-text]')?.textContent?.trim() ===
+        'Axe Master Krush - Blown Fuse',
     )
     assert.equal(
       await cardButton.getAttribute('aria-label'),
@@ -288,140 +271,70 @@ describe('now playing', () => {
     )
 
     // Closing returns focus to the playing record's icon.
-    await dock.getByRole('button', { name: 'Close player', exact: true }).click()
-    await dock.waitFor({ state: 'detached' })
+    await bar.getByRole('button', { name: 'Close player', exact: true }).click()
+    await bar.waitFor({ state: 'detached' })
     assert.equal(
       await page.evaluate(() => document.activeElement?.getAttribute('data-play-album')),
       'shred-till-dawn',
     )
   })
 
-  it('drags with mouse and keyboard, clamps to viewport, persists in localStorage, and ignores offset on narrow screens', async (t) => {
+  it('drops down under the header, stays in view when scrolled, and spans narrow screens', async (t) => {
     let page = await t.serve(
       await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
     )
 
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.addInitScript(() => {
-      let violations: string[] = []
-      Reflect.set(window, '__cspViolations', violations)
-      document.addEventListener('securitypolicyviolation', (event) => {
-        violations.push(`${event.violatedDirective}:${event.blockedURI}`)
+    await page.goto('/albums')
+    await waitForAppReady(page)
+
+    let cardButton = page.locator('[data-play-album="last-bell-first-kiss"]')
+    await cardButton.waitFor({ state: 'visible' })
+    await cardButton.click()
+
+    let bar = page.locator('[data-now-playing-bar]')
+    await bar.waitFor()
+    // The opening animation runs on the bar's outer wrapper.
+    await bar.evaluate((el) =>
+      Promise.all(el.parentElement!.parentElement!.getAnimations().map((a) => a.finished)),
+    )
+
+    function measure() {
+      return page.evaluate(() => {
+        let rect = document.querySelector('[data-now-playing-bar]')!.getBoundingClientRect()
+        let pageWidth = document.documentElement.clientWidth
+        return {
+          top: Math.round(rect.top),
+          left: Math.round(rect.left),
+          width: Math.round(rect.width),
+          pageWidth,
+          centerOffset: Math.round(Math.abs((rect.left + rect.right) / 2 - pageWidth / 2)),
+          headerBottom: Math.round(
+            document.querySelector('header')!.getBoundingClientRect().bottom,
+          ),
+          mainTop: Math.round(document.querySelector('main')!.getBoundingClientRect().top),
+          bottom: Math.round(rect.bottom),
+        }
       })
-    })
+    }
 
-    await page.goto('/albums/last-bell-first-kiss')
-    await waitForAppReady(page)
+    // Wide screens: centered directly under the header, only as wide as its content, over the
+    // page instead of pushing it down.
+    let wide = await measure()
+    assert.equal(wide.top, wide.headerBottom)
+    assert.ok(wide.centerOffset <= 1, `Expected a centered bar, got offset ${wide.centerOffset}`)
+    assert.ok(wide.width < 600, `Expected a compact bar, got width ${wide.width}`)
+    assert.equal(wide.mainTop, wide.headerBottom)
 
-    let previewButton = page.locator('main [data-play-album="last-bell-first-kiss"]')
-    await previewButton.waitFor({ state: 'visible' })
-    await previewButton.click()
+    // Once the header scrolls away the bar sticks to the top of the window.
+    await page.evaluate(() => window.scrollTo(0, 400))
+    assert.equal((await measure()).top, 0)
 
-    let dock = page.locator('[data-now-playing-dock]')
-    await dock.waitFor()
-    await dock.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
-    let handle = page.locator('[data-now-playing-handle]')
-
-    // Record default bottom-right bounding box.
-    let initialBox = (await dock.boundingBox())!
-    assert.ok(initialBox.x > 800)
-    assert.ok(initialBox.y > 500)
-
-    // Drag with pointer from handle toward middle-left.
-    let handleBox = (await handle.boundingBox())!
-    let startX = handleBox.x + handleBox.width / 2
-    let startY = handleBox.y + handleBox.height / 2
-    await page.mouse.move(startX, startY)
-    await page.mouse.down()
-    await page.mouse.move(startX - 400, startY - 300, { steps: 5 })
-    await page.mouse.up()
-
-    let movedBox = (await dock.boundingBox())!
-    assert.ok(movedBox.x < initialBox.x - 300, `Expected dock to move left, got ${movedBox.x}`)
-    assert.ok(movedBox.y < initialBox.y - 200, `Expected dock to move up, got ${movedBox.y}`)
-
-    // Drag the handle into the top-left corner, which asks for a position past both edges, and
-    // assert clamping to the 16px margin. The pointer stays inside the viewport because Firefox
-    // drops a release outside it, which would leave the drag active.
-    let handleBox2 = (await handle.boundingBox())!
-    await page.mouse.move(handleBox2.x + handleBox2.width / 2, handleBox2.y + handleBox2.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(0, 0, { steps: 5 })
-    await page.mouse.up()
-
-    let clampedBox = (await dock.boundingBox())!
-    assert.ok(
-      clampedBox.x >= 15 && clampedBox.x <= 18,
-      `Expected clamped x near 16, got ${clampedBox.x}`,
-    )
-    assert.ok(
-      clampedBox.y >= 15 && clampedBox.y <= 18,
-      `Expected clamped y near 16, got ${clampedBox.y}`,
-    )
-
-    // Position persists across client navigation.
-    await page.getByRole('banner').getByRole('link', { name: 'Records', exact: true }).click()
-    await page.getByRole('heading', { name: 'Browse Records', exact: true }).waitFor()
-    await page.evaluate(async () => window.navigation?.transition?.finished)
-    let afterNavBox = (await dock.boundingBox())!
-    assert.ok(
-      Math.abs(afterNavBox.x - clampedBox.x) <= 2,
-      `Expected x near ${clampedBox.x} after navigation, got ${afterNavBox.x}`,
-    )
-    assert.ok(
-      Math.abs(afterNavBox.y - clampedBox.y) <= 2,
-      `Expected y near ${clampedBox.y} after navigation, got ${afterNavBox.y}`,
-    )
-
-    // Position persists across a full page reload via localStorage.
-    await page.goto('/albums/last-bell-first-kiss')
-    await waitForAppReady(page)
-    await previewButton.waitFor({ state: 'visible' })
-    await previewButton.click()
-    await dock.waitFor()
-    await dock.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
-    let afterReloadBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(afterReloadBox.x - clampedBox.x) <= 2)
-    assert.ok(Math.abs(afterReloadBox.y - clampedBox.y) <= 2)
-
-    // Keyboard: Home resets to default, ArrowLeft/ArrowUp move by 16px, Home resets again.
-    await handle.focus()
-    await page.keyboard.press('Home')
-    let resetBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(resetBox.x - initialBox.x) <= 2)
-    assert.ok(Math.abs(resetBox.y - initialBox.y) <= 2)
-
-    await page.keyboard.press('ArrowLeft')
-    await page.keyboard.press('ArrowUp')
-    let nudgedBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(nudgedBox.x - (resetBox.x - 16)) <= 2)
-    assert.ok(Math.abs(nudgedBox.y - (resetBox.y - 16)) <= 2)
-
-    await page.keyboard.press('Home')
-    let resetAgainBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(resetAgainBox.x - initialBox.x) <= 2)
-    assert.ok(Math.abs(resetAgainBox.y - initialBox.y) <= 2)
-
-    // Move away from default so localStorage has a saved offset, then switch to narrow viewport.
-    await page.keyboard.press('Shift+ArrowLeft')
-    await page.keyboard.press('Shift+ArrowUp')
-    let shiftedBox = (await dock.boundingBox())!
-    assert.ok(shiftedBox.x < initialBox.x - 50)
-
+    // Narrow screens: full width.
     await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForFunction(() => {
-      let el = document.querySelector<HTMLElement>('[data-now-playing-dock]')
-      if (!el) return false
-      let rect = el.getBoundingClientRect()
-      return Math.abs(rect.left - 16) <= 2 && Math.abs(rect.width - 358) <= 2
+      let rect = document.querySelector('[data-now-playing-bar]')!.getBoundingClientRect()
+      return rect.left === 0 && rect.width === document.documentElement.clientWidth
     })
-    let narrowBox = (await dock.boundingBox())!
-    assert.ok(Math.abs(narrowBox.x - 16) <= 2)
-    assert.ok(Math.abs(narrowBox.width - 358) <= 2)
-    assert.ok(narrowBox.y > 600, `Expected narrow dock at bottom, got y=${narrowBox.y}`)
-
-    // Confirm zero CSP violations throughout dragging and keyboard moves.
-    let violations = await page.evaluate(() => Reflect.get(window, '__cspViolations') as string[])
-    assert.deepEqual(violations, [])
   })
 })
