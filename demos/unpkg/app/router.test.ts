@@ -28,168 +28,85 @@ after(() => {
 })
 
 describe('router', () => {
-  describe('home page', () => {
-    it('returns 200', async () => {
-      let response = await router.fetch(new Request('http://localhost/'))
+  it('renders the home page with example links', async () => {
+    let response = await router.fetch(new Request('http://localhost/'))
+    let text = await response.text()
 
-      assert.equal(response.status, 200)
-    })
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('Content-Type') ?? '', /^text\/html/)
+    assert.ok(text.includes('<html'))
+    assert.ok(text.includes('UNPKG'))
+    assert.ok(text.includes('@remix-run/cookie'))
+    assert.ok(text.includes('/react'))
+  })
 
-    it('returns HTML content', async () => {
-      let response = await router.fetch(new Request('http://localhost/'))
-      let text = await response.text()
+  it('returns 405 for non-GET requests', async () => {
+    let response = await router.fetch(new Request('http://localhost/', { method: 'POST' }))
 
-      assert.ok(response.headers.get('Content-Type')?.startsWith('text/html'))
-      assert.ok(text.includes('<html'))
-      assert.ok(text.includes('UNPKG'))
-    })
-
-    it('includes example links', async () => {
-      let response = await router.fetch(new Request('http://localhost/'))
-      let text = await response.text()
-
-      assert.ok(text.includes('@remix-run/cookie'))
-      assert.ok(text.includes('/react'))
-    })
+    assert.equal(response.status, 405)
+    assert.equal(response.headers.get('Allow'), 'GET, HEAD')
   })
 
   describe('browse route', () => {
-    it('returns 404 for invalid package path', async () => {
-      // A path like "@@invalid" is not a valid npm package name
-      let response = await router.fetch(new Request('http://localhost/@@invalid'))
-      let text = await response.text()
+    it('returns 404 for invalid package paths and non-existent packages', async () => {
+      let [invalidResponse, missingResponse] = await Promise.all([
+        router.fetch(new Request('http://localhost/@@invalid')),
+        router.fetch(new Request('http://localhost/non-existent-package')),
+      ])
 
-      assert.equal(response.status, 404)
-      assert.ok(text.includes('Invalid path'))
+      assert.equal(invalidResponse.status, 404)
+      assert.ok((await invalidResponse.text()).includes('Invalid path'))
+      assert.equal(missingResponse.status, 404)
+      assert.ok((await missingResponse.text()).includes('not found'))
     })
 
-    it('returns 404 for non-existent package', async () => {
-      let response = await router.fetch(new Request('http://localhost/non-existent-package'))
-      let text = await response.text()
-
-      assert.equal(response.status, 404)
-      assert.ok(text.includes('not found'))
-    })
-
-    it('returns package directory listing for valid package', async () => {
+    it('renders the directory listing without redirecting for a fully resolved version', async () => {
       let response = await router.fetch(new Request('http://localhost/is-number@7.0.0'))
       let text = await response.text()
 
       assert.equal(response.status, 200)
+      assert.match(response.headers.get('Content-Type') ?? '', /^text\/html/)
       assert.ok(text.includes('is-number'))
       assert.ok(text.includes('package.json'))
+      assert.ok(text.includes('index.js'))
     })
 
-    it('returns file content for valid file path', async () => {
+    it('renders HTML-escaped file contents for a valid file path', async () => {
       let response = await router.fetch(
         new Request('http://localhost/is-number@7.0.0/package.json'),
       )
       let text = await response.text()
 
       assert.equal(response.status, 200)
-      // Content is HTML-escaped, so "name" becomes &quot;name&quot;
       assert.ok(text.includes('&quot;name&quot;'))
       assert.ok(text.includes('is-number'))
-    })
-
-    it('shows index.js in package root', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@7.0.0'))
-      let text = await response.text()
-
-      assert.equal(response.status, 200)
-      assert.ok(text.includes('index.js'))
-    })
-  })
-
-  describe('POST requests', () => {
-    it('returns 405 for non-GET requests', async () => {
-      let response = await router.fetch(new Request('http://localhost/', { method: 'POST' }))
-
-      assert.equal(response.status, 405)
-      assert.equal(response.headers.get('Allow'), 'GET, HEAD')
     })
   })
 
   describe('version redirects', () => {
-    it('redirects package without version to latest', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@7.0.0')
+    it('redirects unversioned packages and dist-tags to the resolved version', async () => {
+      await assertRedirect('/is-number', '/is-number@7.0.0')
+      await assertRedirect('/is-number@latest', '/is-number@7.0.0')
     })
 
-    it('redirects dist-tag "latest" to resolved version', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@latest'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@7.0.0')
+    it('redirects partial versions, semver ranges, and URL-encoded ranges', async () => {
+      await assertRedirect('/is-number@1', '/is-number@1.1.2')
+      await assertRedirect('/is-number@2.0', '/is-number@2.0.2')
+      await assertRedirect('/is-number@^1.0.0', '/is-number@1.1.2')
+      await assertRedirect('/is-number@~1.1.0', '/is-number@1.1.2')
+      await assertRedirect('/is-number@%5E2.0.0', '/is-number@2.1.0')
+      await assertRedirect('/is-number@%7E2.0.0', '/is-number@2.0.2')
+      await assertRedirect('/is-number@>=1.0.0 <2.0.0', '/is-number@1.1.2')
     })
 
-    it('redirects partial major version to highest match', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@1'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@1.1.2')
-    })
-
-    it('redirects partial major.minor version to highest match', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@2.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@2.0.2')
-    })
-
-    it('redirects caret semver range to highest compatible version', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@^1.0.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@1.1.2')
-    })
-
-    it('redirects tilde semver range to highest patch version', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@~1.1.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@1.1.2')
-    })
-
-    it('redirects URL-encoded caret range', async () => {
-      // %5E is URL-encoded ^
-      let response = await router.fetch(new Request('http://localhost/is-number@%5E2.0.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@2.1.0')
-    })
-
-    it('redirects URL-encoded tilde range', async () => {
-      // %7E is URL-encoded ~
-      let response = await router.fetch(new Request('http://localhost/is-number@%7E2.0.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@2.0.2')
-    })
-
-    it('redirects complex semver range', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@>=1.0.0 <2.0.0'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@1.1.2')
-    })
-
-    it('preserves file path in redirect', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@^7/package.json'))
-
-      assert.equal(response.status, 302)
-      assert.equal(response.headers.get('Location'), '/is-number@7.0.0/package.json')
-    })
-
-    it('does not redirect fully resolved version', async () => {
-      let response = await router.fetch(new Request('http://localhost/is-number@7.0.0'))
-
-      // Should return 200 (directory listing), not a redirect
-      assert.equal(response.status, 200)
-      let text = await response.text()
-      assert.ok(text.includes('is-number'))
+    it('preserves file paths when redirecting', async () => {
+      await assertRedirect('/is-number@^7/package.json', '/is-number@7.0.0/package.json')
     })
   })
 })
+
+async function assertRedirect(path: string, expectedLocation: string): Promise<void> {
+  let response = await router.fetch(new Request(`http://localhost${path}`))
+  assert.equal(response.status, 302)
+  assert.equal(response.headers.get('Location'), expectedLocation)
+}

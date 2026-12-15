@@ -3,13 +3,13 @@ import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 import type { Page } from 'playwright'
 
-import { createTestRouter } from '../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../test/helpers.ts'
 import { db } from './db.ts'
 import { users } from './data/schema.ts'
 
 describe('record store form submissions', () => {
   it('roundtrips field and form errors through hydrated submissions', async (t) => {
-    let router = await createTestRouter()
+    let router = await createTestRouter({ albumIds: [1] })
     let submissions = 0
     let page = await t.serve(
       await createTestServer((request) => {
@@ -23,7 +23,7 @@ describe('record store form submissions', () => {
   })
 
   it('roundtrips field and form errors without JavaScript', async (t) => {
-    let router = await createTestRouter()
+    let router = await createTestRouter({ albumIds: [1] })
     let submissions = 0
     let server = await createTestServer((request) => {
       if (request.method === 'POST' && new URL(request.url).pathname === '/register') {
@@ -54,12 +54,7 @@ async function registrationFlow(
   let emailAddress = `form-${crypto.randomUUID()}@example.com`
   await page.goto('/register')
   if (javaScriptEnabled) {
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
   }
   let name = page.getByRole('textbox', { name: 'Name', exact: true })
   let email = page.getByRole('textbox', { name: 'Email', exact: true })

@@ -46,17 +46,28 @@ describe('component HMR runtime', () => {
     assert.equal(getCurrentComponentForHmr('/app/component.tsx', 'Component'), second)
   })
 
-  it('accepts component module update notifications', () => {
+  it('accepts component module update notifications and marks removed exports stale', async () => {
     function Component() {
       return () => 'component'
     }
+    function Removed() {
+      return () => 'removed'
+    }
 
     registerComponentForHmr(refresh, '/app/update.tsx', 'Component', Component, 'h1', Component)
-    commitComponentModuleForHmr([Component])
+    registerComponentForHmr(refresh, '/app/update.tsx', 'Removed', Removed, 'h1', Removed)
+    commitComponentModuleForHmr([Component, Removed])
+
+    let before = reconciliationCount
     updateComponentModuleForHmr(refresh, '/app/update.tsx', { Component })
 
     assert.equal(getCurrentComponentForHmr('/app/update.tsx', 'Component'), Component)
-    assert.equal(reconciliationCount, 1)
+    assert.equal(reconciliationCount - before, 1)
+    assert.equal(componentStalenessCheck?.(Component), false)
+    assert.equal(componentStalenessCheck?.(Removed), true)
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    assert.equal(componentStalenessCheck?.(Removed), false)
   })
 
   it('does not mark accepted component exports stale when setup is unchanged', async () => {
@@ -127,6 +138,21 @@ describe('component HMR runtime', () => {
         'h1',
         (state) => {
           state.value = 'second'
+        },
+        Component,
+      ),
+      false,
+    )
+
+    assert.equal(
+      setupComponentForHmr(
+        firstHandle,
+        firstState,
+        '/app/setup.tsx',
+        'Component',
+        'h1',
+        (state) => {
+          state.value = 'reran'
         },
         Component,
       ),
@@ -242,11 +268,11 @@ describe('component HMR runtime', () => {
       '/app/render.tsx',
       'Greeting',
       handle,
-      () => 'hello',
+      (name: unknown) => `hello ${String(name)}`,
       Greeting,
     )
 
-    assert.equal(callComponentRenderForHmr(handle), 'hello')
+    assert.equal(callComponentRenderForHmr(handle, 'world'), 'hello world')
 
     function UpdatedGreeting() {
       return () => 'updated'
@@ -258,11 +284,11 @@ describe('component HMR runtime', () => {
       '/app/render.tsx',
       'Greeting',
       handle,
-      () => 'updated',
+      (name: unknown) => `updated ${String(name)}`,
       Greeting,
     )
 
-    assert.equal(callComponentRenderForHmr(handle), 'updated')
+    assert.equal(callComponentRenderForHmr(handle, 'world'), 'updated world')
   })
 })
 
@@ -271,7 +297,7 @@ function createTestHandle(): { signal: AbortSignal } {
 }
 
 describe('component HMR publication', () => {
-  it('keeps implementation and setup changes private until publication', () => {
+  it('keeps implementation and setup changes private until publication', async () => {
     let url = '/app/publication.tsx'
     function first() {}
     function second() {}
@@ -292,6 +318,8 @@ describe('component HMR publication', () => {
     commitComponentModuleForHmr([oldWrapper])
     assert.equal(getCurrentComponentForHmr(url, 'Component'), second)
     updateComponentModuleForHmr(refresh, url, { Component: nextWrapper })
+    await new Promise<void>((resolve) => queueMicrotask(resolve))
+    assert.equal(componentStalenessCheck?.(oldWrapper), false)
   })
 
   it('keeps aborted pending handles out of updates before and after publication', () => {

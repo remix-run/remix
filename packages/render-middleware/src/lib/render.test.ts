@@ -50,12 +50,15 @@ describe('renderWith', () => {
     )
     let router = createRouter({ middleware: [middleware] as const })
 
-    router.get('/rendered', (context) => context.render('OK'))
+    router.get('/:name', (context) => context.render('OK'))
 
-    let response = await router.fetch('https://remix.run/rendered')
+    let first = await router.fetch('https://remix.run/first')
+    let second = await router.fetch('https://remix.run/second')
 
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), '/rendered:OK')
+    assert.equal(first.status, 200)
+    assert.equal(await first.text(), '/first:OK')
+    assert.equal(second.status, 200)
+    assert.equal(await second.text(), '/second:OK')
   })
 
   it('preserves custom renderer input and options types', async () => {
@@ -105,37 +108,15 @@ describe('renderWith', () => {
       context.render('no')
     }
 
+    let anyRenderer: AnyRenderer = function render(_value: never) {
+      return new Response()
+    }
+    let typedRenderer: RendererType<number> = function render(value) {
+      return new Response(String(value))
+    }
+
     void assertContext
+    void anyRenderer
+    void typedRenderer
   })
 })
-
-if (false as boolean) {
-  let middleware = renderWith(
-    () =>
-      function render(value: number) {
-        return new Response(String(value))
-      },
-  )
-  type AppContext = MiddlewareContext<[typeof middleware]>
-
-  function assertContext(context: AppContext) {
-    let renderer = context.get(Renderer)
-
-    renderer(1)
-    context.render(1)
-
-    // @ts-expect-error Renderer input is checked.
-    context.render('1')
-  }
-
-  let renderer: AnyRenderer = function render(_value: never) {
-    return new Response()
-  }
-  let typedRenderer: RendererType<number> = function render(value) {
-    return new Response(String(value))
-  }
-
-  void assertContext
-  void renderer
-  void typedRenderer
-}

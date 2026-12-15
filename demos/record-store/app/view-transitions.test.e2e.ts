@@ -4,7 +4,7 @@ import { renderToString } from 'remix/component/server'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
-import { createTestRouter } from '../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../test/helpers.ts'
 import { albumCoverTransition } from './ui/album-transitions.ts'
 
 describe('record store view transitions', () => {
@@ -40,12 +40,7 @@ describe('record store view transitions', () => {
       })
     })
     await page.goto('/albums')
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
     let card = page.locator('[data-test-slug="overpass-stereo"]')
     assert.ok((await card.locator('img').getAttribute('class'))?.split(' ').includes(coverClass))
     assert.equal(

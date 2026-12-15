@@ -350,8 +350,15 @@ describe('buildChildProcessArgs', () => {
       registerPath,
     })
 
-    assert.equal(args.includes('--conditions=custom'), true)
-    assert.equal(args.includes('--conditions=node-hmr'), true)
+    assert.deepEqual(args, [
+      '--conditions=custom',
+      '--conditions',
+      'react-server',
+      '--conditions=node-hmr',
+      '--import',
+      pathToFileURL(registerPath).href,
+      entryPath,
+    ])
   })
 
   it('omits the browser HMR URL when the browser HMR channel is disabled', () => {

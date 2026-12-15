@@ -11,9 +11,11 @@ describe('Disabled menu item example', () => {
     let items = list.querySelectorAll('[role="menuitem"]')
     let undo = element(list, '[role="menuitem"]')
     let selected: string | undefined
-    document.body.addEventListener('rmx:menu-select', (event) => {
+    function onSelect(event: HTMLElementEventMap['rmx:menu-select']) {
       selected = event.item.name
-    })
+    }
+    document.body.addEventListener('rmx:menu-select', onSelect)
+    t.after(() => document.body.removeEventListener('rmx:menu-select', onSelect))
 
     assert.equal(undo.textContent?.trim(), 'Undo')
     assert.equal(undo.getAttribute('aria-disabled'), 'true')

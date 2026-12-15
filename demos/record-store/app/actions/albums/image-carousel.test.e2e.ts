@@ -2,17 +2,13 @@ import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
-import { createTestRouter, expectSelectedImage } from '../../../test/helpers.ts'
+import { createTestRouter, expectSelectedImage, waitForAppReady } from '../../../test/helpers.ts'
 
-// Bound the whole file, including cleanup, without keeping successful workers alive.
-setTimeout(() => {
-  console.error('image-carousel.test.e2e.ts timed out after 90000ms')
-  process.exit(1)
-}, 90_000).unref()
+const router = await createTestRouter({ albumIds: [1, 2, 3] })
 
 describe('album image selection', () => {
   it('navigates with image dots and keeps their current state in sync with scrolling', async (t) => {
-    let page = await t.serve(await createTestServer((await createTestRouter()).fetch))
+    let page = await t.serve(await createTestServer(router.fetch))
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/albums/overpass-stereo?campaign=dots&image=2#details')
     let dots = page.getByRole('group', { name: 'Choose image', exact: true })
@@ -20,12 +16,7 @@ describe('album image selection', () => {
     let second = dots.getByRole('button', { name: 'Show image 2 of 3' })
     let third = dots.getByRole('button', { name: 'Show image 3 of 3' })
     assert.equal(await second.getAttribute('aria-current'), 'true')
-    let entry = await page.locator('script[type="module"][src]').getAttribute('src')
-    assert.ok(entry)
-    await page.evaluate(async (href) => {
-      let { app } = await import(href)
-      await app.ready()
-    }, entry)
+    await waitForAppReady(page)
     await third.click()
     await page.waitForURL('**/albums/overpass-stereo?campaign=dots&image=3#details')
     await expectSelectedImage(page, 3)
@@ -48,7 +39,7 @@ describe('album image selection', () => {
   })
 
   it('supports keyboard controls and native scrolling with reduced motion', async (t) => {
-    let page = await t.serve(await createTestServer((await createTestRouter()).fetch))
+    let page = await t.serve(await createTestServer(router.fetch))
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/albums/overpass-stereo?image=2')
     let carousel = page.getByRole('region', { name: 'Record images' })
@@ -80,18 +71,13 @@ describe('album image selection', () => {
   })
 
   it('handles rapid navigation when scrollend is unavailable', async (t) => {
-    let page = await t.serve(await createTestServer((await createTestRouter()).fetch))
+    let page = await t.serve(await createTestServer(router.fetch))
     await page.addInitScript(() => {
       Reflect.deleteProperty(Element.prototype, 'onscrollend')
       Reflect.deleteProperty(HTMLElement.prototype, 'onscrollend')
     })
     await page.goto('/albums/overpass-stereo')
-    let entry = await page.locator('script[type="module"][src]').getAttribute('src')
-    assert.ok(entry)
-    await page.evaluate(async (href) => {
-      let { app } = await import(href)
-      await app.ready()
-    }, entry)
+    await waitForAppReady(page)
     let track = page.getByRole('group', { name: 'Images', exact: true })
     assert.equal(await track.evaluate((node) => 'onscrollend' in node), false)
     let next = page.getByRole('button', { name: 'Next image' })
@@ -106,9 +92,7 @@ describe('album image selection', () => {
   })
 
   it('searches the catalog through a labeled search field', async (t) => {
-    let page = await t.serve(
-      await createTestServer((await createTestRouter({ albumIds: [1, 2, 3] })).fetch),
-    )
+    let page = await t.serve(await createTestServer(router.fetch))
     await page.goto('/albums')
     let main = page.getByRole('main')
     let search = main.getByRole('searchbox', { name: 'Search records', exact: true })
@@ -124,7 +108,6 @@ describe('album image selection', () => {
   })
 
   it('updates the URL without fetching and preserves selection through reloads and Back', async (t) => {
-    let router = await createTestRouter({ albumIds: [1, 2, 3] })
     let requests: URL[] = []
     let pageErrors: string[] = []
     let page = await t.serve(

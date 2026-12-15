@@ -1,5 +1,6 @@
 import assert from '@remix-run/assert'
-import { describe, it, test } from '@remix-run/test'
+import { describe, it } from '@remix-run/test'
+
 import {
   getAffectedWorkspaceDirs,
   getChangedWorkspaceDirs,
@@ -7,21 +8,19 @@ import {
 } from './workspaces.ts'
 import type { WorkspaceInfo } from './workspaces.ts'
 
+function makeWorkspace(
+  dir: string,
+  name: string,
+  { dependencies = [], scripts = ['test', 'typecheck'] }: Partial<WorkspaceInfo> = {},
+): WorkspaceInfo {
+  return { dir, name, dependencies, scripts }
+}
+
 describe('getChangedWorkspaceDirs', () => {
   it('includes a nested benchmark and its enclosing package without a dependency edge', () => {
-    let workspaces: WorkspaceInfo[] = [
-      {
-        dir: 'packages/component',
-        name: '@remix-run/component',
-        dependencies: [],
-        scripts: ['test', 'typecheck'],
-      },
-      {
-        dir: 'packages/component/bench',
-        name: 'component-bench',
-        dependencies: [],
-        scripts: ['typecheck'],
-      },
+    let workspaces = [
+      makeWorkspace('packages/component', '@remix-run/component'),
+      makeWorkspace('packages/component/bench', 'component-bench', { scripts: ['typecheck'] }),
     ]
 
     assert.deepEqual(
@@ -31,58 +30,42 @@ describe('getChangedWorkspaceDirs', () => {
   })
 })
 
-test('getAffectedWorkspaceDirs includes reverse dependents across workspaces', () => {
-  let workspaces: WorkspaceInfo[] = [
-    {
-      dir: 'packages/headers',
-      name: '@remix-run/headers',
-      dependencies: [],
-      scripts: ['test', 'typecheck'],
-    },
-    {
-      dir: 'packages/cookie',
-      name: '@remix-run/cookie',
-      dependencies: ['@remix-run/headers'],
-      scripts: ['test', 'typecheck'],
-    },
-    {
-      dir: 'docs/site',
-      name: 'remix-docs',
-      dependencies: ['remix'],
-      scripts: ['typecheck'],
-    },
-    {
-      dir: 'packages/remix',
-      name: 'remix',
-      dependencies: ['@remix-run/cookie'],
-      scripts: ['test', 'typecheck'],
-    },
-  ]
+describe('getAffectedWorkspaceDirs', () => {
+  it('includes reverse dependents across workspaces', () => {
+    let workspaces = [
+      makeWorkspace('packages/headers', '@remix-run/headers'),
+      makeWorkspace('packages/cookie', '@remix-run/cookie', {
+        dependencies: ['@remix-run/headers'],
+      }),
+      makeWorkspace('docs/site', 'remix-docs', {
+        dependencies: ['remix'],
+        scripts: ['typecheck'],
+      }),
+      makeWorkspace('packages/remix', 'remix', {
+        dependencies: ['@remix-run/cookie'],
+      }),
+    ]
 
-  assert.deepEqual(getAffectedWorkspaceDirs(new Set(['packages/headers']), workspaces), [
-    'docs/site',
-    'packages/cookie',
-    'packages/headers',
-    'packages/remix',
-  ])
+    assert.deepEqual(getAffectedWorkspaceDirs(new Set(['packages/headers']), workspaces), [
+      'docs/site',
+      'packages/cookie',
+      'packages/headers',
+      'packages/remix',
+    ])
+  })
 })
 
 describe('workspace test inputs', () => {
   it('includes the parent suite and dependents for a nested fixture without test scripts', () => {
-    let workspaces: WorkspaceInfo[] = [
-      { dir: 'packages/cli', name: '@remix-run/cli', dependencies: [], scripts: ['test'] },
-      {
-        dir: 'packages/cli/test/fixtures/routes-basic',
-        name: 'routes-basic-fixture',
-        dependencies: [],
+    let workspaces = [
+      makeWorkspace('packages/cli', '@remix-run/cli', { scripts: ['test'] }),
+      makeWorkspace('packages/cli/test/fixtures/routes-basic', 'routes-basic-fixture', {
         scripts: [],
-      },
-      {
-        dir: 'demos/app',
-        name: 'app',
+      }),
+      makeWorkspace('demos/app', 'app', {
         dependencies: ['@remix-run/cli'],
         scripts: ['test'],
-      },
+      }),
     ]
     let changed = getChangedWorkspaceDirs(
       ['packages/cli/test/fixtures/routes-basic/app/routes.ts'],
@@ -101,9 +84,9 @@ describe('workspace test inputs', () => {
   })
 
   it('includes CLI scaffolding tests when the app template changes', () => {
-    let workspaces: WorkspaceInfo[] = [
-      { dir: 'packages/cli', name: '@remix-run/cli', dependencies: [], scripts: ['test'] },
-      { dir: 'template', name: 'remix-template', dependencies: [], scripts: ['test'] },
+    let workspaces = [
+      makeWorkspace('packages/cli', '@remix-run/cli', { scripts: ['test'] }),
+      makeWorkspace('template', 'remix-template', { scripts: ['test'] }),
     ]
 
     assert.deepEqual(
@@ -117,9 +100,11 @@ describe('workspace test inputs', () => {
 })
 
 describe('getFullRunReasons', () => {
-  it('requires a full run for each shared configuration, script, and CI change', () => {
-    for (let file of [
+  it('requires a full run for shared config, script, and CI changes while ignoring unrelated root files', () => {
+    let sharedFiles = [
       'package.json',
+      'playwright.config.ts',
+      'playwright.config.js',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
       'tsconfig.json',
@@ -128,52 +113,24 @@ describe('getFullRunReasons', () => {
       'scripts/utils/workspaces.ts',
       '.github/workflows/check-pr.yaml',
       '.github/actions/setup-node-pnpm-cache/action.yaml',
-    ]) {
-      assert.deepEqual(getFullRunReasons([file], []), [file])
-    }
+    ]
+
+    assert.deepEqual(getFullRunReasons([...sharedFiles, 'README.md'], []), sharedFiles)
   })
 
-  it('flags root-wide config changes and deleted workspace manifests', () => {
-    let workspaces: WorkspaceInfo[] = [
-      {
-        dir: 'packages/headers',
-        name: '@remix-run/headers',
-        dependencies: [],
-        scripts: ['test', 'typecheck'],
-      },
-    ]
+  it('flags deleted workspace manifests, including nested workspaces under an existing parent', () => {
+    let workspaces = [makeWorkspace('packages/component', '@remix-run/component')]
 
     assert.deepEqual(
       getFullRunReasons(
         [
-          'package.json',
-          'playwright.config.ts',
-          'playwright.config.js',
-          'pnpm-lock.yaml',
+          'packages/component/package.json',
           'packages/removed/package.json',
-          'README.md',
+          'packages/component/removed/package.json',
         ],
         workspaces,
       ),
-      [
-        'package.json',
-        'playwright.config.ts',
-        'playwright.config.js',
-        'pnpm-lock.yaml',
-        'packages/removed/package.json',
-      ],
+      ['packages/removed/package.json', 'packages/component/removed/package.json'],
     )
-  })
-
-  it('flags deleted nested workspace manifests even when a parent workspace still exists', () => {
-    let parent: WorkspaceInfo = {
-      dir: 'packages/component',
-      name: '@remix-run/component',
-      dependencies: [],
-      scripts: ['test'],
-    }
-    assert.deepEqual(getFullRunReasons(['packages/component/removed/package.json'], [parent]), [
-      'packages/component/removed/package.json',
-    ])
   })
 })

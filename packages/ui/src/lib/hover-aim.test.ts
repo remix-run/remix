@@ -53,21 +53,11 @@ afterEach(() => {
 })
 
 describe('createHoverAim', () => {
-  it('starts from an explicit pointer event', () => {
+  it('starts from an explicit pointer event and suppresses moves progressing inside the corridor', () => {
     let hoverAim = createHoverAim()
     let { source, target } = createSourceAndTarget()
 
-    let started = hoverAim.start(source, target, pointerEvent('pointerleave', 40, 80))
-
-    expect(started).toBe(true)
-    expect(hoverAim.accepts(pointerEvent('pointermove', 80, 80))).toBe(false)
-  })
-
-  it('suppresses pointer moves while the pointer stays in the corridor and keeps progressing', () => {
-    let hoverAim = createHoverAim()
-    let { source, target } = createSourceAndTarget()
-    hoverAim.start(source, target, pointerEvent('pointerleave', 40, 80))
-
+    expect(hoverAim.start(source, target, pointerEvent('pointerleave', 40, 80))).toBe(true)
     expect(hoverAim.accepts(pointerEvent('pointermove', 60, 80))).toBe(false)
     expect(hoverAim.accepts(pointerEvent('pointermove', 80, 80))).toBe(false)
   })
@@ -99,20 +89,7 @@ describe('createHoverAim', () => {
     expect(hoverAim.accepts(pointerEvent('pointermove', 80, 100))).toBe(true)
   })
 
-  it('stops suppressing after pointer movement stalls', (t) => {
-    let timers = t.useFakeTimers()
-    let hoverAim = createHoverAim()
-    let { source, target } = createSourceAndTarget()
-    hoverAim.start(source, target, pointerEvent('pointerleave', 40, 80))
-
-    expect(hoverAim.accepts(pointerEvent('pointermove', 80, 80))).toBe(false)
-
-    timers.advance(121)
-
-    expect(hoverAim.accepts(pointerEvent('pointermove', 90, 80))).toBe(true)
-  })
-
-  it('calls onExpire when the stall timeout clears the session', (t) => {
+  it('stops suppressing and calls onExpire after the stall timeout clears the session', (t) => {
     let timers = t.useFakeTimers()
     let hoverAim = createHoverAim()
     let { source, target } = createSourceAndTarget()
@@ -121,9 +98,12 @@ describe('createHoverAim', () => {
       expired = true
     })
 
+    expect(hoverAim.accepts(pointerEvent('pointermove', 80, 80))).toBe(false)
+
     timers.advance(121)
 
     expect(expired).toBe(true)
+    expect(hoverAim.accepts(pointerEvent('pointermove', 90, 80))).toBe(true)
   })
 
   it('replaces the previous session when start is called again', () => {

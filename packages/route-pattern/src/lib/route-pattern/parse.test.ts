@@ -433,33 +433,33 @@ describe('parsePattern', () => {
   })
 
   it('throws on invalid protocol', () => {
-    assert.throws(() => parsePattern('ftp://example.com'), {
-      name: 'ParseError',
-      type: 'invalid protocol',
-    })
-    assert.throws(() => parsePattern('ws://example.com/path'), {
-      name: 'ParseError',
-      type: 'invalid protocol',
-    })
-    assert.throws(() => parsePattern('httpx://example.com'), {
-      name: 'ParseError',
-      type: 'invalid protocol',
-    })
-    assert.throws(() => parsePattern('http(s)x://example.com'), {
-      name: 'ParseError',
-      type: 'invalid protocol',
-    })
+    assert.throws(
+      () => parsePattern('ftp://example.com'),
+      new ParseError('invalid protocol', 'ftp://example.com', 0),
+    )
+    assert.throws(
+      () => parsePattern('ws://example.com/path'),
+      new ParseError('invalid protocol', 'ws://example.com/path', 0),
+    )
+    assert.throws(
+      () => parsePattern('httpx://example.com'),
+      new ParseError('invalid protocol', 'httpx://example.com', 0),
+    )
+    assert.throws(
+      () => parsePattern('http(s)x://example.com'),
+      new ParseError('invalid protocol', 'http(s)x://example.com', 0),
+    )
   })
 
   it('throws on port without hostname', () => {
-    assert.throws(() => parsePattern('://:8080/users'), {
-      name: 'ParseError',
-      type: 'missing hostname',
-    })
-    assert.throws(() => parsePattern('http://:80/users'), {
-      name: 'ParseError',
-      type: 'missing hostname',
-    })
+    assert.throws(
+      () => parsePattern('://:8080/users'),
+      new ParseError('missing hostname', '://:8080/users', 3),
+    )
+    assert.throws(
+      () => parsePattern('http://:80/users'),
+      new ParseError('missing hostname', 'http://:80/users', 7),
+    )
   })
 
   it('parses an empty pattern as empty pathname', () => {

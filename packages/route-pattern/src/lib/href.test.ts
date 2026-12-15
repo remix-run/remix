@@ -567,9 +567,9 @@ describe('createHref', () => {
     it('works with no constraints', () => {
       assert.equal(
         createHref('/posts', undefined, {
-          searchParams: { category: ['books', 'electronics'] },
+          searchParams: { category: ['books', 'electronics'], page: 2, empty: null },
         }),
-        '/posts?category=books&category=electronics',
+        '/posts?category=books&category=electronics&page=2',
       )
     })
 
@@ -678,8 +678,14 @@ describe('createHref', () => {
 
   describe('base URL', () => {
     it('requires a base URL that can resolve same-origin targets', () => {
-      assert.throws(() => createHref('/users', undefined, { baseURL: '/admin/settings' }))
-      assert.throws(() => createHref('/users', undefined, { baseURL: 'mailto:user@example.com' }))
+      assert.throws(
+        () => createHref('/users', undefined, { baseURL: '/admin/settings' }),
+        TypeError,
+      )
+      assert.throws(
+        () => createHref('/users', undefined, { baseURL: 'mailto:user@example.com' }),
+        TypeError,
+      )
       assert.equal(
         createHref('https://example.com/users', undefined, {
           baseURL: 'mailto:user@example.com',
@@ -822,24 +828,6 @@ describe('createHref', () => {
       })
     })
   })
-
-  describe('format', () => {
-    it('returns relative URL for pathname only', () => {
-      assert.equal(createHref('/posts/:id', { id: '123' }), '/posts/123')
-    })
-
-    it('returns absolute URL with protocol', () => {
-      assert.equal(createHref('https://example.com/path'), 'https://example.com/path')
-    })
-
-    it('returns absolute URL with hostname', () => {
-      assert.equal(createHref('://example.com/path'), 'https://example.com/path')
-    })
-
-    it('returns absolute URL with port', () => {
-      assert.equal(createHref('://example.com:8080/path'), 'https://example.com:8080/path')
-    })
-  })
 })
 
 describe('CreateHrefError', () => {
@@ -913,22 +901,52 @@ describe('CreateHrefError', () => {
   })
 
   describe('invalid-pathname-variable', () => {
-    it('shows param, pattern, and value', () => {
+    it('shows param, pattern, and value for empty and dot-segment errors', () => {
       let pattern = RoutePattern.parse('/posts/:id')
-      let error = new CreateHrefError({
+      let emptyError = new CreateHrefError({
         type: 'invalid-pathname-variable',
         pattern,
         paramName: 'id',
         value: '',
       })
       assert.equal(
-        error.toString(),
+        emptyError.toString(),
         dedent`
           CreateHrefError: invalid pathname variable param: 'id' cannot be empty
 
           Pattern: /posts/:id
           Value: ""
         `,
+      )
+
+      let dotError = new CreateHrefError({
+        type: 'invalid-pathname-variable',
+        pattern,
+        paramName: 'id',
+        value: '..',
+      })
+      assert.equal(
+        dotError.toString(),
+        dedent`
+          CreateHrefError: invalid pathname variable param: 'id' cannot produce a dot segment
+
+          Pattern: /posts/:id
+          Value: ".."
+        `,
+      )
+    })
+  })
+
+  describe('invalid-pathname-wildcard', () => {
+    it('shows value and dot segment', () => {
+      let error = new CreateHrefError({
+        type: 'invalid-pathname-wildcard',
+        value: 'docs/../readme.md',
+        segment: '..',
+      })
+      assert.equal(
+        error.toString(),
+        'CreateHrefError: invalid pathname wildcard param: "docs/../readme.md" contains dot segment ".."',
       )
     })
   })

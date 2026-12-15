@@ -112,6 +112,30 @@ export async function serveNodeHmrFixture(
   return page
 }
 
+export async function startNodeHmrPage(
+  t: TestContext,
+  options: {
+    beforeStart?: (fixture: NodeHmrFixture) => Promise<void>
+    clientFieldExtraExports?: string
+    serverImportsClientField?: boolean
+  } = {},
+): Promise<{
+  fixture: NodeHmrFixture
+  page: TestPage
+  server: NodeHmrTestServer
+}> {
+  let fixture = await createNodeHmrFixture(options)
+  let server: NodeHmrTestServer | undefined
+  t.after(async () => {
+    await server?.close()
+    await fixture.close()
+  })
+  await options.beforeStart?.(fixture)
+  server = await startNodeHmrFixtureServer(fixture)
+  let page = await serveNodeHmrFixture(t, server)
+  return { fixture, page, server }
+}
+
 function attachPageDiagnostics(page: TestPage, getServerOutput?: () => string): PageDiagnostics {
   let diagnostics = pageDiagnostics.get(page)
   if (diagnostics !== undefined) {

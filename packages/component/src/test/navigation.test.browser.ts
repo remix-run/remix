@@ -518,6 +518,25 @@ describe('navigate', () => {
       withResolvers<StubFrameReloadResult>(),
     ]
     let [reloading, startReloading] = withResolvers<void>()
+    let replacedHandler: Promise<void> | undefined
+    let originalIntercept = NavigateEvent.prototype.intercept
+    t.mock.method(
+      NavigateEvent.prototype,
+      'intercept',
+      function (this: NavigateEvent, options?: NavigationInterceptOptions) {
+        if (!replacedHandler && options?.handler) {
+          let handler = options.handler
+          return originalIntercept.call(this, {
+            ...options,
+            handler() {
+              replacedHandler = Promise.resolve(handler())
+              return replacedHandler
+            },
+          })
+        }
+        return originalIntercept.call(this, options)
+      },
+    )
     let calls = 0
     startNavigationListener(controller.signal, {
       ...stubFrames,
@@ -539,8 +558,7 @@ describe('navigate', () => {
     await replaced.catch(() => {})
     let [, , failReplaced] = reloads[0]!
     failReplaced(new DOMException('The frame reload was replaced.', 'AbortError'))
-    // Lets the replaced navigation's handler settle before the visitor moves on.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await replacedHandler?.catch(() => {})
 
     link.focus()
     let latest = navigate(window.location.href, { history: 'replace', resetScroll: false })
@@ -1896,7 +1914,7 @@ describe('navigate', () => {
     let interruptingUrl = new URL(originalUrl)
     interruptingUrl.searchParams.set('frame-navigation', 'interrupting')
     let topFrame = { src: originalUrl } as FrameHandle
-    let reloadFrame = stubReloadFrameInterruptedAt(interruptedUrl.href)
+    let { reloadFrame, started } = stubReloadFrameInterruptedAt(interruptedUrl.href)
     let controller = new AbortController()
     startNavigationListener(controller.signal, {
       top: topFrame,
@@ -1913,7 +1931,7 @@ describe('navigate', () => {
     let entryCountBeforeNavigation = window.navigation.entries().length
     try {
       interrupted.click()
-      await waitUntil(() => reloadFrame.mock.callCount() === 1)
+      await started
       expect(window.navigation.currentEntry?.url).toBe(interruptedUrl.href)
 
       let navigationSucceeded = waitForNavigationSuccess()
@@ -1945,7 +1963,7 @@ describe('navigate', () => {
     let interruptingUrl = new URL(originalUrl)
     interruptingUrl.searchParams.set('frame-navigation', 'interrupting')
     let topFrame = { src: originalUrl } as FrameHandle
-    let reloadFrame = stubReloadFrameInterruptedAt(interruptedUrl.href)
+    let { reloadFrame, started } = stubReloadFrameInterruptedAt(interruptedUrl.href)
     let controller = new AbortController()
     startNavigationListener(controller.signal, {
       top: topFrame,
@@ -1956,7 +1974,7 @@ describe('navigate', () => {
     let entryCountBeforeNavigation = window.navigation.entries().length
     try {
       void navigate(interruptedUrl.href).catch(() => {})
-      await waitUntil(() => reloadFrame.mock.callCount() === 1)
+      await started
       expect(window.navigation.currentEntry?.url).toBe(interruptedUrl.href)
 
       // The interrupting navigation is redirected before it commits, so its promise still settles.
@@ -3424,17 +3442,16 @@ function setupWebKitScrollReset(t: TestContext, frames = stubFrames) {
 // Reloads of `interruptedUrl` never render. They settle once the next navigation aborts them, as
 // the frame runtime settles a reload whose navigation is interrupted.
 function stubReloadFrameInterruptedAt(interruptedUrl: string) {
-  return mock.fn((frame: FrameHandle, options?: ResolveFrameOptions) => {
+  let [started, markStarted] = withResolvers<void>()
+  let reloadFrame = mock.fn((frame: FrameHandle, options?: ResolveFrameOptions) => {
     let signal = options?.signal ?? new AbortController().signal
     if (frame.src !== interruptedUrl) return createReloadTransition({ signal })
+    markStarted()
     return createReloadTransition(
       new Promise<StubFrameReloadResult>((resolve) =>
         signal.addEventListener('abort', () => resolve({ signal }), { once: true }),
       ),
     )
   })
-}
-
-async function waitUntil(condition: () => boolean): Promise<void> {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 0))
+  return { reloadFrame, started }
 }

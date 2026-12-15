@@ -1,4 +1,5 @@
 import * as assert from '@remix-run/assert'
+import { RoutePattern } from '@remix-run/route-pattern'
 import { createMultiMatcher, type MultiMatcher } from '@remix-run/route-pattern/match'
 import { describe, it } from '@remix-run/test'
 
@@ -27,6 +28,16 @@ describe('router.fetch()', () => {
 
     assert.equal(response.status, 200)
     assert.equal(await response.text(), 'Home')
+  })
+
+  it('uses a URL input', async () => {
+    let router = createRouter()
+    router.get('/users/:id', ({ params }) => new Response(`User ${params.id}`))
+
+    let response = await router.fetch(new URL('https://remix.run/users/42'))
+
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'User 42')
   })
 
   it('uses a Request input directly', async () => {
@@ -68,42 +79,37 @@ describe('router.fetch()', () => {
 
     assert.equal(response.status, 200)
     assert.equal(await response.text(), 'Home')
-
-    assert.equal(requestLog.length, 1)
     assert.deepEqual(requestLog, ['middleware'])
   })
 
-  it('runs router middleware before fetching a route', async () => {
-    let routes = route({
-      home: '/',
-    })
-
+  it('allows router middleware to short-circuit before route matching', async () => {
     let requestLog: string[] = []
     let router = createRouter({
       middleware: [
-        (_, next) => {
-          requestLog.push('router middleware')
-          return next()
+        () => {
+          requestLog.push('router-short-circuit')
+          return new Response('Unauthorized', { status: 401 })
         },
       ],
     })
 
-    router.get(routes.home, {
+    router.get('/', {
       middleware: [
         (_, next) => {
-          requestLog.push('action middleware')
+          requestLog.push('action-middleware')
           return next()
         },
       ],
       handler() {
+        requestLog.push('handler')
         return new Response('Home')
       },
     })
 
     let response = await router.fetch('https://remix.run')
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), 'Home')
-    assert.deepEqual(requestLog, ['router middleware', 'action middleware'])
+    assert.equal(response.status, 401)
+    assert.equal(await response.text(), 'Unauthorized')
+    assert.deepEqual(requestLog, ['router-short-circuit'])
   })
 
   it('fetches a route with specific method actions', async () => {
@@ -128,29 +134,43 @@ describe('router.fetch()', () => {
     }
   })
 
-  it('replaces any corresponding options set in the original `Request` when options are provided', async () => {
-    let requestLog: Array<string | null> = []
+  it('replaces corresponding options set in the original Request when init is provided', async () => {
     let router = createRouter()
-
-    router.get('/', {
-      middleware: [
-        ({ headers }, next) => {
-          requestLog.push(headers.get('From'))
-          return next()
-        },
-      ],
-      handler() {
-        return new Response('Home')
-      },
+    let originalRequest = new Request('https://remix.run', {
+      method: 'POST',
+      headers: { From: 'user@remix.run', 'X-Original': 'yes' },
     })
 
-    await router.fetch('https://remix.run')
-    assert.deepEqual(requestLog, [null])
+    router.put('/', (context) => {
+      assert.notEqual(context.request, originalRequest)
+      return Response.json({
+        method: context.method,
+        from: context.headers.get('From'),
+        original: context.headers.get('X-Original'),
+      })
+    })
 
-    requestLog = []
+    let response = await router.fetch(originalRequest, {
+      method: 'PUT',
+      headers: { From: 'admin@remix.run' },
+    })
 
-    await router.fetch('https://remix.run', { headers: { From: 'admin@remix.run' } })
-    assert.deepEqual(requestLog, ['admin@remix.run'])
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      method: 'PUT',
+      from: 'admin@remix.run',
+      original: null,
+    })
+    assert.equal(originalRequest.method, 'POST')
+    assert.equal(originalRequest.headers.get('From'), 'user@remix.run')
+  })
+
+  it('returns a rejected promise rather than throwing synchronously on invalid URL input', async () => {
+    let router = createRouter()
+    router.get('/', () => new Response('Home'))
+
+    let promise = router.fetch('not a valid url')
+    await assert.rejects(promise, TypeError)
   })
 
   it('runs router middleware even when there are no routes', async () => {
@@ -244,6 +264,25 @@ describe('router.map() with single routes', () => {
       assert.equal(response.status, 200)
       assert.equal(await response.text(), method)
     }
+  })
+
+  it('maps pre-parsed RoutePattern instances', async () => {
+    let router = createRouter()
+
+    router.map(RoutePattern.parse('/users/:id'), ({ params }) => new Response(`User ${params.id}`))
+
+    let response = await router.fetch('https://remix.run/users/99')
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'User 99')
+  })
+
+  it('rejects invalid action values for single routes', () => {
+    let router = createRouter()
+
+    assert.throws(
+      () => router.map('/home', { handler: 'not-a-fn' } as any),
+      /Expected a request handler function or action object with a function `handler` property/,
+    )
   })
 })
 
@@ -602,37 +641,6 @@ describe('router.map()', () => {
   })
 })
 
-describe('router.get()', () => {
-  it('maps a single route to a request handler', async () => {
-    let router = createRouter()
-    router.get('/', () => new Response('Home'))
-
-    let response = await router.fetch('https://remix.run')
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), 'Home')
-  })
-
-  it('maps a single route to an action with middleware', async () => {
-    let requestLog: string[] = []
-    let router = createRouter()
-    router.get('/', {
-      middleware: [
-        (_, next) => {
-          requestLog.push('middleware')
-          return next()
-        },
-      ],
-      handler() {
-        return new Response('Home')
-      },
-    })
-    let response = await router.fetch('https://remix.run')
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), 'Home')
-    assert.deepEqual(requestLog, ['middleware'])
-  })
-})
-
 describe('action middleware', () => {
   it('runs after router middleware', async () => {
     let requestLog: string[] = []
@@ -664,6 +672,7 @@ describe('action middleware', () => {
 
     let response = await router.fetch('https://remix.run/')
     assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'OK')
     assert.deepEqual(requestLog, [
       'router middleware',
       'action middleware 1',
@@ -720,6 +729,7 @@ describe('action middleware', () => {
 
     let response = await router.fetch('https://remix.run/')
     assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'OK')
     assert.deepEqual(requestLog, ['action'])
   })
 
@@ -736,6 +746,7 @@ describe('action middleware', () => {
 
     let response = await router.fetch('https://remix.run/')
     assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'OK')
     assert.deepEqual(requestLog, ['action'])
   })
 
@@ -902,13 +913,19 @@ describe('404 handling', () => {
     router.get('/', () => new Response('Home'))
     router.get('/about', () => new Response('About'))
 
-    await router.fetch('https://remix.run/')
+    let homeResponse = await router.fetch('https://remix.run/')
+    assert.equal(homeResponse.status, 200)
+    assert.equal(await homeResponse.text(), 'Home')
     assert.equal(defaultCalls, 0)
 
-    await router.fetch('https://remix.run/about')
+    let aboutResponse = await router.fetch('https://remix.run/about')
+    assert.equal(aboutResponse.status, 200)
+    assert.equal(await aboutResponse.text(), 'About')
     assert.equal(defaultCalls, 0)
 
-    await router.fetch('https://remix.run/missing')
+    let missingResponse = await router.fetch('https://remix.run/missing')
+    assert.equal(missingResponse.status, 404)
+    assert.equal(await missingResponse.text(), 'Not Found')
     assert.equal(defaultCalls, 1)
   })
 })
@@ -925,9 +942,10 @@ describe('405 handling', () => {
     assert.equal(await response.text(), 'Method Not Allowed: POST')
   })
 
-  it('includes every method allowed for the URL in the Allow header', async () => {
+  it('includes every method allowed for the URL in the Allow header without duplicates', async () => {
     let router = createRouter()
     router.get('/posts/:id', () => new Response('Show'))
+    router.head('/posts/:id', () => new Response(null))
     router.put('/posts/:id', () => new Response('Update'))
     router.delete('/posts/:id', () => new Response('Destroy'))
 
@@ -935,6 +953,18 @@ describe('405 handling', () => {
 
     assert.equal(response.status, 405)
     assert.equal(response.headers.get('Allow'), 'GET, HEAD, PUT, DELETE')
+    assert.equal(await response.text(), 'Method Not Allowed: POST')
+  })
+
+  it('returns 405 for GET when only a HEAD route matches', async () => {
+    let router = createRouter()
+    router.head('/health', () => new Response(null, { status: 204 }))
+
+    let response = await router.fetch('https://remix.run/health')
+
+    assert.equal(response.status, 405)
+    assert.equal(response.headers.get('Allow'), 'HEAD')
+    assert.equal(await response.text(), 'Method Not Allowed: GET')
   })
 
   it('falls through to a less specific route that allows the method', async () => {
@@ -955,6 +985,8 @@ describe('405 handling', () => {
     let response = await router.fetch('https://remix.run/missing', { method: 'POST' })
 
     assert.equal(response.status, 404)
+    assert.equal(response.headers.get('Allow'), null)
+    assert.equal(await response.text(), 'Not Found: /missing')
   })
 
   it('lets an ANY catch-all route handle mismatched methods without a 405', async () => {
@@ -1061,6 +1093,26 @@ describe('HEAD request handling', () => {
 
     assert.equal(response.status, 405)
     assert.equal(response.headers.get('Allow'), 'POST')
+    assert.equal(await response.text(), 'Method Not Allowed: HEAD')
+  })
+
+  it('strips HEAD fallback body when async router middleware sets context.method to HEAD after awaiting', async () => {
+    let router = createRouter({
+      middleware: [
+        async (context, next) => {
+          await Promise.resolve()
+          context.method = 'HEAD'
+          return next()
+        },
+      ],
+    })
+
+    router.get('/file', () => new Response('body content', { headers: { 'X-File': '1' } }))
+
+    let response = await router.fetch('https://remix.run/file', { method: 'POST' })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('X-File'), '1')
+    assert.equal(response.body, null)
   })
 })
 
@@ -1551,29 +1603,25 @@ describe('router.mount()', () => {
 })
 
 describe('custom matcher', () => {
-  it('uses a custom matcher when provided', async () => {
-    let matchAllCalls = 0
+  it('uses a custom matcher for route matching, 405 responses, and HEAD fallback', async () => {
+    let router = createRouter({ matcher: createMultiMatcher<MatchData>({ ignoreCase: true }) })
+    router.get('/home', () => new Response('Home', { headers: { 'X-Page': 'home' } }))
 
-    let inner = createMultiMatcher<MatchData>()
-    let customMatcher: MultiMatcher<MatchData> = {
-      ignoreCase: inner.ignoreCase,
-      add: inner.add.bind(inner),
-      match: inner.match.bind(inner),
-      matchAll(url) {
-        matchAllCalls++
-        return inner.matchAll(url)
-      },
-    }
+    let getResponse = await router.fetch('https://remix.run/HOME')
+    assert.equal(getResponse.status, 200)
+    assert.equal(await getResponse.text(), 'Home')
 
-    let router = createRouter({ matcher: customMatcher })
-    router.get('/', () => new Response('Home'))
+    let headResponse = await router.fetch('https://remix.run/Home', { method: 'HEAD' })
+    assert.equal(headResponse.status, 200)
+    assert.equal(headResponse.headers.get('X-Page'), 'home')
+    assert.equal(headResponse.body, null)
 
-    await router.fetch('https://remix.run/')
-
-    assert.ok(matchAllCalls > 0, 'Custom matcher should be called')
+    let postResponse = await router.fetch('https://remix.run/HOME', { method: 'POST' })
+    assert.equal(postResponse.status, 405)
+    assert.equal(postResponse.headers.get('Allow'), 'GET, HEAD')
   })
 
-  it('adds routes to the custom matcher', async () => {
+  it('adds routes to the custom matcher', () => {
     let addedPatterns: string[] = []
 
     let inner = createMultiMatcher<MatchData>()
@@ -1609,6 +1657,7 @@ describe('per-method route matching', () => {
 
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('X-Route'), 'any')
+    assert.equal(await response.text(), 'from-any')
   })
 
   it('preserves registration order between ANY and method-specific routes', async () => {
@@ -1745,10 +1794,5 @@ describe('per-method route matching', () => {
       tenant: 'acme',
       id: '42',
     })
-  })
-
-  it('keeps router.fetch.length equal to 1', () => {
-    let router = createRouter()
-    assert.equal(router.fetch.length, 1)
   })
 })

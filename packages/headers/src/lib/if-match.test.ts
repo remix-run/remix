@@ -151,6 +151,6 @@ describe('IfMatch.from', () => {
   it('parses a string value', () => {
     let result = IfMatch.from('"abc", "def"')
     assert.ok(result instanceof IfMatch)
-    assert.equal(result.tags.length, 2)
+    assert.deepEqual(result.tags, ['"abc"', '"def"'])
   })
 })

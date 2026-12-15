@@ -2,11 +2,11 @@ import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
-import { createTestRouter } from '../../../../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../../../../test/helpers.ts'
 
 describe('admin album categories', () => {
   it('hydrates the category selector and saves a supported category', async (t) => {
-    let router = await createTestRouter()
+    let router = await createTestRouter({ albumIds: [1, 2] })
     let page = await t.serve(await createTestServer(router.fetch))
     let errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -14,12 +14,7 @@ describe('admin album categories', () => {
       form: { email: 'admin@recordstore.com', password: 'admin123' },
     })
     await page.goto('/admin/albums/2/edit')
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
 
     let category = page.getByRole('combobox', { name: 'Category', exact: true })
     assert.equal(await category.inputValue(), 'rock')

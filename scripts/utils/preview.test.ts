@@ -31,29 +31,30 @@ describe('preview packages', () => {
     let tag = getPreviewTag('main', sha, committedAt)
     assert.equal(tag, 'v0.0.20261103-main-abcdef12')
     assert.ok(valid(tag))
-    let pr = getPreviewTag('pr-123', sha, committedAt)
-    assert.equal(pr, 'v0.0.20261103-pr-123')
-    assert.ok(valid(pr))
-    assert.equal(getPreviewChannel(pr), 'pr-123')
-    assert.equal(getPreviewTag('pr-123', 'b'.repeat(40), committedAt), pr)
-    assert.equal(getPreviewTag('pr-123', sha, '2026-11-03T12:00:00Z'), pr)
-    assert.equal(getPreviewChannel('pr-123'), 'pr-123')
-    let experimental = getPreviewTag('experimental', sha, committedAt)
-    assert.equal(experimental, 'v0.0.20261103-experimental-abcdef12')
-    assert.ok(valid(experimental))
-    assert.equal(getPreviewTag('experimental', sha, '2026-11-03T12:00:00Z'), experimental)
     assert.equal(getPreviewChannel(tag), 'main')
-    assert.equal(getPreviewChannel('pr-123-20261103-abcdef12'), 'pr-123')
-    assert.equal(getPreviewChannel(experimental), 'experimental')
-    assert.equal(getPreviewTag('main', sha, '2026-11-03T00:00:00Z'), 'v0.0.20261103-main-abcdef12')
+    assert.equal(getPreviewTag('main', sha, '2026-11-03T17:53:10Z'), tag)
+    assert.notEqual(getPreviewTag('main', 'b'.repeat(40), '2026-11-03T17:53:10Z'), tag)
     assert.ok(
       gt(
         getPreviewTag('main', sha, '2027-01-01T00:00:00Z'),
         getPreviewTag('main', sha, '2026-12-31T23:59:59Z'),
       ),
     )
-    assert.equal(getPreviewTag('main', sha, '2026-11-03T17:53:10Z'), tag)
-    assert.notEqual(getPreviewTag('main', 'b'.repeat(40), '2026-11-03T17:53:10Z'), tag)
+
+    let pr = getPreviewTag('pr-123', sha, committedAt)
+    assert.equal(pr, 'v0.0.20261103-pr-123')
+    assert.ok(valid(pr))
+    assert.equal(getPreviewChannel(pr), 'pr-123')
+    assert.equal(getPreviewChannel('pr-123'), 'pr-123')
+    assert.equal(getPreviewChannel('pr-123-20261103-abcdef12'), 'pr-123')
+    assert.equal(getPreviewTag('pr-123', 'b'.repeat(40), committedAt), pr)
+    assert.equal(getPreviewTag('pr-123', sha, '2026-11-03T12:00:00Z'), pr)
+
+    let experimental = getPreviewTag('experimental', sha, committedAt)
+    assert.equal(experimental, 'v0.0.20261103-experimental-abcdef12')
+    assert.ok(valid(experimental))
+    assert.equal(getPreviewChannel(experimental), 'experimental')
+    assert.equal(getPreviewTag('experimental', sha, '2026-11-03T12:00:00Z'), experimental)
   })
 
   it('recognizes earlier SemVer tag formats for cleanup', () => {
@@ -460,6 +461,7 @@ describe('preview GitHub lists', () => {
 
 describe('main publication', () => {
   it('marks new main publications latest regardless of source order, without promoting reruns', (t) => {
+    t.mock.method(console, 'log', () => {})
     let directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remix-main-test-'))
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
     fs.writeFileSync(path.join(directory, 'remix.tgz'), 'remix')
@@ -544,7 +546,8 @@ describe('main publication', () => {
 })
 
 describe('preview ref cleanup', () => {
-  it('deletes only the matching legacy PR branch', () => {
+  it('deletes only the matching legacy PR branch', (t) => {
+    t.mock.method(console, 'log', () => {})
     let calls: string[][] = []
     let github = new PreviewGitHub('remix-run/remix', (args) => {
       calls.push(args)
@@ -587,30 +590,14 @@ describe('shared PR preview releases', () => {
   it('retains five complete SHA groups by completion time and removes incomplete uploads', () => {
     let builds = Array.from({ length: 7 }, (_, index) => {
       let sha = index.toString(16).padStart(8, '0').padEnd(40, '0')
-      let updated_at = new Date(now + index * 1000).toISOString()
+      let updatedAt = now + index * 1000
       return [
-        {
-          id: index * 2,
-          name: `remix-${sha}.tgz`,
-          label: `Complete preview build: ${sha}`,
-          updated_at,
-          state: 'uploaded',
-          size: 1,
-          digest: null,
-        },
-        {
-          id: index * 2 + 1,
-          name: `assert-${sha}.tgz`,
-          label: null,
-          updated_at,
-          state: 'uploaded',
-          size: 1,
-          digest: null,
-        },
+        previewAsset(index * 2, `remix-${sha}.tgz`, updatedAt, `Complete preview build: ${sha}`),
+        previewAsset(index * 2 + 1, `assert-${sha}.tgz`, updatedAt),
       ]
     })
-    let incomplete = { ...builds[0][1], id: 30, name: `assert-${'f'.repeat(40)}.tgz` }
-    let unrelated = { ...incomplete, id: 31, name: 'notes.txt' }
+    let incomplete = previewAsset(30, `assert-${'f'.repeat(40)}.tgz`, now)
+    let unrelated = previewAsset(31, 'notes.txt', now)
     assert.deepEqual(
       getExpiredPrPreviewAssets([...builds.flat().reverse(), incomplete, unrelated])
         .map((asset) => asset.id)

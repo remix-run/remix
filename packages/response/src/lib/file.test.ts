@@ -112,10 +112,8 @@ describe('createFileResponse()', () => {
 
       let response = await createFileResponse(mockFile, request)
 
-      let etag = response.headers.get('ETag')
       assert.equal(response.status, 200)
-      assert.ok(etag)
-      assert.match(etag, /^W\/"[\d]+-[\d]+\.?[\d]*"$/)
+      assert.equal(response.headers.get('ETag'), 'W/"13-1000000"')
     })
 
     it('does not include ETag when etag=false', async () => {
@@ -128,29 +126,18 @@ describe('createFileResponse()', () => {
       assert.equal(response.headers.get('ETag'), null)
     })
 
-    it('generates strong ETag when etag=strong', async () => {
+    it('generates strong SHA-256 ETag by default when etag=strong', async () => {
       let mockFile = new File(['Hello, World!'], 'test.txt', { type: 'text/plain' })
       let request = new Request('http://localhost/test.txt')
 
       let response = await createFileResponse(mockFile, request, { etag: 'strong' })
 
-      let etag = response.headers.get('ETag')
       assert.equal(response.status, 200)
-      assert.ok(etag)
-      assert.ok(!etag.startsWith('W/'), 'Should not be a weak ETag')
-      assert.match(etag, /^"[a-f0-9]+"$/, 'Should be a hex digest wrapped in quotes')
-    })
-
-    it('uses SHA-256 by default for strong ETags', async () => {
-      let mockFile = new File(['Hello, World!'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt')
-
-      let response = await createFileResponse(mockFile, request, { etag: 'strong' })
-
-      let etag = response.headers.get('ETag')
-      assert.ok(etag)
-      // SHA-256 produces 64 hex characters (32 bytes * 2)
-      assert.match(etag, /^"[a-f0-9]{64}"$/)
+      // SHA-256 of "Hello, World!"
+      assert.equal(
+        response.headers.get('ETag'),
+        '"dffd6021bb2bd5b0af676290809ec3a53191dd81c7f70a4b28688a362182986f"',
+      )
     })
 
     it('supports custom digest algorithm', async () => {
@@ -239,7 +226,9 @@ describe('createFileResponse()', () => {
 
       let response1 = await createFileResponse(mockFile, request1)
       let etag = response1.headers.get('ETag')
+      let lastModified = response1.headers.get('Last-Modified')
       assert.ok(etag)
+      assert.ok(lastModified)
 
       let request2 = new Request('http://localhost/test.txt', {
         headers: { 'If-None-Match': etag },
@@ -247,7 +236,10 @@ describe('createFileResponse()', () => {
       let response2 = await createFileResponse(mockFile, request2)
 
       assert.equal(response2.status, 304)
-      assert.equal(await response2.text(), '')
+      assert.equal(response2.body, null)
+      assert.equal(response2.headers.get('ETag'), etag)
+      assert.equal(response2.headers.get('Last-Modified'), lastModified)
+      assert.equal(response2.headers.get('Content-Length'), null)
     })
 
     it('returns 304 (Not Modified) when If-None-Match is *', async () => {
@@ -354,6 +346,9 @@ describe('createFileResponse()', () => {
         let response2 = await createFileResponse(mockFile, request2)
 
         assert.equal(response2.status, 412)
+        assert.equal(response2.headers.get('ETag'), etag)
+        assert.equal(response2.headers.get('Last-Modified'), response1.headers.get('Last-Modified'))
+        assert.equal(await response2.text(), 'Precondition Failed')
       })
 
       it('returns 200 (OK) when resource has strong ETag and If-Match matches', async () => {
@@ -576,10 +571,11 @@ describe('createFileResponse()', () => {
       })
 
       it('ignores If-Unmodified-Since when If-Match is present (strong ETag)', async () => {
+        let fileDate = new Date('2025-01-01')
         let pastDate = new Date('2024-01-01')
         let mockFile = new File(['Hello, World!'], 'test.txt', {
           type: 'text/plain',
-          lastModified: pastDate.getTime(),
+          lastModified: fileDate.getTime(),
         })
         let request1 = new Request('http://localhost/test.txt')
 
@@ -590,7 +586,7 @@ describe('createFileResponse()', () => {
         assert.ok(!etag.startsWith('W/')) // Verify it's a strong ETag
 
         // If-Match passes, so If-Unmodified-Since should be ignored
-        // (even though it would fail if evaluated - pastDate is before file's lastModified)
+        // (even though it would fail with 412 if evaluated - pastDate is before file's lastModified)
         let request2 = new Request('http://localhost/test.txt', {
           headers: {
             'If-Match': etag,
@@ -656,7 +652,26 @@ describe('createFileResponse()', () => {
       let response = await createFileResponse(mockFile, request)
 
       assert.equal(response.status, 304)
-      assert.equal(await response.text(), '')
+      assert.equal(response.body, null)
+      assert.equal(response.headers.get('Last-Modified'), fileDate.toUTCString())
+      assert.equal(response.headers.get('ETag'), `W/"13-${fileDate.getTime()}"`)
+    })
+
+    it('ignores If-Modified-Since when lastModified is disabled', async () => {
+      let fileDate = new Date('2025-01-01')
+      let mockFile = new File(['Hello, World!'], 'test.txt', {
+        type: 'text/plain',
+        lastModified: fileDate.getTime(),
+      })
+      let request = new Request('http://localhost/test.txt', {
+        headers: { 'If-Modified-Since': fileDate.toUTCString() },
+      })
+
+      let response = await createFileResponse(mockFile, request, { lastModified: false })
+
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('Last-Modified'), null)
+      assert.equal(await response.text(), 'Hello, World!')
     })
 
     it('returns 304 (Not Modified) when If-Modified-Since is after Last-Modified', async () => {
@@ -709,23 +724,6 @@ describe('createFileResponse()', () => {
       // Should return 304 because both round down to the same second
       assert.equal(response.status, 304)
     })
-
-    it('prioritizes ETag over If-Modified-Since when both are present', async () => {
-      let fileDate = new Date('2025-01-01')
-      let mockFile = new File(['Hello, World!'], 'test.txt', {
-        type: 'text/plain',
-        lastModified: fileDate.getTime(),
-      })
-      let request2 = new Request('http://localhost/test.txt', {
-        headers: {
-          'If-None-Match': 'W/"wrong-etag"',
-          'If-Modified-Since': fileDate.toUTCString(),
-        },
-      })
-      let response2 = await createFileResponse(mockFile, request2)
-
-      assert.equal(response2.status, 200)
-    })
   })
 
   describe('Range requests', () => {
@@ -757,8 +755,8 @@ describe('createFileResponse()', () => {
     })
 
     it('omits Accept-Ranges header when acceptRanges=false', async () => {
-      let mockFile = new File(['Hello'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt')
+      let mockFile = new File(['fake video data'], 'video.mp4', { type: 'video/mp4' })
+      let request = new Request('http://localhost/video.mp4')
 
       let response = await createFileResponse(mockFile, request, { acceptRanges: false })
 
@@ -766,17 +764,27 @@ describe('createFileResponse()', () => {
     })
 
     it('handles simple range request', { skip: skipRangedResponseAssertionsOnBun }, async () => {
-      let mockFile = new File(['0123456789'], 'video.mp4', { type: 'video/mp4' })
+      let mockFile = new File(['0123456789'], 'video.mp4', {
+        type: 'video/mp4',
+        lastModified: 1000000,
+      })
       let request = new Request('http://localhost/video.mp4', {
         headers: { Range: 'bytes=0-4' },
       })
 
-      let response = await createFileResponse(mockFile, request)
+      let response = await createFileResponse(mockFile, request, {
+        cacheControl: 'public, max-age=3600',
+      })
 
       assert.equal(response.status, 206)
       assert.equal(await response.text(), '01234')
+      assert.equal(response.headers.get('Content-Type'), 'video/mp4')
       assert.equal(response.headers.get('Content-Range'), 'bytes 0-4/10')
       assert.equal(response.headers.get('Content-Length'), '5')
+      assert.equal(response.headers.get('Accept-Ranges'), 'bytes')
+      assert.equal(response.headers.get('ETag'), 'W/"10-1000000"')
+      assert.equal(response.headers.get('Last-Modified'), new Date(1000000).toUTCString())
+      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=3600')
     })
 
     it('recognizes byte range units case-insensitively', async () => {
@@ -804,6 +812,7 @@ describe('createFileResponse()', () => {
       assert.equal(response.status, 206)
       assert.equal(await response.text(), '56789')
       assert.equal(response.headers.get('Content-Range'), 'bytes 5-9/10')
+      assert.equal(response.headers.get('Content-Length'), '5')
     })
 
     it('handles suffix range (last N bytes)', async () => {
@@ -817,6 +826,7 @@ describe('createFileResponse()', () => {
       assert.equal(response.status, 206)
       assert.equal(await response.text(), '789')
       assert.equal(response.headers.get('Content-Range'), 'bytes 7-9/10')
+      assert.equal(response.headers.get('Content-Length'), '3')
     })
 
     it('clamps end byte to file size when it exceeds', async () => {
@@ -848,8 +858,8 @@ describe('createFileResponse()', () => {
     })
 
     it('ignores Range header for HEAD requests', async () => {
-      let mockFile = new File(['0123456789'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt', {
+      let mockFile = new File(['0123456789'], 'video.mp4', { type: 'video/mp4' })
+      let request = new Request('http://localhost/video.mp4', {
         method: 'HEAD',
         headers: { Range: 'bytes=0-4' },
       })
@@ -857,9 +867,10 @@ describe('createFileResponse()', () => {
       let response = await createFileResponse(mockFile, request)
 
       assert.equal(response.status, 200)
+      assert.equal(response.headers.get('Accept-Ranges'), 'bytes')
       assert.equal(response.headers.get('Content-Range'), null)
       assert.equal(response.headers.get('Content-Length'), '10')
-      assert.equal(await response.text(), '')
+      assert.equal(response.body, null)
     })
 
     it('returns 416 (Range Not Satisfiable) for a zero-length suffix range', async () => {
@@ -1000,8 +1011,8 @@ describe('createFileResponse()', () => {
     })
 
     it('returns full file when acceptRanges=false', async () => {
-      let mockFile = new File(['0123456789'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt', {
+      let mockFile = new File(['0123456789'], 'video.mp4', { type: 'video/mp4' })
+      let request = new Request('http://localhost/video.mp4', {
         headers: { Range: 'bytes=0-4' },
       })
 
@@ -1009,6 +1020,7 @@ describe('createFileResponse()', () => {
 
       assert.equal(response.status, 200)
       assert.equal(await response.text(), '0123456789')
+      assert.equal(response.headers.get('Accept-Ranges'), null)
       assert.equal(response.headers.get('Content-Range'), null)
     })
 
@@ -1087,11 +1099,11 @@ describe('createFileResponse()', () => {
     it('returns 412 (Precondition Failed) when If-Unmodified-Since fails before processing Range', async () => {
       let fileDate = new Date('2025-01-01')
       let pastDate = new Date('2024-01-01')
-      let mockFile = new File(['0123456789'], 'test.txt', {
-        type: 'text/plain',
+      let mockFile = new File(['0123456789'], 'video.mp4', {
+        type: 'video/mp4',
         lastModified: fileDate.getTime(),
       })
-      let request = new Request('http://localhost/test.txt', {
+      let request = new Request('http://localhost/video.mp4', {
         headers: {
           'If-Unmodified-Since': pastDate.toUTCString(),
           Range: 'bytes=0-4',
@@ -1237,7 +1249,50 @@ describe('createFileResponse()', () => {
       assert.equal(response.headers.get('Content-Range'), null)
     })
 
-    it('ignores If-Range with weak ETag value (only Last-Modified date supported)', async () => {
+    it(
+      'returns 206 (Partial Content) when If-Range matches strong ETag',
+      { skip: skipRangedResponseAssertionsOnBun },
+      async () => {
+        let mockFile = new File(['0123456789'], 'video.mp4', { type: 'video/mp4' })
+        let response1 = await createFileResponse(
+          mockFile,
+          new Request('http://localhost/video.mp4'),
+          { etag: 'strong' },
+        )
+        let etag = response1.headers.get('ETag')
+        assert.ok(etag)
+
+        let request2 = new Request('http://localhost/video.mp4', {
+          headers: {
+            Range: 'bytes=0-4',
+            'If-Range': etag,
+          },
+        })
+        let response2 = await createFileResponse(mockFile, request2, { etag: 'strong' })
+
+        assert.equal(response2.status, 206)
+        assert.equal(await response2.text(), '01234')
+        assert.equal(response2.headers.get('Content-Range'), 'bytes 0-4/10')
+      },
+    )
+
+    it('returns 200 (OK, full file) when If-Range does not match strong ETag', async () => {
+      let mockFile = new File(['0123456789'], 'video.mp4', { type: 'video/mp4' })
+      let request = new Request('http://localhost/video.mp4', {
+        headers: {
+          Range: 'bytes=0-4',
+          'If-Range': '"wrong-etag"',
+        },
+      })
+
+      let response = await createFileResponse(mockFile, request, { etag: 'strong' })
+
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), '0123456789')
+      assert.equal(response.headers.get('Content-Range'), null)
+    })
+
+    it('returns 200 (OK, full file) when If-Range uses a weak ETag', async () => {
       let mockFile = new File(['0123456789'], 'video.mp4', {
         type: 'video/mp4',
         lastModified: 1000000,
@@ -1258,6 +1313,7 @@ describe('createFileResponse()', () => {
 
       assert.equal(response2.status, 200)
       assert.equal(await response2.text(), '0123456789')
+      assert.equal(response2.headers.get('Content-Range'), null)
     })
 
     it('returns full file when If-Range has invalid date format', async () => {
@@ -1309,11 +1365,15 @@ describe('createFileResponse()', () => {
     })
 
     it('ignores If-Range when acceptRanges is disabled', async () => {
-      let mockFile = new File(['0123456789'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt', {
+      let fileDate = new Date('2025-01-01')
+      let mockFile = new File(['0123456789'], 'video.mp4', {
+        type: 'video/mp4',
+        lastModified: fileDate.getTime(),
+      })
+      let request = new Request('http://localhost/video.mp4', {
         headers: {
           Range: 'bytes=0-4',
-          'If-Range': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          'If-Range': fileDate.toUTCString(),
         },
       })
 
@@ -1321,15 +1381,20 @@ describe('createFileResponse()', () => {
 
       assert.equal(response.status, 200)
       assert.equal(await response.text(), '0123456789')
+      assert.equal(response.headers.get('Accept-Ranges'), null)
       assert.equal(response.headers.get('Content-Range'), null)
     })
 
-    it('ignores If-Range when lastModified is disabled', async () => {
-      let mockFile = new File(['0123456789'], 'test.txt', { type: 'text/plain' })
-      let request = new Request('http://localhost/test.txt', {
+    it('returns full file when If-Range date cannot match because lastModified is disabled', async () => {
+      let fileDate = new Date('2025-01-01')
+      let mockFile = new File(['0123456789'], 'video.mp4', {
+        type: 'video/mp4',
+        lastModified: fileDate.getTime(),
+      })
+      let request = new Request('http://localhost/video.mp4', {
         headers: {
           Range: 'bytes=0-4',
-          'If-Range': 'Wed, 21 Oct 2015 07:28:00 GMT',
+          'If-Range': fileDate.toUTCString(),
         },
       })
 
@@ -1337,6 +1402,8 @@ describe('createFileResponse()', () => {
 
       assert.equal(response.status, 200)
       assert.equal(await response.text(), '0123456789')
+      assert.equal(response.headers.get('Last-Modified'), null)
+      assert.equal(response.headers.get('Content-Range'), null)
     })
 
     it('returns 304 (Not Modified) with If-None-Match + If-Range when If-None-Match matches', async () => {

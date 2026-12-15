@@ -36,9 +36,11 @@ describe('lazy frame routes', () => {
     )
     let setCookie = toggleResponse.headers.get('Set-Cookie')
 
+    assert.equal(toggleResponse.status, 303)
+    assert.equal(toggleResponse.headers.get('Location'), routes.home.href())
     assert.ok(setCookie)
 
-    let headers = { Cookie: setCookie.slice(0, setCookie.indexOf(';')) }
+    let headers = { Cookie: setCookie.split(';', 1)[0] }
     let homeResponse = await router.fetch(
       new Request(`http://localhost${routes.home.href()}`, { headers }),
     )

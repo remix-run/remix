@@ -811,150 +811,32 @@ describe('anchor page scrolling', () => {
 
   it('keeps a surface aligned inside a transformed ancestor while the page scrolls', async (t) => {
     let { target, floating } = createAnchorFixture(t, 'transform: translateZ(0)')
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('keeps a transformed surface at the viewport padding as its anchor crosses the top edge', async (t) => {
     let { target, floating } = createAnchorFixture(t, 'transform: translateZ(0)')
-
-    await scrollPage(t, 100, 150)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    let anchorDocumentBottom = target.getBoundingClientRect().bottom + window.scrollY
-    let viewportPadding = 16
-    let anchorBottomsWhileScrollingUp = [
-      28,
-      // Cross the panel's docking threshold.
-      viewportPadding + 1,
-      viewportPadding,
-      viewportPadding - 1,
-      // Cross the viewport's top edge, then continue offscreen.
-      1,
-      0,
-      -1,
-      -12,
-    ]
-    for (let anchorBottom of [
-      ...anchorBottomsWhileScrollingUp,
-      ...anchorBottomsWhileScrollingUp.toReversed(),
-    ]) {
-      await scrollPage(t, 100, anchorDocumentBottom - anchorBottom)
-      await t.waitFor(() => {
-        expect(target.getBoundingClientRect().bottom).toBe(anchorBottom)
-        expect(floating.getBoundingClientRect().top).toBe(Math.max(viewportPadding, anchorBottom))
-        expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-        expect(floating.offsetHeight).toBe(80)
-        expect(floating.dataset.anchorPlacement).toBe('bottom-start')
-      })
-    }
+    await assertStaysDockedAtTopPadding(t, target, floating)
   })
 
   it('keeps a viewport-fixed surface at the padding as its anchor crosses the top edge', async (t) => {
     let { target, floating } = createAnchorFixture(t, '')
-
-    await scrollPage(t, 100, 150)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    let anchorDocumentBottom = target.getBoundingClientRect().bottom + window.scrollY
-    let viewportPadding = 16
-    let anchorBottomsWhileScrollingUp = [
-      28,
-      // Cross the panel's docking threshold.
-      viewportPadding + 1,
-      viewportPadding,
-      viewportPadding - 1,
-      // Cross the viewport's top edge, then continue offscreen.
-      1,
-      0,
-      -1,
-      -12,
-    ]
-    for (let anchorBottom of [
-      ...anchorBottomsWhileScrollingUp,
-      ...anchorBottomsWhileScrollingUp.toReversed(),
-    ]) {
-      await scrollPage(t, 100, anchorDocumentBottom - anchorBottom)
-      await t.waitFor(() => {
-        expect(target.getBoundingClientRect().bottom).toBe(anchorBottom)
-        expect(floating.getBoundingClientRect().top).toBe(Math.max(viewportPadding, anchorBottom))
-        expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-        expect(floating.offsetHeight).toBe(80)
-        expect(floating.dataset.anchorPlacement).toBe('bottom-start')
-      })
-    }
+    await assertStaysDockedAtTopPadding(t, target, floating)
   })
 
   it('keeps a surface aligned inside a filtered ancestor', async (t) => {
     let { target, floating } = createAnchorFixture(t, 'filter: blur(0px)')
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('keeps a surface aligned inside paint containment while the page scrolls', async (t) => {
     let { target, floating } = createAnchorFixture(t, 'contain: paint')
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('keeps a surface aligned inside layout containment', async (t) => {
     let { target, floating } = createAnchorFixture(t, 'contain: layout')
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('preserves viewport positioning inside an inline-size query container', async (t) => {
@@ -962,41 +844,13 @@ describe('anchor page scrolling', () => {
       t,
       'container-type: inline-size; margin: 100px 0 0 50px',
     )
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('preserves viewport positioning inside an ordinary shadow host', async (t) => {
     let { container, target, floating } = createAnchorFixture(t, 'margin: 100px 0 0 50px')
     container.attachShadow({ mode: 'open' }).append(target, floating)
-
-    await scrollPage(t, 50, 100)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
-
-    await scrollPage(t, 100, 150)
-    await t.waitFor(() => {
-      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-      expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
-    })
+    await assertAlignedWhileScrolling(t, target, floating)
   })
 
   it('keeps a manually slotted surface at the padding as its anchor crosses the top edge', async (t) => {
@@ -1007,38 +861,7 @@ describe('anchor page scrolling', () => {
     })
     host.append(target, floating)
     slot.assign(target, floating)
-
-    await scrollPage(t, 100, 150)
-    let cleanup = anchor(floating, target, { placement: 'bottom-start' })
-    t.after(cleanup)
-
-    let anchorDocumentBottom = target.getBoundingClientRect().bottom + window.scrollY
-    let viewportPadding = 16
-    let anchorBottomsWhileScrollingUp = [
-      28,
-      // Cross the panel's docking threshold.
-      viewportPadding + 1,
-      viewportPadding,
-      viewportPadding - 1,
-      // Cross the viewport's top edge, then continue offscreen.
-      1,
-      0,
-      -1,
-      -12,
-    ]
-    for (let anchorBottom of [
-      ...anchorBottomsWhileScrollingUp,
-      ...anchorBottomsWhileScrollingUp.toReversed(),
-    ]) {
-      await scrollPage(t, 100, anchorDocumentBottom - anchorBottom)
-      await t.waitFor(() => {
-        expect(target.getBoundingClientRect().bottom).toBe(anchorBottom)
-        expect(floating.getBoundingClientRect().top).toBe(Math.max(viewportPadding, anchorBottom))
-        expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
-        expect(floating.offsetHeight).toBe(80)
-        expect(floating.dataset.anchorPlacement).toBe('bottom-start')
-      })
-    }
+    await assertStaysDockedAtTopPadding(t, target, floating)
   })
 
   it('tracks its anchor when ancestor containment is added and removed while attached', async (t) => {
@@ -1518,6 +1341,61 @@ function createSlottedContainer(t: TestContext, container: HTMLElement, options:
   root.append(container)
   t.after(() => host.remove())
   return { host, slot }
+}
+
+async function assertAlignedWhileScrolling(
+  t: TestContext,
+  target: HTMLElement,
+  floating: HTMLElement,
+) {
+  await scrollPage(t, 50, 100)
+  let cleanup = anchor(floating, target, { placement: 'bottom-start' })
+  t.after(cleanup)
+
+  await t.waitFor(() => {
+    expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
+    expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
+  })
+
+  await scrollPage(t, 100, 150)
+  await t.waitFor(() => {
+    expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
+    expect(floating.getBoundingClientRect().top).toBe(target.getBoundingClientRect().bottom)
+  })
+}
+
+async function assertStaysDockedAtTopPadding(
+  t: TestContext,
+  target: HTMLElement,
+  floating: HTMLElement,
+) {
+  await scrollPage(t, 100, 150)
+  let cleanup = anchor(floating, target, { placement: 'bottom-start' })
+  t.after(cleanup)
+
+  let anchorDocumentBottom = target.getBoundingClientRect().bottom + window.scrollY
+  let viewportPadding = 16
+  let anchorBottomsWhileScrollingUp = [
+    28,
+    viewportPadding + 1,
+    viewportPadding,
+    viewportPadding - 1,
+    0,
+    -12,
+  ]
+  for (let anchorBottom of [
+    ...anchorBottomsWhileScrollingUp,
+    ...anchorBottomsWhileScrollingUp.toReversed(),
+  ]) {
+    await scrollPage(t, 100, anchorDocumentBottom - anchorBottom)
+    await t.waitFor(() => {
+      expect(target.getBoundingClientRect().bottom).toBe(anchorBottom)
+      expect(floating.getBoundingClientRect().top).toBe(Math.max(viewportPadding, anchorBottom))
+      expect(floating.getBoundingClientRect().left).toBe(target.getBoundingClientRect().left)
+      expect(floating.offsetHeight).toBe(80)
+      expect(floating.dataset.anchorPlacement).toBe('bottom-start')
+    })
+  }
 }
 
 async function scrollPage(t: TestContext, left: number, top: number) {

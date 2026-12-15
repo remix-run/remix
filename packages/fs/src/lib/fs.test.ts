@@ -3,100 +3,97 @@ import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { beforeEach, afterEach, describe, it } from '@remix-run/test'
+import { afterEach, beforeEach, describe, it } from '@remix-run/test'
 
 import { openLazyFile, writeFile } from './fs.ts'
 
-describe('openLazyFile', () => {
-  let tmpDir: string
+let tmpDir: string
 
-  beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-test-'))
-  })
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-test-'))
+})
 
-  afterEach(() => {
-    if (tmpDir) {
-      fs.rmSync(tmpDir, { recursive: true, force: true })
-    }
-  })
-
-  function createTestFile(filename: string, content: string = 'test content'): string {
-    let filePath = path.join(tmpDir, filename)
-    let dir = path.dirname(filePath)
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true })
-    }
-    fs.writeFileSync(filePath, content)
-    return filePath
+afterEach(() => {
+  if (tmpDir) {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
 
-  it('opens a file and reads content', async () => {
-    let filePath = createTestFile('test.txt', 'hello world')
+function createTestFile(filename: string, content: string | Uint8Array = 'test content'): string {
+  let filePath = path.join(tmpDir, filename)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(filePath, content)
+  return filePath
+}
 
-    let lazyFile = openLazyFile(filePath)
+function createPatternedBytes(size: number): Uint8Array {
+  let bytes = new Uint8Array(size)
+  for (let i = 0; i < size; i++) {
+    bytes[i] = (i * 31 + (i >> 8)) & 0xff
+  }
+  return bytes
+}
 
-    assert.equal(lazyFile.name, filePath)
-    assert.equal(lazyFile.size, 11)
-    assert.equal(await lazyFile.text(), 'hello world')
-  })
-
-  it('sets MIME type based on file extension', () => {
+describe('openLazyFile', () => {
+  it('opens a file with inferred metadata and reads content', async () => {
+    let txtPath = createTestFile('test.txt', 'hello world')
     let htmlPath = createTestFile('test.html', '<html></html>')
     let jsonPath = createTestFile('test.json', '{}')
-    let txtPath = createTestFile('test.txt', 'text')
+    let unknownPath = createTestFile('test.unknownext', 'raw')
+    let stats = fs.statSync(txtPath)
+
+    let lazyFile = openLazyFile(txtPath)
+
+    assert.equal(lazyFile.name, txtPath)
+    assert.equal(lazyFile.size, 11)
+    assert.equal(lazyFile.type, 'text/plain')
+    assert.equal(lazyFile.lastModified, stats.mtimeMs)
+    assert.equal(await lazyFile.text(), 'hello world')
+    assert.deepEqual(
+      new Uint8Array(await lazyFile.arrayBuffer()),
+      new TextEncoder().encode('hello world'),
+    )
 
     assert.equal(openLazyFile(htmlPath).type, 'text/html')
     assert.equal(openLazyFile(jsonPath).type, 'application/json')
-    assert.equal(openLazyFile(txtPath).type, 'text/plain')
+    assert.equal(openLazyFile(unknownPath).type, '')
   })
 
-  it('sets lastModified from file stats', () => {
+  it('overrides metadata via options', () => {
     let filePath = createTestFile('test.txt', 'content')
-    let stats = fs.statSync(filePath)
+    let customTime = 1_700_000_000_000
 
-    let lazyFile = openLazyFile(filePath)
-
-    assert.equal(lazyFile.lastModified, stats.mtimeMs)
-  })
-
-  it('overrides file name with options.name', () => {
-    let filePath = createTestFile('test.txt', 'content')
-
-    let lazyFile = openLazyFile(filePath, { name: 'custom.txt' })
+    let lazyFile = openLazyFile(filePath, {
+      name: 'custom.txt',
+      type: 'application/custom',
+      lastModified: customTime,
+    })
 
     assert.equal(lazyFile.name, 'custom.txt')
-  })
-
-  it('overrides MIME type with options.type', () => {
-    let filePath = createTestFile('test.txt', 'content')
-
-    let lazyFile = openLazyFile(filePath, { type: 'application/custom' })
-
     assert.equal(lazyFile.type, 'application/custom')
-  })
-
-  it('overrides lastModified with options.lastModified', () => {
-    let filePath = createTestFile('test.txt', 'content')
-    let customTime = Date.now() - 1000000
-
-    let lazyFile = openLazyFile(filePath, { lastModified: customTime })
-
     assert.equal(lazyFile.lastModified, customTime)
   })
 
-  it('reads file as ArrayBuffer', async () => {
-    let filePath = createTestFile('test.txt', 'hello')
-
+  it('streams byte ranges via slice()', async () => {
+    let filePath = createTestFile('range.txt', '0123456789abcdef')
     let lazyFile = openLazyFile(filePath)
-    let buffer = await lazyFile.arrayBuffer()
 
-    assert.equal(buffer.byteLength, 5)
-    assert.equal(new TextDecoder().decode(buffer), 'hello')
+    assert.equal(await lazyFile.slice(0, 5).text(), '01234')
+    assert.equal(await lazyFile.slice(5, 10).text(), '56789')
+    assert.equal(await lazyFile.slice(10).text(), 'abcdef')
   })
 
-  it('streams file content', async () => {
-    let filePath = createTestFile('test.txt', 'streaming content')
+  it('handles empty files', async () => {
+    let filePath = createTestFile('empty.txt', '')
+    let lazyFile = openLazyFile(filePath)
 
+    assert.equal(lazyFile.size, 0)
+    assert.equal(await lazyFile.text(), '')
+  })
+
+  it('streams multi-chunk files in exact byte order', async () => {
+    let expected = createPatternedBytes(150_000)
+    let filePath = createTestFile('large.bin', expected)
     let lazyFile = openLazyFile(filePath)
     let chunks: Uint8Array[] = []
 
@@ -104,14 +101,9 @@ describe('openLazyFile', () => {
       chunks.push(chunk)
     }
 
-    let combined = new Uint8Array(chunks.reduce((acc, chunk) => acc + chunk.length, 0))
-    let offset = 0
-    for (let chunk of chunks) {
-      combined.set(chunk, offset)
-      offset += chunk.length
-    }
-
-    assert.equal(new TextDecoder().decode(combined), 'streaming content')
+    assert.equal(lazyFile.size, expected.byteLength)
+    assert.ok(chunks.length > 1)
+    assert.deepEqual(new Uint8Array(Buffer.concat(chunks)), expected)
   })
 
   it('closes the file when a stream is canceled after a partial read', async (t) => {
@@ -142,18 +134,8 @@ describe('openLazyFile', () => {
     assert.equal((await reader.read()).done, true)
   })
 
-  it('handles empty files', async () => {
-    let filePath = createTestFile('empty.txt', '')
-
-    let lazyFile = openLazyFile(filePath)
-
-    assert.equal(lazyFile.size, 0)
-    assert.equal(await lazyFile.text(), '')
-  })
-
   it('handles empty slices as empty content', async () => {
     let filePath = createTestFile('test.txt', 'hello world')
-
     let lazyFile = openLazyFile(filePath)
 
     assert.equal(await lazyFile.slice(0, 0).text(), '')
@@ -161,145 +143,77 @@ describe('openLazyFile', () => {
     assert.equal(await lazyFile.slice(8, 2).text(), '')
     assert.equal(await lazyFile.slice(lazyFile.size).text(), '')
     assert.equal(await lazyFile.slice(0, 5).text(), 'hello')
+
+    let emptyPath = createTestFile('empty.txt', '')
+    assert.equal(await openLazyFile(emptyPath).slice().text(), '')
   })
 
-  it('handles a slice of an empty file', async () => {
-    let filePath = createTestFile('empty.txt', '')
-
-    let lazyFile = openLazyFile(filePath)
-
-    assert.equal(await lazyFile.slice().text(), '')
-  })
-
-  it('handles large files', async () => {
-    let largeContent = 'x'.repeat(10000)
-    let filePath = createTestFile('large.txt', largeContent)
-
-    let lazyFile = openLazyFile(filePath)
-
-    assert.equal(lazyFile.size, 10000)
-    assert.equal(await lazyFile.text(), largeContent)
-  })
-
-  it('throws error for non-existent files', () => {
+  it('throws for non-existent paths and directories', () => {
     let nonExistentPath = path.join(tmpDir, 'nonexistent.txt')
-
     assert.throws(
       () => openLazyFile(nonExistentPath),
-      (error: Error) => error.message.includes('ENOENT'),
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
     )
-  })
 
-  it('throws error when opening a directory', () => {
     let dirPath = path.join(tmpDir, 'testdir')
     fs.mkdirSync(dirPath)
-
     assert.throws(
       () => openLazyFile(dirPath),
-      (error: Error) => error.message.includes('is not a file'),
+      (error: Error) => error.message === `Path "${dirPath}" is not a file`,
     )
   })
 })
 
 describe('writeFile', () => {
-  let tmpDir: string
-
-  beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-test-'))
-  })
-
-  afterEach(() => {
-    if (tmpDir) {
-      fs.rmSync(tmpDir, { recursive: true, force: true })
-    }
-  })
-
-  it('writes file to a path', async () => {
-    let sourcePath = path.join(tmpDir, 'source.txt')
-    let destPath = path.join(tmpDir, 'dest.txt')
-    fs.writeFileSync(sourcePath, 'test content')
-
+  it('writes to a path, file descriptor, and FileHandle', async () => {
+    let sourcePath = createTestFile('source.txt', 'test content')
     let lazyFile = openLazyFile(sourcePath)
-    await writeFile(destPath, lazyFile)
 
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), 'test content')
-  })
+    let pathDest = path.join(tmpDir, 'path-dest.txt')
+    await writeFile(pathDest, lazyFile)
+    assert.equal(fs.readFileSync(pathDest, 'utf-8'), 'test content')
 
-  it('writes file using a file descriptor', async () => {
-    let sourcePath = path.join(tmpDir, 'source.txt')
-    let destPath = path.join(tmpDir, 'dest.txt')
-    fs.writeFileSync(sourcePath, 'test content')
-
-    let lazyFile = openLazyFile(sourcePath)
-    let fd = fs.openSync(destPath, 'w')
-
+    let fdDest = path.join(tmpDir, 'fd-dest.txt')
+    let fd = fs.openSync(fdDest, 'w')
     await writeFile(fd, lazyFile)
-    // Note: fd is automatically closed by the write stream
+    assert.equal(fs.readFileSync(fdDest, 'utf-8'), 'test content')
 
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), 'test content')
-  })
-
-  it('writes file using a FileHandle', async () => {
-    let sourcePath = path.join(tmpDir, 'source.txt')
-    let destPath = path.join(tmpDir, 'dest.txt')
-    fs.writeFileSync(sourcePath, 'test content')
-
-    let lazyFile = openLazyFile(sourcePath)
-    let handle = await fsp.open(destPath, 'w')
-
-    await writeFile(handle, lazyFile)
+    let handleDest = path.join(tmpDir, 'handle-dest.txt')
+    let handle = await fsp.open(handleDest, 'w')
+    await writeFile(handle, new Blob(['from blob']))
     await handle.close()
-
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), 'test content')
+    assert.equal(fs.readFileSync(handleDest, 'utf-8'), 'from blob')
   })
 
-  it('writes empty files', async () => {
-    let sourcePath = path.join(tmpDir, 'empty.txt')
-    let destPath = path.join(tmpDir, 'dest.txt')
-    fs.writeFileSync(sourcePath, '')
+  it('writes empty and binary files without corruption', async () => {
+    let emptyDest = path.join(tmpDir, 'empty.dat')
+    await writeFile(emptyDest, new Blob([]))
+    assert.equal(fs.readFileSync(emptyDest).byteLength, 0)
 
-    let lazyFile = openLazyFile(sourcePath)
-    await writeFile(destPath, lazyFile)
-
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), '')
+    let binaryData = new Uint8Array([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd])
+    let sourcePath = createTestFile('binary.dat', binaryData)
+    let binaryDest = path.join(tmpDir, 'dest.dat')
+    await writeFile(binaryDest, openLazyFile(sourcePath))
+    assert.deepEqual(new Uint8Array(fs.readFileSync(binaryDest)), binaryData)
   })
 
-  it('writes large files', async () => {
-    let largeContent = 'x'.repeat(100000)
-    let sourcePath = path.join(tmpDir, 'large.txt')
-    let destPath = path.join(tmpDir, 'dest.txt')
-    fs.writeFileSync(sourcePath, largeContent)
+  it('writes multi-chunk files with backpressure in exact byte order', async () => {
+    let expected = createPatternedBytes(150_000)
+    let sourcePath = createTestFile('large.bin', expected)
+    let destPath = path.join(tmpDir, 'large-dest.bin')
 
-    let lazyFile = openLazyFile(sourcePath)
-    await writeFile(destPath, lazyFile)
+    await writeFile(destPath, openLazyFile(sourcePath))
 
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), largeContent)
+    assert.deepEqual(new Uint8Array(fs.readFileSync(destPath)), expected)
   })
 
-  it('creates parent directories when writing to path', async () => {
-    let sourcePath = path.join(tmpDir, 'source.txt')
-    let destPath = path.join(tmpDir, 'nested', 'dir', 'dest.txt')
-    fs.writeFileSync(sourcePath, 'content')
-    fs.mkdirSync(path.dirname(destPath), { recursive: true })
+  it('rejects when destination parent directory does not exist', async () => {
+    let destPath = path.join(tmpDir, 'missing', 'dir', 'dest.txt')
 
-    let lazyFile = openLazyFile(sourcePath)
-    await writeFile(destPath, lazyFile)
-
-    assert.ok(fs.existsSync(destPath))
-    assert.equal(fs.readFileSync(destPath, 'utf-8'), 'content')
-  })
-
-  it('preserves file content exactly', async () => {
-    let binaryData = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0xfd])
-    let sourcePath = path.join(tmpDir, 'binary.dat')
-    let destPath = path.join(tmpDir, 'dest.dat')
-    fs.writeFileSync(sourcePath, binaryData)
-
-    let lazyFile = openLazyFile(sourcePath)
-    await writeFile(destPath, lazyFile)
-
-    let written = fs.readFileSync(destPath)
-    assert.deepEqual(written, binaryData)
+    await assert.rejects(
+      () => writeFile(destPath, new Blob(['content'])),
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    )
   })
 
   it('rejects when the source stream fails', async () => {
@@ -309,14 +223,20 @@ describe('writeFile', () => {
       () =>
         writeFile(destPath, {
           stream() {
+            let sent = false
             return new ReadableStream({
-              start(controller) {
-                controller.error(new Error('stream failed'))
+              pull(controller) {
+                if (!sent) {
+                  sent = true
+                  controller.enqueue(new Uint8Array([1, 2, 3]))
+                } else {
+                  controller.error(new Error('stream failed'))
+                }
               },
             })
           },
         }),
-      /stream failed/,
+      (error: Error) => error.message === 'stream failed',
     )
   })
 })

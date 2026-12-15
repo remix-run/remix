@@ -1,14 +1,14 @@
-import * as assert from 'node:assert/strict'
+import * as assert from '@remix-run/assert'
+import { describe, it } from '@remix-run/test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, it } from 'node:test'
 
 import { createAssetsComponentHmrLoader, createServerComponentHmrModuleHooks } from './loaders.ts'
 
 describe('component-hmr module loading', () => {
-  it('transforms browser modules with an asset loader', async () => {
+  it('transforms browser modules with an asset loader', async (t) => {
     let fixture = await createFixture({
       'node_modules/remix/package.json': JSON.stringify({
         exports: {
@@ -21,33 +21,41 @@ describe('component-hmr module loading', () => {
       'node_modules/remix/component/dev/refresh.js': 'export {}',
       'node_modules/remix/component-hmr/runtime/browser.js': 'export {}',
     })
+    t.after(fixture.close)
 
-    try {
-      let loader = createAssetsComponentHmrLoader()
-      let result = loader(
-        pathToFileURL(fixture.entryPath).href,
-        {
-          conditions: ['browser', 'import', 'module', 'default'],
-          format: 'module',
-          importAttributes: {},
-          moduleUrl: '/assets/app/Counter.tsx',
-        },
-        () => ({
-          format: 'module',
-          source: componentSource,
-        }),
-      )
+    let loader = createAssetsComponentHmrLoader()
+    let existingMap = Buffer.from(
+      JSON.stringify({ version: 3, sources: [], mappings: '' }),
+    ).toString('base64')
+    let result = loader(
+      pathToFileURL(fixture.entryPath).href,
+      {
+        conditions: ['browser', 'import', 'module', 'default'],
+        format: 'module',
+        importAttributes: {},
+        moduleUrl: '/assets/app/Counter.tsx',
+      },
+      () => ({
+        format: 'module',
+        source: new TextEncoder().encode(
+          `${componentSource}\n//# sourceMappingURL=data:application/json;base64,${existingMap}`,
+        ),
+      }),
+    )
 
-      assert.equal(result.format, 'module')
-      let source = getStringSource(result)
-      assert.match(source, /from "remix\/component-hmr\/runtime\/browser"/)
-      assert.match(source, /from "remix\/component\/dev\/refresh"/)
-    } finally {
-      await fixture.close()
-    }
+    assert.equal(result.format, 'module')
+    let source = getStringSource(result)
+    assert.match(source, /from "remix\/component-hmr\/runtime\/browser"/)
+    assert.match(source, /from "remix\/component\/dev\/refresh"/)
+    let sourceMaps = [
+      ...source.matchAll(/\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)/g),
+    ]
+    assert.equal(sourceMaps.length, 1)
+    let decodedMap = JSON.parse(Buffer.from(sourceMaps[0][1], 'base64').toString('utf8'))
+    assert.deepEqual(decodedMap.sources, ['/assets/app/Counter.tsx'])
   })
 
-  it('falls back to lower-level browser imports during load', async () => {
+  it('falls back to lower-level browser imports during load', async (t) => {
     let fixture = await createFixture({
       'node_modules/remix/package.json': JSON.stringify({
         exports: {
@@ -73,32 +81,29 @@ describe('component-hmr module loading', () => {
       }),
       'node_modules/@remix-run/component-hmr/runtime/browser.js': 'export {}',
     })
+    t.after(fixture.close)
 
-    try {
-      let loader = createAssetsComponentHmrLoader()
-      let result = loader(
-        pathToFileURL(fixture.entryPath).href,
-        {
-          conditions: ['browser', 'import', 'module', 'default'],
-          format: 'module',
-          importAttributes: {},
-          moduleUrl: '/assets/app/Counter.tsx',
-        },
-        () => ({
-          format: 'module',
-          source: componentSource,
-        }),
-      )
+    let loader = createAssetsComponentHmrLoader()
+    let result = loader(
+      pathToFileURL(fixture.entryPath).href,
+      {
+        conditions: ['browser', 'import', 'module', 'default'],
+        format: 'module',
+        importAttributes: {},
+        moduleUrl: '/assets/app/Counter.tsx',
+      },
+      () => ({
+        format: 'module',
+        source: componentSource,
+      }),
+    )
 
-      let source = getStringSource(result)
-      assert.match(source, /from "@remix-run\/component-hmr\/runtime\/browser"/)
-      assert.match(source, /from "@remix-run\/component\/dev\/refresh"/)
-    } finally {
-      await fixture.close()
-    }
+    let source = getStringSource(result)
+    assert.match(source, /from "@remix-run\/component-hmr\/runtime\/browser"/)
+    assert.match(source, /from "@remix-run\/component\/dev\/refresh"/)
   })
 
-  it('transforms server modules', async () => {
+  it('transforms server modules and canonicalizes query-tagged URLs', async (t) => {
     let fixture = await createFixture({
       'node_modules/remix/package.json': JSON.stringify({
         exports: {
@@ -109,64 +114,108 @@ describe('component-hmr module loading', () => {
       }),
       'node_modules/remix/component-hmr/runtime/server.js': 'export {}',
     })
+    t.after(fixture.close)
 
-    try {
-      let hooks = createServerComponentHmrModuleHooks()
-      let result = hooks.load(
-        pathToFileURL(fixture.entryPath).href,
-        {
-          conditions: ['node', 'import', 'module', 'default'],
-          format: 'module',
-          importAttributes: {},
-        },
-        () => ({
-          format: 'module',
-          source: componentSource,
-        }),
-      )
+    let canonicalUrl = pathToFileURL(fixture.entryPath).href
+    let hooks = createServerComponentHmrModuleHooks()
+    let result = hooks.load(
+      `${canonicalUrl}?t=123#hash`,
+      {
+        conditions: ['node', 'import', 'module', 'default'],
+        format: 'module',
+        importAttributes: {},
+      },
+      () => ({
+        format: 'module',
+        source: componentSource,
+      }),
+    )
 
-      let source = getStringSource(result)
-      assert.match(source, /from "remix\/component-hmr\/runtime\/server"/)
-    } finally {
-      await fixture.close()
-    }
+    let source = getStringSource(result)
+    assert.match(source, /from "remix\/component-hmr\/runtime\/server"/)
+    assert.ok(source.includes(JSON.stringify(canonicalUrl)))
+    assert.equal(source.includes('?t=123'), false)
   })
 
-  it('detects a symlinked remix package during server loads', async () => {
+  it('detects a symlinked remix package during server loads', async (t) => {
     let fixture = await createFixture({})
+    t.after(fixture.close)
 
-    try {
-      await writeSymlinkedPackage(fixture.rootDir, 'remix', {
-        'package.json': JSON.stringify({
-          exports: {
-            './package.json': './package.json',
-            './component-hmr/runtime/server': './component-hmr/runtime/server.js',
-          },
-          name: 'remix',
-          type: 'module',
-        }),
-        'component-hmr/runtime/server.js': 'export {}',
-      })
-
-      let hooks = createServerComponentHmrModuleHooks()
-      let result = hooks.load(
-        pathToFileURL(fixture.entryPath).href,
-        {
-          conditions: ['node', 'import', 'module', 'default'],
-          format: 'module',
-          importAttributes: {},
+    await writeSymlinkedPackage(fixture.rootDir, 'remix', {
+      'package.json': JSON.stringify({
+        exports: {
+          './package.json': './package.json',
+          './component-hmr/runtime/server': './component-hmr/runtime/server.js',
         },
-        () => ({
-          format: 'module',
-          source: componentSource,
-        }),
-      )
+        name: 'remix',
+        type: 'module',
+      }),
+      'component-hmr/runtime/server.js': 'export {}',
+    })
 
-      let source = getStringSource(result)
-      assert.match(source, /from "remix\/component-hmr\/runtime\/server"/)
-    } finally {
-      await fixture.close()
+    let hooks = createServerComponentHmrModuleHooks()
+    let result = hooks.load(
+      pathToFileURL(fixture.entryPath).href,
+      {
+        conditions: ['node', 'import', 'module', 'default'],
+        format: 'module',
+        importAttributes: {},
+      },
+      () => ({
+        format: 'module',
+        source: componentSource,
+      }),
+    )
+
+    let source = getStringSource(result)
+    assert.match(source, /from "remix\/component-hmr\/runtime\/server"/)
+  })
+
+  it('skips non-file, node_modules, non-module, and unresolved modules', async (t) => {
+    let fixture = await createFixture({
+      'node_modules/remix/package.json': JSON.stringify({
+        exports: {},
+        name: 'remix',
+        type: 'module',
+      }),
+      'node_modules/@remix-run/component-hmr/package.json': JSON.stringify({
+        exports: {},
+        name: '@remix-run/component-hmr',
+        type: 'module',
+      }),
+    })
+    t.after(fixture.close)
+
+    let loader = createAssetsComponentHmrLoader()
+    let baseContext = {
+      conditions: ['browser', 'import', 'module', 'default'],
+      format: 'module',
+      importAttributes: {},
     }
+    let nextResult = { format: 'module', source: componentSource }
+
+    assert.equal(
+      loader('node:fs', baseContext, () => nextResult),
+      nextResult,
+    )
+    assert.equal(
+      loader(
+        pathToFileURL(path.join(fixture.rootDir, 'node_modules/pkg/Counter.tsx')).href,
+        baseContext,
+        () => nextResult,
+      ),
+      nextResult,
+    )
+    let cjsResult = { format: 'commonjs', source: componentSource }
+    assert.equal(
+      loader(pathToFileURL(fixture.entryPath).href, baseContext, () => cjsResult),
+      cjsResult,
+    )
+    // Neither remix nor @remix-run/component-hmr exposes the browser runtime export here.
+    assert.equal(
+      loader(pathToFileURL(fixture.entryPath).href, baseContext, () => nextResult),
+      nextResult,
+    )
   })
 })
 

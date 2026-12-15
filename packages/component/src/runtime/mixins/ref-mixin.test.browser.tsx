@@ -122,6 +122,36 @@ describe('ref mixin', () => {
 
     expect(events).toEqual(['insert', 'task'])
   })
+
+  it('calls ref only once across component updates', () => {
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    let capturedUpdate = () => {}
+    let refCalls = 0
+
+    function App(handle: Handle) {
+      capturedUpdate = () => handle.update()
+      return () => (
+        <div
+          mix={[
+            ref(() => {
+              refCalls++
+            }),
+          ]}
+        >
+          Hello, world!
+        </div>
+      )
+    }
+
+    root.render(<App />)
+    root.flush()
+    expect(refCalls).toBe(1)
+
+    capturedUpdate()
+    root.flush()
+    expect(refCalls).toBe(1)
+  })
 })
 
 const _infersNodeType = (
