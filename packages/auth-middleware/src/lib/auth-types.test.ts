@@ -14,9 +14,10 @@ import { Auth, auth, type AuthState, type GoodAuth } from './auth.ts'
 import { requireAuth } from './require-auth.ts'
 import { createAPIAuthScheme } from './schemes/api-key.ts'
 import { createBearerTokenAuthScheme } from './schemes/bearer.ts'
+import { createSessionAuthScheme } from './schemes/session.ts'
 
-type IsEqual<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+type IsEqual<a, b> =
+  (<t>() => t extends a ? 1 : 2) extends <t>() => t extends b ? 1 : 2 ? true : false
 
 function expectTypeEquality<_check extends true>() {}
 
@@ -34,10 +35,24 @@ const partnerKey = createAPIAuthScheme({
   },
 })
 
-type APIIdentity = { kind: 'bearer'; id: string } | { kind: 'api-key'; id: number }
+const sessionScheme = createSessionAuthScheme({
+  read(session): { userId: string } | null {
+    let value = session.get('auth')
+    return value != null ? (value as { userId: string }) : null
+  },
+  verify(value) {
+    expectTypeEquality<IsEqual<typeof value, { userId: string }>>()
+    return { kind: 'session' as const, id: value.userId }
+  },
+})
 
-const typedAuth = auth<[typeof personalAccessToken, typeof partnerKey]>({
-  schemes: [personalAccessToken, partnerKey],
+type APIIdentity =
+  | { kind: 'bearer'; id: string }
+  | { kind: 'api-key'; id: number }
+  | { kind: 'session'; id: string }
+
+const typedAuth = auth({
+  schemes: [personalAccessToken, partnerKey, sessionScheme],
 })
 
 const routes = route({
@@ -54,14 +69,13 @@ const protectedMiddleware = createMiddleware(requireAuth<APIIdentity>())
 type AppContext = MiddlewareContext<typeof routerMiddleware>
 type ProtectedAppContext = MiddlewareContext<typeof protectedMiddleware, AppContext>
 
-type AuthContext = MiddlewareContext<typeof routerMiddleware>
-
 const router = createRouter({ middleware: routerMiddleware })
 const fallbackRouter = createRouter()
 
 expectTypeEquality<IsEqual<typeof personalAccessToken.name, string>>()
 expectTypeEquality<IsEqual<typeof partnerKey.name, string>>()
-expectTypeEquality<IsEqual<GetContextValue<AuthContext, typeof Auth>, AuthState<APIIdentity>>>()
+expectTypeEquality<IsEqual<typeof sessionScheme.name, string>>()
+expectTypeEquality<IsEqual<GetContextValue<AppContext, typeof Auth>, AuthState<APIIdentity>>>()
 expectTypeEquality<
   IsEqual<GetContextValue<ProtectedAppContext, typeof Auth>, GoodAuth<APIIdentity>>
 >()
@@ -69,14 +83,10 @@ expectTypeEquality<
 router.get(routes.public, (context) => {
   let currentAuth = context.get(Auth)
   let directAuth = context.auth
-  let id: string = context.params.id
 
-  let authState: AuthState<APIIdentity> = currentAuth
-  let directAuthState: AuthState<APIIdentity> = directAuth
-
-  void id
-  void authState
-  void directAuthState
+  expectTypeEquality<IsEqual<typeof context.params.id, string>>()
+  expectTypeEquality<IsEqual<typeof currentAuth, AuthState<APIIdentity>>>()
+  expectTypeEquality<IsEqual<typeof directAuth, AuthState<APIIdentity>>>()
 
   // @ts-expect-error - auth must be narrowed before reading identity
   void currentAuth.identity
@@ -84,19 +94,13 @@ router.get(routes.public, (context) => {
   void directAuth.identity
 
   if (currentAuth.ok) {
-    let identity: APIIdentity = currentAuth.identity
-    let method: string = currentAuth.method
-
-    void identity
-    void method
+    expectTypeEquality<IsEqual<typeof currentAuth.identity, APIIdentity>>()
+    expectTypeEquality<IsEqual<typeof currentAuth.method, string>>()
   }
 
   if (directAuth.ok) {
-    let identity: APIIdentity = directAuth.identity
-    let method: string = directAuth.method
-
-    void identity
-    void method
+    expectTypeEquality<IsEqual<typeof directAuth.identity, APIIdentity>>()
+    expectTypeEquality<IsEqual<typeof directAuth.method, string>>()
   }
 
   return new Response('Public')
@@ -107,18 +111,12 @@ const privateAction = createAction(routes.private, {
   handler(context) {
     let currentAuth = context.get(Auth)
     let directAuth = context.auth
-    let id: string = context.params.id
 
-    let authState: GoodAuth<APIIdentity> = currentAuth
-    let directAuthState: GoodAuth<APIIdentity> = directAuth
-    let method: string = currentAuth.method
-    let directMethod: string = directAuth.method
-
-    void id
-    void authState
-    void directAuthState
-    void method
-    void directMethod
+    expectTypeEquality<IsEqual<typeof context.params.id, string>>()
+    expectTypeEquality<IsEqual<typeof currentAuth, GoodAuth<APIIdentity>>>()
+    expectTypeEquality<IsEqual<typeof directAuth, GoodAuth<APIIdentity>>>()
+    expectTypeEquality<IsEqual<typeof currentAuth.method, string>>()
+    expectTypeEquality<IsEqual<typeof directAuth.method, string>>()
 
     return new Response('Private')
   },
@@ -131,15 +129,10 @@ const adminController = createController(routes.admin, {
       let currentAuth = context.get(Auth)
       let directAuth = context.auth
 
-      let authState: GoodAuth<APIIdentity> = currentAuth
-      let directAuthState: GoodAuth<APIIdentity> = directAuth
-      let method: string = currentAuth.method
-      let directMethod: string = directAuth.method
-
-      void authState
-      void directAuthState
-      void method
-      void directMethod
+      expectTypeEquality<IsEqual<typeof currentAuth, GoodAuth<APIIdentity>>>()
+      expectTypeEquality<IsEqual<typeof directAuth, GoodAuth<APIIdentity>>>()
+      expectTypeEquality<IsEqual<typeof currentAuth.method, string>>()
+      expectTypeEquality<IsEqual<typeof directAuth.method, string>>()
 
       return new Response('Admin')
     },
@@ -148,30 +141,25 @@ const adminController = createController(routes.admin, {
 
 type SessionIdentity = { kind: 'session'; id: string }
 const sessionAuthMiddleware = createMiddleware(requireAuth<SessionIdentity>())
-type SessionAuthContext = MiddlewareContext<typeof sessionAuthMiddleware>
 
 const sessionAction = createAction('/session/:id', {
   middleware: sessionAuthMiddleware,
   handler(context) {
     let currentAuth = context.get(Auth)
     let directAuth = context.auth
-    let id: string = context.params.id
 
-    expectTypeEquality<IsEqual<typeof currentAuth, GoodAuth<{ kind: 'session'; id: string }>>>()
-    expectTypeEquality<IsEqual<typeof directAuth, GoodAuth<{ kind: 'session'; id: string }>>>()
+    expectTypeEquality<IsEqual<typeof context.params.id, string>>()
+    expectTypeEquality<IsEqual<typeof currentAuth, GoodAuth<SessionIdentity>>>()
+    expectTypeEquality<IsEqual<typeof directAuth, GoodAuth<SessionIdentity>>>()
     expectTypeEquality<IsEqual<typeof currentAuth.method, string>>()
     expectTypeEquality<IsEqual<typeof directAuth.method, string>>()
-
-    void id
 
     return new Response(directAuth.method)
   },
 })
 
 fallbackRouter.get('/session/:id', sessionAction)
-
 router.get(routes.private, privateAction)
-
 router.map(routes.admin, adminController)
 
 if (false as boolean) {
@@ -181,13 +169,6 @@ if (false as boolean) {
     return new Response(authState.method)
   })
 }
-
-void typedAuth
-void router
-void fallbackRouter
-void privateAction
-void adminController
-void sessionAction
 
 describe('auth middleware type inference', () => {
   it('propagates auth state into controller and action contracts', () => {})

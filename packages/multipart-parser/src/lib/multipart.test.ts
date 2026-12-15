@@ -4,12 +4,13 @@ import { promisify } from 'node:util'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { concat, createMultipartMessage } from '../../test/utils.ts'
+import { concat, createMultipartMessage, getRandomBytes } from '../../test/utils.ts'
 
 import {
   MultipartHeaderReader,
   MultipartParseError,
   MultipartParser,
+  MaxFileSizeExceededError,
   MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
@@ -217,7 +218,40 @@ describe('MultipartParser', () => {
   })
 })
 
-describe('parseMultipart', async () => {
+describe('parseMultipart', () => {
+  it('parses binary and near-boundary content identically at any chunk size', () => {
+    let binary = new Uint8Array(256 + 8192)
+    for (let i = 0; i < 256; i++) binary[i] = i
+    binary.set(getRandomBytes(8192), 256)
+    let nearBoundary = `has a near-boundary\r\n--${boundary.slice(0, -1)} in it`
+    let message = createMultipartMessage(boundary, {
+      field1: 'value1',
+      file1: { filename: 'a.bin', mediaType: 'application/octet-stream', content: binary },
+      empty: { filename: 'empty.txt', mediaType: 'text/plain', content: '' },
+      field2: nearBoundary,
+      file2: { filename: 'b.txt', mediaType: 'text/plain', content: 'hello world' },
+    })
+    let encoder = new TextEncoder()
+    let expected = [
+      { name: 'field1', filename: undefined, bytes: encoder.encode('value1') },
+      { name: 'file1', filename: 'a.bin', bytes: binary },
+      { name: 'empty', filename: 'empty.txt', bytes: new Uint8Array() },
+      { name: 'field2', filename: undefined, bytes: encoder.encode(nearBoundary) },
+      { name: 'file2', filename: 'b.txt', bytes: encoder.encode('hello world') },
+    ]
+
+    for (let chunkSize of [1, 7, 64, 4096, message.length]) {
+      let parts = Array.from(
+        parseMultipart(createChunkedIterable(message, chunkSize), { boundary }),
+      )
+      assert.deepEqual(
+        parts.map((part) => ({ name: part.name, filename: part.filename, bytes: part.bytes })),
+        expected,
+        `chunk size ${chunkSize}`,
+      )
+    }
+  })
+
   it('rejects invalid closing delimiter endings at every chunk split', () => {
     for (let ending of ['X', '\r', '\rX', '\n', ' \tX']) {
       let message = concat([
@@ -446,54 +480,39 @@ describe('parseMultipart', async () => {
     ])
   })
 
-  it('ignores a textual RFC 2046 preamble before the initial boundary', () => {
-    let preamble = new TextEncoder().encode('This is a MIME preamble.\r\n')
+  it('ignores a textual RFC 2046 preamble or leading CRLF before the initial boundary', () => {
     let message = createMultipartMessage(boundary, { field: 'hello' })
-    let body = new Uint8Array(preamble.length + message.length)
-    body.set(preamble, 0)
-    body.set(message, preamble.length)
 
-    let parts = Array.from(parseMultipart(body, { boundary }))
-    assert.equal(parts.length, 1)
-    assert.equal(parts[0].text, 'hello')
+    for (let prefix of ['This is a MIME preamble.\r\n', '\r\n']) {
+      let body = concat([new TextEncoder().encode(prefix), message])
+      let parts = Array.from(parseMultipart(body, { boundary }))
+      assert.deepEqual(
+        parts.map((part) => part.text),
+        ['hello'],
+      )
+    }
+
+    let chunkedBody = concat([new TextEncoder().encode('This is a MIME preamble.\r\n'), message])
+    let chunkedParts = Array.from(
+      parseMultipart(createChunkedIterable(chunkedBody, 3), { boundary }),
+    )
+    assert.deepEqual(
+      chunkedParts.map((part) => part.text),
+      ['hello'],
+    )
   })
 
   it('ignores boundary text at a chunk edge in the middle of a preamble line', () => {
     let firstChunk = new TextEncoder().encode(`some preamble text x--${boundary}\r`)
-    let preambleEnd = new TextEncoder().encode('\nX-Preamble: should be ignored\r\n')
-    let message = createMultipartMessage(boundary, { field: 'hello' })
-    let secondChunk = new Uint8Array(preambleEnd.length + message.length)
-    secondChunk.set(preambleEnd, 0)
-    secondChunk.set(message, preambleEnd.length)
+    let secondChunk = concat([
+      new TextEncoder().encode('\nX-Preamble: should be ignored\r\n'),
+      createMultipartMessage(boundary, { field: 'hello' }),
+    ])
 
     let parts = Array.from(parseMultipart([firstChunk, secondChunk], { boundary }))
     assert.equal(parts.length, 1)
     assert.equal(parts[0].headers['x-preamble'], undefined)
     assert.equal(parts[0].name, 'field')
-    assert.equal(parts[0].text, 'hello')
-  })
-
-  it('ignores a leading CRLF before the initial boundary', () => {
-    let preamble = new TextEncoder().encode('\r\n')
-    let message = createMultipartMessage(boundary, { field: 'hello' })
-    let body = new Uint8Array(preamble.length + message.length)
-    body.set(preamble, 0)
-    body.set(message, preamble.length)
-
-    let parts = Array.from(parseMultipart(body, { boundary }))
-    assert.equal(parts.length, 1)
-    assert.equal(parts[0].text, 'hello')
-  })
-
-  it('finds an opening boundary split across chunks after a preamble', () => {
-    let preamble = new TextEncoder().encode('This is a MIME preamble.\r\n')
-    let message = createMultipartMessage(boundary, { field: 'hello' })
-    let body = new Uint8Array(preamble.length + message.length)
-    body.set(preamble, 0)
-    body.set(message, preamble.length)
-
-    let parts = Array.from(parseMultipart(createChunkedIterable(body, 3), { boundary }))
-    assert.equal(parts.length, 1)
     assert.equal(parts[0].text, 'hello')
   })
 
@@ -518,31 +537,76 @@ describe('parseMultipart', async () => {
     }
   })
 
-  it('throws when the number of parts exceeds maxParts', () => {
-    let message = createMultipartMessage(boundary, {
-      field1: 'value1',
-      field2: 'value2',
-      field3: 'value3',
-    })
-
-    assert.throws(() => {
-      Array.from(parseMultipart(message, { boundary, maxParts: 2 }))
-    }, MaxPartsExceededError)
-  })
-
-  it('throws when aggregate content size exceeds maxTotalSize for iterable input', () => {
+  it('enforces maxFileSize at the exact byte boundary', () => {
     let message = createMultipartMessage(boundary, {
       field1: 'hello',
       field2: 'world',
     })
 
+    let parts = Array.from(
+      parseMultipart(createChunkedIterable(message, 7), { boundary, maxFileSize: 5 }),
+    )
+    assert.deepEqual(
+      parts.map((part) => part.text),
+      ['hello', 'world'],
+    )
+
+    assert.throws(() => {
+      Array.from(parseMultipart(createChunkedIterable(message, 7), { boundary, maxFileSize: 4 }))
+    }, MaxFileSizeExceededError)
+  })
+
+  it('enforces maxParts at the exact part count boundary', () => {
+    let twoParts = createMultipartMessage(boundary, {
+      field1: 'value1',
+      field2: 'value2',
+    })
+    let threeParts = createMultipartMessage(boundary, {
+      field1: 'value1',
+      field2: 'value2',
+      field3: 'value3',
+    })
+
+    assert.equal(Array.from(parseMultipart(twoParts, { boundary, maxParts: 2 })).length, 2)
+    assert.throws(() => {
+      Array.from(parseMultipart(threeParts, { boundary, maxParts: 2 }))
+    }, MaxPartsExceededError)
+  })
+
+  it('enforces maxTotalSize at the exact byte boundary for iterable input', () => {
+    let message = createMultipartMessage(boundary, {
+      field1: 'hello',
+      field2: 'world',
+    })
+
+    let parts = Array.from(
+      parseMultipart(createChunkedIterable(message, 7), { boundary, maxTotalSize: 10 }),
+    )
+    assert.deepEqual(
+      parts.map((part) => part.text),
+      ['hello', 'world'],
+    )
+
     assert.throws(() => {
       Array.from(parseMultipart(createChunkedIterable(message, 7), { boundary, maxTotalSize: 9 }))
     }, MaxTotalSizeExceededError)
   })
+
+  it('throws when the message is truncated mid-header or mid-body', () => {
+    let message = createMultipartMessage(boundary, { field: 'hello world' })
+    let midHeader = message.subarray(0, `--${boundary}\r\nContent-Disposition:`.length)
+    let midBody = message.subarray(0, message.length - boundary.length - 6)
+
+    for (let truncated of [midHeader, midBody]) {
+      assert.throws(() => Array.from(parseMultipart(truncated, { boundary })), {
+        name: 'MultipartParseError',
+        message: 'Multipart stream not finished',
+      })
+    }
+  })
 })
 
-describe('parseMultipartStream', async () => {
+describe('parseMultipartStream', () => {
   it('rejects an invalid closing suffix after yielding the final part in single-byte chunks', async () => {
     let message = concat([
       createMultipartMessage(boundary, { field: 'value' }),
@@ -599,36 +663,61 @@ describe('parseMultipartStream', async () => {
     assert.equal(parts.length, 0)
   })
 
-  it('throws when the number of parts exceeds maxParts', async () => {
-    let message = createMultipartMessage(boundary, {
-      field1: 'value1',
-      field2: 'value2',
-      field3: 'value3',
-    })
-
+  it('enforces maxParts and maxTotalSize', async () => {
+    let threeParts = createMultipartMessage(boundary, { a: '1', b: '2', c: '3' })
     await assert.rejects(async () => {
-      for await (let _ of parseMultipartStream(createChunkedStream(message, 11), {
+      for await (let _ of parseMultipartStream(createChunkedStream(threeParts, 11), {
         boundary,
         maxParts: 2,
       })) {
         // ...
       }
     }, MaxPartsExceededError)
-  })
 
-  it('throws when aggregate content size exceeds maxTotalSize', async () => {
-    let message = createMultipartMessage(boundary, {
-      field1: 'hello',
-      field2: 'world',
-    })
-
+    let twoParts = createMultipartMessage(boundary, { field1: 'hello', field2: 'world' })
     await assert.rejects(async () => {
-      for await (let _ of parseMultipartStream(createChunkedStream(message, 7), {
+      for await (let _ of parseMultipartStream(createChunkedStream(twoParts, 7), {
         boundary,
         maxTotalSize: 9,
       })) {
         // ...
       }
     }, MaxTotalSizeExceededError)
+  })
+})
+
+describe('MultipartPart', () => {
+  it('distinguishes file uploads from text fields and prefers filename*', () => {
+    let message = createMultipartMessage(boundary, {
+      textField: 'hello',
+      namedFile: {
+        filename: 'fallback.txt',
+        filenameSplat: "UTF-8''preferred%20%E2%9C%93.txt",
+        mediaType: 'text/plain',
+        content: 'file body',
+      },
+      binaryBlob: {
+        mediaType: 'application/octet-stream',
+        content: new Uint8Array([0, 1, 2, 255]),
+      },
+    })
+
+    let parts = Array.from(parseMultipart(createChunkedIterable(message, 13), { boundary }))
+    assert.equal(parts.length, 3)
+
+    assert.equal(parts[0].isFile, false)
+    assert.equal(parts[0].isText, true)
+    assert.equal(parts[0].size, 5)
+
+    assert.equal(parts[1].isFile, true)
+    assert.equal(parts[1].isText, false)
+    assert.equal(parts[1].filename, 'preferred ✓.txt')
+    assert.equal(parts[1].size, 9)
+
+    assert.equal(parts[2].isFile, true)
+    assert.equal(parts[2].isText, false)
+    assert.equal(parts[2].filename, undefined)
+    assert.equal(parts[2].size, 4)
+    assert.deepEqual(new Uint8Array(parts[2].arrayBuffer), new Uint8Array([0, 1, 2, 255]))
   })
 })

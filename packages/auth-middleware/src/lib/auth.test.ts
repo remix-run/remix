@@ -3,8 +3,26 @@ import { describe, it } from '@remix-run/test'
 
 import { createRouter } from '@remix-run/fetch-router'
 
-import { auth } from './auth.ts'
-import { Auth, type AuthScheme } from './auth.ts'
+import { Auth, auth, type AuthScheme, type AuthState } from './auth.ts'
+
+async function runAuth(schemes: AuthScheme[]) {
+  let direct: AuthState | undefined
+  let keyed: AuthState | undefined
+
+  let router = createRouter({
+    middleware: [auth({ schemes })],
+  })
+
+  router.get('/', (context) => {
+    direct = context.auth
+    keyed = context.get(Auth)
+    return new Response('OK')
+  })
+
+  let response = await router.fetch('https://remix.run/')
+
+  return { response, direct, keyed }
+}
 
 describe('auth middleware', () => {
   it('throws when no schemes are configured', () => {
@@ -14,269 +32,145 @@ describe('auth middleware', () => {
     )
   })
 
-  it('provides auth state on request context', async () => {
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                return {
-                  status: 'success',
-                  identity: { id: 1 },
-                }
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) =>
-      Response.json({
-        direct: context.auth,
-        keyed: context.get(Auth),
-      }),
-    )
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      direct: {
-        ok: true,
-        identity: { id: 1 },
-        method: 'bearer',
-      },
-      keyed: {
-        ok: true,
-        identity: { id: 1 },
-        method: 'bearer',
-      },
-    })
-  })
-
-  it('authenticates with the first successful scheme', async () => {
+  it('authenticates with the first successful scheme and exposes auth on context', async () => {
     let callLog: string[] = []
 
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                callLog.push('bearer')
-                return {
-                  status: 'success',
-                  identity: { id: 1 },
-                }
-              },
-            },
-            {
-              name: 'api-key',
-              authenticate() {
-                callLog.push('api-key')
-                return {
-                  status: 'success',
-                  identity: { id: 2 },
-                }
-              },
-            },
-          ],
-        }),
-      ],
-    })
+    let { response, direct, keyed } = await runAuth([
+      {
+        name: 'bearer',
+        authenticate() {
+          callLog.push('bearer')
+          return {
+            status: 'success',
+            identity: { id: 1 },
+          }
+        },
+      },
+      {
+        name: 'api-key',
+        authenticate() {
+          callLog.push('api-key')
+          return {
+            status: 'success',
+            identity: { id: 2 },
+          }
+        },
+      },
+    ])
 
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
+    let expected = {
       ok: true,
       identity: { id: 1 },
       method: 'bearer',
-    })
+    }
+
+    assert.equal(response.status, 200)
+    assert.equal(direct, keyed)
+    assert.deepEqual(direct, expected)
     assert.deepEqual(callLog, ['bearer'])
   })
 
-  it('continues through null/undefined skip results until one succeeds', async () => {
+  it('continues through null and undefined skip results until a scheme succeeds', async () => {
     let callLog: string[] = []
 
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                callLog.push('bearer')
-                return null
-              },
-            },
-            {
-              name: 'api-key',
-              authenticate() {
-                callLog.push('api-key')
-                return {
-                  status: 'success',
-                  identity: { id: 123 },
-                }
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
+    let { response, direct, keyed } = await runAuth([
+      {
+        name: 'bearer',
+        authenticate() {
+          callLog.push('bearer')
+          return null
+        },
+      },
+      {
+        name: 'custom',
+        authenticate() {
+          callLog.push('custom')
+        },
+      },
+      {
+        name: 'api-key',
+        async authenticate() {
+          callLog.push('api-key')
+          return {
+            status: 'success',
+            identity: { id: 123 },
+          }
+        },
+      },
+    ])
 
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
+    assert.equal(direct, keyed)
+    assert.deepEqual(direct, {
       ok: true,
       identity: { id: 123 },
       method: 'api-key',
     })
-    assert.deepEqual(callLog, ['bearer', 'api-key'])
+    assert.deepEqual(callLog, ['bearer', 'custom', 'api-key'])
   })
 
-  it('treats undefined authenticate results as implicit skip', async () => {
-    let callLog: string[] = []
-
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'custom',
-              authenticate() {
-                callLog.push('custom')
-              },
-            },
-            {
-              name: 'api-key',
-              authenticate() {
-                callLog.push('api-key')
-                return {
-                  status: 'success',
-                  identity: { id: 456 },
-                }
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
+  it('sets unauthenticated state without error when all schemes skip', async () => {
+    let { response, direct, keyed } = await runAuth([
+      {
+        name: 'bearer',
+        authenticate() {
+          return null
+        },
+      },
+      {
+        name: 'api-key',
+        authenticate() {
+          return
+        },
+      },
+    ])
 
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      ok: true,
-      identity: { id: 456 },
-      method: 'api-key',
-    })
-    assert.deepEqual(callLog, ['custom', 'api-key'])
+    assert.equal(direct, keyed)
+    assert.deepEqual(direct, { ok: false })
   })
 
-  it('sets unauthenticated state with no error when all schemes skip', async () => {
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                return null
-              },
-            },
-            {
-              name: 'api-key',
-              authenticate() {
-                return
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      ok: false,
-    })
-  })
-
-  it('rejects legacy { status: "skip" } results', async () => {
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'legacy',
-              authenticate() {
-                return { status: 'skip' } as any
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', () => new Response('OK'))
-
+  it('rejects invalid scheme results', async () => {
     await assert.rejects(async () => {
-      await router.fetch('https://remix.run/')
+      await runAuth([
+        {
+          name: 'legacy',
+          authenticate() {
+            return { status: 'skip' } as any
+          },
+        },
+      ])
     }, new Error("Invalid result from \"legacy\" auth scheme. Return null/undefined to skip, or a { status: 'success' | 'failure' } object."))
   })
 
   it('stops on failure and records auth error details', async () => {
     let callLog: string[] = []
 
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                callLog.push('bearer')
-                return {
-                  status: 'failure',
-                  code: 'invalid_credentials',
-                  message: 'Token is invalid',
-                  challenge: 'Bearer realm="api"',
-                }
-              },
-            },
-            {
-              name: 'api-key',
-              authenticate() {
-                callLog.push('api-key')
-                return { status: 'success', identity: { id: 1 } }
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
+    let { response, direct, keyed } = await runAuth([
+      {
+        name: 'bearer',
+        authenticate() {
+          callLog.push('bearer')
+          return {
+            status: 'failure',
+            code: 'invalid_credentials',
+            message: 'Token is invalid',
+            challenge: 'Bearer realm="api"',
+          }
+        },
+      },
+      {
+        name: 'api-key',
+        authenticate() {
+          callLog.push('api-key')
+          return { status: 'success', identity: { id: 1 } }
+        },
+      },
+    ])
 
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
+    assert.equal(direct, keyed)
+    assert.deepEqual(direct, {
       ok: false,
       error: {
         method: 'bearer',
@@ -288,55 +182,39 @@ describe('auth middleware', () => {
     assert.deepEqual(callLog, ['bearer'])
   })
 
-  it('bubbles thrown errors from schemes', async () => {
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            {
-              name: 'bearer',
-              authenticate() {
-                throw new Error('Verifier failed')
-              },
-            },
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', () => new Response('OK'))
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/')
-    }, new Error('Verifier failed'))
-  })
-
-  it('uses default failure message and code when failure payload is empty', async () => {
-    let schemes: AuthScheme[] = [
+  it('uses default failure code and message when failure payload is empty', async () => {
+    let { response, direct, keyed } = await runAuth([
       {
         name: 'bearer',
         authenticate() {
           return { status: 'failure' }
         },
       },
-    ]
-
-    let router = createRouter({
-      middleware: [auth({ schemes })],
-    })
-
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
+    ])
 
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
+    assert.equal(direct, keyed)
+    assert.deepEqual(direct, {
       ok: false,
       error: {
         method: 'bearer',
         code: 'invalid_credentials',
         message: 'Invalid credentials',
+        challenge: undefined,
       },
     })
+  })
+
+  it('bubbles thrown errors from schemes', async () => {
+    await assert.rejects(async () => {
+      await runAuth([
+        {
+          name: 'bearer',
+          authenticate() {
+            throw new Error('Verifier failed')
+          },
+        },
+      ])
+    }, new Error('Verifier failed'))
   })
 })

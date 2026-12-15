@@ -19,7 +19,7 @@ describe('readChapterMetadata', () => {
     )
   })
 
-  it('reads an unpublished marker', () => {
+  it('reads explicit published and listed flags', () => {
     assert.deepEqual(
       readChapterMetadata(
         {
@@ -37,9 +37,7 @@ describe('readChapterMetadata', () => {
         listed: true,
       },
     )
-  })
 
-  it('reads an unlisted marker', () => {
     assert.deepEqual(
       readChapterMetadata(
         {
@@ -60,52 +58,45 @@ describe('readChapterMetadata', () => {
     )
   })
 
-  it('throws when title is missing', () => {
-    assert.throws(
-      () => readChapterMetadata({ description: 'ok' }, options),
-      /01-start-here\.md:1: Invalid frontmatter: Expected `title` to be a non-empty string/,
-    )
+  it('throws when title or description is missing, blank, or not a string', () => {
+    assert.throws(() => readChapterMetadata({ description: 'ok' }, options), {
+      message:
+        '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `title` to be a non-empty string',
+    })
+    assert.throws(() => readChapterMetadata({ title: 'ok' }, options), {
+      message:
+        '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `description` to be a non-empty string',
+    })
+    assert.throws(() => readChapterMetadata({ title: '   ', description: 'ok' }, options), {
+      message:
+        '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `title` to be a non-empty string',
+    })
+    assert.throws(() => readChapterMetadata({ title: 42, description: 'ok' }, options), {
+      message:
+        '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `title` to be a non-empty string',
+    })
   })
 
-  it('throws when description is missing', () => {
-    assert.throws(
-      () => readChapterMetadata({ title: 'ok' }, options),
-      /Expected `description` to be a non-empty string/,
-    )
-  })
-
-  it('throws when a value is only whitespace', () => {
-    assert.throws(
-      () => readChapterMetadata({ title: '   ', description: 'ok' }, options),
-      /Expected `title` to be a non-empty string/,
-    )
-  })
-
-  it('throws when a value is a non-string type', () => {
-    assert.throws(
-      () => readChapterMetadata({ title: 42, description: 'ok' }, options),
-      /Expected `title` to be a non-empty string/,
-    )
-  })
-
-  it('throws when published is not a boolean', () => {
+  it('throws when published or listed is not a boolean', () => {
     assert.throws(
       () => readChapterMetadata({ title: 'ok', description: 'ok', published: 'yes' }, options),
-      /Expected `published` to be a boolean/,
+      {
+        message:
+          '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `published` to be a boolean',
+      },
     )
-  })
-
-  it('throws when listed is not a boolean', () => {
     assert.throws(
       () => readChapterMetadata({ title: 'ok', description: 'ok', listed: 'yes' }, options),
-      /Expected `listed` to be a boolean/,
+      {
+        message:
+          '/path/to/01-start-here.md:1: Invalid frontmatter: Expected `listed` to be a boolean',
+      },
     )
   })
 
   it('falls back to a generic location when filePath is absent', () => {
-    assert.throws(
-      () => readChapterMetadata({}, { chapter: 'Chapter 1' }),
-      /Markdown:1: Invalid frontmatter/,
-    )
+    assert.throws(() => readChapterMetadata({}, { chapter: 'Chapter 1' }), {
+      message: 'Markdown:1: Invalid frontmatter: Expected `title` to be a non-empty string',
+    })
   })
 })

@@ -1,64 +1,74 @@
 import * as assert from '@remix-run/assert'
-import { gunzip } from 'node:zlib'
+import { brotliDecompress, constants as zlibConstants, gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { describe, it } from '@remix-run/test'
 import { createRouter } from '@remix-run/fetch-router'
-import { isCompressibleMimeType } from '@remix-run/mime'
 
 import { compression } from './compression.ts'
+import type { CompressionOptions } from './compression.ts'
 
 const gunzipAsync = promisify(gunzip)
+const brotliDecompressAsync = promisify(brotliDecompress)
+
+async function fetchCompressed(
+  handler: () => Response,
+  options?: CompressionOptions,
+  acceptEncoding = 'gzip',
+): Promise<Response> {
+  let router = createRouter({ middleware: [compression(options)] })
+  router.get('/', handler)
+  return router.fetch('https://remix.run/', {
+    headers: { 'Accept-Encoding': acceptEncoding },
+  })
+}
 
 describe('compression()', () => {
-  it('compresses compressible content types', async () => {
-    let router = createRouter({
-      middleware: [compression()],
-    })
-
-    router.get(
-      '/',
-      () =>
-        new Response('Hello, World!', {
-          headers: { 'Content-Type': 'text/html' },
-        }),
+  it('compresses compressible content types and skips non-compressible ones', async () => {
+    let htmlResponse = await fetchCompressed(
+      () => new Response('Hello, World!', { headers: { 'Content-Type': 'text/html' } }),
     )
 
-    let response = await router.fetch('https://remix.run/', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
+    assert.equal(htmlResponse.status, 200)
+    assert.equal(htmlResponse.headers.get('Content-Encoding'), 'gzip')
+    assert.match(htmlResponse.headers.get('Vary') ?? '', /(?:^|,)\s*accept-encoding\s*(?:,|$)/i)
 
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('Content-Encoding'), 'gzip')
-
-    let buffer = Buffer.from(await response.arrayBuffer())
-    let decompressed = await gunzipAsync(buffer)
+    let decompressed = await gunzipAsync(Buffer.from(await htmlResponse.arrayBuffer()))
     assert.equal(decompressed.toString(), 'Hello, World!')
-  })
 
-  it('does not compress non-compressible content types', async () => {
-    let router = createRouter({
-      middleware: [compression()],
-    })
-
-    router.get(
-      '/image.png',
-      () =>
-        new Response('fake image data', {
-          headers: { 'Content-Type': 'image/png' },
-        }),
+    let imageResponse = await fetchCompressed(
+      () => new Response('fake image data', { headers: { 'Content-Type': 'image/png' } }),
     )
 
-    let response = await router.fetch('https://remix.run/image.png', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('Content-Encoding'), null)
-    assert.equal(response.headers.get('Vary'), null)
-    assert.equal(await response.text(), 'fake image data')
+    assert.equal(imageResponse.status, 200)
+    assert.equal(imageResponse.headers.get('Content-Encoding'), null)
+    assert.equal(imageResponse.headers.get('Vary'), null)
+    assert.equal(await imageResponse.text(), 'fake image data')
   })
 
-  it('marks identity responses as Accept-Encoding variants', async () => {
+  it('skips responses with missing or empty Content-Type media type', async () => {
+    let filterCalls: string[] = []
+    let options: CompressionOptions = {
+      filterMediaType(mediaType) {
+        filterCalls.push(mediaType)
+        return true
+      },
+    }
+
+    let missingHeaderResponse = await fetchCompressed(() => new Response(null), options)
+    assert.equal(missingHeaderResponse.headers.get('Content-Encoding'), null)
+    assert.equal(missingHeaderResponse.headers.get('Vary'), null)
+
+    let emptyMediaTypeResponse = await fetchCompressed(
+      () => new Response('plain body', { headers: { 'Content-Type': '; charset=utf-8' } }),
+      options,
+    )
+    assert.equal(emptyMediaTypeResponse.headers.get('Content-Encoding'), null)
+    assert.equal(emptyMediaTypeResponse.headers.get('Vary'), null)
+    assert.equal(await emptyMediaTypeResponse.text(), 'plain body')
+    assert.deepEqual(filterCalls, [])
+  })
+
+  it('marks identity responses as Accept-Encoding variants for eligible types', async () => {
     let router = createRouter({
       middleware: [compression()],
     })
@@ -87,141 +97,91 @@ describe('compression()', () => {
     assert.match(gzipResponse.headers.get('Vary') ?? '', /(?:^|,)\s*accept-encoding\s*(?:,|$)/i)
   })
 
-  it('respects threshold option', async () => {
-    let router = createRouter({
-      middleware: [compression({ threshold: 10 })],
-    })
-
-    router.get(
-      '/',
+  it('forwards threshold option to compressResponse', async () => {
+    let belowThreshold = await fetchCompressed(
       () =>
         new Response('Small', {
           headers: { 'Content-Type': 'text/plain', 'Content-Length': '5' },
         }),
+      { threshold: 10 },
     )
 
-    let response = await router.fetch('https://remix.run/', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
+    assert.equal(belowThreshold.headers.get('Content-Encoding'), null)
+    assert.equal(belowThreshold.headers.get('Vary'), null)
+    assert.equal(await belowThreshold.text(), 'Small')
 
-    assert.equal(response.headers.get('Content-Encoding'), null)
-    assert.equal(response.headers.get('Vary'), null)
-    assert.equal(await response.text(), 'Small')
-  })
-
-  it('compresses responses when Content-Length is not set', async () => {
-    let router = createRouter({
-      middleware: [compression({ threshold: 1024 })],
-    })
-
-    router.get(
-      '/',
+    let atThreshold = await fetchCompressed(
       () =>
-        // Small response without Content-Length header
+        new Response('0123456789', {
+          headers: { 'Content-Type': 'text/plain', 'Content-Length': '10' },
+        }),
+      { threshold: 10 },
+    )
+
+    assert.equal(atThreshold.headers.get('Content-Encoding'), 'gzip')
+
+    let withoutContentLength = await fetchCompressed(
+      () =>
         new Response('Small', {
           headers: { 'Content-Type': 'text/plain' },
         }),
+      { threshold: 1024 },
     )
 
-    let response = await router.fetch('https://remix.run/', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-
-    // Should compress because threshold check requires Content-Length
-    assert.equal(response.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(withoutContentLength.headers.get('Content-Encoding'), 'gzip')
   })
 
-  it('respects custom filterMediaType', async () => {
-    let router = createRouter({
-      middleware: [
-        compression({
-          filterMediaType: (mediaType) =>
-            // Only compress JSON
-            mediaType.includes('json'),
-        }),
-      ],
-    })
+  it('passes stripped and trimmed media type to custom filterMediaType', async () => {
+    let seenMediaTypes: string[] = []
+    let options: CompressionOptions = {
+      filterMediaType(mediaType) {
+        seenMediaTypes.push(mediaType)
+        return mediaType === 'application/json'
+      },
+    }
 
-    router.get(
-      '/data.json',
+    let jsonResponse = await fetchCompressed(
       () =>
         new Response('{"data":"value"}', {
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': ' application/json ; charset=utf-8' },
         }),
+      options,
     )
-
-    router.get(
-      '/page.html',
-      () =>
-        new Response('<html>test</html>', {
-          headers: { 'Content-Type': 'text/html' },
-        }),
-    )
-
-    let jsonResponse = await router.fetch('https://remix.run/data.json', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
 
     assert.equal(jsonResponse.headers.get('Content-Encoding'), 'gzip')
 
-    let htmlResponse = await router.fetch('https://remix.run/page.html', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-
-    assert.equal(htmlResponse.headers.get('Content-Encoding'), null)
-    assert.equal(await htmlResponse.text(), '<html>test</html>')
-  })
-
-  it('allows custom filterMediaType to use isCompressibleMimeType', async () => {
-    let router = createRouter({
-      middleware: [
-        compression({
-          filterMediaType: (mediaType) =>
-            // Only compress if it's compressible AND not HTML
-            isCompressibleMimeType(mediaType) && !mediaType.includes('html'),
-        }),
-      ],
-    })
-
-    router.get(
-      '/data.json',
-      () =>
-        new Response('{"data":"value"}', {
-          headers: { 'Content-Type': 'application/json' },
-        }),
-    )
-
-    router.get(
-      '/page.html',
+    let htmlResponse = await fetchCompressed(
       () =>
         new Response('<html>test</html>', {
-          headers: { 'Content-Type': 'text/html' },
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
         }),
+      options,
     )
 
-    let jsonResponse = await router.fetch('https://remix.run/data.json', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-
-    assert.equal(jsonResponse.headers.get('Content-Encoding'), 'gzip')
-
-    let htmlResponse = await router.fetch('https://remix.run/page.html', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-
-    // HTML is compressible but our custom filter excludes it
     assert.equal(htmlResponse.headers.get('Content-Encoding'), null)
     assert.equal(await htmlResponse.text(), '<html>test</html>')
+    assert.deepEqual(seenMediaTypes, ['application/json', 'text/html'])
   })
 
-  it('supports dynamic encodings based on response', async () => {
+  it('supports static and dynamic encodings options', async () => {
+    let staticResponse = await fetchCompressed(
+      () => new Response('hello', { headers: { 'Content-Type': 'text/plain' } }),
+      { encodings: ['gzip'] },
+      'br, gzip',
+    )
+    assert.equal(staticResponse.headers.get('Content-Encoding'), 'gzip')
+
     let router = createRouter({
       middleware: [
         compression({
-          encodings: (response) =>
-            response.headers.get('Content-Type') === 'text/event-stream'
+          encodings(response) {
+            if (response.headers.has('X-No-Compress')) {
+              return []
+            }
+            return response.headers.get('Content-Type') === 'text/event-stream'
               ? ['gzip', 'deflate']
-              : ['br', 'gzip', 'deflate'],
+              : ['br', 'gzip', 'deflate']
+          },
         }),
       ],
     })
@@ -233,7 +193,6 @@ describe('compression()', () => {
           headers: { 'Content-Type': 'text/event-stream' },
         }),
     )
-
     router.get(
       '/data.json',
       () =>
@@ -241,31 +200,6 @@ describe('compression()', () => {
           headers: { 'Content-Type': 'application/json' },
         }),
     )
-
-    // SSE should use gzip (brotli excluded)
-    let sseResponse = await router.fetch('https://remix.run/events', {
-      headers: { 'Accept-Encoding': 'br, gzip' },
-    })
-    assert.equal(sseResponse.headers.get('Content-Encoding'), 'gzip')
-
-    // JSON should use brotli (brotli included)
-    let jsonResponse = await router.fetch('https://remix.run/data.json', {
-      headers: { 'Accept-Encoding': 'br, gzip' },
-    })
-    assert.equal(jsonResponse.headers.get('Content-Encoding'), 'br')
-  })
-
-  it('allows disabling compression per response via empty encodings array', async () => {
-    let router = createRouter({
-      middleware: [
-        compression({
-          encodings: (response) =>
-            // Don't compress responses with X-No-Compress header
-            response.headers.has('X-No-Compress') ? [] : ['gzip'],
-        }),
-      ],
-    })
-
     router.get(
       '/nocompress',
       () =>
@@ -274,23 +208,72 @@ describe('compression()', () => {
         }),
     )
 
-    router.get(
-      '/compress',
-      () =>
-        new Response('compressed', {
-          headers: { 'Content-Type': 'text/plain' },
-        }),
-    )
+    let sseResponse = await router.fetch('https://remix.run/events', {
+      headers: { 'Accept-Encoding': 'br, gzip' },
+    })
+    assert.equal(sseResponse.headers.get('Content-Encoding'), 'gzip')
+
+    let jsonResponse = await router.fetch('https://remix.run/data.json', {
+      headers: { 'Accept-Encoding': 'br, gzip' },
+    })
+    assert.equal(jsonResponse.headers.get('Content-Encoding'), 'br')
 
     let noCompressResponse = await router.fetch('https://remix.run/nocompress', {
-      headers: { 'Accept-Encoding': 'gzip' },
+      headers: { 'Accept-Encoding': 'br, gzip' },
     })
     assert.equal(noCompressResponse.headers.get('Content-Encoding'), null)
     assert.equal(await noCompressResponse.text(), 'not compressed')
+  })
 
-    let compressResponse = await router.fetch('https://remix.run/compress', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-    assert.equal(compressResponse.headers.get('Content-Encoding'), 'gzip')
+  it('forwards static and dynamic zlib and brotli options', async () => {
+    let payload = 'Hello, World! '.repeat(200)
+    let makeResponse = () =>
+      new Response(payload, {
+        headers: { 'Content-Type': 'text/plain', 'X-Source': 'test' },
+      })
+
+    let zlibSeenHeaders: Array<string | null> = []
+    let gzipBest = await fetchCompressed(makeResponse, { zlib: { level: 9 } }, 'gzip')
+    let gzipNone = await fetchCompressed(
+      makeResponse,
+      {
+        zlib(response) {
+          zlibSeenHeaders.push(response.headers.get('X-Source'))
+          return { level: 0 }
+        },
+      },
+      'gzip',
+    )
+
+    let gzipBestBuf = Buffer.from(await gzipBest.arrayBuffer())
+    let gzipNoneBuf = Buffer.from(await gzipNone.arrayBuffer())
+    assert.deepEqual(zlibSeenHeaders, ['test'])
+    assert.equal((await gunzipAsync(gzipBestBuf)).toString(), payload)
+    assert.equal((await gunzipAsync(gzipNoneBuf)).toString(), payload)
+    assert.ok(gzipNoneBuf.byteLength > gzipBestBuf.byteLength)
+
+    let brotliSeenHeaders: Array<string | null> = []
+    let brBest = await fetchCompressed(
+      makeResponse,
+      { brotli: { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } } },
+      'br',
+    )
+    let brFast = await fetchCompressed(
+      makeResponse,
+      {
+        brotli(response) {
+          brotliSeenHeaders.push(response.headers.get('X-Source'))
+          return { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 0 } }
+        },
+      },
+      'br',
+    )
+
+    let brBestBuf = Buffer.from(await brBest.arrayBuffer())
+    let brFastBuf = Buffer.from(await brFast.arrayBuffer())
+    assert.deepEqual(brotliSeenHeaders, ['test'])
+    assert.equal((await brotliDecompressAsync(brBestBuf)).toString(), payload)
+    assert.equal((await brotliDecompressAsync(brFastBuf)).toString(), payload)
+    assert.ok(brFastBuf.byteLength > brBestBuf.byteLength)
   })
 })

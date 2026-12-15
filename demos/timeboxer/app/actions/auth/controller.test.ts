@@ -60,11 +60,12 @@ describe('auth endpoints', () => {
 
     let { response, html } = await fetchHtml(client, routes.auth.index.href())
     assert.equal(response.status, 200)
+    assert.match(html, /Signed in/)
     assert.match(html, new RegExp(`Welcome back, ${username}\\.`))
     assert.match(html, /Sign out/)
   })
 
-  it('flashes invalid login credentials and renders the error', async () => {
+  it('flashes invalid login credentials once and renders the error', async () => {
     let username = uniqueUsername()
     await createSignedInClient(username)
 
@@ -81,6 +82,10 @@ describe('auth endpoints', () => {
     assert.equal(response.status, 200)
     assert.match(html, /Invalid username or password\./)
     assert.match(html, /role="alert"/)
+
+    let nextPage = await fetchHtml(client, routes.auth.login.index.href())
+    assert.equal(nextPage.response.status, 200)
+    assert.doesNotMatch(nextPage.html, /Invalid username or password\./)
   })
 
   it('logs in and starts a session', async () => {
@@ -113,7 +118,11 @@ describe('auth endpoints', () => {
     assertRedirect(authIndexResponse, routes.auth.login.index.href())
   })
 
-  it('redirects authenticated login and signup pages home', async () => {
+  it('enforces auth page redirects for anonymous and signed-in users', async () => {
+    let anonymousClient = createClient()
+    let anonymousResponse = await fetchPage(anonymousClient, routes.auth.index.href())
+    assertRedirect(anonymousResponse, routes.auth.login.index.href())
+
     let { client } = await createSignedInClient(uniqueUsername())
 
     let loginResponse = await fetchPage(client, routes.auth.login.index.href())
@@ -121,20 +130,6 @@ describe('auth endpoints', () => {
 
     let signupResponse = await fetchPage(client, routes.auth.signup.index.href())
     assertRedirect(signupResponse, routes.home.index.href())
-  })
-
-  it('renders account status when signed in and redirects anonymous users to login', async () => {
-    let anonymousClient = createClient()
-    let anonymousResponse = await fetchPage(anonymousClient, routes.auth.index.href())
-    assertRedirect(anonymousResponse, routes.auth.login.index.href())
-
-    let username = uniqueUsername()
-    let { client } = await createSignedInClient(username)
-
-    let { response, html } = await fetchHtml(client, routes.auth.index.href())
-    assert.equal(response.status, 200)
-    assert.match(html, /Signed in/)
-    assert.match(html, new RegExp(`Welcome back, ${username}\\.`))
   })
 })
 
@@ -221,7 +216,7 @@ function assertRedirect(response: Response, expectedPath: string, status = 302) 
 
 function uniqueUsername() {
   nextUsernameId++
-  return `user-${process.pid}-${Date.now()}-${nextUsernameId}`
+  return `user-${process.pid}-${nextUsernameId}`
 }
 
 function url(path: string) {

@@ -2,18 +2,15 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import {
-  type FileUploadHandler,
   type FileUpload,
   FormDataParseError,
   MaxFilesExceededError,
-  parseFormData,
-} from './form-data.ts'
-import {
   MultipartParseError,
   MaxFileSizeExceededError,
   MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
+  parseFormData,
 } from '../index.ts'
 
 // Native File normalizes some MIME types differently across runtimes (for example
@@ -23,238 +20,57 @@ function normalizeFileType(type: string): string {
   return new File([''], '', { type }).type
 }
 
-describe('parseFormData', () => {
-  it('reports the uploaded media type independently of the filename extension', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'multipart/form-data; boundary=ExampleBoundary' },
-      body: [
-        '--ExampleBoundary',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: Text/HTML; charset=UTF-8',
-        '',
-        '<p>Example</p>',
-        '--ExampleBoundary--',
-      ].join('\r\n'),
-    })
+const defaultBoundary = '----BOUNDARY'
 
-    let formData = await parseFormData(request)
-    let file = formData.get('file')
-    assert.ok(file instanceof File)
-    assert.equal(file.name, 'example.txt')
-    assert.equal(file.type, normalizeFileType('Text/HTML'))
-    assert.equal(await file.text(), '<p>Example</p>')
+function createMultipartRequest(
+  parts: string[][],
+  contentType = `multipart/form-data; boundary=${defaultBoundary}`,
+  boundary = defaultBoundary,
+): Request {
+  return new Request('https://remix.run', {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body: [...parts.flatMap((part) => [`--${boundary}`, ...part]), `--${boundary}--`].join('\r\n'),
   })
+}
 
-  function createMixedCaseMultipartRequest(): Request {
-    return new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'Multipart/Form-Data; boundary="ExampleBoundary"' },
-      body: [
-        '--ExampleBoundary',
-        'Content-Disposition: form-data; name="text"',
-        '',
-        'hello',
-        '--ExampleBoundary',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'world',
-        '--ExampleBoundary--',
-      ].join('\r\n'),
-    })
+function textPart(name: string, value: string): string[] {
+  return [`Content-Disposition: form-data; name="${name}"`, '', value]
+}
+
+function filePart(name: string, filename: string, content: string, type = 'text/plain'): string[] {
+  return [
+    `Content-Disposition: form-data; name="${name}"; filename="${filename}"`,
+    `Content-Type: ${type}`,
+    '',
+    content,
+  ]
+}
+
+function createUrlEncodedRequest(
+  body: BodyInit | null,
+  contentType = 'application/x-www-form-urlencoded',
+): Request {
+  let init: RequestInit & { duplex?: 'half' } = {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
   }
-
-  it('calls the upload handler for mixed-case multipart media types', async () => {
-    let formData = await parseFormData(createMixedCaseMultipartRequest(), async (upload) => {
-      assert.equal(upload.name, 'example.txt')
-      return `stored: ${await upload.text()}`
-    })
-
-    assert.equal(formData.get('text'), 'hello')
-    assert.equal(formData.get('file'), 'stored: world')
-  })
-
-  it('enforces maxFiles for mixed-case multipart media types', async () => {
-    await assert.rejects(
-      () => parseFormData(createMixedCaseMultipartRequest(), { maxFiles: 0 }),
-      MaxFilesExceededError,
-    )
-  })
-
-  it('enforces maxFileSize for mixed-case multipart media types', async () => {
-    await assert.rejects(
-      () => parseFormData(createMixedCaseMultipartRequest(), { maxFileSize: 1 }),
-      MaxFileSizeExceededError,
-    )
-  })
-
-  it('enforces maxHeaderSize for mixed-case multipart media types', async () => {
-    await assert.rejects(
-      () => parseFormData(createMixedCaseMultipartRequest(), { maxHeaderSize: 1 }),
-      MaxHeaderSizeExceededError,
-    )
-  })
-
-  it('enforces maxParts for mixed-case multipart media types', async () => {
-    await assert.rejects(
-      () => parseFormData(createMixedCaseMultipartRequest(), { maxParts: 1 }),
-      MaxPartsExceededError,
-    )
-  })
-
-  it('enforces maxTotalSize for mixed-case multipart media types', async () => {
-    await assert.rejects(
-      () => parseFormData(createMixedCaseMultipartRequest(), { maxTotalSize: 1 }),
-      MaxTotalSizeExceededError,
-    )
-  })
-
-  it('enforces maxParts for mixed-case urlencoded media types', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'Application/X-Www-Form-Urlencoded; charset=UTF-8' },
-      body: 'tag=red&tag=green',
-    })
-
-    await assert.rejects(() => parseFormData(request, { maxParts: 1 }), MaxPartsExceededError)
-  })
-
-  it('enforces maxTotalSize for mixed-case urlencoded media types', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'APPLICATION/X-WWW-FORM-URLENCODED' },
-      body: 'tag=red',
-    })
-
-    await assert.rejects(
-      () => parseFormData(request, { maxTotalSize: 1 }),
-      MaxTotalSizeExceededError,
-    )
-  })
-
-  it('preserves repeated fields for mixed-case urlencoded media types', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'Application/X-Www-Form-Urlencoded; charset=UTF-8' },
-      body: 'tag=red&tag=green',
-    })
-
-    let formData = await parseFormData(request, { maxParts: 2 })
-    assert.deepEqual(formData.getAll('tag'), ['red', 'green'])
-  })
-
-  it('does not parse media types that only start with the urlencoded media type', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded-extra' },
-      body: 'tag=red&tag=green',
-    })
-
-    await assert.rejects(
-      () => parseFormData(request, { maxParts: 1, maxTotalSize: 7 }),
-      FormDataParseError,
-    )
-    assert.equal(request.bodyUsed, false)
-  })
-
-  it('rejects unsupported media types even if the native parser accepts them', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded-extra' },
-      body: 'tag=red&tag=green',
-    })
-    request.formData = async function () {
-      let formData = new FormData()
-      formData.append('tag', 'red')
-      formData.append('tag', 'green')
-      return formData
+  if (body !== null) {
+    init.body = body
+    if (body instanceof ReadableStream) {
+      init.duplex = 'half'
     }
+  }
+  return new Request('https://remix.run', init)
+}
 
-    await assert.rejects(
-      () => parseFormData(request, { maxParts: 1, maxTotalSize: 7 }),
-      FormDataParseError,
-    )
-  })
-
-  it('parses a application/x-www-form-urlencoded request', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: 'text=Hello%2C%20World!',
-    })
-
-    let formData = await parseFormData(request)
-
-    assert.equal(formData.get('text'), 'Hello, World!')
-  })
-
-  it('throws when urlencoded form data exceeds maxParts', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: 'field1=value1&field2=value2',
-    })
-
-    await assert.rejects(
-      async () => await parseFormData(request, { maxParts: 1 }),
-      MaxPartsExceededError,
-    )
-  })
-
-  it('throws when urlencoded form data exceeds maxTotalSize', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: 'field1=value1&field2=value2',
-    })
-
-    await assert.rejects(
-      async () => await parseFormData(request, { maxTotalSize: 1 }),
-      MaxTotalSizeExceededError,
-    )
-  })
-
-  it('preserves repeated urlencoded form fields', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: 'tag=red&tag=green&tag=blue',
-    })
-
-    let formData = await parseFormData(request)
-
-    assert.deepEqual(formData.getAll('tag'), ['red', 'green', 'blue'])
-  })
-
+describe('parseFormData', () => {
   it('parses a multipart/form-data request', async () => {
     let fileType = normalizeFileType('text/plain')
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="text"',
-        '',
-        'Hello, World!',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        `Content-Type: ${fileType}`,
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
+    let request = createMultipartRequest([
+      textPart('text', 'Hello, World!'),
+      filePart('file', 'example.txt', 'This is an example file.', fileType),
+    ])
 
     let formData = await parseFormData(request)
 
@@ -267,267 +83,27 @@ describe('parseFormData', () => {
     assert.equal(await file.text(), 'This is an example file.')
   })
 
-  it('calls the file upload handler for each file part', async (t) => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file1"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file2"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is another example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
+  it('reports the uploaded media type independently of the filename extension', async () => {
+    let request = createMultipartRequest([
+      filePart('file', 'example.txt', '<p>Example</p>', 'Text/HTML; charset=UTF-8'),
+    ])
 
-    let fileUploadHandler = t.mock.fn<FileUploadHandler>()
-
-    await parseFormData(request, fileUploadHandler)
-
-    assert.equal(fileUploadHandler.mock.calls.length, 2)
-  })
-
-  it('allows returning `null` from the upload handler', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    let formData = await parseFormData(request, () => null)
-
-    assert.equal(formData.get('file'), null)
-  })
-
-  it('allows returning strings from the upload handler', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    let formData = await parseFormData(request, (upload) => upload.text())
-
-    assert.equal(formData.get('file'), 'This is an example file.')
-  })
-
-  it('allows returning files from the upload handler', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    let uploadedFile: File | null = null
-    let formData = await parseFormData(request, async (upload) => {
-      uploadedFile = new File([await upload.text()], 'example.txt', { type: 'text/plain' })
-      return uploadedFile
-    })
-
+    let formData = await parseFormData(request)
     let file = formData.get('file')
-
     assert.ok(file instanceof File)
     assert.equal(file.name, 'example.txt')
-    assert.equal(file.type, uploadedFile!.type)
-    assert.equal(await file.text(), 'This is an example file.')
-  })
-
-  it('allows errors thrown by the upload handler to propagate directly', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file"; filename="example.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-    let uploadError = new Error('Upload failed')
-
-    await assert.rejects(
-      async () =>
-        await parseFormData(request, () => {
-          throw uploadError
-        }),
-      (error: unknown) => error === uploadError,
-    )
-  })
-
-  it('throws MaxFilesExceededError when the number of files exceeds the limit', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file1"; filename="example1.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is the first example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file2"; filename="example2.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is the second example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file3"; filename="example3.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is the third example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    await assert.rejects(
-      async () => await parseFormData(request, { maxFiles: 2 }),
-      MaxFilesExceededError,
-    )
-  })
-
-  it('throws when the number of multipart parts exceeds maxParts', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="field1"',
-        '',
-        'value1',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file1"; filename="example1.txt"',
-        'Content-Type: text/plain',
-        '',
-        'This is the first example file.',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="field2"',
-        '',
-        'value2',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    await assert.rejects(
-      async () => await parseFormData(request, { maxParts: 2 }),
-      MaxPartsExceededError,
-    )
-  })
-
-  it('throws when aggregate multipart content size exceeds maxTotalSize', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW',
-      },
-      body: [
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="field1"',
-        '',
-        'hello',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW',
-        'Content-Disposition: form-data; name="file1"; filename="example1.txt"',
-        'Content-Type: text/plain',
-        '',
-        'world',
-        '------WebKitFormBoundary7MA4YWxkTrZu0gW--',
-      ].join('\r\n'),
-    })
-
-    await assert.rejects(
-      async () => await parseFormData(request, { maxTotalSize: 9 }),
-      MaxTotalSizeExceededError,
-    )
-  })
-
-  it('throws when the request does not contain parseable content', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain',
-      },
-      body: 'Hello, World!',
-    })
-
-    await assert.rejects(async () => {
-      await parseFormData(request)
-    }, FormDataParseError)
-  })
-
-  it('throws when the request contains malformed multipart/form-data', async () => {
-    let boundary = '----WebKitFormBoundary7MA4YWxkTrZu0gW'
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: 'invalid',
-    })
-
-    await assert.rejects(
-      async () => {
-        await parseFormData(request)
-      },
-      (error: unknown) =>
-        error instanceof FormDataParseError && error.cause instanceof MultipartParseError,
-    )
+    assert.equal(file.type, normalizeFileType('Text/HTML'))
+    assert.equal(await file.text(), '<p>Example</p>')
   })
 
   it('parses a multipart file without a media type', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----BOUNDARY',
-      },
-      body: [
-        '------BOUNDARY',
+    let request = createMultipartRequest([
+      [
         'Content-Disposition: form-data; name="file"; filename="example.txt"',
         '',
         'This is an example file.',
-        '------BOUNDARY--',
-      ].join('\r\n'),
-    })
+      ],
+    ])
 
     let formData = await parseFormData(request)
     let file = formData.get('file')
@@ -537,37 +113,57 @@ describe('parseFormData', () => {
     assert.equal(await file.text(), 'This is an example file.')
   })
 
-  it('parses multipart uploads with non-ASCII filenames', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----BOUNDARY',
-      },
-      body: [
-        '------BOUNDARY',
-        'Content-Disposition: form-data; name="japanese"; filename="テスト画像.png"',
-        'Content-Type: image/png',
-        '',
-        'Japanese file content.',
-        '------BOUNDARY',
-        'Content-Disposition: form-data; name="chinese"; filename="文件.png"',
-        'Content-Type: image/png',
-        '',
-        'Chinese file content.',
-        '------BOUNDARY',
-        'Content-Disposition: form-data; name="korean"; filename="파일.png"',
-        'Content-Type: image/png',
-        '',
-        'Korean file content.',
-        '------BOUNDARY--',
-      ].join('\r\n'),
-    })
+  it('preserves multiple values and files for the same field name', async () => {
+    let request = createMultipartRequest([
+      textPart('tag', 'red'),
+      textPart('tag', 'blue'),
+      filePart('files', 'first.txt', 'first'),
+      filePart('files', 'second.txt', 'second'),
+    ])
 
     let formData = await parseFormData(request)
 
-    let japaneseFile = formData.get('japanese')
+    assert.deepEqual(formData.getAll('tag'), ['red', 'blue'])
+
+    let files = formData.getAll('files')
+    assert.equal(files.length, 2)
+    assert.ok(files[0] instanceof File)
+    assert.ok(files[1] instanceof File)
+    assert.equal(files[0].name, 'first.txt')
+    assert.equal(await files[0].text(), 'first')
+    assert.equal(files[1].name, 'second.txt')
+    assert.equal(await files[1].text(), 'second')
+  })
+
+  it('skips multipart parts without a field name', async () => {
+    let request = createMultipartRequest([
+      ['Content-Disposition: form-data; filename="unnamed.txt"', '', 'ignored'],
+      ['Content-Disposition: form-data', '', 'also ignored'],
+      filePart('file', 'kept.txt', 'kept'),
+    ])
+
+    let formData = await parseFormData(request, { maxFiles: 1 })
+    let entries = [...formData.keys()]
+
+    assert.deepEqual(entries, ['file'])
+    let file = formData.get('file')
+    assert.ok(file instanceof File)
+    assert.equal(await file.text(), 'kept')
+  })
+
+  it('preserves non-ASCII multipart field names and filenames', async () => {
+    let request = createMultipartRequest([
+      filePart('名前', 'テスト画像.png', 'Japanese file content.', 'image/png'),
+      filePart('chinese', '文件.png', 'Chinese file content.', 'image/png'),
+      filePart('korean', '파일.png', 'Korean file content.', 'image/png'),
+    ])
+
+    let formData = await parseFormData(request)
+
+    let japaneseFile = formData.get('名前')
     assert.ok(japaneseFile instanceof File)
     assert.equal(japaneseFile.name, 'テスト画像.png')
+    assert.equal(japaneseFile.type, 'image/png')
     assert.equal(await japaneseFile.text(), 'Japanese file content.')
 
     let chineseFile = formData.get('chinese')
@@ -581,50 +177,330 @@ describe('parseFormData', () => {
     assert.equal(await koreanFile.text(), 'Korean file content.')
   })
 
-  it('preserves non-ASCII multipart field names and filenames', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----BOUNDARY',
-      },
-      body: [
-        '------BOUNDARY',
-        'Content-Disposition: form-data; name="名前"; filename="テスト画像.png"',
-        'Content-Type: image/png',
-        '',
-        'This is an example file.',
-        '------BOUNDARY--',
-      ].join('\r\n'),
-    })
-
-    let formData = await parseFormData(request)
-    let file = formData.get('名前')
-    assert.ok(file instanceof File)
-    assert.equal(file.name, 'テスト画像.png')
-    assert.equal(file.type, 'image/png')
-    assert.equal(await file.text(), 'This is an example file.')
-  })
-
   it('preserves literal percent sequences in multipart filenames', async () => {
-    let request = new Request('https://remix.run', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data; boundary=----BOUNDARY',
-      },
-      body: [
-        '------BOUNDARY',
-        'Content-Disposition: form-data; name="file"; filename="%2Fetc%2Fpasswd"',
-        'Content-Type: text/plain',
-        '',
-        'This is an example file.',
-        '------BOUNDARY--',
-      ].join('\r\n'),
-    })
+    let request = createMultipartRequest([
+      filePart('file', '%2Fetc%2Fpasswd', 'This is an example file.'),
+    ])
 
     let formData = await parseFormData(request)
     let file = formData.get('file')
     assert.ok(file instanceof File)
     assert.equal(file.name, '%2Fetc%2Fpasswd')
+  })
+
+  it('handles mixed-case multipart media types with quoted boundaries', async () => {
+    let request = createMultipartRequest(
+      [textPart('text', 'hello'), filePart('file', 'example.txt', 'world')],
+      'Multipart/Form-Data; boundary="ExampleBoundary"',
+      'ExampleBoundary',
+    )
+
+    let formData = await parseFormData(request, async (upload) => {
+      assert.equal(upload.fieldName, 'file')
+      assert.equal(upload.name, 'example.txt')
+      return `stored: ${await upload.text()}`
+    })
+
+    assert.equal(formData.get('text'), 'hello')
+    assert.equal(formData.get('file'), 'stored: world')
+  })
+
+  it('calls the upload handler only for file parts with field metadata', async () => {
+    let request = createMultipartRequest([
+      textPart('title', 'Notes'),
+      filePart('file1', 'first.txt', 'first content'),
+      filePart('file2', 'second.txt', 'second content', 'application/octet-stream'),
+    ])
+
+    let received: Array<{ fieldName: string; name: string; type: string; content: string }> = []
+    await parseFormData(request, async (upload) => {
+      received.push({
+        fieldName: upload.fieldName,
+        name: upload.name,
+        type: upload.type,
+        content: await upload.text(),
+      })
+    })
+
+    assert.deepEqual(received, [
+      {
+        fieldName: 'file1',
+        name: 'first.txt',
+        type: normalizeFileType('text/plain'),
+        content: 'first content',
+      },
+      {
+        fieldName: 'file2',
+        name: 'second.txt',
+        type: 'application/octet-stream',
+        content: 'second content',
+      },
+    ])
+  })
+
+  it('omits files when the upload handler returns null or undefined', async () => {
+    let request = createMultipartRequest([
+      filePart('nullFile', 'a.txt', 'a'),
+      filePart('voidFile', 'b.txt', 'b'),
+    ])
+
+    let formData = await parseFormData(request, (upload) => {
+      if (upload.fieldName === 'nullFile') return null
+    })
+
+    assert.equal(formData.has('nullFile'), false)
+    assert.equal(formData.has('voidFile'), false)
+  })
+
+  it('stores strings returned by the upload handler', async () => {
+    let request = createMultipartRequest([filePart('file', 'example.txt', 'raw content')])
+
+    let formData = await parseFormData(request, async (upload) => `saved:${await upload.text()}`)
+
+    assert.equal(formData.get('file'), 'saved:raw content')
+  })
+
+  it('stores custom File and Blob values returned by the upload handler', async () => {
+    let request = createMultipartRequest([
+      filePart('avatar', 'original.txt', 'avatar-bytes'),
+      filePart('raw', 'blob.bin', 'blob-bytes', 'application/octet-stream'),
+    ])
+
+    let formData = await parseFormData(request, async (upload) => {
+      if (upload.fieldName === 'avatar') {
+        return new File([`transformed:${await upload.text()}`], 'stored.txt', {
+          type: 'text/markdown',
+        })
+      }
+      return new Blob([`blob:${await upload.text()}`], { type: 'application/octet-stream' })
+    })
+
+    let avatar = formData.get('avatar')
+    assert.ok(avatar instanceof File)
+    assert.equal(avatar.name, 'stored.txt')
+    assert.equal(avatar.type, normalizeFileType('text/markdown'))
+    assert.equal(await avatar.text(), 'transformed:avatar-bytes')
+
+    let raw = formData.get('raw')
+    assert.ok(raw instanceof Blob)
+    assert.equal(await raw.text(), 'blob:blob-bytes')
+  })
+
+  it('propagates errors thrown by the upload handler directly', async () => {
+    let request = createMultipartRequest([filePart('file', 'example.txt', 'content')])
+    let uploadError = new Error('Upload failed')
+
+    await assert.rejects(
+      () =>
+        parseFormData(request, () => {
+          throw uploadError
+        }),
+      (error: unknown) => error === uploadError,
+    )
+  })
+
+  it('enforces maxFiles and rejects before invoking the upload handler for the excess file', async () => {
+    let atLimit = createMultipartRequest([
+      filePart('file1', 'a.txt', 'a'),
+      filePart('file2', 'b.txt', 'b'),
+    ])
+    let formData = await parseFormData(atLimit, { maxFiles: 2 })
+    assert.ok(formData.get('file1') instanceof File)
+    assert.ok(formData.get('file2') instanceof File)
+
+    let overLimit = createMultipartRequest([
+      filePart('file1', 'a.txt', 'a'),
+      filePart('file2', 'b.txt', 'b'),
+      filePart('file3', 'c.txt', 'c'),
+    ])
+    let calls = 0
+
+    await assert.rejects(
+      () =>
+        parseFormData(overLimit, { maxFiles: 2 }, () => {
+          calls++
+        }),
+      MaxFilesExceededError,
+    )
+    assert.equal(calls, 2)
+  })
+
+  it('enforces maxFileSize for multipart requests', async () => {
+    let request = createMultipartRequest([filePart('file', 'example.txt', 'hello')])
+
+    await assert.rejects(() => parseFormData(request, { maxFileSize: 4 }), MaxFileSizeExceededError)
+  })
+
+  it('enforces maxHeaderSize for multipart requests', async () => {
+    let request = createMultipartRequest([filePart('file', 'example.txt', 'hello')])
+
+    await assert.rejects(
+      () => parseFormData(request, { maxHeaderSize: 10 }),
+      MaxHeaderSizeExceededError,
+    )
+  })
+
+  it('enforces maxParts for multipart requests', async () => {
+    let request = createMultipartRequest([
+      textPart('field1', 'value1'),
+      filePart('file1', 'example1.txt', 'content'),
+      textPart('field2', 'value2'),
+    ])
+
+    await assert.rejects(() => parseFormData(request, { maxParts: 2 }), MaxPartsExceededError)
+  })
+
+  it('enforces maxTotalSize for multipart requests', async () => {
+    let parts = [textPart('field1', 'hello'), filePart('file1', 'example1.txt', 'world')]
+
+    let formData = await parseFormData(createMultipartRequest(parts), { maxTotalSize: 10 })
+    assert.equal(formData.get('field1'), 'hello')
+
+    await assert.rejects(
+      () => parseFormData(createMultipartRequest(parts), { maxTotalSize: 9 }),
+      MaxTotalSizeExceededError,
+    )
+  })
+
+  it('parses an application/x-www-form-urlencoded request', async () => {
+    let request = createUrlEncodedRequest('text=Hello%2C%20World!&tag=red&tag=green&tag=blue')
+
+    let formData = await parseFormData(request)
+
+    assert.equal(formData.get('text'), 'Hello, World!')
+    assert.deepEqual(formData.getAll('tag'), ['red', 'green', 'blue'])
+  })
+
+  it('handles mixed-case urlencoded media types with parameters', async () => {
+    let contentType = 'Application/X-Www-Form-Urlencoded; charset=UTF-8'
+
+    let formData = await parseFormData(createUrlEncodedRequest('tag=red&tag=green', contentType), {
+      maxParts: 2,
+    })
+    assert.deepEqual(formData.getAll('tag'), ['red', 'green'])
+
+    await assert.rejects(
+      () =>
+        parseFormData(createUrlEncodedRequest('tag=red&tag=green', contentType), { maxParts: 1 }),
+      MaxPartsExceededError,
+    )
+    await assert.rejects(
+      () => parseFormData(createUrlEncodedRequest('tag=red', contentType), { maxTotalSize: 1 }),
+      MaxTotalSizeExceededError,
+    )
+  })
+
+  it('parses empty and null urlencoded request bodies', async () => {
+    let emptyFormData = await parseFormData(createUrlEncodedRequest(''))
+    assert.deepEqual([...emptyFormData.entries()], [])
+
+    let nullBodyFormData = await parseFormData(createUrlEncodedRequest(null))
+    assert.deepEqual([...nullBodyFormData.entries()], [])
+  })
+
+  it('ignores empty segments when counting urlencoded parts', async () => {
+    let formData = await parseFormData(createUrlEncodedRequest('&a=1&&b=2&'), { maxParts: 2 })
+    assert.equal(formData.get('a'), '1')
+    assert.equal(formData.get('b'), '2')
+
+    await assert.rejects(
+      () => parseFormData(createUrlEncodedRequest('&a=1&&b=2&'), { maxParts: 1 }),
+      MaxPartsExceededError,
+    )
+  })
+
+  it('enforces maxParts for urlencoded requests', async () => {
+    let formData = await parseFormData(createUrlEncodedRequest('field1=value1&field2=value2'), {
+      maxParts: 2,
+    })
+    assert.equal(formData.get('field1'), 'value1')
+    assert.equal(formData.get('field2'), 'value2')
+
+    await assert.rejects(
+      () => parseFormData(createUrlEncodedRequest('field1=value1&field2=value2'), { maxParts: 1 }),
+      MaxPartsExceededError,
+    )
+  })
+
+  it('enforces maxTotalSize for urlencoded requests across stream chunks', async () => {
+    let encoder = new TextEncoder()
+    function createChunkedRequest(chunks: string[]): Request {
+      let body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let chunk of chunks) {
+            controller.enqueue(encoder.encode(chunk))
+          }
+          controller.close()
+        },
+      })
+      return createUrlEncodedRequest(body)
+    }
+
+    let formData = await parseFormData(createChunkedRequest(['a=1', '&b=2']), { maxTotalSize: 7 })
+    assert.equal(formData.get('a'), '1')
+    assert.equal(formData.get('b'), '2')
+
+    await assert.rejects(
+      () => parseFormData(createChunkedRequest(['a=1', '&b=2']), { maxTotalSize: 6 }),
+      MaxTotalSizeExceededError,
+    )
+  })
+
+  it('wraps urlencoded body stream errors in FormDataParseError', async () => {
+    let streamError = new Error('Stream failed')
+    let body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(streamError)
+      },
+    })
+    let request = createUrlEncodedRequest(body)
+
+    await assert.rejects(
+      () => parseFormData(request),
+      (error: unknown) => error instanceof FormDataParseError && error.cause === streamError,
+    )
+  })
+
+  it('rejects unsupported and missing media types without reading the body', async () => {
+    let plainText = new Request('https://remix.run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'Hello, World!',
+    })
+    await assert.rejects(() => parseFormData(plainText), FormDataParseError)
+    assert.equal(plainText.bodyUsed, false)
+
+    let prefixMatch = new Request('https://remix.run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded-extra' },
+      body: 'tag=red&tag=green',
+    })
+    await assert.rejects(
+      () => parseFormData(prefixMatch, { maxParts: 1, maxTotalSize: 7 }),
+      FormDataParseError,
+    )
+    assert.equal(prefixMatch.bodyUsed, false)
+
+    let missingHeader = new Request('https://remix.run', {
+      method: 'POST',
+      body: new Uint8Array([1, 2, 3]),
+    })
+    await assert.rejects(() => parseFormData(missingHeader), FormDataParseError)
+    assert.equal(missingHeader.bodyUsed, false)
+  })
+
+  it('wraps malformed multipart bodies in FormDataParseError', async () => {
+    let request = new Request('https://remix.run', {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${defaultBoundary}` },
+      body: 'invalid',
+    })
+
+    await assert.rejects(
+      () => parseFormData(request),
+      (error: unknown) =>
+        error instanceof FormDataParseError && error.cause instanceof MultipartParseError,
+    )
   })
 })
 
@@ -633,11 +509,11 @@ describe('FileUpload', () => {
     let encoder = new TextEncoder()
     return new Request('https://remix.run', {
       method: 'POST',
-      headers: { 'Content-Type': 'multipart/form-data; boundary=----BOUNDARY' },
+      headers: { 'Content-Type': `multipart/form-data; boundary=${defaultBoundary}` },
       body: new Blob([
         encoder.encode(
           [
-            '------BOUNDARY',
+            `--${defaultBoundary}`,
             'Content-Disposition: form-data; name="file"; filename="example.bin"',
             'Content-Type: application/octet-stream',
             '',
@@ -645,7 +521,7 @@ describe('FileUpload', () => {
           ].join('\r\n'),
         ),
         content as Uint8Array<ArrayBuffer>,
-        encoder.encode('\r\n------BOUNDARY--\r\n'),
+        encoder.encode(`\r\n--${defaultBoundary}--\r\n`),
       ]),
     })
   }

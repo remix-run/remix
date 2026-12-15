@@ -10,49 +10,10 @@ import {
   requestWithSession,
 } from '../../../test/helpers.ts'
 
-const router = await createTestRouter()
+const router = await createTestRouter({ albumIds: [1, 2, 3] })
 
 describe('cart handlers', () => {
-  it('POST /cart/api/add adds album to cart', async () => {
-    let response = await router.fetch('https://remix.run/cart/api/add', {
-      method: 'POST',
-      body: new URLSearchParams({
-        albumId: '1',
-        slug: 'overpass-stereo',
-      }),
-      redirect: 'manual',
-    })
-
-    assert.equal(response.status, 302)
-    assert.ok(response.headers.get('Location')?.includes('/cart'))
-  })
-
-  it('GET /cart shows cart items', async () => {
-    // First, add item to cart to get a session
-    let addResponse = await router.fetch('https://remix.run/cart/api/add', {
-      method: 'POST',
-      body: new URLSearchParams({
-        albumId: '2',
-        slug: 'shred-till-dawn',
-      }),
-      redirect: 'manual',
-    })
-
-    let sessionId = getSessionCookie(addResponse)
-    assert.ok(sessionId)
-
-    // Now view cart with session
-    let request = requestWithSession('https://remix.run/cart', sessionId)
-    let response = await router.fetch(request)
-
-    assert.equal(response.status, 200)
-    let html = await response.text()
-    assertContains(html, 'Shopping Cart')
-    assertContains(html, 'Shred Till Dawn')
-  })
-
-  it('cart persists state across requests with same session', async () => {
-    // Add first item
+  it('POST /cart/api/add persists cart items across requests in the same session', async () => {
     let addResponse1 = await router.fetch('https://remix.run/cart/api/add', {
       method: 'POST',
       body: new URLSearchParams({
@@ -62,24 +23,28 @@ describe('cart handlers', () => {
       redirect: 'manual',
     })
 
+    assert.equal(addResponse1.status, 302)
+    assert.equal(addResponse1.headers.get('Location'), '/cart')
     let sessionId = getSessionCookie(addResponse1)
     assert.ok(sessionId)
 
-    // Add second item with same session
-    let addRequest2 = requestWithSession('https://remix.run/cart/api/add', sessionId, {
-      method: 'POST',
-      body: new URLSearchParams({
-        albumId: '3',
-        slug: 'last-bell-first-kiss',
+    let addResponse2 = await router.fetch(
+      requestWithSession('https://remix.run/cart/api/add', sessionId, {
+        method: 'POST',
+        body: new URLSearchParams({
+          albumId: '3',
+          slug: 'last-bell-first-kiss',
+        }),
+        redirect: 'manual',
       }),
-    })
-    await router.fetch(addRequest2)
+    )
+    assert.equal(addResponse2.status, 302)
+    assert.equal(addResponse2.headers.get('Location'), '/cart')
 
-    // View cart - should have both items
-    let cartRequest = requestWithSession('https://remix.run/cart', sessionId)
-    let cartResponse = await router.fetch(cartRequest)
-
+    let cartResponse = await router.fetch(requestWithSession('https://remix.run/cart', sessionId))
+    assert.equal(cartResponse.status, 200)
     let html = await cartResponse.text()
+    assertContains(html, 'Shopping Cart')
     assertContains(html, 'Overpass Stereo')
     assertContains(html, 'Last Bell, First Kiss')
   })

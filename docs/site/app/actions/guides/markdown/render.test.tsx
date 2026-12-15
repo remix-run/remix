@@ -44,4 +44,32 @@ describe('renderMarkdownChapter', () => {
     assert.doesNotMatch(first, /Closing paragraph/)
     assert.match(second, /id="second".*Closing paragraph\./s)
   })
+
+  it('disables configured root-relative links and preserves reference definitions across sections', async () => {
+    let source = [
+      '---',
+      'title: Links',
+      'description: Link handling.',
+      '---',
+      '',
+      '## Links',
+      '',
+      '[Draft](/draft/#top) [Published](/published/) [External](https://example.com) [Ref][ref-link]',
+      '',
+      '[ref-link]: https://remix.run',
+      '',
+    ].join('\n')
+
+    let chapter = await renderMarkdownChapter(source, {
+      chapter: 'Chapter 1',
+      disabledLinkPaths: new Set(['/draft/']),
+    })
+    let html = await new Response(renderToStream(<div>{chapter.content}</div>)).text()
+
+    assert.doesNotMatch(html, /href="\/draft\//)
+    assert.match(html, /Draft/)
+    assert.match(html, /href="\/published\/"/)
+    assert.match(html, /href="https:\/\/example\.com"/)
+    assert.match(html, /href="https:\/\/remix\.run"/)
+  })
 })

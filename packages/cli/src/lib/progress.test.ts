@@ -4,7 +4,7 @@ import { describe, it } from '@remix-run/test'
 import { createStepProgressReporter, runProgressStep, type StatusChannel } from './reporter.ts'
 
 describe('progress adapter', () => {
-  it('maps running and complete step labels onto the reporter status channel', async () => {
+  it('maps running and complete step labels onto the reporter status channel', () => {
     let calls: string[] = []
     let status = createMockStatusChannel(calls)
     let progress = createStepProgressReporter(status, {

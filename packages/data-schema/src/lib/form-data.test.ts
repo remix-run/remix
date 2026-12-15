@@ -26,92 +26,38 @@ describe('form-data.object', () => {
     assert.equal(Object.getPrototypeOf(value), Object.prototype)
   })
 
-  it('parses single text fields', () => {
+  it('parses single and repeated text fields from FormData and URLSearchParams', () => {
+    let schema = f.object({
+      email: f.field(s.string()),
+      password: f.field(s.string().pipe(minLength(1))),
+      tags: f.fields(s.array(s.string())),
+    })
+    let expected = { email: 'ada@example.com', password: 'secret', tags: ['one', 'two'] }
+
     let formData = new FormData()
     formData.set('email', 'ada@example.com')
     formData.set('password', 'secret')
+    formData.append('tags', 'one')
+    formData.append('tags', 'two')
+    assert.deepEqual(s.parse(schema, formData), expected)
 
-    let result = s.parse(
-      f.object({
-        email: f.field(s.string()),
-        password: f.field(s.string().pipe(minLength(1))),
-      }),
-      formData,
-    )
-
-    assert.deepEqual(result, {
-      email: 'ada@example.com',
-      password: 'secret',
-    })
+    let searchParams = new URLSearchParams([
+      ['email', 'ada@example.com'],
+      ['password', 'secret'],
+      ['tags', 'one'],
+      ['tags', 'two'],
+    ])
+    assert.deepEqual(s.parse(schema, searchParams), expected)
   })
 
   it('supports custom form field names', () => {
     let formData = new FormData()
     formData.set('user-email', 'ada@example.com')
 
-    let result = s.parse(
-      f.object({
-        email: f.field(s.string(), { name: 'user-email' }),
-      }),
-      formData,
+    assert.deepEqual(
+      s.parse(f.object({ email: f.field(s.string(), { name: 'user-email' }) }), formData),
+      { email: 'ada@example.com' },
     )
-
-    assert.deepEqual(result, {
-      email: 'ada@example.com',
-    })
-  })
-
-  it('parses repeated text fields', () => {
-    let formData = new FormData()
-    formData.append('tags', 'one')
-    formData.append('tags', 'two')
-
-    let result = s.parse(
-      f.object({
-        tags: f.fields(s.array(s.string())),
-      }),
-      formData,
-    )
-
-    assert.deepEqual(result, {
-      tags: ['one', 'two'],
-    })
-  })
-
-  it('parses text fields from URLSearchParams', () => {
-    let searchParams = new URLSearchParams()
-    searchParams.set('email', 'ada@example.com')
-    searchParams.set('password', 'secret')
-
-    let result = s.parse(
-      f.object({
-        email: f.field(s.string()),
-        password: f.field(s.string().pipe(minLength(1))),
-      }),
-      searchParams,
-    )
-
-    assert.deepEqual(result, {
-      email: 'ada@example.com',
-      password: 'secret',
-    })
-  })
-
-  it('parses repeated text fields from URLSearchParams', () => {
-    let searchParams = new URLSearchParams()
-    searchParams.append('tags', 'one')
-    searchParams.append('tags', 'two')
-
-    let result = s.parse(
-      f.object({
-        tags: f.fields(s.array(s.string())),
-      }),
-      searchParams,
-    )
-
-    assert.deepEqual(result, {
-      tags: ['one', 'two'],
-    })
   })
 
   it('parses a single file field', async () => {
@@ -198,36 +144,43 @@ describe('form-data.object', () => {
     )
   })
 
-  it('reports text/file kind mismatches in the safe result', () => {
+  it('reports text/file kind mismatches in single and repeated fields', () => {
     let formData = new FormData()
     formData.set('avatar', new File(['avatar'], 'avatar.png', { type: 'image/png' }))
+    formData.append('tags', 'ok')
+    formData.append('tags', new File(['bad'], 'bad.txt'))
+    formData.append('attachments', new File(['ok'], 'ok.txt'))
+    formData.append('attachments', 'not-a-file')
 
-    let result = s.parseSafe(
-      f.object({
-        avatar: f.field(s.string()),
-      }),
-      formData,
+    assert.deepEqual(
+      s.parseSafe(
+        f.object({
+          avatar: f.field(s.string()),
+          tags: f.fields(s.array(s.string())),
+          attachments: f.files(s.array(s.instanceof_(File))),
+        }),
+        formData,
+      ),
+      {
+        success: false,
+        issues: [
+          { message: 'Expected text field "avatar"', path: ['avatar'] },
+          { message: 'Expected text field "tags"', path: ['tags', 1] },
+          { message: 'Expected file field "attachments"', path: ['attachments', 1] },
+        ],
+      },
     )
 
-    assert.equal(result.success, false)
-    assert.equal(result.issues[0]?.message, 'Expected text field "avatar"')
-    assert.deepEqual(result.issues[0]?.path, ['avatar'])
-  })
-
-  it('reports file mismatches from URLSearchParams in the safe result', () => {
-    let searchParams = new URLSearchParams()
-    searchParams.set('avatar', 'avatar.png')
-
-    let result = s.parseSafe(
-      f.object({
-        avatar: f.file(s.instanceof_(File)),
-      }),
-      searchParams,
+    assert.deepEqual(
+      s.parseSafe(
+        f.object({ avatar: f.file(s.instanceof_(File)) }),
+        new URLSearchParams({ avatar: 'avatar.png' }),
+      ),
+      {
+        success: false,
+        issues: [{ message: 'Expected file field "avatar"', path: ['avatar'] }],
+      },
     )
-
-    assert.equal(result.success, false)
-    assert.equal(result.issues[0]?.message, 'Expected file field "avatar"')
-    assert.deepEqual(result.issues[0]?.path, ['avatar'])
   })
 
   it('prefixes nested schema issues with the parsed field path', () => {
@@ -235,28 +188,16 @@ describe('form-data.object', () => {
     formData.append('ages', '1')
     formData.append('ages', 'x')
 
-    let result = s.parseSafe(
-      f.object({
-        ages: f.fields(s.array(coerce.number())),
-      }),
-      formData,
+    assert.deepEqual(
+      s.parseSafe(f.object({ ages: f.fields(s.array(coerce.number())) }), formData),
+      { success: false, issues: [{ message: 'Expected number', path: ['ages', 1] }] },
     )
-
-    assert.equal(result.success, false)
-    assert.deepEqual(result.issues[0]?.path, ['ages', 1])
-    assert.equal(result.issues[0]?.message, 'Expected number')
   })
 
   it('rejects unsupported root input values', () => {
-    let result = s.parseSafe(
-      f.object({
-        email: f.field(s.string()),
-      }),
-      { email: 'ada@example.com' },
+    assert.deepEqual(
+      s.parseSafe(f.object({ email: f.field(s.string()) }), { email: 'ada@example.com' }),
+      { success: false, issues: [{ message: 'Expected FormData or URLSearchParams' }] },
     )
-
-    assert.equal(result.success, false)
-    assert.equal(result.issues[0]?.message, 'Expected FormData or URLSearchParams')
-    assert.deepEqual(result.issues[0]?.path, undefined)
   })
 })

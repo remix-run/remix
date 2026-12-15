@@ -1,5 +1,5 @@
 import * as assert from 'remix/assert'
-import { beforeEach, describe, it } from 'remix/test'
+import { before, describe, it } from 'remix/test'
 import { sql } from 'remix/data-table'
 
 import { db, loadAppMigrations, loadAppSeed } from './db.ts'
@@ -7,11 +7,10 @@ import { albums, albumTracks, users } from './data/schema.ts'
 import { albumGenres } from './data/album-genres.ts'
 import { verifyPassword } from './utils/password-hash.ts'
 
-beforeEach(async () => {
-  await db.reset({ migrations: await loadAppMigrations(), seed: await loadAppSeed() })
-})
-
 describe('record store database seed', () => {
+  before(async () => {
+    await db.reset({ migrations: await loadAppMigrations(), seed: await loadAppSeed() })
+  })
   it('seeds 50 records across the supported categories', async () => {
     let catalog = await db.findMany(albums)
     assert.equal(catalog.length, 50)
@@ -117,12 +116,10 @@ describe('record store database seed', () => {
     await seed(db)
 
     let journalAfter = await db.exec(sql`select count(*) as count from data_table_migrations`)
-    let seededUsers = await db.exec(sql`select count(*) as count from users`)
-    let seededAlbums = await db.count(albums)
 
     assert.deepEqual(journalAfter.rows, journalBefore.rows)
-    assert.equal(Number(seededUsers.rows?.[0]?.count), 2)
-    assert.equal(seededAlbums, 50)
+    assert.equal(await db.count(users), 2)
+    assert.equal(await db.count(albums), 50)
     assert.equal(await db.count(albumTracks), tracksBefore)
   })
 })

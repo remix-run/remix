@@ -11,7 +11,7 @@ import { db } from '../db.ts'
 import { albums } from '../data/schema.ts'
 import { uploadsStorage as uploads } from '../utils/uploads.ts'
 
-const router = await createTestRouter()
+const router = await createTestRouter({ albumIds: [1, 2, 3, 4, 5, 6] })
 
 describe('root controller', () => {
   it('GET /search defers later responsive album covers', async () => {
@@ -53,7 +53,7 @@ describe('root controller', () => {
     assert.ok(head.indexOf(preload) < head.indexOf('<script'))
   })
 
-  it('GET /uploads/*key serves uploaded files from storage', async () => {
+  it('GET /uploads/*key serves uploaded files from storage', async (t) => {
     let sessionId = await loginAsAdmin(router)
 
     let initialAlbumCount = await db.count(albums)
@@ -115,7 +115,7 @@ describe('root controller', () => {
 
     let createResponse = await router.fetch(createRequest)
     assert.equal(createResponse.status, 302)
-    assert.ok(createResponse.headers.get('Location')?.includes('/admin/albums'))
+    assert.equal(createResponse.headers.get('Location'), '/admin/albums')
 
     let currentAlbumCount = await db.count(albums)
     assert.equal(currentAlbumCount, initialAlbumCount + 1)
@@ -127,6 +127,8 @@ describe('root controller', () => {
     assert.equal(newAlbum.catalog_number, 'RSD-49999-1')
     assert.equal(newAlbum.release_year, 2024)
     assert.ok(newAlbum.cover_url.startsWith('/uploads/'))
+    let uploadKey = newAlbum.cover_url.slice('/uploads/'.length)
+    t.after(() => uploads.remove(uploadKey))
 
     let fileResponse = await router.fetch(`https://remix.run${newAlbum.cover_url}`)
 
@@ -143,12 +145,16 @@ describe('root controller', () => {
     assert.equal(await response.text(), 'File not found')
   })
 
-  it('GET /uploads/*key serves files with correct content type', async () => {
+  it('GET /uploads/*key serves files with correct content type', async (t) => {
     let pngFile = new File(['png data'], 'test.png', { type: 'image/png' })
     let pdfFile = new File(['pdf data'], 'test.pdf', { type: 'application/pdf' })
 
     await uploads.set('images/test.png', pngFile)
     await uploads.set('docs/test.pdf', pdfFile)
+    t.after(async () => {
+      await uploads.remove('images/test.png')
+      await uploads.remove('docs/test.pdf')
+    })
 
     let pngResponse = await router.fetch('https://remix.run/uploads/images/test.png')
     assert.equal(pngResponse.status, 200)

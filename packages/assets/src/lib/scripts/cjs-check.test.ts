@@ -27,29 +27,17 @@ describe('mayContainCommonJSModuleGlobals', () => {
     assert.equal(mayContainCommonJSModuleGlobals(source), false)
   })
 
-  it('detects require calls with varying whitespace', () => {
+  it('detects require calls, member access, and bracket access with varying whitespace', () => {
     assert.equal(mayContainCommonJSModuleGlobals('let fs = require     ("node:fs")'), true)
-  })
-
-  it('detects require member access with varying whitespace', () => {
     assert.equal(mayContainCommonJSModuleGlobals('let x = require   .   resolve("pkg")'), true)
-  })
-
-  it('detects require bracket access', () => {
     assert.equal(mayContainCommonJSModuleGlobals('let x = require["resolve"]("pkg")'), true)
   })
 
-  it('detects module.exports with varying whitespace', () => {
+  it('detects module.exports and exports access with varying whitespace and quote types', () => {
     assert.equal(mayContainCommonJSModuleGlobals('module   .   exports = {}'), true)
-  })
-
-  it('detects bracketed module exports with all quote types', () => {
     assert.equal(mayContainCommonJSModuleGlobals('module["exports"] = {}'), true)
     assert.equal(mayContainCommonJSModuleGlobals("module['exports'] = {}"), true)
     assert.equal(mayContainCommonJSModuleGlobals('module[`exports`] = {}'), true)
-  })
-
-  it('detects exports property access and assignment with varying whitespace', () => {
     assert.equal(mayContainCommonJSModuleGlobals('exports    = {}'), true)
     assert.equal(mayContainCommonJSModuleGlobals('exports   .   foo = 1'), true)
     assert.equal(mayContainCommonJSModuleGlobals('exports   ["foo"] = 1'), true)
@@ -59,29 +47,20 @@ describe('mayContainCommonJSModuleGlobals', () => {
 
 describe('isCommonJS', () => {
   describe('module globals', () => {
-    it('detects module.exports assignment', () => {
+    it('detects module.exports assignment, member access, and bracket notation', () => {
       assert.equal(isCommonJS(compile('module.exports = { foo: 1 }')), true)
-    })
-
-    it('detects module.exports member access', () => {
       assert.equal(isCommonJS(compile('module.exports.foo = function() {}')), true)
-    })
-
-    it('detects bracketed module exports with all quote types', () => {
       assert.equal(isCommonJS(compile('module["exports"] = { foo: 1 }')), true)
       assert.equal(isCommonJS(compile("module['exports'] = { foo: 1 }")), true)
       assert.equal(isCommonJS(compile('module[`exports`] = { foo: 1 }')), true)
     })
 
-    it('detects exports property access with dot and bracket notation', () => {
+    it('detects exports assignment and property access with dot and bracket notation', () => {
+      assert.equal(isCommonJS(compile('exports        = { foo: 1 }')), true)
       assert.equal(isCommonJS(compile('exports.foo = 42')), true)
       assert.equal(isCommonJS(compile('exports["foo"] = 42')), true)
       assert.equal(isCommonJS(compile("exports['foo'] = 42")), true)
       assert.equal(isCommonJS(compile('exports[`foo`] = 42')), true)
-    })
-
-    it('detects exports assignment with varying whitespace', () => {
-      assert.equal(isCommonJS(compile('exports        = { foo: 1 }')), true)
     })
 
     it('detects require calls and member access with varying whitespace', () => {
@@ -92,19 +71,10 @@ describe('isCommonJS', () => {
   })
 
   describe('scope awareness', () => {
-    it('does not flag a shadowed require parameter', () => {
-      let source = compile('function load(require) { return require("pkg") }')
-      assert.equal(isCommonJS(source), false)
-    })
-
-    it('does not flag a shadowed module variable', () => {
-      let source = compile('let module = {}; module.exports = { foo: 1 }')
-      assert.equal(isCommonJS(source), false)
-    })
-
-    it('does not flag a shadowed exports variable', () => {
-      let source = compile('let exports = {}; exports.foo = 1; exports = {}')
-      assert.equal(isCommonJS(source), false)
+    it('does not flag shadowed require, module, or exports bindings', () => {
+      assert.equal(isCommonJS(compile('function load(require) { return require("pkg") }')), false)
+      assert.equal(isCommonJS(compile('let module = {}; module.exports = { foo: 1 }')), false)
+      assert.equal(isCommonJS(compile('let exports = {}; exports.foo = 1; exports = {}')), false)
     })
   })
 

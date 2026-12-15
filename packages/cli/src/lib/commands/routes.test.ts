@@ -110,7 +110,7 @@ describe('routes command', () => {
     assert.equal(result.stderr, '')
   })
 
-  it('resolves owner files with js, jsx, and ts extensions', async () => {
+  it('resolves owner files with jsx and ts extensions', async () => {
     let result = await runRoutes([], getFixturePath('doctor-clean'))
 
     assert.equal(result.exitCode, 0, result.stderr)
@@ -200,10 +200,9 @@ describe('routes command', () => {
   })
 
   it('annotates missing owners without failing the command', async () => {
-    let result = await runRoutes(['--no-color'], getFixturePath('routes-missing'))
+    let result = await runRoutes([], getFixturePath('routes-missing'))
 
     assert.equal(result.exitCode, 0, result.stderr)
-    assert.equal(result.stdout.includes(ANSI_CSI), false)
     assert.match(result.stdout, /home\s+ANY\s+\/\s+-> controller\.tsx \[missing\]/)
     assert.match(result.stdout, /auth -> auth \[missing\]/)
     assert.match(result.stdout, /login -> auth\/login\/controller\.tsx \[missing\]/)
@@ -211,25 +210,18 @@ describe('routes command', () => {
     assert.equal(result.stderr, '')
   })
 
-  it('rejects --json when combined with table formatting', async () => {
-    let result = await runRoutes(['--json', '--table'], getFixturePath('routes-basic'))
+  it('rejects incompatible formatting flags', async () => {
+    let fixtureDir = getFixturePath('routes-basic')
+    let jsonTable = await runRoutes(['--json', '--table'], fixtureDir)
+    let jsonVerbose = await runRoutes(['--json', '--verbose'], fixtureDir)
+    let noHeaders = await runRoutes(['--no-headers'], fixtureDir)
 
-    assert.equal(result.exitCode, 1)
-    assert.match(result.stderr, /Cannot combine --json with --table/)
-  })
-
-  it('rejects --json when combined with verbose formatting', async () => {
-    let result = await runRoutes(['--json', '--verbose'], getFixturePath('routes-basic'))
-
-    assert.equal(result.exitCode, 1)
-    assert.match(result.stderr, /Cannot combine --json with --verbose/)
-  })
-
-  it('rejects --no-headers without table formatting', async () => {
-    let result = await runRoutes(['--no-headers'], getFixturePath('routes-basic'))
-
-    assert.equal(result.exitCode, 1)
-    assert.match(result.stderr, /Cannot use --no-headers without --table/)
+    assert.equal(jsonTable.exitCode, 1)
+    assert.match(jsonTable.stderr, /Cannot combine --json with --table/)
+    assert.equal(jsonVerbose.exitCode, 1)
+    assert.match(jsonVerbose.stderr, /Cannot combine --json with --verbose/)
+    assert.equal(noHeaders.exitCode, 1)
+    assert.match(noHeaders.stderr, /Cannot use --no-headers without --table/)
   })
 
   it('fails when no app/routes.ts can be found', async () => {

@@ -22,11 +22,24 @@ describe('createHtmlResponse()', () => {
     assert.equal(await response.text(), '<!DOCTYPE html><h1>Hello</h1>')
   })
 
+  it('preserves status and statusText when init omits headers', async () => {
+    let response = createHtmlResponse('<h1>Not Found</h1>', {
+      status: 404,
+      statusText: 'Not Found',
+    })
+    assert.equal(response.status, 404)
+    assert.equal(response.statusText, 'Not Found')
+    assert.equal(response.headers.get('Content-Type'), 'text/html; charset=UTF-8')
+    assert.equal(await response.text(), '<!DOCTYPE html><h1>Not Found</h1>')
+  })
+
   it('allows overriding Content-Type header', async () => {
     let response = createHtmlResponse('<h1>Hello</h1>', {
       headers: { 'Content-Type': 'text/plain' },
     })
+    assert.equal(response.status, 200)
     assert.equal(response.headers.get('Content-Type'), 'text/plain')
+    assert.equal(await response.text(), '<!DOCTYPE html><h1>Hello</h1>')
   })
 
   it('accepts SafeHtml from escape tag without re-escaping', async () => {
@@ -271,6 +284,25 @@ describe('createHtmlResponse()', () => {
         })
         let response = createHtmlResponse(stream)
         assert.equal(await response.text(), '<!DOCTYPE html><html><body>Hello</body></html>')
+      })
+
+      it('propagates errors from the underlying ReadableStream', async () => {
+        let stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('<html>'))
+            controller.error(new Error('Upstream stream failed'))
+          },
+        })
+        let response = createHtmlResponse(stream)
+
+        await assert.rejects(
+          async () => {
+            await response.text()
+          },
+          {
+            message: 'Upstream stream failed',
+          },
+        )
       })
     })
   })

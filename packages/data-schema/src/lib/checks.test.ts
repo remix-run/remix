@@ -5,7 +5,7 @@ import { email, max, maxLength, min, minLength, url } from './checks.ts'
 import * as s from '../index.ts'
 import { defaulted, number, object, optional, string } from '../index.ts'
 import { getSchemaMetadata } from '../experimental.ts'
-import type { InferOutput, Issue, Schema, ValidationResult } from './schema.ts'
+import type { InferOutput, Schema } from './schema.ts'
 
 type Equal<left, right> =
   (<value>() => value extends left ? 1 : 2) extends <value>() => value extends right ? 1 : 2
@@ -13,18 +13,6 @@ type Equal<left, right> =
     : false
 
 function expectType<condition extends true>(_value?: condition): void {}
-
-function assertSuccess<output>(
-  result: ValidationResult<output>,
-): asserts result is { value: output } {
-  assert.ok(!result.issues)
-}
-
-function assertFailure<output>(
-  result: ValidationResult<output>,
-): asserts result is { issues: ReadonlyArray<Issue> } {
-  assert.ok(result.issues)
-}
 
 describe('checks', () => {
   it('exposes code and values for message mapping', () => {
@@ -40,45 +28,51 @@ describe('checks', () => {
   it('supports common string checks', () => {
     let schema = string().pipe(minLength(2), maxLength(4))
 
-    let ok = schema['~standard'].validate('test')
-    let short = schema['~standard'].validate('a')
-    let long = schema['~standard'].validate('toolong')
-
-    assertSuccess(ok)
-    assertFailure(short)
-    assertFailure(long)
+    assert.deepEqual(schema['~standard'].validate('ab'), { value: 'ab' })
+    assert.deepEqual(schema['~standard'].validate('test'), { value: 'test' })
+    assert.deepEqual(schema['~standard'].validate('a'), {
+      issues: [{ message: 'Expected at least 2 characters' }],
+    })
+    assert.deepEqual(schema['~standard'].validate('toolong'), {
+      issues: [{ message: 'Expected at most 4 characters' }],
+    })
   })
 
   it('supports email checks', () => {
     let schema = string().pipe(email())
 
-    let ok = schema['~standard'].validate('user@example.com')
-    let bad = schema['~standard'].validate('not-an-email')
-
-    assertSuccess(ok)
-    assertFailure(bad)
+    assert.deepEqual(schema['~standard'].validate('user@example.com'), {
+      value: 'user@example.com',
+    })
+    for (let invalid of ['not-an-email', 'user @example.com', 'user@example']) {
+      assert.deepEqual(schema['~standard'].validate(invalid), {
+        issues: [{ message: 'Expected valid email' }],
+      })
+    }
   })
 
   it('supports url checks', () => {
     let schema = string().pipe(url())
 
-    let ok = schema['~standard'].validate('https://example.com')
-    let bad = schema['~standard'].validate('not-a-url')
-
-    assertSuccess(ok)
-    assertFailure(bad)
+    assert.deepEqual(schema['~standard'].validate('https://example.com'), {
+      value: 'https://example.com',
+    })
+    assert.deepEqual(schema['~standard'].validate('not-a-url'), {
+      issues: [{ message: 'Expected valid URL' }],
+    })
   })
 
   it('supports number checks', () => {
     let schema = number().pipe(min(3), max(5))
 
-    let ok = schema['~standard'].validate(4)
-    let low = schema['~standard'].validate(2)
-    let high = schema['~standard'].validate(6)
-
-    assertSuccess(ok)
-    assertFailure(low)
-    assertFailure(high)
+    assert.deepEqual(schema['~standard'].validate(3), { value: 3 })
+    assert.deepEqual(schema['~standard'].validate(5), { value: 5 })
+    assert.deepEqual(schema['~standard'].validate(2), {
+      issues: [{ message: 'Expected number greater than or equal to 3' }],
+    })
+    assert.deepEqual(schema['~standard'].validate(6), {
+      issues: [{ message: 'Expected number less than or equal to 5' }],
+    })
   })
 })
 

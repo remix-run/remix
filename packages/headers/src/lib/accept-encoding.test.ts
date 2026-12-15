@@ -11,27 +11,42 @@ describe('Accept-Encoding', () => {
 
   it('initializes with a string', () => {
     let header = new AcceptEncoding('gzip, deflate;q=0.9')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with an array', () => {
     let header = new AcceptEncoding(['gzip', ['deflate', 0.9]])
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with an object', () => {
     let header = new AcceptEncoding({ gzip: 1, deflate: 0.9 })
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with another AcceptEncoding', () => {
     let header = new AcceptEncoding(new AcceptEncoding('gzip, deflate;q=0.9'))
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('handles whitespace in initial value', () => {
     let header = new AcceptEncoding(' gzip ,  deflate;q=  0.9  ')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('preserves weights and ordering around empty list entries', () => {
@@ -191,6 +206,9 @@ describe('AcceptEncoding.from', () => {
   it('parses a string value', () => {
     let result = AcceptEncoding.from('gzip, deflate;q=0.5')
     assert.ok(result instanceof AcceptEncoding)
-    assert.equal(result.size, 2)
+    assert.deepEqual(Array.from(result), [
+      ['gzip', 1],
+      ['deflate', 0.5],
+    ])
   })
 })

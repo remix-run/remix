@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it, mock } from '@remix-run/test'
 
 import { createRoot, on, type Handle, type Props, type RemixNode } from '@remix-run/component'
 
-import * as popover from '@remix-run/ui/popover'
+import * as popover from './popover.ts'
 import { onSelectChange, SelectChangeEvent } from './select.tsx'
 import * as select from './select.tsx'
 import { holdAnimationFrames } from './test/animation-frames.ts'
@@ -253,6 +253,8 @@ describe('Select', () => {
     let hiddenInput = getHiddenInput(container)
 
     expect(trigger.textContent).toContain('Select a framework')
+    expect(hiddenInput.name).toBe('framework')
+    expect(hiddenInput.value).toBe('')
     expect(surface.matches('[data-open]')).toBe(false)
 
     await openSelect(container, root)
@@ -268,8 +270,11 @@ describe('Select', () => {
     expect(hiddenInput.value).toBe('react')
     expect(new FormData(form).get('framework')).toBe('react')
     expect(changes).toHaveLength(1)
+    expect(changes[0]).toBeInstanceOf(SelectChangeEvent)
     expect(changes[0]?.label).toBe('React framework')
+    expect(changes[0]?.optionId).toBe(react.id)
     expect(changes[0]?.value).toBe('react')
+    expect(changes[0]?.target).toBe(trigger)
 
     await finishSelectUpdate(surface, root)
 
@@ -454,72 +459,6 @@ describe('Select', () => {
 
     expect(document.activeElement).toBe(list)
     expect(staging.getAttribute('data-highlighted')).toBe('true')
-  })
-
-  it('participates in formdata with hidden input', async (t) => {
-    holdAnimationFrames(t)
-    let { container, root } = renderApp(
-      <form>
-        <TestSelect defaultLabel="Select a framework" name="framework" type="button">
-          <TestOption label="Remix framework" value="remix">
-            Remix
-          </TestOption>
-          <TestOption disabled label="React Router framework" value="react-router">
-            React Router
-          </TestOption>
-          <TestOption label="React framework" value="react">
-            React
-          </TestOption>
-        </TestSelect>
-      </form>,
-    )
-    let form = container.querySelector('form') as HTMLFormElement
-    let hiddenInput = getHiddenInput(container)
-    let surface = getSurface(container)
-
-    expect(hiddenInput.name).toBe('framework')
-    expect(hiddenInput.value).toBe('')
-
-    await openSelect(container, root)
-
-    let react = getOptionByText(container, 'React')
-    click(react)
-    await settle(root)
-    await finishSelectUpdate(surface, root)
-
-    let formData = new FormData(form)
-
-    expect(hiddenInput.value).toBe('react')
-    expect(formData.get('framework')).toBe('react')
-  })
-  it('dispatches change event', async (t) => {
-    holdAnimationFrames(t)
-    let changes: SelectChangeEvent[] = []
-    let { container, root } = renderApp(
-      <div
-        mix={onSelectChange((event) => {
-          changes.push(event)
-        })}
-      >
-        {renderSelect()}
-      </div>,
-    )
-    let trigger = getTrigger(container)
-    let surface = getSurface(container)
-
-    await openSelect(container, root)
-
-    let react = getOptionByText(container, 'React')
-    click(react)
-    await settle(root)
-    await finishSelectUpdate(surface, root)
-
-    expect(changes).toHaveLength(1)
-    expect(changes[0]).toBeInstanceOf(SelectChangeEvent)
-    expect(changes[0]?.label).toBe('React framework')
-    expect(changes[0]?.optionId).toBe(react.id)
-    expect(changes[0]?.value).toBe('react')
-    expect(changes[0]?.target).toBe(trigger)
   })
 
   it('lets change handlers read the new form value before the popup finishes closing', async (t) => {

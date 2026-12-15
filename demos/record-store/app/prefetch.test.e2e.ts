@@ -503,7 +503,7 @@ describe('record store prefetching', () => {
       (response) => new URL(response.url()).pathname === '/albums/overpass-stereo/related',
     )
     let coverResponses = supportsAssetPrefetch
-      ? ['shred-till-dawn', 'dial-up-heartbreak', 'dial-up-heartbreak'].map((slug) =>
+      ? ['shred-till-dawn', 'dial-up-heartbreak'].map((slug) =>
           page.waitForResponse((response) =>
             new URL(response.url()).pathname.includes(`/${slug}-1.`),
           ),

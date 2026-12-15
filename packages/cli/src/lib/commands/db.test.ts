@@ -8,6 +8,7 @@ import { describe, it } from '@remix-run/test'
 
 import { runRemix } from '../../index.ts'
 import { captureOutput } from '../../../test/capture-output.ts'
+import { withEnv } from '../../../test/with-env.ts'
 
 describe('db command', () => {
   it('prints database command help', async () => {
@@ -203,23 +204,23 @@ describe('db command', () => {
   it('uses command-line paths and connection environment variables over config', async () => {
     let projectDir = await createDatabaseProject({ migrationsDirectory: './missing' })
     let overrideDatabase = path.join(projectDir, 'override.sqlite')
-    let previous = process.env.REMIX_TEST_DATABASE
-    process.env.REMIX_TEST_DATABASE = overrideDatabase
 
     try {
-      let result = await captureOutput(() =>
-        runRemix(
-          [
-            'db',
-            'migrate',
-            '--connection-env',
-            'REMIX_TEST_DATABASE',
-            '--migrations',
-            path.join(projectDir, 'db/migrations'),
-            '--journal-table',
-            'custom_migrations',
-          ],
-          { cwd: projectDir },
+      let result = await withEnv({ REMIX_TEST_DATABASE: overrideDatabase }, () =>
+        captureOutput(() =>
+          runRemix(
+            [
+              'db',
+              'migrate',
+              '--connection-env',
+              'REMIX_TEST_DATABASE',
+              '--migrations',
+              path.join(projectDir, 'db/migrations'),
+              '--journal-table',
+              'custom_migrations',
+            ],
+            { cwd: projectDir },
+          ),
         ),
       )
       assert.equal(result.exitCode, 0, result.stderr)
@@ -233,8 +234,6 @@ describe('db command', () => {
       sqlite.close()
       assert.ok(journal)
     } finally {
-      if (previous === undefined) delete process.env.REMIX_TEST_DATABASE
-      else process.env.REMIX_TEST_DATABASE = previous
       await fs.rm(projectDir, { recursive: true, force: true })
     }
   })

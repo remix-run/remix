@@ -1,9 +1,15 @@
 import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
-import { describe, it } from 'remix/test'
+import { describe, it, type TestContext } from 'remix/test'
 
 import { createAppRouter } from './router.ts'
 import { routes } from './routes.ts'
+
+declare global {
+  interface Window {
+    __i18nTestDocument?: string
+  }
+}
 
 describe('i18n browser behavior', () => {
   it('uses full-document language navigations, then saves and clears preferences', async (t) => {
@@ -18,7 +24,7 @@ describe('i18n browser behavior', () => {
 
     await page.getByRole('button', { name: 'Increase value', exact: true }).click()
     await page.getByRole('status').filter({ hasText: '1,251,000' }).waitFor()
-    let documentStarted = await page.evaluate(() => performance.timeOrigin)
+    let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'العربية', exact: true }).click()
     await page.locator('html[lang="ar"][dir="rtl"]').waitFor()
@@ -32,8 +38,8 @@ describe('i18n browser behavior', () => {
       ),
       true,
     )
-    let arabicDocumentStarted = await page.evaluate(() => performance.timeOrigin)
-    assert.notEqual(arabicDocumentStarted, documentStarted)
+    await assertDocumentReplaced(page, documentMarker)
+    let arabicDocumentMarker = await markDocument(page)
 
     let arabicCartQuantity = page.getByRole('spinbutton', { name: 'كمية سلة التسوق' })
     let arabicCartSummary = page.getByRole('status', { name: 'ملخص سلة التسوق' })
@@ -60,13 +66,14 @@ describe('i18n browser behavior', () => {
       .waitFor()
     assert.equal(await page.title(), 'Remix i18n Demo')
     assert.equal(await page.getByRole('combobox').inputValue(), 'en')
-    assert.notEqual(await page.evaluate(() => performance.timeOrigin), arabicDocumentStarted)
+    await assertDocumentReplaced(page, arabicDocumentMarker)
+    let englishDocumentMarker = await markDocument(page)
 
     await page.getByRole('combobox').selectOption('ja')
     await page.getByRole('button', { name: 'Save preference', exact: true }).click()
     await page.waitForURL((url) => url.pathname === routes.home.href({ locale: 'ja' }))
     await page.locator('html[lang="ja"]').waitFor()
-    assert.notEqual(await page.evaluate(() => performance.timeOrigin), documentStarted)
+    await assertDocumentReplaced(page, englishDocumentMarker)
 
     await page.getByRole('link', { name: 'Remix i18n', exact: true }).click()
     await page.waitForURL((url) => url.pathname === routes.home.href())
@@ -121,3 +128,21 @@ describe('i18n browser behavior', () => {
     assert.equal(await page.getByRole('combobox').inputValue(), 'en')
   })
 })
+
+type Page = Awaited<ReturnType<TestContext['serve']>>
+
+async function markDocument(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    let marker = crypto.randomUUID()
+    window.__i18nTestDocument = marker
+    return marker
+  })
+}
+
+async function assertDocumentReplaced(page: Page, marker: string): Promise<void> {
+  assert.notEqual(
+    await page.evaluate(() => window.__i18nTestDocument),
+    marker,
+    'expected full-document navigation to replace the current document',
+  )
+}

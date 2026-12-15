@@ -51,12 +51,14 @@ describe('Toast replacement example', () => {
     assert.equal(element(region, '[data-toast]'), toastItem)
 
     await result.act(() => dismiss.click())
+    await finishAnimations(region)
     await waitFor(() => assert.equal(toastItem.isConnected, false))
     assert.equal(secondPulse.playState, 'idle')
     await result.act(() => trigger.click())
     let replacement = element(region, '[data-toast]')
     assert.equal(pulseAnimation(element(replacement, ':scope > div > div')), undefined)
     await result.act(() => button(replacement, 'Dismiss notification').click())
+    await finishAnimations(region)
     await waitFor(() => assert.equal(replacement.isConnected, false))
   })
 

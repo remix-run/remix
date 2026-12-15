@@ -22,7 +22,7 @@ describe('Form basic example', () => {
       name.focus()
       name.blur()
     })
-    await waitFor(() => assert.ok(nameError.textContent?.trim()))
+    await waitFor(() => assert.match(nameError.textContent ?? '', /2/))
     assert.equal(name.getAttribute('aria-invalid'), 'true')
     assert.ok(name.getAttribute('aria-describedby')?.includes(nameError.id))
 
@@ -33,7 +33,7 @@ describe('Form basic example', () => {
       email.blur()
     })
     await waitFor(() => assert.equal(nameError.textContent, ''))
-    await waitFor(() => assert.ok(emailError.textContent?.trim()))
+    await waitFor(() => assert.match(emailError.textContent ?? '', /email/i))
     assert.equal(email.getAttribute('aria-invalid'), 'true')
 
     await result.act(() => enterText(email, 'ada@example.com'))

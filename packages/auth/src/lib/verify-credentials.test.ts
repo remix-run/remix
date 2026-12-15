@@ -105,7 +105,17 @@ describe('verifyCredentials()', () => {
   })
 
   it('rethrows unexpected parse or verify errors', async () => {
-    let provider = createCredentialsAuthProvider({
+    let verifyCalled = false
+    let parseErrorProvider = createCredentialsAuthProvider({
+      parse() {
+        throw new Error('parse failed')
+      },
+      verify() {
+        verifyCalled = true
+        return { id: 'u1' }
+      },
+    })
+    let verifyErrorProvider = createCredentialsAuthProvider({
       parse() {
         return { email: 'mj@example.com' }
       },
@@ -113,7 +123,23 @@ describe('verifyCredentials()', () => {
         throw new Error('verify failed')
       },
     })
+    let router = createRouter()
+    router.post('/parse-error', async (context) =>
+      Response.json(await verifyCredentials(parseErrorProvider, context)),
+    )
+    router.post('/verify-error', async (context) =>
+      Response.json(await verifyCredentials(verifyErrorProvider, context)),
+    )
 
-    await assert.rejects(verifyCredentials(provider, {} as never), new Error('verify failed'))
+    await assert.rejects(
+      () => router.fetch('https://app.example.com/parse-error', { method: 'POST' }),
+      new Error('parse failed'),
+    )
+    assert.equal(verifyCalled, false)
+
+    await assert.rejects(
+      () => router.fetch('https://app.example.com/verify-error', { method: 'POST' }),
+      new Error('verify failed'),
+    )
   })
 })
