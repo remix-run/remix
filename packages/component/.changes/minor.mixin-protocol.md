@@ -1,31 +1,38 @@
-Added the `toMixin` protocol symbol and `Mixable` interface so stateful objects and class instances can be passed directly to a host element's `mix` prop or returned from another mixin without mutating `MixinDescriptor` objects.
+Added the `toMixin` protocol symbol and `Mixable` interface so stateful objects and class instances (such as DOM observers or headless UI parts) can be passed directly to a host element's `mix` prop or returned from another mixin without mutating `MixinDescriptor` objects.
 
 ```tsx
-import { createMixin, on, toMixin, type Mixable } from 'remix/component'
+import { ref, toMixin, type Handle, type Mixable } from 'remix/component'
 
-const countClicks = createMixin<HTMLButtonElement, [onClick: () => void]>(
-  () => (onClick) => on('click', onClick),
-)
+class ElementSize implements Mixable<Element> {
+  width = 0
+  height = 0
+  #handle: Handle
 
-class CounterButton implements Mixable<HTMLButtonElement> {
-  count = 0
-  #onChange: () => void
-
-  constructor(onChange: () => void) {
-    this.#onChange = onChange
+  constructor(handle: Handle) {
+    this.#handle = handle
   }
 
   [toMixin]() {
-    return countClicks(() => {
-      this.count++
-      this.#onChange()
+    return ref((node, signal) => {
+      let observer = new ResizeObserver(([entry]) => {
+        let { width, height } = entry.contentRect
+        if (this.width === width && this.height === height) return
+        this.width = width
+        this.height = height
+        this.#handle.update()
+      })
+      observer.observe(node)
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true })
     })
   }
 }
 
-function App(handle: Handle) {
-  let button = new CounterButton(() => handle.update())
-  return () => <button mix={button}>Clicked {button.count} times</button>
+function Chart(handle: Handle) {
+  let size = new ElementSize(handle)
+
+  return () => (
+    <div mix={size}>{size.width > 0 && <Sparkline width={size.width} height={size.height} />}</div>
+  )
 }
 ```
 
