@@ -2,7 +2,7 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import type { FileStorage } from '@remix-run/file-storage'
 
-import { createS3FileStorage } from './s3.ts'
+import { createS3FileStorage, type S3FileStorageOptions } from './s3.ts'
 
 // Compile-time API contract check. This expression is never executed, but TypeScript will fail
 // this file if the S3 backend stops advertising native File return values through FileStorage.
@@ -19,272 +19,320 @@ type StoredObject = {
   updatedAt: number
 }
 
+function createStorage(
+  overrides: Partial<S3FileStorageOptions> = {},
+): ReturnType<typeof createS3FileStorage> {
+  return createS3FileStorage({
+    accessKeyId: 'test',
+    secretAccessKey: 'test',
+    bucket: BUCKET,
+    endpoint: ENDPOINT,
+    region: 'us-east-1',
+    fetch: createMockS3Fetch(),
+    ...overrides,
+  })
+}
+
 describe('s3 file storage', () => {
-  it('stores and retrieves files', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch(),
-    })
-    let lastModified = Date.now()
-    let file = new File(['Hello, world!'], 'hello.txt', {
+  it('stores, retrieves, and removes files', async () => {
+    let storage = createStorage()
+    let lastModified = 1_700_000_000_000
+    let file = new File(['Hello, world!'], 'résumé (1).txt', {
       type: 'text/plain',
       lastModified,
     })
 
     await storage.set('hello', file)
 
-    assert.ok(await storage.has('hello'))
+    assert.equal(await storage.has('hello'), true)
 
     let retrieved = await storage.get('hello')
-
     assert.ok(retrieved)
-    assert.equal(retrieved.name, 'hello.txt')
-    assert.equal(retrieved.type, file.type)
+    assert.equal(retrieved.name, 'résumé (1).txt')
+    assert.equal(retrieved.type, 'text/plain')
     assert.equal(retrieved.lastModified, lastModified)
     assert.equal(retrieved.size, 13)
     assert.equal(await retrieved.text(), 'Hello, world!')
 
+    let putFile = await storage.put(
+      'copied',
+      new File(['Copied!'], 'copy.txt', { type: 'text/plain', lastModified }),
+    )
+    assert.equal(putFile.name, 'copy.txt')
+    assert.equal(putFile.type, 'text/plain')
+    assert.equal(putFile.lastModified, lastModified)
+    assert.equal(await putFile.text(), 'Copied!')
+    assert.equal(await (await storage.get('copied'))?.text(), 'Copied!')
+
     await storage.remove('hello')
-
-    assert.ok(!(await storage.has('hello')))
+    assert.equal(await storage.has('hello'), false)
     assert.equal(await storage.get('hello'), null)
+
+    // Removing a missing key is a no-op.
+    await storage.remove('hello')
   })
 
-  it('lists files with pagination', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch(),
-    })
-    let allKeys = ['a', 'b', 'c', 'd', 'e']
-
-    await Promise.all(
-      allKeys.map((key) =>
-        storage.set(key, new File([`Hello ${key}!`], `${key}.txt`, { type: 'text/plain' })),
-      ),
-    )
-
-    let { cursor, files } = await storage.list()
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 5)
-    assert.deepEqual(
-      files.map((file) => file.key),
-      allKeys,
-    )
-
-    let { cursor: cursor1, files: files1 } = await storage.list({ limit: 0 })
-    assert.equal(cursor1, undefined)
-    assert.equal(files1.length, 0)
-
-    let { cursor: cursor2, files: files2 } = await storage.list({ limit: 2 })
-    assert.notEqual(cursor2, undefined)
-    assert.equal(files2.length, 2)
-
-    let { cursor: cursor3, files: files3 } = await storage.list({ cursor: cursor2 })
-    assert.equal(cursor3, undefined)
-    assert.equal(files3.length, 3)
-    assert.deepEqual(
-      [...files2, ...files3].map((file) => file.key),
-      allKeys,
-    )
-  })
-
-  it('lists files by key prefix', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch(),
-    })
-    let allKeys = ['a', 'b', 'b/c', 'c', 'd']
-
-    await Promise.all(
-      allKeys.map((key) =>
-        storage.set(key, new File([`Hello ${key}!`], `${key}.txt`, { type: 'text/plain' })),
-      ),
-    )
-
-    let { cursor, files } = await storage.list({ prefix: 'b' })
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 2)
-    assert.deepEqual(
-      files.map((file) => file.key),
-      ['b', 'b/c'],
-    )
-  })
-
-  it('lists files with metadata', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch(),
-    })
-    let lastModified = Date.now()
-    let file = new File(['Hello, world!'], 'hello.txt', {
-      type: 'text/plain',
-      lastModified,
+  it('lists files with metadata and falls back when custom object metadata is absent', async () => {
+    let updatedAt = Date.UTC(2025, 0, 15, 12, 0, 0)
+    let objects = new Map<string, StoredObject>([
+      [
+        `${BUCKET}:dir/report.csv`,
+        {
+          body: new TextEncoder().encode('a,b\n1,2').buffer,
+          contentType: 'text/csv',
+          metadata: {},
+          updatedAt,
+        },
+      ],
+    ])
+    let headMissing = false
+    let storage = createStorage({
+      fetch: createMockS3Fetch({
+        objects,
+        onRequest(request) {
+          if (headMissing && request.method === 'HEAD') {
+            return createErrorResponse(404, 'NoSuchKey', 'The specified key does not exist')
+          }
+        },
+      }),
     })
 
-    await storage.set('hello', file)
-
-    let { cursor, files } = await storage.list({ includeMetadata: true })
-
-    assert.equal(cursor, undefined)
-    assert.equal(files.length, 1)
-    assert.equal(files[0].key, 'hello')
-    assert.equal(files[0].name, 'hello.txt')
-    assert.equal(files[0].type, file.type)
-    assert.equal(files[0].lastModified, lastModified)
-    assert.equal(files[0].size, 13)
-  })
-
-  it('supports virtual-host style URLs', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      forcePathStyle: false,
-      fetch: createMockS3Fetch(),
-    })
-
+    let lastModified = 1_700_000_000_000
     await storage.set(
-      'dir/hello.txt',
-      new File(['Hello, world!'], 'hello.txt', { type: 'text/plain' }),
+      'hello',
+      new File(['Hello, world!'], 'résumé.txt', { type: 'text/plain', lastModified }),
     )
 
-    assert.ok(await storage.has('dir/hello.txt'))
-    let retrieved = await storage.get('dir/hello.txt')
+    let retrieved = await storage.get('dir/report.csv')
     assert.ok(retrieved)
-    assert.equal(await retrieved.text(), 'Hello, world!')
+    assert.equal(retrieved.name, 'report.csv')
+    assert.equal(retrieved.type, 'text/csv')
+    assert.equal(retrieved.lastModified, updatedAt)
+    assert.equal(await retrieved.text(), 'a,b\n1,2')
+
+    let listed = await storage.list({ includeMetadata: true })
+    assert.equal(listed.cursor, undefined)
+    assert.deepEqual(listed.files, [
+      {
+        key: 'dir/report.csv',
+        name: 'report.csv',
+        type: 'text/csv',
+        lastModified: updatedAt,
+        size: 7,
+      },
+      {
+        key: 'hello',
+        name: 'résumé.txt',
+        type: 'text/plain',
+        lastModified,
+        size: 13,
+      },
+    ])
+
+    // If an object disappears between LIST and HEAD, fall back to the listing entry.
+    headMissing = true
+    let listedAfterDelete = await storage.list({ includeMetadata: true, prefix: 'dir/' })
+    assert.deepEqual(listedAfterDelete.files, [
+      {
+        key: 'dir/report.csv',
+        name: 'report.csv',
+        type: '',
+        lastModified: updatedAt,
+        size: 7,
+      },
+    ])
   })
 
-  it('rejects period-only key segments with path-style URLs', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: async () => new Response(null, { status: 404 }),
-    })
+  it('lists files with pagination and prefix filtering', async () => {
+    let requests: string[] = []
+    let storage = createStorage({ fetch: createMockS3Fetch({ requests }) })
+    let allKeys = ['a', 'b', 'b/a & c.txt', 'c', 'd']
 
-    await assert.rejects(
-      async () => storage.has('a/b/../../../c/d.txt'),
-      /period-only path segments are not supported/,
+    await Promise.all(
+      allKeys.map((key) =>
+        storage.set(key, new File([`Hello ${key}!`], `${key}.txt`, { type: 'text/plain' })),
+      ),
     )
-    await assert.rejects(
-      async () => storage.has('a/b/./c.txt'),
-      /period-only path segments are not supported/,
+
+    requests.length = 0
+    assert.deepEqual(await storage.list({ limit: 0 }), { files: [] })
+    assert.deepEqual(await storage.list({ limit: -1 }), { files: [] })
+    assert.equal(requests.length, 0)
+
+    let all = await storage.list()
+    assert.equal(all.cursor, undefined)
+    assert.deepEqual(
+      all.files.map((file) => file.key),
+      allKeys,
+    )
+
+    let page1 = await storage.list({ limit: 2 })
+    assert.notEqual(page1.cursor, undefined)
+    assert.deepEqual(
+      page1.files.map((file) => file.key),
+      ['a', 'b'],
+    )
+
+    let page2 = await storage.list({ cursor: page1.cursor })
+    assert.equal(page2.cursor, undefined)
+    assert.deepEqual(
+      [...page1.files, ...page2.files].map((file) => file.key),
+      allKeys,
+    )
+
+    let prefixed = await storage.list({ prefix: 'b' })
+    assert.equal(prefixed.cursor, undefined)
+    assert.deepEqual(
+      prefixed.files.map((file) => file.key),
+      ['b', 'b/a & c.txt'],
     )
   })
 
-  it('rejects period-only key segments with virtual-host style URLs', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      forcePathStyle: false,
-      fetch: async () => new Response(null, { status: 404 }),
-    })
-
-    await assert.rejects(
-      async () => storage.has('a/b/../../c/d.txt'),
-      /period-only path segments are not supported/,
-    )
-  })
-
-  it('rejects empty keys with path-style URLs', async () => {
-    let requestCount = 0
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: async () => {
-        requestCount++
-        return new Response(null, { status: 204 })
+  it('builds path-style and virtual-host style URLs and forwards sessionToken', async () => {
+    let seenUrls: string[] = []
+    let seenSessionToken: string | null = null
+    let mockFetch = createMockS3Fetch({
+      onRequest(request) {
+        seenUrls.push(request.url)
+        seenSessionToken = request.headers.get('X-Amz-Security-Token')
+        return undefined
       },
     })
 
-    await assert.rejects(async () => storage.remove(''), /keys must not be empty/)
-    assert.equal(requestCount, 0)
+    // Default AWS endpoint (no custom endpoint) uses virtual-host style.
+    let awsStorage = createStorage({
+      endpoint: undefined,
+      sessionToken: 'temp-token',
+      fetch: mockFetch,
+    })
+    await awsStorage.set('dir/hello.txt', new File(['hi'], 'hello.txt'))
+    await awsStorage.list()
+    assert.equal(seenUrls[0], 'https://test-bucket.s3.us-east-1.amazonaws.com/dir/hello.txt')
+    assert.equal(
+      new URL(seenUrls[1]!).origin + new URL(seenUrls[1]!).pathname,
+      'https://test-bucket.s3.us-east-1.amazonaws.com/',
+    )
+    assert.equal(seenSessionToken, 'temp-token')
+
+    // Custom endpoint defaults to path-style and preserves base path.
+    seenUrls.length = 0
+    let customPathStorage = createStorage({
+      endpoint: 'https://s3.example.com/custom/',
+      fetch: createMockS3Fetch({
+        basePath: '/custom',
+        onRequest(request) {
+          seenUrls.push(request.url)
+          return undefined
+        },
+      }),
+    })
+    await customPathStorage.set('dir/hello.txt', new File(['hi'], 'hello.txt'))
+    assert.equal(seenUrls[0], 'https://s3.example.com/custom/test-bucket/dir/hello.txt')
+
+    // Explicit forcePathStyle: false on custom endpoint uses virtual-host style with base path.
+    seenUrls.length = 0
+    let customVhostStorage = createStorage({
+      endpoint: 'https://s3.example.com/custom/',
+      forcePathStyle: false,
+      fetch: createMockS3Fetch({
+        basePath: '/custom',
+        onRequest(request) {
+          seenUrls.push(request.url)
+          return undefined
+        },
+      }),
+    })
+    await customVhostStorage.set('dir/hello.txt', new File(['hi'], 'hello.txt'))
+    assert.equal(seenUrls[0], 'https://test-bucket.s3.example.com/custom/dir/hello.txt')
+    assert.equal(await (await customVhostStorage.get('dir/hello.txt'))?.text(), 'hi')
   })
 
-  it('rejects empty keys with virtual-host style URLs', async () => {
+  it('rejects empty keys and period-only key segments without sending requests', async () => {
     let requestCount = 0
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      forcePathStyle: false,
-      fetch: async () => {
-        requestCount++
-        return new Response(null, { status: 204 })
-      },
-    })
+    let countingFetch: typeof globalThis.fetch = async () => {
+      requestCount++
+      return new Response(null, { status: 204 })
+    }
+    let pathStyle = createStorage({ fetch: countingFetch })
+    let vhostStyle = createStorage({ forcePathStyle: false, fetch: countingFetch })
 
-    await assert.rejects(async () => storage.remove(''), /keys must not be empty/)
+    await assert.rejects(async () => pathStyle.remove(''), TypeError)
+    await assert.rejects(async () => vhostStyle.remove(''), /keys must not be empty/)
+    await assert.rejects(
+      async () => pathStyle.has('a/b/../../../c/d.txt'),
+      /period-only path segments are not supported/,
+    )
+    await assert.rejects(
+      async () => pathStyle.has('a/b/./c.txt'),
+      /period-only path segments are not supported/,
+    )
+    await assert.rejects(
+      async () => vhostStyle.has('a/b/../../c/d.txt'),
+      /period-only path segments are not supported/,
+    )
     assert.equal(requestCount, 0)
   })
 
   it('supports non-period-only key segments', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch(),
+    let storage = createStorage()
+    let keys = [
+      'folder/.hidden/file.txt',
+      'folder/..backup/file.txt',
+      'folder//file.txt',
+      'folder/%2e%2e/file.txt',
+      'folder/back\\slash.txt',
+      'folder/control\u0001.txt',
+    ]
+
+    for (let key of keys) {
+      await storage.set(key, new File([`content:${key}`], 'hello.txt'))
+    }
+
+    // Verify folder//file.txt does not collide with folder/file.txt.
+    assert.equal(await storage.has('folder/file.txt'), false)
+
+    for (let key of keys) {
+      assert.equal(await storage.has(key), true)
+      assert.equal(await (await storage.get(key))?.text(), `content:${key}`)
+    }
+  })
+
+  it('surfaces S3 XML error messages for non-404 failures', async () => {
+    let storage = createStorage({
+      fetch: async () => createErrorResponse(403, 'AccessDenied', 'Access Denied'),
     })
-    let file = new File(['Hello, world!'], 'hello.txt')
 
-    await storage.set('folder/.hidden/file.txt', file)
-    await storage.set('folder/..backup/file.txt', file)
-    await storage.set('folder//file.txt', file)
-    await storage.set('folder/%2e%2e/file.txt', file)
-    await storage.set('folder/back\\slash.txt', file)
-    await storage.set('folder/control\u0001.txt', file)
-
-    assert.ok(await storage.has('folder/.hidden/file.txt'))
-    assert.ok(await storage.has('folder/..backup/file.txt'))
-    assert.ok(await storage.has('folder//file.txt'))
-    assert.ok(await storage.has('folder/%2e%2e/file.txt'))
-    assert.ok(await storage.has('folder/back\\slash.txt'))
-    assert.ok(await storage.has('folder/control\u0001.txt'))
+    await assert.rejects(async () => storage.get('secret'), /GET "secret": 403 .*\(Access Denied\)/)
+    await assert.rejects(
+      async () => storage.has('secret'),
+      /HEAD "secret": 403 .*\(Access Denied\)/,
+    )
+    await assert.rejects(
+      async () => storage.remove('secret'),
+      /DELETE "secret": 403 .*\(Access Denied\)/,
+    )
+    await assert.rejects(async () => storage.list(), /LIST: 403 .*\(Access Denied\)/)
   })
 
   it('stores a file larger than one part with a multipart upload', async () => {
     let requests: string[] = []
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let partSizes = new Map<number, number>()
+    let storage = createStorage({
       partSize: PART_SIZE,
-      fetch: createMockS3Fetch({ requests }),
+      fetch: createMockS3Fetch({
+        requests,
+        async onRequest(request, url) {
+          if (request.method === 'PUT' && url.searchParams.has('partNumber')) {
+            let partNumber = Number(url.searchParams.get('partNumber'))
+            partSizes.set(partNumber, (await request.clone().arrayBuffer()).byteLength)
+          }
+          return undefined
+        },
+      }),
     })
-    let lastModified = Date.now()
-    let { file } = createStreamingFile(2 * PART_SIZE + 1234, 64 * 1024, {
+    let lastModified = 1_700_000_000_000
+    // Non-divisor chunk size exercises splitting a single stream chunk across part boundaries.
+    let { file } = createStreamingFile(2 * PART_SIZE + 1234, 100_000, {
       name: 'video.mp4',
       type: 'video/mp4',
       lastModified,
@@ -300,9 +348,12 @@ describe('s3 file storage', () => {
       'PUT ?partNumber=2&uploadId=upload-1',
       'PUT ?partNumber=3&uploadId=upload-1',
     ])
+    assert.deepEqual(
+      [partSizes.get(1), partSizes.get(2), partSizes.get(3)],
+      [PART_SIZE, PART_SIZE, 1234],
+    )
 
     let retrieved = await storage.get('video')
-
     assert.ok(retrieved)
     assert.equal(retrieved.name, 'video.mp4')
     assert.equal(retrieved.type, 'video/mp4')
@@ -310,44 +361,40 @@ describe('s3 file storage', () => {
     assertExpectedBytes(await retrieved.bytes(), 2 * PART_SIZE + 1234)
   })
 
-  it('stores a file that fits in one part with a single PUT', async () => {
+  it('stores empty and single-part files with a single PUT', async () => {
     let requests: string[] = []
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({ requests }),
     })
-    let { file } = createStreamingFile(PART_SIZE, 64 * 1024)
 
-    await storage.set('exact', file)
-
+    await storage.set('empty', new File([], 'empty.txt', { type: 'text/plain' }))
     assert.deepEqual(requests, ['PUT'])
+    let empty = await storage.get('empty')
+    assert.ok(empty)
+    assert.equal(empty.name, 'empty.txt')
+    assert.equal(empty.size, 0)
 
-    let retrieved = await storage.get('exact')
-    assert.ok(retrieved)
-    assertExpectedBytes(await retrieved.bytes(), PART_SIZE)
+    requests.length = 0
+    let { file } = createStreamingFile(PART_SIZE, 64 * 1024)
+    await storage.set('exact', file)
+    assert.deepEqual(requests, ['PUT'])
+    let exact = await storage.get('exact')
+    assert.ok(exact)
+    assertExpectedBytes(await exact.bytes(), PART_SIZE)
   })
 
-  it('reads in-memory files with slice() instead of stream()', async () => {
+  it('reads in-memory files with slice() instead of stream()', async (t) => {
     let requests: string[] = []
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({ requests }),
     })
     let size = 2 * PART_SIZE + 10
     let file = new File([expectedBytesBuffer(size)], 'a.bin')
-    file.stream = () => {
+    t.mock.method(file, 'stream', () => {
       throw new Error('stream() should not be called on a Blob')
-    }
+    })
 
     await storage.set('a', file)
 
@@ -357,27 +404,6 @@ describe('s3 file storage', () => {
     assertExpectedBytes(await retrieved.bytes(), size)
   })
 
-  it('stores an empty file with a single PUT', async () => {
-    let requests: string[] = []
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      fetch: createMockS3Fetch({ requests }),
-    })
-
-    await storage.set('empty', new File([], 'empty.txt', { type: 'text/plain' }))
-
-    assert.deepEqual(requests, ['PUT'])
-
-    let retrieved = await storage.get('empty')
-    assert.ok(retrieved)
-    assert.equal(retrieved.name, 'empty.txt')
-    assert.equal(retrieved.size, 0)
-  })
-
   it('holds at most two parts in memory during a multipart upload', async () => {
     let chunkSize = 64 * 1024
     let partCount = 6
@@ -385,12 +411,7 @@ describe('s3 file storage', () => {
     let uploaded = 0
     let maxAhead = 0
     let partRequested = Array.from({ length: partCount + 1 }, () => Promise.withResolvers<void>())
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({
         async onRequest(request, url) {
@@ -412,16 +433,37 @@ describe('s3 file storage', () => {
     assert.ok(maxAhead <= 2 * PART_SIZE + chunkSize, `read ${maxAhead} bytes ahead of uploads`)
   })
 
+  it('cancels stream without aborting when initiating multipart upload fails', async () => {
+    let requests: string[] = []
+    let { file, canceled } = createStreamingFile(2 * PART_SIZE + 1, 64 * 1024)
+    let storage = createStorage({
+      partSize: PART_SIZE,
+      fetch: createMockS3Fetch({
+        requests,
+        onRequest(request, url) {
+          if (request.method === 'POST' && url.searchParams.has('uploads')) {
+            return new Response('<InitiateMultipartUploadResult></InitiateMultipartUploadResult>', {
+              status: 200,
+              headers: { 'Content-Type': 'application/xml' },
+            })
+          }
+        },
+      }),
+    })
+
+    await assert.rejects(
+      async () => storage.set('big', file),
+      /CreateMultipartUpload "big": missing UploadId/,
+    )
+    assert.deepEqual(requests, ['POST ?uploads'])
+    assert.equal(canceled(), true)
+  })
+
   it('aborts the multipart upload when a part fails to upload', async () => {
     let requests: string[] = []
     let uploads = new Map<string, MultipartUpload>()
-    let { file, canceled } = createStreamingFile(4 * PART_SIZE, 64 * 1024)
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let { file, canceled } = createStreamingFile(3 * PART_SIZE + 1, 64 * 1024)
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({
         requests,
@@ -434,14 +476,38 @@ describe('s3 file storage', () => {
       }),
     })
 
-    await assert.rejects(async () => {
-      await storage.set('big', file)
-    }, /UploadPart 2 "big": 500 .*Part upload failed/)
+    await assert.rejects(
+      async () => storage.set('big', file),
+      /UploadPart 2 "big": 500 .*Part upload failed/,
+    )
 
     assert.equal(requests.at(-1), 'DELETE ?uploadId=upload-1')
     assert.equal(uploads.size, 0)
-    assert.ok(canceled())
-    assert.ok(!(await storage.has('big')))
+    assert.equal(canceled(), true)
+    assert.equal(await storage.has('big'), false)
+  })
+
+  it('aborts the multipart upload when a part response omits ETag and preserves the error if abort fails', async () => {
+    let requests: string[] = []
+    let { file, canceled } = createStreamingFile(2 * PART_SIZE + 1, 64 * 1024)
+    let storage = createStorage({
+      partSize: PART_SIZE,
+      fetch: createMockS3Fetch({
+        requests,
+        onRequest(request, url) {
+          if (url.searchParams.get('partNumber') === '1') {
+            return new Response(null, { status: 200 })
+          }
+          if (request.method === 'DELETE' && url.searchParams.has('uploadId')) {
+            throw new Error('Abort network error')
+          }
+        },
+      }),
+    })
+
+    await assert.rejects(async () => storage.set('big', file), /UploadPart 1 "big": missing ETag/)
+    assert.equal(requests.at(-1), 'DELETE ?uploadId=upload-1')
+    assert.equal(canceled(), true)
   })
 
   it('aborts the multipart upload when the file stream errors', async () => {
@@ -449,33 +515,21 @@ describe('s3 file storage', () => {
     let { file } = createStreamingFile(4 * PART_SIZE, 64 * 1024, {
       error: new Error('Client disconnected'),
     })
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({ requests }),
     })
 
-    await assert.rejects(async () => {
-      await storage.set('big', file)
-    }, /Client disconnected/)
+    await assert.rejects(async () => storage.set('big', file), /Client disconnected/)
 
     assert.equal(requests.at(-1), 'DELETE ?uploadId=upload-1')
-    assert.ok(!(await storage.has('big')))
+    assert.equal(await storage.has('big'), false)
   })
 
-  it('rejects when S3 reports a failed completion in a 200 response', async () => {
+  it('aborts the multipart upload when S3 reports a failed completion in a 200 response', async () => {
     let requests: string[] = []
-    let { file } = createStreamingFile(2 * PART_SIZE, 64 * 1024)
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
+    let { file } = createStreamingFile(PART_SIZE + 1, 64 * 1024)
+    let storage = createStorage({
       partSize: PART_SIZE,
       fetch: createMockS3Fetch({
         requests,
@@ -490,43 +544,39 @@ describe('s3 file storage', () => {
       }),
     })
 
-    await assert.rejects(async () => {
-      await storage.set('big', file)
-    }, /CompleteMultipartUpload "big": We encountered an internal error/)
+    await assert.rejects(
+      async () => storage.set('big', file),
+      /CompleteMultipartUpload "big": We encountered an internal error/,
+    )
     assert.equal(requests.at(-1), 'DELETE ?uploadId=upload-1')
   })
 
   it('returns a file with the stored contents from put() after a multipart upload', async () => {
-    let storage = createS3FileStorage({
-      accessKeyId: 'test',
-      secretAccessKey: 'test',
-      bucket: BUCKET,
-      endpoint: ENDPOINT,
-      region: 'us-east-1',
-      partSize: PART_SIZE,
-      fetch: createMockS3Fetch(),
+    let storage = createStorage({ partSize: PART_SIZE })
+    let lastModified = 1_700_000_000_000
+    let { file } = createStreamingFile(PART_SIZE + 10, 64 * 1024, {
+      name: 'a.bin',
+      type: 'application/octet-stream',
+      lastModified,
     })
-    let { file } = createStreamingFile(PART_SIZE + 10, 64 * 1024, { name: 'a.bin' })
 
     let stored = await storage.put('a', file)
 
     assert.equal(stored.name, 'a.bin')
+    assert.equal(stored.type, 'application/octet-stream')
+    assert.equal(stored.lastModified, lastModified)
     assert.equal(stored.size, PART_SIZE + 10)
     assertExpectedBytes(await stored.bytes(), PART_SIZE + 10)
+
+    let retrieved = await storage.get('a')
+    assert.ok(retrieved)
+    assertExpectedBytes(await retrieved.bytes(), PART_SIZE + 10)
   })
 
-  it('rejects a partSize smaller than the S3 minimum', () => {
-    assert.throws(
-      () =>
-        createS3FileStorage({
-          accessKeyId: 'test',
-          secretAccessKey: 'test',
-          bucket: BUCKET,
-          region: 'us-east-1',
-          partSize: 1024,
-        }),
-      RangeError,
-    )
+  it('rejects invalid partSize values', () => {
+    assert.throws(() => createStorage({ partSize: PART_SIZE - 1 }), RangeError)
+    assert.throws(() => createStorage({ partSize: PART_SIZE + 0.5 }), RangeError)
+    assert.throws(() => createStorage({ partSize: Number.NaN }), RangeError)
   })
 })
 
@@ -534,10 +584,11 @@ type MultipartUpload = {
   objectKey: string
   contentType: string
   metadata: Record<string, string>
-  parts: Map<number, ArrayBuffer>
+  parts: Map<number, { body: ArrayBuffer; etag: string }>
 }
 
 type MockS3Options = {
+  basePath?: string
   requests?: string[]
   onRequest?: (request: Request, url: URL) => Response | undefined | Promise<Response | undefined>
   objects?: Map<string, StoredObject>
@@ -545,7 +596,6 @@ type MockS3Options = {
 }
 
 function createMockS3Fetch(options: MockS3Options = {}): typeof globalThis.fetch {
-  let buckets = new Set([BUCKET])
   let objects = options.objects ?? new Map<string, StoredObject>()
   let uploads = options.uploads ?? new Map<string, MultipartUpload>()
   let nextUploadId = 1
@@ -554,22 +604,13 @@ function createMockS3Fetch(options: MockS3Options = {}): typeof globalThis.fetch
     let request = new Request(input, init)
     let url = new URL(request.url)
     let method = request.method.toUpperCase()
-    let { bucket, key } = parseBucketAndKey(url)
+    let { bucket, key } = parseBucketAndKey(url, options.basePath)
 
     options.requests?.push(describeRequest(method, url))
     let override = await options.onRequest?.(request, url)
     if (override) return override
 
-    if (bucket == null) {
-      return createErrorResponse(400, 'InvalidBucketName', 'Could not determine bucket')
-    }
-
-    if (method === 'PUT' && key === '') {
-      buckets.add(bucket)
-      return new Response(null, { status: 200 })
-    }
-
-    if (!buckets.has(bucket)) {
+    if (bucket !== BUCKET) {
       return createErrorResponse(404, 'NoSuchBucket', 'The specified bucket does not exist')
     }
 
@@ -607,19 +648,31 @@ function createMockS3Fetch(options: MockS3Options = {}): typeof globalThis.fetch
 
       if (method === 'PUT') {
         let partNumber = Number(url.searchParams.get('partNumber'))
-        upload.parts.set(partNumber, await request.arrayBuffer())
-        return new Response(null, { status: 200, headers: { ETag: `"etag-${partNumber}"` } })
+        let etag = `"etag-${partNumber}"`
+        upload.parts.set(partNumber, { body: await request.arrayBuffer(), etag })
+        return new Response(null, { status: 200, headers: { ETag: etag } })
       }
 
       if (method === 'POST') {
         let xml = await request.text()
-        let partNumbers = Array.from(xml.matchAll(/<PartNumber>(\d+)<\/PartNumber>/g), (match) =>
-          Number(match[1]),
+        let submitted = Array.from(
+          xml.matchAll(/<Part><PartNumber>(\d+)<\/PartNumber><ETag>([\s\S]*?)<\/ETag><\/Part>/g),
+          (match) => ({ partNumber: Number(match[1]), etag: unescapeXml(match[2]!) }),
         )
-        let body = new Blob(partNumbers.map((partNumber) => upload.parts.get(partNumber)!))
+        if (submitted.length !== upload.parts.size) {
+          return createErrorResponse(400, 'InvalidPart', 'Part count mismatch')
+        }
+        let buffers: ArrayBuffer[] = []
+        for (let [index, entry] of submitted.entries()) {
+          let part = upload.parts.get(entry.partNumber)
+          if (entry.partNumber !== index + 1 || part == null || part.etag !== entry.etag) {
+            return createErrorResponse(400, 'InvalidPart', `Invalid part ${entry.partNumber}`)
+          }
+          buffers.push(part.body)
+        }
 
         objects.set(objectKey, {
-          body: await body.arrayBuffer(),
+          body: await new Blob(buffers).arrayBuffer(),
           metadata: upload.metadata,
           contentType: upload.contentType,
           updatedAt: Date.now(),
@@ -732,7 +785,7 @@ function createStreamingFile(
   let file = {
     name: options.name ?? 'upload.bin',
     type: options.type ?? 'application/octet-stream',
-    lastModified: options.lastModified ?? Date.now(),
+    lastModified: options.lastModified ?? 1_700_000_000_000,
     get size(): number {
       throw new TypeError('size is not available until the file has been read')
     },
@@ -838,32 +891,41 @@ function createObjectResponse(object: StoredObject, headOnly: boolean): Response
     headers.set(header, value)
   }
 
-  let body = headOnly ? null : object.body
-
-  return new Response(body, {
+  return new Response(headOnly ? null : object.body, {
     status: 200,
     headers,
   })
 }
 
-function parseBucketAndKey(url: URL): { bucket: string | undefined; key: string } {
+function parseBucketAndKey(url: URL, basePath = ''): { bucket: string | undefined; key: string } {
+  let pathname = url.pathname
+  if (basePath !== '' && pathname.startsWith(basePath)) {
+    pathname = pathname.slice(basePath.length)
+  }
+
   let hostStyleBucket = url.hostname.startsWith(`${BUCKET}.`) ? BUCKET : undefined
-  let pathSegments = url.pathname
-    .replace(/^\/+/, '')
-    .split('/')
-    .filter((segment) => segment !== '')
+  let trimmed = pathname.replace(/^\/+/, '')
 
   if (hostStyleBucket != null) {
     return {
       bucket: hostStyleBucket,
-      key: decodePathKey(pathSegments.join('/')),
+      key: decodePathKey(trimmed),
     }
   }
 
-  let bucket = pathSegments[0] != null ? decodeURIComponent(pathSegments[0]) : undefined
-  let key = decodePathKey(pathSegments.slice(1).join('/'))
+  if (trimmed === '') {
+    return { bucket: undefined, key: '' }
+  }
 
-  return { bucket, key }
+  let slashIndex = trimmed.indexOf('/')
+  if (slashIndex === -1) {
+    return { bucket: decodeURIComponent(trimmed), key: '' }
+  }
+
+  return {
+    bucket: decodeURIComponent(trimmed.slice(0, slashIndex)),
+    key: decodePathKey(trimmed.slice(slashIndex + 1)),
+  }
 }
 
 function decodePathKey(path: string): string {
@@ -901,4 +963,13 @@ function escapeXml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;')
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
 }
