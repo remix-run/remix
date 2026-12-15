@@ -23,37 +23,28 @@ describe('addHeadingIds / readMarkdownHeadingsFromRoot', () => {
     )
   })
 
-  it('slugifies section ids from heading text', () => {
-    let sections = sectionsFrom('## Rendering UI {#rendering-ui}\n\n## Data and Validation\n')
-    assert.equal(sections[0].id, 'rendering-ui')
-    assert.equal(sections[1].id, 'data-and-validation')
-  })
-
-  it('prefers an explicit {#id} over the slugified text', () => {
-    let sections = sectionsFrom('## Custom Title {#custom-id}\n')
-    assert.equal(sections[0].id, 'custom-id')
-    assert.equal(sections[0].title, 'Custom Title')
-  })
-
-  it('strips the explicit id marker from the rendered title', () => {
-    let sections = sectionsFrom('## Title {#keep-this}\n')
-    assert.equal(sections[0].title, 'Title')
+  it('slugifies heading ids, prefers explicit {#id} markers, and strips them from titles', () => {
+    let sections = sectionsFrom('## Custom Title {#custom-id}\n\n## Data and Validation\n')
+    assert.deepEqual(
+      sections.map(({ id, title }) => ({ id, title })),
+      [
+        { id: 'custom-id', title: 'Custom Title' },
+        { id: 'data-and-validation', title: 'Data and Validation' },
+      ],
+    )
   })
 
   it('disambiguates duplicate heading slugs', () => {
     let sections = sectionsFrom('## Overview\n\n## Overview\n')
-    assert.equal(sections[0].id, 'overview')
-    assert.equal(sections[1].id, 'overview-1')
+    assert.deepEqual(
+      sections.map((section) => section.id),
+      ['overview', 'overview-1'],
+    )
   })
 
-  it('falls back to the section id for an empty heading', () => {
-    let sections = sectionsFrom('## \n')
-    assert.equal(sections[0].id, 'section')
-  })
-
-  it('falls back to the section id when the title has no slug characters', () => {
-    let sections = sectionsFrom('## $\n')
-    assert.equal(sections[0].id, 'section')
+  it('falls back to the section id when a heading is empty or has no slug characters', () => {
+    assert.equal(sectionsFrom('## \n')[0].id, 'section')
+    assert.equal(sectionsFrom('## $\n')[0].id, 'section')
   })
 
   it('renders inline markdown in section titleHtml', () => {

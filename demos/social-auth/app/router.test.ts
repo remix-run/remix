@@ -12,7 +12,7 @@ import {
 } from '../test/helpers.ts'
 
 describe('social-auth router', () => {
-  it('renders the login page at the home route', async () => {
+  it('renders the login page with disabled social buttons when provider env vars are missing', async () => {
     let router = await createTestRouter()
     let response = await router.fetch('https://social-auth.test/')
 
@@ -21,13 +21,6 @@ describe('social-auth router', () => {
 
     assertContains(html, 'Welcome Back')
     assertContains(html, 'Sign in to your account')
-  })
-
-  it('renders disabled social buttons when provider env vars are missing', async () => {
-    let router = await createTestRouter()
-    let response = await router.fetch('https://social-auth.test/')
-    let html = await response.text()
-
     assertContains(html, 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET')
     assertContains(html, 'GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET')
     assertContains(html, 'X_CLIENT_ID and X_CLIENT_SECRET')
@@ -75,10 +68,11 @@ describe('social-auth router', () => {
     )
     let html = await homeResponse.text()
 
+    assert.equal(homeResponse.status, 200)
     assertContains(html, 'Invalid email or password. Please try again.')
   })
 
-  it('completes external Google login and persists the linked account', async () => {
+  it('completes external Google login and persists the linked account', async (t) => {
     let originalFetch = globalThis.fetch
     let router = await createTestRouter({
       externalProviderRegistry: createExternalProviderRegistry({
@@ -90,7 +84,7 @@ describe('social-auth router', () => {
       }),
     })
 
-    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       let request = input instanceof Request ? input : new Request(input, init)
       let url = new URL(request.url)
 
@@ -114,62 +108,58 @@ describe('social-auth router', () => {
       }
 
       return originalFetch(input, init)
-    }
+    })
 
-    try {
-      let loginResponse = await router.fetch(
-        'https://social-auth.test/auth/google/login?returnTo=/account',
-      )
+    let loginResponse = await router.fetch(
+      'https://social-auth.test/auth/google/login?returnTo=/account',
+    )
 
-      assert.equal(loginResponse.status, 302)
+    assert.equal(loginResponse.status, 302)
 
-      let authorizeUrl = new URL(loginResponse.headers.get('Location') ?? '')
-      assert.equal(authorizeUrl.origin, 'https://accounts.google.com')
-      assert.equal(authorizeUrl.pathname, '/o/oauth2/v2/auth')
+    let authorizeUrl = new URL(loginResponse.headers.get('Location') ?? '')
+    assert.equal(authorizeUrl.origin, 'https://accounts.google.com')
+    assert.equal(authorizeUrl.pathname, '/o/oauth2/v2/auth')
 
-      let state = authorizeUrl.searchParams.get('state')
-      assert.ok(state)
+    let state = authorizeUrl.searchParams.get('state')
+    assert.ok(state)
 
-      let loginSessionCookie = getSessionCookie(loginResponse)
-      assert.ok(loginSessionCookie)
+    let loginSessionCookie = getSessionCookie(loginResponse)
+    assert.ok(loginSessionCookie)
 
-      let callbackResponse = await router.fetch(
-        requestWithSession(
-          `https://social-auth.test/auth/google/callback?code=test-google-code&state=${encodeURIComponent(state)}`,
-          loginSessionCookie,
-        ),
-      )
+    let callbackResponse = await router.fetch(
+      requestWithSession(
+        `https://social-auth.test/auth/google/callback?code=test-google-code&state=${encodeURIComponent(state)}`,
+        loginSessionCookie,
+      ),
+    )
 
-      assert.equal(callbackResponse.status, 302)
-      assert.equal(callbackResponse.headers.get('Location'), '/account')
+    assert.equal(callbackResponse.status, 302)
+    assert.equal(callbackResponse.headers.get('Location'), '/account')
 
-      let callbackSessionCookie = getSessionCookie(callbackResponse)
-      assert.ok(callbackSessionCookie)
+    let callbackSessionCookie = getSessionCookie(callbackResponse)
+    assert.ok(callbackSessionCookie)
 
-      let accountResponse = await router.fetch(
-        requestWithSession('https://social-auth.test/account', callbackSessionCookie),
-      )
-      let html = await accountResponse.text()
+    let accountResponse = await router.fetch(
+      requestWithSession('https://social-auth.test/account', callbackSessionCookie),
+    )
+    let html = await accountResponse.text()
 
-      assert.equal(accountResponse.status, 200)
-      assertContains(html, 'Signed In')
-      assertContains(html, 'Google Test User')
-      assertContains(html, 'google-user@example.com')
-      assertContains(html, 'Provider: Google')
+    assert.equal(accountResponse.status, 200)
+    assertContains(html, 'Signed In')
+    assertContains(html, 'Google Test User')
+    assertContains(html, 'google-user@example.com')
+    assertContains(html, 'Provider: Google')
 
-      let authAccount = await db.findOne(authAccounts, {
-        where: {
-          provider: 'google',
-          provider_account_id: 'google-user-1',
-        },
-      })
+    let authAccount = await db.findOne(authAccounts, {
+      where: {
+        provider: 'google',
+        provider_account_id: 'google-user-1',
+      },
+    })
 
-      assert.ok(authAccount)
-      assert.equal(authAccount.email, 'google-user@example.com')
-      assert.equal(authAccount.display_name, 'Google Test User')
-    } finally {
-      globalThis.fetch = originalFetch
-    }
+    assert.ok(authAccount)
+    assert.equal(authAccount.email, 'google-user@example.com')
+    assert.equal(authAccount.display_name, 'Google Test User')
   })
 
   it('creates a new user during signup and signs them in', async () => {
@@ -194,6 +184,7 @@ describe('social-auth router', () => {
     )
     let html = await accountResponse.text()
 
+    assert.equal(accountResponse.status, 200)
     assertContains(html, 'New Demo User')
     assertContains(html, 'new-user@example.com')
   })

@@ -31,6 +31,7 @@ describe('Toast limit example', () => {
     assert.match(newest.textContent ?? '', /Toast 3/)
 
     await result.act(() => button(newest, 'Dismiss notification').click())
+    await finishAnimations(region)
     await waitFor(() => assert.equal(newest.isConnected, false))
     await finishAnimations(region)
     assert.equal(region.querySelectorAll('[data-toast]').length, 2)

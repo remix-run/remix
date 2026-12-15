@@ -8,7 +8,8 @@ describe('shouldLoadPagefind()', () => {
     assert.equal(shouldLoadPagefind(`${import.meta.filename}.missing`, 'production'), true)
   })
 
-  it('omits Pagefind in development when its generated module is missing', () => {
+  it('loads Pagefind in development only when its generated module exists', () => {
     assert.equal(shouldLoadPagefind(`${import.meta.filename}.missing`, 'development'), false)
+    assert.equal(shouldLoadPagefind(import.meta.filename, 'development'), true)
   })
 })

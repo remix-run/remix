@@ -1,4 +1,5 @@
 import { access, glob } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
@@ -12,7 +13,7 @@ describe('Live example coverage', () => {
       count++
       let test = example.replace(/\.tsx$/, '.test.browser.tsx')
       await assert.doesNotReject(
-        () => access(new URL(test, import.meta.url)),
+        () => access(join(directory, test)),
         `Missing browser test for ${example}`,
       )
     }
@@ -25,7 +26,7 @@ describe('Live example coverage', () => {
       count++
       let example = controls.replace(/\.controls\.tsx$/, '.example.tsx')
       await assert.doesNotReject(
-        () => access(new URL(example, import.meta.url)),
+        () => access(join(directory, example)),
         `Missing example for ${controls}`,
       )
     }

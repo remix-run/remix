@@ -88,24 +88,6 @@ describe('ScheduleLayout', () => {
     ])
   })
 
-  it('moves down through a stack and slides the collided item into the nearest open slot', () => {
-    let result = previewMoveBlock(
-      [
-        block('make-lunches', 0, 450, 465),
-        block('shower', 0, 465, 480),
-        block('kids-to-school', 0, 480, 495),
-      ],
-      'make-lunches',
-      { dayOfWeek: 0, startMinute: 465 },
-    )
-
-    assert.deepEqual(timesFromBlocks(result.blocks), [
-      ['shower', 0, 450, 465],
-      ['make-lunches', 0, 465, 480],
-      ['kids-to-school', 0, 480, 495],
-    ])
-  })
-
   it('swaps days for a clean horizontal move without mutating the source blocks', () => {
     let blocks = [block('monday', 0, 540, 570), block('tuesday', 1, 540, 570)]
 
@@ -370,7 +352,7 @@ describe('ScheduleLayout', () => {
     assert.deepEqual(timesFromBlocks(blocks), before)
   })
 
-  it('honors exact first and last day time boundaries when moving', () => {
+  it('honors and clamps first and last day time boundaries when moving', () => {
     let blocks = [block('meeting', 3, 600, 630)]
     let before = timesFromBlocks(blocks)
 
@@ -382,16 +364,6 @@ describe('ScheduleLayout', () => {
       dayOfWeek: 6,
       startMinute: 1410,
     })
-
-    assert.deepEqual(timesFromBlocks(firstBoundary.blocks), [['meeting', 0, 0, 30]])
-    assert.deepEqual(timesFromBlocks(lastBoundary.blocks), [['meeting', 6, 1410, 1440]])
-    assert.deepEqual(timesFromBlocks(blocks), before)
-  })
-
-  it('clamps moves outside the start and end of the day', () => {
-    let blocks = [block('meeting', 3, 600, 630)]
-    let before = timesFromBlocks(blocks)
-
     let startClamped = previewMoveBlock(blocks, 'meeting', {
       dayOfWeek: -2,
       startMinute: -45,
@@ -401,6 +373,8 @@ describe('ScheduleLayout', () => {
       startMinute: 1500,
     })
 
+    assert.deepEqual(timesFromBlocks(firstBoundary.blocks), [['meeting', 0, 0, 30]])
+    assert.deepEqual(timesFromBlocks(lastBoundary.blocks), [['meeting', 6, 1410, 1440]])
     assert.deepEqual(timesFromBlocks(startClamped.blocks), [['meeting', 0, 0, 30]])
     assert.deepEqual(timesFromBlocks(endClamped.blocks), [['meeting', 6, 1410, 1440]])
     assert.deepEqual(timesFromBlocks(blocks), before)

@@ -15,46 +15,47 @@ import { createDocsRouter } from './router.ts'
 describe('Docs search', () => {
   it('groups Guides, Packages, and APIs and navigates across their results', async (t) => {
     let pagefindAssetsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-docs-search-'))
-    t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
     let assetServer = createAssetServer()
-    t.after(() => assetServer.close())
-    let router = createDocsRouter({
-      assetServer,
-      docsContext: {
-        docFiles: [],
-        docFilesLookup: new Map(),
-        registry: buildRegistry([], await loadDocsNavigationItems()),
-      },
-      pagefindAssetsDir,
-    })
+    let page: Awaited<ReturnType<typeof t.serve>>
 
-    let { index, errors } = await pagefind.createIndex()
-    t.after(() => pagefind.close())
-    assert.ok(index, errors.join('\n'))
-    let guide = await router.fetch(new Request('http://localhost/interactivity/'))
-    assert.equal(guide.status, 200)
-    assert.deepEqual(
-      (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
-      [],
-    )
-    assert.deepEqual(
-      (
-        await index.addHTMLFile({
-          url: '/api/component/function/prefetch/',
-          content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
+    try {
+      let router = createDocsRouter({
+        assetServer,
+        docsContext: {
+          docFiles: [],
+          docFilesLookup: new Map(),
+          registry: buildRegistry([], await loadDocsNavigationItems()),
+        },
+        pagefindAssetsDir,
+      })
+
+      let { index, errors } = await pagefind.createIndex()
+      try {
+        assert.ok(index, errors.join('\n'))
+        let guide = await router.fetch(new Request('http://localhost/interactivity/'))
+        assert.equal(guide.status, 200)
+        assert.deepEqual(
+          (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
+          [],
+        )
+        assert.deepEqual(
+          (
+            await index.addHTMLFile({
+              url: '/api/component/function/prefetch/',
+              content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
             <h1>prefetch</h1>
             <h2 id="timing">Prefetch timing</h2><p>Call prefetch when there is spare bandwidth.</p>
             <h2 id="options">Prefetch options</h2><p>Control when to warm a destination.</p>
           </main></body></html>`,
-        })
-      ).errors,
-      [],
-    )
-    assert.deepEqual(
-      (
-        await index.addHTMLFile({
-          url: '/api/component/',
-          content: `<html lang="en"><body data-pagefind-filter="section:API Reference"><main data-pagefind-body>
+            })
+          ).errors,
+          [],
+        )
+        assert.deepEqual(
+          (
+            await index.addHTMLFile({
+              url: '/api/component/',
+              content: `<html lang="en"><body data-pagefind-filter="section:API Reference"><main data-pagefind-body>
             <header data-pagefind-filter="kind:Package Overview"></header>
             <h1>remix/component</h1>
             <h2 id="intent">Prefetch by intent</h2><p>Use prefetch to warm a destination.</p>
@@ -62,13 +63,32 @@ describe('Docs search', () => {
             <h2 id="overrides">Prefetch overrides</h2><p>Use prefetch with a custom scheduler.</p>
             <h2 id="diagnostics">Prefetch diagnostics</h2><p>Inspect resource requests.</p>
           </main></body></html>`,
-        })
-      ).errors,
-      [],
-    )
-    assert.deepEqual((await index.writeFiles({ outputPath: pagefindAssetsDir })).errors, [])
+            })
+          ).errors,
+          [],
+        )
+        assert.deepEqual((await index.writeFiles({ outputPath: pagefindAssetsDir })).errors, [])
+      } finally {
+        await pagefind.close()
+      }
 
-    let page = await t.serve(await createTestServer(router.fetch))
+      let server = await createTestServer(router.fetch)
+      try {
+        page = await t.serve(server)
+      } catch (error) {
+        await server.close()
+        throw error
+      }
+      // Register after t.serve() because t.after() runs FIFO and must close
+      // the browser page and HTTP server before tearing down assets and files.
+      t.after(() => assetServer.close())
+      t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
+    } catch (error) {
+      await assetServer.close()
+      await fs.rm(pagefindAssetsDir, { recursive: true, force: true })
+      throw error
+    }
+
     await page.goto('/')
     let trigger = page.locator('#docs-search-button')
     await trigger.click()
@@ -97,7 +117,7 @@ describe('Docs search', () => {
     )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
-      new URL((await section.getAttribute('href')) ?? '').hash,
+      new URL((await section.getAttribute('href')) ?? '', 'http://localhost').hash,
       '#prefetch-links-before-navigation',
     )
 
