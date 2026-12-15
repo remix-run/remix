@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 import Example, { ToastRegion } from './countdown.example.tsx'
-import { button, element, mount } from '../test-helpers.ts'
+import { button, element, finishAnimations, frame, mount } from '../test-helpers.ts'
 
 function countdownAnimation(host: HTMLElement): Animation {
   let animation = host
@@ -41,6 +41,7 @@ describe('Toast countdown example', () => {
       timeout: 3000,
     })
     await result.act(() => timers.advance(5000))
+    await finishAnimations(result.container)
     await t.waitFor(() => assert.equal(toastItem.isConnected, false), { timeout: 3000 })
   })
 
@@ -64,7 +65,7 @@ describe('Toast countdown example', () => {
       assert.equal(animation.playState, 'paused')
       animation.currentTime = 1250
     }
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    await frame()
     let bar = [...indicators].find((indicator) => getComputedStyle(indicator).height === '2px')
     assert.ok(bar)
     assert.equal(new DOMMatrix(getComputedStyle(bar).transform).a, 0.75)

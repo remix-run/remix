@@ -1,16 +1,9 @@
 import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
-import { describe, it, type TestContext } from 'remix/test'
+import { after, before, describe, it, type TestContext } from 'remix/test'
 import { router } from './router.ts'
 
-async function openDocs(t: TestContext, pattern: string) {
-  let previous = process.env.NODE_ENV
-  process.env.NODE_ENV = 'development'
-  t.after(() => {
-    if (previous === undefined) delete process.env.NODE_ENV
-    else process.env.NODE_ENV = previous
-  })
-  let page = await t.serve(await createTestServer(router.fetch))
+async function measureTabStops(page: Awaited<ReturnType<TestContext['serve']>>) {
   // Measure native Tab preferences rather than assuming every control is a stop.
   await page.setContent(
     '<input id="start"><input type="checkbox" id="checkbox"><button id="button">Button</button><input id="end">',
@@ -23,8 +16,7 @@ async function openDocs(t: TestContext, pattern: string) {
   let tabsButtons = await page
     .locator('#button')
     .evaluate((node) => node === document.activeElement)
-  await page.goto(`/patterns/${pattern}/`)
-  return { page, tabsCheckboxes, tabsButtons }
+  return { tabsCheckboxes, tabsButtons }
 }
 
 async function waitForDestination(
@@ -39,8 +31,31 @@ async function waitForDestination(
 }
 
 describe('Pattern docs keyboard navigation', () => {
+  let server: Awaited<ReturnType<typeof createTestServer>>
+  let previousNodeEnv: string | undefined
+
+  before(async () => {
+    previousNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    server = await createTestServer(router.fetch)
+  })
+
+  after(async () => {
+    await server.close()
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previousNodeEnv
+  })
+
+  async function openDocs(t: TestContext, pattern: string) {
+    let page = await t.serve({ baseUrl: server.baseUrl, async close() {} })
+    await page.goto(`/patterns/${pattern}/`)
+    return page
+  }
+
   it('continues from the Popover demo in both directions without visiting its destination twice', async (t) => {
-    let { page, tabsCheckboxes } = await openDocs(t, 'popover')
+    let page = await t.serve({ baseUrl: server.baseUrl, async close() {} })
+    let { tabsCheckboxes } = await measureTabStops(page)
+    await page.goto('/patterns/popover/')
     let trigger = page.getByRole('button', { name: 'Filter pull requests', exact: true })
     let first = page.getByRole('checkbox', { name: 'Open', exact: true })
     let last = page.getByRole('checkbox', { name: 'Closed', exact: true })
@@ -76,7 +91,7 @@ describe('Pattern docs keyboard navigation', () => {
   })
 
   it('continues from the Menu demo after closing its portaled submenu on Tab', async (t) => {
-    let { page } = await openDocs(t, 'menu')
+    let page = await openDocs(t, 'menu')
     let trigger = page.locator('#submenus').getByRole('button', { name: 'File', exact: true })
     await waitForDestination(page, '#submenus button[aria-haspopup="menu"]')
     await trigger.press('Enter')
@@ -99,7 +114,7 @@ describe('Pattern docs keyboard navigation', () => {
   })
 
   it('continues through the Select form without committing the highlighted option on Tab or Shift+Tab', async (t) => {
-    let { page } = await openDocs(t, 'select')
+    let page = await openDocs(t, 'select')
     let trigger = page
       .locator('#forms')
       .getByRole('button', { name: 'Delivery method', exact: true })
@@ -132,7 +147,9 @@ describe('Pattern docs keyboard navigation', () => {
   })
 
   it('keeps Combobox option focus on its input and continues with native document navigation', async (t) => {
-    let { page, tabsButtons } = await openDocs(t, 'combobox')
+    let page = await t.serve({ baseUrl: server.baseUrl, async close() {} })
+    let { tabsButtons } = await measureTabStops(page)
+    await page.goto('/patterns/combobox/')
     let input = page.locator('#forms').getByRole('combobox')
     await waitForDestination(page, '#forms input[role="combobox"]')
     await input.press('ArrowDown')
@@ -147,7 +164,7 @@ describe('Pattern docs keyboard navigation', () => {
   })
 
   it('continues beside the non-modal Dialog declaration instead of the document footer', async (t) => {
-    let { page } = await openDocs(t, 'dialog')
+    let page = await openDocs(t, 'dialog')
     let trigger = page
       .locator('#non-modal')
       .getByRole('button', { name: 'Open dialog', exact: true })

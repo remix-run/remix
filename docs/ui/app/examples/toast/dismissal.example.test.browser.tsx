@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 import Example, { ToastRegion } from './dismissal.example.tsx'
-import { button, element, mount, waitFor } from '../test-helpers.ts'
+import { button, element, finishAnimations, mount, waitFor } from '../test-helpers.ts'
 
 describe('Toast programmatic dismissal example', () => {
   it('dismisses the newest toast independently and closes the remaining collection', async (t) => {
@@ -25,6 +25,7 @@ describe('Toast programmatic dismissal example', () => {
     assert.equal(dismissNewest.disabled, false)
 
     await result.act(() => dismissNewest.click())
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(second.isConnected, false))
     assert.equal(first.isConnected, true)
     assert.equal(result.container.querySelectorAll('[data-toast]').length, 1)
@@ -32,6 +33,7 @@ describe('Toast programmatic dismissal example', () => {
     await result.act(() => button(result.container, 'Show toast').click())
     assert.equal(result.container.querySelectorAll('[data-toast]').length, 2)
     await result.act(() => dismissAll.click())
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(result.container.querySelector('[data-toast]'), null))
     assert.equal(dismissNewest.disabled, true)
     assert.equal(dismissAll.disabled, true)

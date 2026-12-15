@@ -1,6 +1,6 @@
 import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
-import { describe, it } from 'remix/test'
+import { after, before, describe, it } from 'remix/test'
 import type { TestContext } from 'remix/test'
 import { router } from './router.ts'
 
@@ -9,6 +9,20 @@ async function waitForHydration(page: Awaited<ReturnType<TestContext['serve']>>)
 }
 
 describe('Live examples in the docs site', () => {
+  let server: Awaited<ReturnType<typeof createTestServer>>
+
+  before(async () => {
+    server = await createTestServer(router.fetch)
+  })
+
+  after(async () => {
+    await server.close()
+  })
+
+  function sharedServer() {
+    return { baseUrl: server.baseUrl, async close() {} }
+  }
+
   it('hydrates examples with working pointer interaction, keyboard dismissal and focus restoration', async (t) => {
     // Development mode leaves search disabled until its generated assets exist.
     let nodeEnv = process.env.NODE_ENV
@@ -17,7 +31,7 @@ describe('Live examples in the docs site', () => {
       if (nodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = nodeEnv
     })
-    let page = await t.serve(await createTestServer(router.fetch))
+    let page = await t.serve(sharedServer())
     let errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     page.on('console', (message) => {
@@ -94,7 +108,7 @@ describe('Live examples in the docs site', () => {
     assert.deepEqual(errors, [], errors.join('\n'))
   })
   it('opens API details with the keyboard and follows type links without JavaScript', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
+    let page = await t.serve(sharedServer())
     await page.route('**/*', (route) =>
       route.request().resourceType() === 'script' ? route.abort() : route.continue(),
     )
@@ -194,7 +208,7 @@ describe('Live examples in the docs site', () => {
   })
 
   it('navigates to API parts and shares entries below the sticky navigation', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
+    let page = await t.serve(sharedServer())
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.route('**/*', (route) =>
       route.request().resourceType() === 'script' ? route.abort() : route.continue(),
@@ -227,7 +241,7 @@ describe('Live examples in the docs site', () => {
 
     // WebKit does not reliably restart previously blocked modules on reload.
     await page.close()
-    page = await t.serve(await createTestServer(router.fetch))
+    page = await t.serve(sharedServer())
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/patterns/listbox/#ref-members-matchSearchText')
     await waitForHydration(page)

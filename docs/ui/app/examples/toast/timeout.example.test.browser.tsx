@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 import Example, { ToastRegion } from './timeout.example.tsx'
-import { button, mount } from '../test-helpers.ts'
+import { button, finishAnimations, mount } from '../test-helpers.ts'
 
 describe('Toast timeout example', () => {
   it('dismisses the shorter timeout while keeping the longer one open', async (t) => {
@@ -19,6 +19,7 @@ describe('Toast timeout example', () => {
     await result.act(() => button(result.container, '10 seconds').click())
     assert.equal(result.container.querySelectorAll('[data-toast]').length, 2)
     await result.act(() => timers.advance(3000))
+    await finishAnimations(result.container)
     await t.waitFor(() => assert.equal(short.isConnected, false), { timeout: 3000 })
     assert.equal(result.container.querySelectorAll('[data-toast]').length, 1)
   })
