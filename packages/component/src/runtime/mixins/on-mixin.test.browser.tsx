@@ -335,17 +335,20 @@ describe('on mixin', () => {
   it('aborts previous handler signal on reentry', async () => {
     let signals: AbortSignal[] = []
     let pendingResolvers: Array<() => void> = []
+    let completions: Array<Promise<void>> = []
     let container = document.createElement('div')
     let root = createRoot(container)
 
     root.render(
       <button
         mix={[
-          on('click', async (_event, signal) => {
+          on('click', (_event, signal) => {
             signals.push(signal)
-            await new Promise<void>((resolve) => {
+            let pending = new Promise<void>((resolve) => {
               pendingResolvers.push(resolve)
             })
+            completions.push(pending)
+            return pending
           }),
         ]}
       >
@@ -365,7 +368,7 @@ describe('on mixin', () => {
     expect(signals[1]!.aborted).toBe(false)
 
     for (let resolve of pendingResolvers) resolve()
-    await Promise.resolve()
+    await Promise.all(completions)
   })
 
   // Type-only test; skip but do not delete

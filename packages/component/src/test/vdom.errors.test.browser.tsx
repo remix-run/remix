@@ -1,7 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createRoot } from '../runtime/vdom.ts'
-import { on } from '../index.ts'
 import type { Handle } from '../runtime/component.ts'
 
 describe('vdom error handling', () => {
@@ -220,60 +219,6 @@ describe('vdom error handling', () => {
     })
   })
 
-  describe('event handler errors', () => {
-    it('runs sync event handlers attached via on() mixin', () => {
-      let container = document.createElement('div')
-      let root = createRoot(container)
-      let clicks = 0
-
-      root.render(
-        <button
-          mix={[
-            on('click', () => {
-              clicks++
-            }),
-          ]}
-        >
-          Click
-        </button>,
-      )
-      root.flush()
-
-      let button = container.querySelector('button')!
-      button.click()
-
-      expect(clicks).toBe(1)
-    })
-
-    it('runs async event handlers attached via on() mixin', async () => {
-      let container = document.createElement('div')
-      let root = createRoot(container)
-      let calls = 0
-      let handled = Promise.withResolvers<void>()
-
-      root.render(
-        <button
-          mix={[
-            on('click', async () => {
-              await Promise.resolve()
-              calls++
-              handled.resolve()
-            }),
-          ]}
-        >
-          Click
-        </button>,
-      )
-      root.flush()
-
-      let button = container.querySelector('button')!
-      button.click()
-      await handled.promise
-
-      expect(calls).toBe(1)
-    })
-  })
-
   describe('queueTask errors', () => {
     it('dispatches error event when sync queueTask throws', (t) => {
       let container = document.createElement('div')
@@ -405,33 +350,6 @@ describe('vdom error handling', () => {
 
       // Previous DOM is preserved
       expect(container.innerHTML).toBe('<div>ok</div>')
-    })
-
-    it('preserves DOM when event handler runs', () => {
-      let container = document.createElement('div')
-      let root = createRoot(container)
-      root.addEventListener('error', () => {})
-
-      root.render(
-        <button
-          mix={[
-            on('click', () => {
-              // no-op
-            }),
-          ]}
-        >
-          Click
-        </button>,
-      )
-      root.flush()
-
-      expect(container.innerHTML).toBe('<button>Click</button>')
-
-      let button = container.querySelector('button')!
-      button.click()
-
-      // DOM unchanged after event error
-      expect(container.innerHTML).toBe('<button>Click</button>')
     })
   })
 

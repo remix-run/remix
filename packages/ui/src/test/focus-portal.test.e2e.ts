@@ -2,23 +2,31 @@ import * as path from 'node:path'
 import { expect } from '@remix-run/assert'
 import { createAssetServer } from '@remix-run/assets'
 import { createTestServer } from '@remix-run/node-fetch-server/test'
-import { describe, it, type TestContext } from '@remix-run/test'
+import { after, before, describe, it, type TestContext } from '@remix-run/test'
+
+let assets: ReturnType<typeof createAssetServer>
+let server: Awaited<ReturnType<typeof createTestServer>>
 
 async function openFixture(t: TestContext, route = '/scoped?scenario=form') {
-  let assets = createAssetServer({
-    rootDir: path.resolve(import.meta.dirname, '../..'),
-    basePath: '/assets',
-    mounts: { packages: '..', npm: '../../node_modules' },
-    allowFiles: ['src/**'],
-    allowPackages: ['@remix-run/component', '@remix-run/data-schema', 'tabbable'],
-    watch: false,
-  })
-  t.after(() => assets.close())
-  let entry = await assets.getScriptEntry(
-    path.join(import.meta.dirname, 'focus-portal.fixture.tsx'),
-  )
-  let page = await t.serve(
-    await createTestServer(async (request) => {
+  let page = await t.serve({ baseUrl: server.baseUrl, async close() {} })
+  await page.goto(route)
+  return page
+}
+
+describe('Portal focus navigation', () => {
+  before(async () => {
+    assets = createAssetServer({
+      rootDir: path.resolve(import.meta.dirname, '../..'),
+      basePath: '/assets',
+      mounts: { packages: '..', npm: '../../node_modules' },
+      allowFiles: ['src/**'],
+      allowPackages: ['@remix-run/component', '@remix-run/data-schema', 'tabbable'],
+      watch: false,
+    })
+    let entry = await assets.getScriptEntry(
+      path.join(import.meta.dirname, 'focus-portal.fixture.tsx'),
+    )
+    server = await createTestServer(async (request) => {
       let assetResponse = await assets.fetch(request)
       if (assetResponse) return assetResponse
       return new Response(
@@ -32,13 +40,13 @@ async function openFixture(t: TestContext, route = '/scoped?scenario=form') {
     <body><script type="module" src="${entry.href}"></script></body></html>`,
         { headers: { 'Content-Type': 'text/html' } },
       )
-    }),
-  )
-  await page.goto(route)
-  return page
-}
+    })
+  })
 
-describe('Portal focus navigation', () => {
+  after(async () => {
+    await server.close()
+    await assets.close()
+  })
   it('leaves plain Portal content at its physical document position', async (t) => {
     let page = await openFixture(t, '/plain?scenario=form')
     await page.locator('#form-popup-trigger').click()

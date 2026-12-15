@@ -24,7 +24,7 @@ describe('vnode rendering', () => {
           <Child />
         </App>,
       )
-      expect(container.innerHTML).toContain('Child: test')
+      expect(container.innerHTML).toBe('<div><main>Child: test</main></div>')
     })
 
     it('provides context on updates', () => {
@@ -53,11 +53,11 @@ describe('vnode rendering', () => {
           <Child />
         </App>,
       )
-      expect(container.innerHTML).toContain('Child: test')
+      expect(container.innerHTML).toBe('<div><main>Child: test</main></div>')
 
       capturedUpdate()
       root.flush()
-      expect(container.innerHTML).toContain('Child: test2')
+      expect(container.innerHTML).toBe('<div><main>Child: test2</main></div>')
     })
 
     it('renders descendants in order of appearance', () => {

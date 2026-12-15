@@ -1,4 +1,5 @@
 import * as assert from '@remix-run/assert'
+import type { TestContext } from '../lib/context.ts'
 import { DotReporter } from '../lib/reporters/dot.ts'
 import { FilesReporter } from '../lib/reporters/files.ts'
 import { SpecReporter } from '../lib/reporters/spec.ts'
@@ -7,29 +8,29 @@ import type { TestResults } from '../lib/reporters/results.ts'
 import { describe, it } from '../lib/framework.ts'
 
 describe('reporters combined failure stacks', () => {
-  it('prints every failure source in spec results and summaries', () => {
+  it('prints every failure source in spec results and summaries', (t) => {
     let results = createFailureResults()
     let reporter = new SpecReporter()
-    let resultOutput = captureOutput(() => reporter.onResult(results))
-    let summaryOutput = captureOutput(() => reporter.onSummary(results, 1))
+    let resultOutput = captureOutput(t, () => reporter.onResult(results))
+    let summaryOutput = captureOutput(t, () => reporter.onSummary(results, 1))
 
     assertFailureSources(resultOutput)
     assertFailureSources(summaryOutput)
   })
 
-  it('prints every failure source in files results and summaries', () => {
+  it('prints every failure source in files results and summaries', (t) => {
     let results = createFailureResults()
     let reporter = new FilesReporter()
-    let resultOutput = captureOutput(() => reporter.onResult(results))
-    let summaryOutput = captureOutput(() => reporter.onSummary(results, 1))
+    let resultOutput = captureOutput(t, () => reporter.onResult(results))
+    let summaryOutput = captureOutput(t, () => reporter.onSummary(results, 1))
 
     assertFailureSources(resultOutput)
     assertFailureSources(summaryOutput)
   })
 
-  it('prints every failure source in dot summaries', () => {
+  it('prints every failure source in dot summaries', (t) => {
     let results = createFailureResults()
-    let output = captureOutput(() => {
+    let output = captureOutput(t, () => {
       let reporter = new DotReporter()
       reporter.onResult(results)
       reporter.onSummary(results, 1)
@@ -38,31 +39,31 @@ describe('reporters combined failure stacks', () => {
     assertFailureSources(output)
   })
 
-  it('prints every failure source in TAP results', () => {
+  it('prints every failure source in TAP results', (t) => {
     let results = createFailureResults()
-    let output = captureOutput(() => new TapReporter().onResult(results))
+    let output = captureOutput(t, () => new TapReporter().onResult(results))
 
     assertFailureSources(output)
   })
 })
 
 describe('reporters skip and todo reasons', () => {
-  it('prints reasons in the spec reporter', () => {
-    let output = captureOutput(() => new SpecReporter().onResult(createPendingResults()))
+  it('prints reasons in the spec reporter', (t) => {
+    let output = captureOutput(t, () => new SpecReporter().onResult(createPendingResults()))
 
     assert.match(output, /skipped test # skipped: needs credentials/)
     assert.match(output, /todo test # todo: needs design/)
   })
 
-  it('prints reasons in the files reporter', () => {
-    let output = captureOutput(() => new FilesReporter().onResult(createPendingResults()))
+  it('prints reasons in the files reporter', (t) => {
+    let output = captureOutput(t, () => new FilesReporter().onResult(createPendingResults()))
 
     assert.match(output, /suite > skipped test # skipped: needs credentials/)
     assert.match(output, /suite > todo test # todo: needs design/)
   })
 
-  it('prints reasons as TAP directives', () => {
-    let output = captureOutput(() => new TapReporter().onResult(createPendingResults()))
+  it('prints reasons as TAP directives', (t) => {
+    let output = captureOutput(t, () => new TapReporter().onResult(createPendingResults()))
 
     assert.match(output, /ok 1 - suite > skipped test # SKIP needs credentials/)
     assert.match(output, /ok 2 - suite > todo test # TODO needs design/)
@@ -70,8 +71,8 @@ describe('reporters skip and todo reasons', () => {
 })
 
 describe('reporters quiet mode', () => {
-  it('omits skipped tests from the spec reporter', () => {
-    let output = captureOutput(() =>
+  it('omits skipped tests from the spec reporter', (t) => {
+    let output = captureOutput(t, () =>
       new SpecReporter({ quiet: true }).onResult(createPendingResults()),
     )
 
@@ -80,8 +81,8 @@ describe('reporters quiet mode', () => {
     assert.match(output, /todo test # todo: needs design/)
   })
 
-  it('omits skipped tests from the files reporter', () => {
-    let output = captureOutput(() =>
+  it('omits skipped tests from the files reporter', (t) => {
+    let output = captureOutput(t, () =>
       new FilesReporter({ quiet: true }).onResult(createPendingResults()),
     )
 
@@ -90,8 +91,8 @@ describe('reporters quiet mode', () => {
     assert.match(output, /suite > todo test # todo: needs design/)
   })
 
-  it('omits skipped tests from the TAP reporter', () => {
-    let output = captureOutput(() =>
+  it('omits skipped tests from the TAP reporter', (t) => {
+    let output = captureOutput(t, () =>
       new TapReporter({ quiet: true }).onResult(createPendingResults()),
     )
 
@@ -100,8 +101,8 @@ describe('reporters quiet mode', () => {
     assert.match(output, /ok 1 - suite > todo test # TODO needs design/)
   })
 
-  it('omits skipped tests from the dot reporter', () => {
-    let output = captureOutput(() => {
+  it('omits skipped tests from the dot reporter', (t) => {
+    let output = captureOutput(t, () => {
       let reporter = new DotReporter({ quiet: true })
       reporter.onResult(createPendingResults())
       reporter.onSummary({ passed: 0, failed: 0, skipped: 1, todo: 1 }, 1)
@@ -172,22 +173,20 @@ function createPendingResults(): TestResults {
   }
 }
 
-function captureOutput(fn: () => void): string {
+function captureOutput(t: TestContext, fn: () => void): string {
   let chunks: string[] = []
-  let originalLog = console.log
-  let originalWrite = process.stdout.write
-  console.log = (...args: unknown[]) => {
+  let log = t.mock.method(console, 'log', (...args: unknown[]) => {
     chunks.push(`${args.map(String).join(' ')}\n`)
-  }
-  process.stdout.write = ((chunk: string | Uint8Array) => {
+  })
+  let write = t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array) => {
     chunks.push(String(chunk))
     return true
-  }) as typeof process.stdout.write
+  })
   try {
     fn()
   } finally {
-    console.log = originalLog
-    process.stdout.write = originalWrite
+    log.mock.restore()
+    write.mock.restore()
   }
   return stripAnsi(chunks.join(''))
 }

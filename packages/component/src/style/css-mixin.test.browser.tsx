@@ -71,10 +71,14 @@ describe('css mixin', () => {
     expect(classNames.some((name) => name.startsWith('rmxc-'))).toBe(true)
   })
 
-  it('supports keyframes and nested media rules', () => {
+  it('supports keyframes and nested media rules', (t) => {
     let container = document.createElement('div')
     document.body.appendChild(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(
       <div
@@ -320,6 +324,72 @@ describe('css mixin', () => {
 
     root.dispose()
     container.remove()
+  })
+
+  it('updates className independently of css mixin output', () => {
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div mix={[css({ color: 'rgb(255, 0, 0)' })]} className="first">
+        Hello
+      </div>,
+    )
+    let div = container.querySelector('div')
+    invariant(div instanceof HTMLDivElement)
+    expect(div.className).toContain('first')
+    let generated = div.className.split(/\s+/).find((token) => token.startsWith('rmxc-'))
+    invariant(generated)
+
+    root.render(
+      <div mix={[css({ color: 'rgb(255, 0, 0)' })]} className="second">
+        Hello
+      </div>,
+    )
+    expect(div.className).toContain('second')
+    expect(div.className).toContain(generated)
+    root.dispose()
+  })
+
+  it('removes nested selector rules when they become undefined', (t) => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
+
+    root.render(
+      <div
+        mix={[
+          css({
+            '& span': { color: 'rgb(0, 0, 255)' },
+            '& span.special': { color: 'rgb(255, 0, 0)' },
+          }),
+        ]}
+      >
+        <span className="special">Test</span>
+      </div>,
+    )
+
+    let child = container.querySelector('span')
+    invariant(child)
+    expect(getComputedStyle(child).color).toBe('rgb(255, 0, 0)')
+
+    root.render(
+      <div
+        mix={[
+          css({
+            '& span': { color: 'rgb(0, 0, 255)' },
+            '& span.special': undefined,
+          }),
+        ]}
+      >
+        <span className="special">Test</span>
+      </div>,
+    )
+
+    expect(getComputedStyle(child).color).toBe('rgb(0, 0, 255)')
   })
 })
 
