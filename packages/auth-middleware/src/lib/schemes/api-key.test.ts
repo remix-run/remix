@@ -6,31 +6,33 @@ import { RequestContext } from '@remix-run/fetch-router'
 import { createAPIAuthScheme } from './api-key.ts'
 
 function createContext(headers?: HeadersInit): RequestContext {
-  return new RequestContext(
-    new Request('https://remix.run/private?mode=test', {
-      headers,
-    }),
-  )
+  return new RequestContext(new Request('https://remix.run/private', { headers }))
 }
 
-describe('apiKey scheme', () => {
-  it('authenticates valid API keys', async () => {
+describe('createAPIAuthScheme', () => {
+  it('authenticates valid API keys and trims whitespace', async () => {
     let seenKey = ''
+    let seenContext: RequestContext | undefined
 
     let scheme = createAPIAuthScheme({
-      verify(key) {
+      verify(key, context) {
         seenKey = key
+        seenContext = context
         return { id: 'service-1' }
       },
     })
 
-    let result = await scheme.authenticate(createContext({ 'X-Api-Key': 'k_live_123' }))
+    assert.equal(scheme.name, 'api-key')
+
+    let context = createContext({ 'X-Api-Key': '  k_live_123  ' })
+    let result = await scheme.authenticate(context)
 
     assert.deepEqual(result, {
       status: 'success',
       identity: { id: 'service-1' },
     })
     assert.equal(seenKey, 'k_live_123')
+    assert.equal(seenContext, context)
   })
 
   it('skips when API key header is missing', async () => {
@@ -40,9 +42,7 @@ describe('apiKey scheme', () => {
       },
     })
 
-    let result = await scheme.authenticate(createContext())
-
-    assert.equal(result, undefined)
+    assert.equal(await scheme.authenticate(createContext()), undefined)
   })
 
   it('fails when API key header is empty', async () => {
@@ -77,23 +77,25 @@ describe('apiKey scheme', () => {
     })
   })
 
-  it('supports custom header names', async () => {
+  it('supports custom name and headerName', async () => {
     let scheme = createAPIAuthScheme({
+      name: 'service-key',
       headerName: 'X-Service-Key',
       verify(key) {
-        if (key === 'svc_123') {
-          return { id: 'service-123' }
-        }
-
-        return null
+        return key === 'svc_123' ? { id: 'service-123' } : null
       },
     })
 
-    let result = await scheme.authenticate(createContext({ 'X-Service-Key': 'svc_123' }))
-
-    assert.deepEqual(result, {
+    assert.equal(scheme.name, 'service-key')
+    assert.deepEqual(await scheme.authenticate(createContext({ 'X-Service-Key': 'svc_123' })), {
       status: 'success',
       identity: { id: 'service-123' },
+    })
+    assert.equal(await scheme.authenticate(createContext({ 'X-Api-Key': 'svc_123' })), undefined)
+    assert.deepEqual(await scheme.authenticate(createContext({ 'X-Service-Key': '' })), {
+      status: 'failure',
+      code: 'missing_credentials',
+      message: 'X-Service-Key header is empty',
     })
   })
 })
