@@ -1,0 +1,1 @@
+Fixed `staticFiles()` rejecting legitimate files and directories inside the root whose names start with `..` (such as `..foo.txt` or `..dir/file.txt`) while continuing to block directory traversal and sibling-prefix escapes.
