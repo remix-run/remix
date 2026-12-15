@@ -804,8 +804,8 @@ through the frame resolver.
 
 ## Prefetch links before navigation
 
-You can opt into link prefetching to speed up client-side navigations with the `data-rmx-prefetch="intent|viewport"` attribute. Remix loads the destination HTML to discover JavaScript, CSS, and declared image and font
-preloads without running the destination's code. Navigation reuses matching fresh HTML and asset
+You can opt into link prefetching to speed up client-side navigations with the `data-rmx-prefetch="intent|viewport"` attribute. Remix loads the destination HTML to discover stylesheets, module preloads, and declared script,
+image, and font preloads without running the destination's code. Navigation reuses matching fresh HTML and asset
 responses from the browser HTTP cache.
 
 Use `intent` to prefetch on hover, focus, or pointer press. Or use the more aggressive `viewport`
