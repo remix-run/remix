@@ -21,6 +21,7 @@ type FakeMemcacheServerOptions = {
 type FakeMemcacheServer = {
   address: string
   store: Map<string, FakeMemcacheEntry>
+  received: string[]
   options: FakeMemcacheServerOptions
   close: () => Promise<void>
 }
@@ -143,11 +144,44 @@ describe('memcache client', () => {
     server.options.deleteResponse = 'ERROR'
     await assert.rejects(() => client.delete('test-key'), /Memcache delete failed: ERROR/)
   })
+
+  it('rejects invalid keys before writing to the socket', async () => {
+    let client = createMemcacheClient(server.address)
+    let invalidCases: Array<[string, RegExp]> = [
+      ['', /Memcache key must not be empty/],
+      ['bad\r\nflush_all', /printable ASCII characters without spaces/],
+      ['bad\rkey', /printable ASCII characters without spaces/],
+      ['bad\nkey', /printable ASCII characters without spaces/],
+      ['bad key', /printable ASCII characters without spaces/],
+      ['bad\0key', /printable ASCII characters without spaces/],
+      ['bad\x1fkey', /printable ASCII characters without spaces/],
+      ['bad\x7fkey', /printable ASCII characters without spaces/],
+      ['bad-é', /printable ASCII characters without spaces/],
+      ['a'.repeat(251), /Maximum length is 250 bytes/],
+    ]
+
+    for (let [key, pattern] of invalidCases) {
+      await assert.rejects(() => client.get(key), pattern)
+      await assert.rejects(() => client.set(key, 'value', 0), pattern)
+      await assert.rejects(() => client.delete(key), pattern)
+    }
+
+    let maxLengthKey = `!${'a'.repeat(248)}~`
+    await client.set(maxLengthKey, 'ok', 0)
+    assert.equal(await client.get(maxLengthKey), 'ok')
+    await client.delete(maxLengthKey)
+
+    assert.equal(
+      server.received.join(''),
+      `set ${maxLengthKey} 0 0 2\r\nok\r\nget ${maxLengthKey}\r\ndelete ${maxLengthKey}\r\n`,
+    )
+  })
 })
 
 async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
   return await new Promise((resolve, reject) => {
     let store = new Map<string, FakeMemcacheEntry>()
+    let received: string[] = []
     let options: FakeMemcacheServerOptions = {}
 
     let server = net.createServer((socket) => {
@@ -160,6 +194,7 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
       let pendingSet: { key: string; exptime: number; bytes: number } | undefined
 
       socket.on('data', (chunk) => {
+        received.push(chunk.toString('utf8'))
         buffer = Buffer.concat([buffer, chunk])
 
         while (true) {
@@ -260,6 +295,7 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
       resolve({
         address: `127.0.0.1:${address.port}`,
         store,
+        received,
         options,
         close: async () => {
           await new Promise<void>((resolveClose, rejectClose) => {
