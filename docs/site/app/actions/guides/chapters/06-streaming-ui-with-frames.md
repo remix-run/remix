@@ -9,11 +9,6 @@ without navigating the whole document.
 
 A frame works like an [`<iframe>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe). It has a `src` URL, and the route at that URL returns HTML. Unlike an iframe, the HTML becomes part of the current document. Remix reconciles it into the live DOM, comparing the new HTML with the existing nodes and updating only what changed instead of replacing the region wholesale. That way focus, input values, and the state of [hydrated components](/interactivity/#cliententry) inside the frame survive a reload. Because the response is plain HTML, you can read it in the browser's network panel, and a frame can load any route that returns HTML, including one that serves a static file.
 
-This guide uses an album page with a recommendations region to cover the frame route, the render
-middleware that resolves frames on the server, the browser resolver, and the links, forms, and
-handlers that reload a frame. It ends with choosing between per-region frames and whole-page
-navigation, and with running the same router in the browser.
-
 ## Use a frame for route-owned UI
 
 Components render synchronously, and Remix has no async components. Data loading happens in route actions, which pass the results to components as props. A frame is how one region of a page gets its own action, and with it, its own data loading. A component does not need a frame merely because it is slow or interactive. Start with normal
@@ -112,7 +107,9 @@ Add `fallback` when the album page is useful before its recommendations arrive:
 ```
 
 The fallback is part of the initial HTML. When the recommendations action finishes, Remix streams
-its rendered HTML and replaces the fallback.
+its resolved HTML in a `<template>` and the browser runtime swaps it in for the fallback. Because
+the browser runtime performs that swap, the fallback stays visible when JavaScript cannot run.
+Render content that must appear without scripts directly in the page or in a blocking frame.
 
 Use a fallback for a region that may arrive later without making the surrounding page confusing.
 Keep a frame blocking when the initial page does not make sense without it. A fallback is loading UI,
@@ -151,21 +148,8 @@ work when the outer request is canceled. It also uses the asset server to resolv
 
 Use `renderWith(...)` from [`remix/middleware/render`](/api/middleware/render/)
 when an app needs a different renderer or response type. Normal HTML actions should use the standard
-`render()` middleware.
-
-`renderToString()` from [`remix/component/server`](/api/component/server/) is the
-smaller alternative when code needs the complete HTML value before it can continue, such as an email
-preview or a small embedded fragment:
-
-```tsx
-import { renderToString } from "remix/component/server";
-
-// After loading recommendations:
-let html = await renderToString(<AlbumRecommendations albums={recommendations} />);
-```
-
-Use `context.render(...)` for normal page responses. It streams, supports client entries, and lets
-frames with fallbacks arrive after the initial HTML.
+`render()` middleware. For non-streaming HTML strings such as email previews or small fragments, use
+[`renderToString()`](/rendering-ui/#rendering-a-component-to-a-string).
 
 ## Resolve frames in the browser
 
@@ -185,8 +169,8 @@ can start from a copy of it. The
 [`remix/component`](/api/component/) API overview documents the callback's
 arguments and return values.
 
-Remix does not sanitize returned HTML before reconciling it into the current document, and
-same-origin user-generated HTML is not implicitly safe. Sanitize untrusted content before returning it.
+> [!WARNING]
+> Remix does not sanitize returned HTML before reconciling it into the current document, and same-origin user-generated HTML is not implicitly safe. Always sanitize untrusted content before returning it from a frame route.
 
 ## Name and reload frames {#frames-and-partial-server-rendered-ui}
 
@@ -223,7 +207,7 @@ setup state and receive current server props.
 Once `run()` starts, an eligible same-origin form follows the same frame navigation path as a link.
 This GET form reloads the recommendations frame without a client entry or submit handler:
 
-```tsx
+```tsx lines=[4]
 <form
   action={routes.albums.recommendations.href({ albumId: album.id })}
   method="get"
@@ -236,19 +220,7 @@ This GET form reloads the recommendations frame without a client entry or submit
 The form remains a normal document navigation before the runtime starts. Native
 [constraint validation](https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Constraint_validation),
 such as `required` and `pattern` checks, and the form's `submit` event run before Remix intercepts it. A submit button's values
-take precedence over its form's values. These attributes control the navigation:
-
-- `data-rmx-target` chooses a named frame.
-- `data-rmx-src` provides a different request URL for that named frame.
-- `data-rmx-reset-scroll="manual"` preserves the current scroll position.
-- `data-rmx-reset-focus="manual"` disables the browser's automatic focus reset.
-- `data-rmx-history="push|replace"` controls how the navigation updates history.
-- `data-rmx-document` opts out of interception.
-
-Scroll and focus controls accept `"after-transition"` (the default) and `"manual"`. Existing `"true"`
-attributes keep the default behavior, and `"false"` attributes select `"manual"`. The `resetScroll` and
-`resetFocus` options in `navigate()` and `link()` accept the same strings, along with `true` and `false`
-for compatibility.
+take precedence over its form's values. Forms accept the same [`data-rmx-*` navigation attributes](/interactivity/#client-navigation) as links (`data-rmx-target`, `data-rmx-src`, `data-rmx-history`, `data-rmx-reset-scroll`, `data-rmx-reset-focus`, and `data-rmx-document`).
 
 GET controls are already encoded in the destination URL. For non-GET forms, the default resolver
 sends the form's body with its method and encoding. The action should return HTML for the targeted

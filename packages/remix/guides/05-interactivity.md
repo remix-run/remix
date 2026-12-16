@@ -3,12 +3,7 @@ title: Interactivity
 description: How server-rendered UI hydrates, handles events, connects components to application models, navigates, and cancels stale work.
 ---
 
-Remix renders pages on the server and hydrates only the components that need to run in the browser.
-This chapter covers marking those components with `clientEntry(...)`, starting the browser runtime
-with `run()`, updating local UI state, handling events with `on(...)` and other mixins, cancelling
-stale async work, and enhancing links and forms with client navigation. For application state and
-business rules, components call ordinary TypeScript models and keep their own state focused on the
-UI.
+Remix renders pages on the server and hydrates only the components that need to run in the browser. Mark interactive boundaries with `clientEntry(...)`, boot the runtime once with `run()`, keep local UI state in setup variables, and keep business logic in ordinary TypeScript models outside your components.
 
 ## Progressive enhancement {#progressive-enhancement}
 
@@ -112,10 +107,11 @@ ancestor's context, but sibling client entries don't share component context. Pa
 data it needs as props, or connect them through an ordinary TypeScript module, as shown in [keeping application logic outside components](#saving-a-client-owned-document).
 
 Client-entry props cross from the server to the browser, so they must be serializable. They may
-contain strings, numbers, booleans, `null`, `undefined`, plain objects and arrays, and JSX elements.
-Do not pass functions, class instances, database records with custom prototypes, or other opaque
-runtime values. Elements in props may use `css()`, but not other mixins such as `on()`, `ref()`, or
-custom mixins from `createMixin()`. Render elements that need those inside the client entry.
+contain strings, numbers, booleans, `null`, `undefined`, plain objects and arrays, JSX elements, and
+other `clientEntry()` components (which hydrate as independent client boundaries). Do not pass
+functions, class instances, database records with custom prototypes, or other opaque runtime values.
+Plain host elements in props may use `css()`, while elements that need `on()`, `ref()`, or custom
+mixins from `createMixin()` belong inside a client entry.
 
 Mark a boundary around interactive UI, not an entire page by habit. Static ancestors and siblings do
 not need to hydrate just because a button below them does. Keep the database, authenticated user,
@@ -653,7 +649,7 @@ Pass the narrowest signal into `fetch()` and check it after any awaited operatio
 the signal. In this example, the server passes `routes.albums.search.href()` as `searchHref`, and the
 route returns a short text result. The browser component does not hard-code the endpoint:
 
-```tsx filename=app/ui/public/album-search.tsx
+```tsx filename=app/ui/public/album-search.tsx lines=[15,23,29,35]
 import { clientEntry, on } from "remix/component";
 import type { Handle } from "remix/component";
 
@@ -862,9 +858,7 @@ the `link(...)` and `navigate(...)` options:
 - `data-rmx-document` opts out of interception and lets the browser perform a full-document navigation.
 
 Use `resetScroll: "manual"` or `resetFocus: "manual"` for the same behavior in `link(...)` and
-`navigate(...)`. Both controls also accept `"after-transition"`, the default. Existing boolean options
-and `"true"` / `"false"` attribute values still work. `true` corresponds to `"after-transition"` and
-`false` to `"manual"`.
+`navigate(...)`. Both default to `"after-transition"`.
 
 The top frame follows the browser URL. If `data-rmx-target` is omitted, an intercepted navigation
 reloads the top frame from the link or form destination. Remix reconciles the new page into the

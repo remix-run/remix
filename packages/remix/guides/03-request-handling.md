@@ -3,9 +3,9 @@ title: Request Handling
 description: How a Web Request becomes a Web Response across runtime adapters and the middleware pipeline.
 ---
 
-This guide follows a request from the server boundary to the [controller action](/routing-and-controllers/#controllers-and-actions) that handles it. It covers how a runtime hands the app a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request), how middleware prepares request context, and how the resulting Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) gets back to the client.
+Every Remix app shares one Fetch API boundary. A runtime entry hands the router a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request), middleware prepares request context around the [controller action](/routing-and-controllers/#controllers-and-actions), and the entry writes the returned Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) back to the client.
 
-The runtime-specific code stays in the server entry. The router, middleware, and actions work with the same Fetch API contract everywhere else.
+Runtime-specific code stays in the server entry. The router, middleware, and actions use the same `Request`/`Response` contract everywhere else.
 
 ## The Web Request/Response contract {#the-web-request-response-contract}
 
@@ -36,34 +36,34 @@ For each call to `router.fetch(...)`, Remix:
 
 If no route matches, the router returns a `404` response. If middleware or an action throws, `router.fetch(...)` rejects. The server entry is the last place to catch that error and turn it into a `500` response.
 
-Request and response bodies stay as Web streams. An action can read `request.body`, return a `Response` backed by a [`ReadableStream`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream), and respond to cancellation through `request.signal`, an [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) that fires when the client goes away, without dropping down to a runtime-specific request object.
+Request and response bodies stay as Web streams. An action can read `request.body`, return a `Response` backed by a [`ReadableStream`](https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream), and respond to cancellation through `request.signal`, an [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) that fires when the client goes away, without dropping down to a runtime-specific request object. When `request.signal` aborts, the router stops invoking further middleware and handlers and waits for in-flight work to settle, so pass `context.request.signal` to `fetch()` calls and database queries that should stop when the client disconnects.
 
 ## The Node server entry {#the-node-server-entry}
 
-On Node, `server.ts` creates a `node:http` server and connects it to the app router. A production entry should also [shut down gracefully](/production/#startup-and-shutdown), which this example omits to keep the request path visible.
+On Node, `server.ts` starts an HTTP server with `serve()` from [`remix/node-fetch-server`](../src/node-fetch-server/README.md) and connects it to the app router. A production entry should also [shut down gracefully](/production/#startup-and-shutdown) with `server.stop()`, which this example omits to keep the request path visible.
 
 ```ts filename=server.ts
-import * as http from "node:http";
-import { createRequestListener } from "remix/node-fetch-server";
+import { serve } from "remix/node-fetch-server";
 
 import { router } from "./app/router.ts";
 
 const port = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 44100;
 
-const server = http.createServer(createRequestListener(router.fetch));
-
-server.listen(port, () => {
-  console.log(`Server listening on http://localhost:${port}`);
+const server = await serve({
+  port,
+  fetch: router.fetch,
 });
+
+console.log(`Server listening on http://localhost:${server.port}`);
 ```
 
 `server.ts` owns Node concerns such as the port, TLS, shutdown signals, and any integration that needs Node's raw request or response objects. `app/router.ts` owns application concerns such as middleware, routes, and controllers.
 
-Keep that boundary narrow. Code that only needs a URL, headers, cookies, a body, or an abort signal can use Web APIs on the other side of `createRequestListener`.
+Keep that boundary narrow. Code that only needs a URL, headers, cookies, a body, or an abort signal can use Web APIs on the other side of `serve()`.
 
-## createRequestListener {#createrequestlistener}
+## serve() {#serve}
 
-`createRequestListener(...)` adapts a Fetch handler to the callback expected by `http.createServer(...)`. For each Node request, it:
+`serve(...)` starts a Node HTTP or HTTPS server for a Fetch handler and manages socket tracking and graceful shutdown. For each Node request, it:
 
 - Constructs the full request URL from the protocol, host, and incoming path.
 - Exposes the incoming headers and body through a Web `Request`.
@@ -71,43 +71,49 @@ Keep that boundary narrow. Code that only needs a URL, headers, cookies, a body,
 - Passes the request to your Fetch handler.
 - Writes the returned response status, headers, and streamed body through Node.
 
-The same listener works with `node:http`, `node:https`, and Node's HTTP/2 compatibility API. `createRequestListener(...)` logs errors and returns a generic `500` response by default.
+Uncaught errors are logged and return a generic `500` response by default. The returned server exposes `server.port`, `server.url`, and `server.stop()` to drain in-flight requests on shutdown (or `server.stop(true)` to close active connections immediately).
 
-The listener accepts a few options when the server boundary needs more information:
+`serve(...)` accepts options when the server boundary needs more information:
 
 | Option       | Use                                                                                                                   |
 | ------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `host`       | Set a fixed host when constructing `request.url`.                                                                     |
+| `port`       | Port to listen on (defaults to `3000`, or `0` for an ephemeral port).                                                 |
+| `hostname`   | Network interface to bind to, such as `"127.0.0.1"` or `"0.0.0.0"`.                                                   |
 | `protocol`   | Set a fixed protocol such as `"https:"`.                                                                              |
 | `trustProxy` | Read trusted `Forwarded` and `X-Forwarded-*` headers for the URL and client address.                                  |
+| `tls`        | Node TLS options to serve over HTTPS using `node:https`.                                                              |
 | `onError`    | Log an uncaught error and optionally return the `Response` that should be sent instead of the default `500` response. |
 
-Proxies use the [`Forwarded`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Forwarded) header, or the older `X-Forwarded-*` headers, to pass along the protocol, host, and client address of the original request. A Node server behind a trusted reverse proxy can let the listener recover the public protocol and host:
+Proxies use the [`Forwarded`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Forwarded) header, or the older `X-Forwarded-*` headers, to pass along the protocol, host, and client address of the original request. A Node server behind a trusted reverse proxy can let `serve()` recover the public protocol and host:
 
 ```ts filename=server.ts
-const requestListener = createRequestListener(router.fetch, {
+const server = await serve({
+  port,
   trustProxy: true,
+  fetch: router.fetch,
   onError(error) {
     console.error(error);
     return new Response("Internal Server Error", { status: 500 });
   },
 });
-
-const server = http.createServer(requestListener);
 ```
 
-Only enable `trustProxy` when clients cannot reach the app server without going through a proxy that overwrites those headers. Otherwise, a client can spoof the protocol, host, or address your app sees.
+> [!WARNING]
+> Only enable `trustProxy` when clients cannot reach the app server without going through a proxy that overwrites `Forwarded` and `X-Forwarded-*` headers. Otherwise, a client can spoof the protocol, host, or address your app sees. If your proxy only terminates TLS, setting a fixed `protocol: "https:"` keeps request URLs on HTTPS without trusting forwarded headers.
 
-A handler may also accept a second argument with the client address, address family, and port:
+The `fetch` handler may also accept a second argument with the client address, address family, and port:
 
 ```ts
-const requestListener = createRequestListener((request, client) => {
-  console.log(`Request from ${client.address}:${client.port}`);
-  return router.fetch(request);
+const server = await serve({
+  port,
+  fetch(request, client) {
+    console.log(`Request from ${client.address}:${client.port}`);
+    return router.fetch(request);
+  },
 });
 ```
 
-If an existing Node integration needs lower-level control, [`remix/node-fetch-server`](../src/node-fetch-server/README.md) also exports `createRequest(...)` and `sendResponse(...)`. Prefer `createRequestListener(...)` until you need to work between those two operations.
+When integrating with an existing `node:http`, `node:https`, or `node:http2` server, [`remix/node-fetch-server`](../src/node-fetch-server/README.md) also exports `createRequestListener(...)`, `createRequest(...)`, and `sendResponse(...)`.
 
 ## Alternate runtimes: Bun, Deno, Workers {#alternate-runtimes-bun-deno-workers}
 
