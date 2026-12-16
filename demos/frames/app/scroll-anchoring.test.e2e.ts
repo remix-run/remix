@@ -22,6 +22,7 @@ describe('scroll anchoring', () => {
 
     await page.locator('#scroll-anchoring-list-end').scrollIntoViewIfNeeded()
     let scrollPosition = await page.evaluate(() => window.scrollY)
+    assert.ok(scrollPosition > 100, `Expected the list page to scroll down, got ${scrollPosition}`)
     await page.getByRole('link', { name: 'Open the anchoring detail page' }).click()
     await page.getByRole('heading', { name: 'Scroll anchoring detail' }).waitFor()
     await reproduction.getByRole('button', { name: 'Hydration check: 1', exact: true }).waitFor()

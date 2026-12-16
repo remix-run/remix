@@ -5,6 +5,7 @@ import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
 import * as menu from './menu.tsx'
 import * as select from './select.tsx'
+import * as autocomplete from './autocomplete.tsx'
 import * as combobox from './combobox.tsx'
 
 let roots: ReturnType<typeof createRoot>[] = []
@@ -126,6 +127,43 @@ describe('pattern popover contexts', () => {
     expect(document.activeElement).toBe(get('#first'))
   })
 
+  it('keeps autocomplete input focus while connecting its portaled list to the modal', async () => {
+    let root = render(
+      <Modal>
+        <autocomplete.Context>
+          <input id="input" aria-label="Autocomplete" mix={autocomplete.input()} />
+          <Portal>
+            <autocomplete.PopoverContext>
+              <div id="popup" mix={autocomplete.popover()}>
+                <div id="list" mix={autocomplete.list()}>
+                  <div mix={autocomplete.option({ value: 'Option A' })}>Option A</div>
+                </div>
+              </div>
+            </autocomplete.PopoverContext>
+          </Portal>
+        </autocomplete.Context>
+      </Modal>,
+    )
+    await settle(root)
+    get('#input').focus()
+    get('#input').dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    await settle(root)
+    expect(get('#popup').hasAttribute('data-open')).toBe(true)
+    expect(document.activeElement).toBe(get('#input'))
+    expect(get('#popup').closest('[inert]')).toBe(null)
+    let after = get('#popup').nextElementSibling
+    if (!(after instanceof HTMLElement)) throw new Error('Missing popup boundary')
+    get('#list').focus()
+    after.focus()
+    expect(document.activeElement).toBe(get('#first'))
+  })
+
   it('keeps combobox input focus while connecting its portaled list to the modal', async () => {
     let root = render(
       <Modal>
@@ -165,7 +203,7 @@ describe('pattern popover contexts', () => {
 })
 
 describe('required surface contexts', () => {
-  it('rejects a closed generic popover without its surface context', (t) => {
+  it('rejects surfaces rendered without their matching pattern surface context', (t) => {
     t.mock.method(console, 'error', () => {})
     expectContextError(
       <popover.Context>
@@ -173,20 +211,20 @@ describe('required surface contexts', () => {
       </popover.Context>,
       'popover.surface() requires a matching popover.SurfaceContext ancestor',
     )
-  })
-
-  it('rejects a menu without its popover context', (t) => {
-    t.mock.method(console, 'error', () => {})
     expectContextError(
       <menu.Context>
         <div mix={menu.popover()} />
       </menu.Context>,
       'menu.popover() requires a matching menu.PopoverContext ancestor',
     )
-  })
-
-  it('rejects a select with only the legacy generic provider', (t) => {
-    t.mock.method(console, 'error', () => {})
+    expectContextError(
+      <menu.Context>
+        <popover.SurfaceContext>
+          <div mix={menu.popover()} />
+        </popover.SurfaceContext>
+      </menu.Context>,
+      'menu.popover() requires a matching menu.PopoverContext ancestor',
+    )
     expectContextError(
       <select.Context defaultLabel="Choose">
         <popover.Context>
@@ -195,10 +233,12 @@ describe('required surface contexts', () => {
       </select.Context>,
       'select.popover() requires a matching select.PopoverContext ancestor',
     )
-  })
-
-  it('rejects a combobox without its popover context', (t) => {
-    t.mock.method(console, 'error', () => {})
+    expectContextError(
+      <autocomplete.Context>
+        <div mix={autocomplete.popover()} />
+      </autocomplete.Context>,
+      'autocomplete.popover() requires a matching autocomplete.PopoverContext ancestor',
+    )
     expectContextError(
       <combobox.Context>
         <div mix={combobox.popover()} />
@@ -207,7 +247,7 @@ describe('required surface contexts', () => {
     )
   })
 
-  it('rejects a generic surface using an outer popover instance boundary', (t) => {
+  it('rejects nested surfaces that inherit an outer instance boundary instead of their own', (t) => {
     t.mock.method(console, 'error', () => {})
     expectContextError(
       <popover.Context>
@@ -219,10 +259,6 @@ describe('required surface contexts', () => {
       </popover.Context>,
       'popover.surface() requires a matching popover.SurfaceContext ancestor',
     )
-  })
-
-  it('rejects a nested menu using its parent menu boundary', (t) => {
-    t.mock.method(console, 'error', () => {})
     expectContextError(
       <menu.Context>
         <menu.PopoverContext>
@@ -233,10 +269,6 @@ describe('required surface contexts', () => {
       </menu.Context>,
       'menu.popover() requires a matching menu.PopoverContext ancestor',
     )
-  })
-
-  it('rejects a nested select using another select instance boundary', (t) => {
-    t.mock.method(console, 'error', () => {})
     expectContextError(
       <select.Context defaultLabel="Outer">
         <select.PopoverContext>
@@ -247,10 +279,6 @@ describe('required surface contexts', () => {
       </select.Context>,
       'select.popover() requires a matching select.PopoverContext ancestor',
     )
-  })
-
-  it('rejects a nested combobox using another combobox instance boundary', (t) => {
-    t.mock.method(console, 'error', () => {})
     expectContextError(
       <combobox.Context>
         <combobox.PopoverContext>
@@ -261,22 +289,6 @@ describe('required surface contexts', () => {
       </combobox.Context>,
       'combobox.popover() requires a matching combobox.PopoverContext ancestor',
     )
-  })
-
-  it('rejects a menu surface wrapped only in the generic surface context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    expectContextError(
-      <menu.Context>
-        <popover.SurfaceContext>
-          <div mix={menu.popover()} />
-        </popover.SurfaceContext>
-      </menu.Context>,
-      'menu.popover() requires a matching menu.PopoverContext ancestor',
-    )
-  })
-
-  it('rejects a nested dialog using its parent dialog boundary', (t) => {
-    t.mock.method(console, 'error', () => {})
     expectContextError(
       <dialog.Context>
         <dialog.SurfaceContext>

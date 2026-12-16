@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 import Nested from './nested.example.tsx'
-import { button, element, key, mount, waitFor } from '../test-helpers.ts'
+import { button, element, finishAnimations, key, mount, waitFor } from '../test-helpers.ts'
 
 describe('Dialog nested example', () => {
   it('dismisses the nested dialog before its parent and restores its opener', async (t) => {
@@ -19,9 +19,7 @@ describe('Dialog nested example', () => {
     await view.act(() => button(parent, 'Close').click())
     await waitFor(() => assert.equal(parent.hasAttribute('data-open'), false))
   })
-})
 
-describe('Dialog nested styling', () => {
   it('scales three nested dialogs using their open descendant depths and restores each parent', async (t) => {
     let view = await mount(t, <Nested />)
     await view.act(() => button(view.container, 'Open dialog').click())
@@ -33,6 +31,7 @@ describe('Dialog nested styling', () => {
       (surface) => surface.querySelector('h2')?.textContent === 'Third dialog',
     )
     assert.ok(front)
+    await finishAnimations(document.body)
     await waitFor(() => {
       assert.equal(getComputedStyle(parent).getPropertyValue('--dialog-open-descendant-depth'), '2')
       assert.equal(getComputedStyle(child).getPropertyValue('--dialog-open-descendant-depth'), '1')
@@ -54,12 +53,14 @@ describe('Dialog nested styling', () => {
       assert.equal(getComputedStyle(backdrops[2]).opacity, '0')
     })
     await view.act(() => button(front, 'Close').click())
+    await finishAnimations(document.body)
     await waitFor(() => {
       assert.equal(front.hasAttribute('data-open'), false)
       assert.equal(getComputedStyle(parent).scale, '0.93')
       assert.equal(getComputedStyle(child).scale, '1')
     })
     await view.act(() => button(child, 'Close').click())
+    await finishAnimations(document.body)
     await waitFor(() => {
       assert.equal(child.hasAttribute('data-open'), false)
       assert.equal(getComputedStyle(parent).scale, '1')

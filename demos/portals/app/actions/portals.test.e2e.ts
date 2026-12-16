@@ -6,21 +6,17 @@ import { router } from '../router.ts'
 
 describe('portal demo', () => {
   it('keeps body content, focus and selection when its logical owner reloads', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
-    let errors: string[] = []
-    page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
-    await page.emulateMedia({ colorScheme: 'light' })
-    await page.goto('/')
+    let { page, errors } = await openPortalPage(t, { colorScheme: 'light' })
     let note = page.getByRole('textbox', { name: 'Portal note' })
     await note.fill('Keep this note')
     await page.getByRole('button', { name: 'Count 0', exact: true }).click()
     let element = await note.elementHandle()
-    await note.press('Home')
-    await note.press('Shift+ArrowRight')
-    let selection = await note.evaluate((node: HTMLTextAreaElement) => ({
-      start: node.selectionStart,
-      end: node.selectionEnd,
-    }))
+    await note.focus()
+    let selection = await note.evaluate((node: HTMLTextAreaElement) => {
+      node.setSelectionRange(0, 4)
+      return { start: node.selectionStart, end: node.selectionEnd }
+    })
+    assert.deepEqual(selection, { start: 0, end: 4 })
     let previous = await page.locator('.owner time').getAttribute('data-render-id')
     await note.press('Control+Enter')
     await waitForRender(page, '.owner time', previous)
@@ -55,10 +51,7 @@ describe('portal demo', () => {
   })
 
   it('keeps custom destination content through destination, document and inner frame reloads', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
-    let errors: string[] = []
-    page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
-    await page.goto('/')
+    let { page, errors } = await openPortalPage(t)
     await page.getByRole('textbox', { name: 'Portal note' }).waitFor()
     await page.locator('#container-a').waitFor()
     await page.getByRole('combobox', { name: 'Destination' }).selectOption('a')
@@ -98,8 +91,7 @@ describe('portal demo', () => {
   })
 
   it('resets on retarget and removes nested content without removing a sibling portal', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
-    await page.goto('/')
+    let { page, errors } = await openPortalPage(t)
     let note = page.getByRole('textbox', { name: 'Portal note' })
     await note.fill('Reset this note')
     await page.getByRole('button', { name: 'Count 0', exact: true }).click()
@@ -132,13 +124,11 @@ describe('portal demo', () => {
       .getByRole('button', { name: 'Count 0', exact: true })
       .waitFor()
     assert.equal(await note.inputValue(), '')
+    assert.deepEqual(errors, [])
   })
 
   it('does not resurrect old content when retargeting and unmounting during pending reloads', async (t) => {
-    let page = await t.serve(await createTestServer(router.fetch))
-    let errors: string[] = []
-    page.on('pageerror', (error) => errors.push(error.message))
-    await page.goto('/')
+    let { page, errors } = await openPortalPage(t)
     await page.getByRole('textbox', { name: 'Portal note' }).waitFor()
     await page.locator('#container-a').waitFor()
     await page.locator('#container-b').waitFor()
@@ -198,6 +188,20 @@ describe('portal demo', () => {
 })
 
 type Page = Awaited<ReturnType<TestContext['serve']>>
+
+async function openPortalPage(
+  t: TestContext,
+  options?: { colorScheme?: 'light' | 'dark' },
+): Promise<{ page: Page; errors: string[] }> {
+  let page = await t.serve(await createTestServer(router.fetch))
+  let errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.stack ?? error.message))
+  if (options?.colorScheme) {
+    await page.emulateMedia({ colorScheme: options.colorScheme })
+  }
+  await page.goto('/')
+  return { page, errors }
+}
 
 async function waitForRender(page: Page, selector: string, previous: string | null): Promise<void> {
   assert.ok(previous, `Expected a render marker at ${selector}`)

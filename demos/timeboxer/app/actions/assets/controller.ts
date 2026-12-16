@@ -1,8 +1,9 @@
 import * as path from 'node:path'
 
-import { createAssetServer } from 'remix/assets'
+import { createAssetServer, type ScriptEntry } from 'remix/assets'
 import { loadConfig } from 'remix/cli'
-import { createController } from 'remix/router'
+import { getContext } from 'remix/middleware/async-context'
+import { createContextKey, createController, type Middleware } from 'remix/router'
 
 import { routes } from '../../routes.ts'
 
@@ -24,9 +25,19 @@ export const assetServer = createAssetServer({
   },
 })
 
-export const scriptEntry = await assetServer.getScriptEntry(
-  path.resolve(import.meta.dirname, '../public/entry.ts'),
-)
+const entry = path.resolve(import.meta.dirname, '../public/entry.ts')
+const scriptEntryKey = createContextKey<ScriptEntry>()
+
+export function loadScriptEntry(): Middleware<{ key: typeof scriptEntryKey; value: ScriptEntry }> {
+  return async (context, next) => {
+    context.set(scriptEntryKey, await assetServer.getScriptEntry(entry))
+    return next()
+  }
+}
+
+export function getScriptEntry(): ScriptEntry {
+  return getContext().get(scriptEntryKey)
+}
 
 export const assets = createController(routes.assets, {
   actions: {

@@ -269,15 +269,17 @@ export const assets = createAssetServer({
   },
 });
 
-export const stylesheetHref = await assets.getHref("app/actions/public/app.css");
+export async function getStylesheetHref() {
+  return await assets.getHref("app/actions/public/app.css");
+}
 ```
 
-Stylesheets are served by default. Images, fonts, and other leaf files are only served when their extension is listed in `files.extensions`.
+Call `getHref()` per request for the same reason as `getScriptEntry()`, so fingerprinted or watched URLs stay current when files change. Stylesheets are served by default. Images, fonts, and other leaf files are only served when their extension is listed in `files.extensions`.
 
-Render the stylesheet in the document's `<head>` next to the script entry:
+Pass the stylesheet URL into the document and render it in `<head>` next to the script entry:
 
 ```tsx filename=app/actions/document.tsx
-<link rel="stylesheet" href={stylesheetHref} />
+<link rel="stylesheet" href={handle.props.stylesheetHref} />
 ```
 
 Relative `@import` and `url()` references inside CSS are rewritten to asset URLs, so a stylesheet can reference fonts and images beside it:
@@ -561,39 +563,30 @@ export async function uploadCover(upload: FileUpload) {
 This handler:
 
 - Ignores fields it doesn't expect and empty file inputs. Returning nothing leaves the field out of the form.
-- Checks the file's first bytes instead of trusting the submitted `type` or file name extension, and returns the file with the media type it detected.
+- Checks the file's leading bytes instead of trusting the submitted `type` or file name extension, and returns the file with the media type it detected. Treat signature checks as a fast preliminary filter rather than full image decoding and validation.
 
-Put `formData()` on the action that accepts the upload rather than on the whole router, using [action middleware](/routing-and-controllers/#controllers-and-actions), so other requests skip multipart parsing:
+Mount `formData()` on the router with your `uploadHandler` and size limits. `formData()` skips `GET`, `HEAD`, and non-form requests automatically:
 
-```tsx filename=app/actions/albums/edit-cover/controller.tsx
+```ts filename=app/router.ts
 import { formData } from "remix/middleware/form-data";
-import { createController } from "remix/router";
+import { createRouter } from "remix/router";
 
-import { routes } from "../../../routes.ts";
-import { uploadCover } from "./upload.ts";
-import { uploadErrors } from "./upload-errors.ts";
+import { uploadCover } from "./actions/albums/edit-cover/upload.ts";
+import { uploadErrors } from "./actions/albums/edit-cover/upload-errors.ts";
 
-export default createController(routes.albums.editCover, {
-  actions: {
-    index(context) {
-      // render the upload form
-    },
-    action: {
-      middleware: [
-        uploadErrors,
-        formData({
-          uploadHandler: uploadCover,
-          maxFiles: 1,
-          maxFileSize: 5 * 1024 * 1024,
-        }),
-      ],
-      async handler(context) {
-        // validate context.formData and store the cover
-      },
-    },
-  },
+export const router = createRouter({
+  middleware: [
+    uploadErrors,
+    formData({
+      uploadHandler: uploadCover,
+      maxFiles: 1,
+      maxFileSize: 5 * 1024 * 1024,
+    }),
+  ],
 });
 ```
+
+If an app needs different upload handlers or size limits per route, or needs route-specific authorization checks to run before multipart parsing, omit router-level `formData()` and attach `formData()` as [action middleware](/routing-and-controllers/#controllers-and-actions) instead. When `formData()` is mounted on the router, it parses the body first and later `formData()` middleware is skipped because `context.formData` is already populated.
 
 ### Limit upload size
 
@@ -607,7 +600,7 @@ The parser enforces limits while it reads the body, so an oversized request fail
 | `maxTotalSize`  | `maxFiles * maxFileSize` plus 1 MiB | The size of the whole body                     |
 | `maxHeaderSize` | 8 KiB                               | The headers of each part in the multipart body |
 
-The 2 MiB default for `maxFileSize` is lower than most photos, so set it for each upload action.
+The 2 MiB default for `maxFileSize` is lower than most photos, so raise it when your app accepts larger uploads.
 
 The stable parser reads each file into memory before calling `uploadHandler`, so `maxFileSize` also bounds how much memory one file can use.
 
@@ -617,6 +610,7 @@ When a limit is exceeded, `formData()` throws one of the error classes from [`re
 import {
   MaxFileSizeExceededError,
   MaxFilesExceededError,
+  MaxHeaderSizeExceededError,
   MaxPartsExceededError,
   MaxTotalSizeExceededError,
 } from "remix/form-data-parser";
@@ -632,7 +626,11 @@ export const uploadErrors: Middleware = async (context, next) => {
       return new Response("Cover images must be 5 MB or smaller", { status: 413 });
     }
 
-    if (error instanceof MaxFilesExceededError || error instanceof MaxPartsExceededError) {
+    if (
+      error instanceof MaxFilesExceededError ||
+      error instanceof MaxPartsExceededError ||
+      error instanceof MaxHeaderSizeExceededError
+    ) {
       return new Response("Upload one cover image", { status: 400 });
     }
 
@@ -676,7 +674,7 @@ Paired with a storage backend that streams, such as the filesystem or S3 backend
 
 The upload handler runs while the body is being parsed, which means each file is stored before your action runs and before later fields in the form have been read. Plan validation around that order:
 
-- **Reject unauthorized requests before parsing.** Put authentication, such as `requireAuth()` from [`remix/middleware/auth`](/api/middleware/auth/), and any check that the user may edit this album in middleware before `formData()`. [`remix/middleware/cop`](/api/middleware/cop/) rejects cross-origin form posts before they reach the parser. Otherwise, anyone can fill your storage.
+- **Reject unauthorized requests before storing files.** Place [`remix/middleware/cop`](/api/middleware/cop/) before `formData()` to reject cross-origin form posts before they reach the parser, and put authentication such as `requireAuth()` from [`remix/middleware/auth`](/api/middleware/auth/) and any permission check before any code that writes to storage. If your `uploadHandler` writes files directly while parsing, gate `formData()` behind auth middleware too.
 - **Store files in the action, after validation.** Validate the file with `f.file()` from [`remix/data-schema/form-data`](/api/data-schema/form-data/), then store it under a key the server generates. If the handler stored files and returned their keys instead, a client could send any key as an ordinary text field, and the action couldn't tell the difference.
 - **Treat the submitted name and type as untrusted.** Never use a file name as a path or join it to a directory, and don't derive the stored extension or media type from it.
 - **Clean up after later failures.** If saving fails after a file is stored, remove it.
@@ -687,7 +685,6 @@ The handler for the cover upload puts those rules together:
 import * as s from "remix/data-schema";
 import * as f from "remix/data-schema/form-data";
 import { requireAuth } from "remix/middleware/auth";
-import { formData } from "remix/middleware/form-data";
 import { redirect } from "remix/response/redirect";
 import { createController } from "remix/router";
 
@@ -695,8 +692,6 @@ import { routes } from "../../../routes.ts";
 import { coverStorage } from "../../../storage.ts";
 import { updateAlbum } from "../data.ts";
 import { requireAlbumEditor } from "../permissions.ts";
-import { uploadCover } from "./upload.ts";
-import { uploadErrors } from "./upload-errors.ts";
 
 const coverForm = f.object({
   cover: f.file(s.instanceof_(File)),
@@ -708,30 +703,30 @@ export default createController(routes.albums.editCover, {
     index(context) {
       // render the upload form
     },
-    action: {
-      middleware: [
-        uploadErrors,
-        formData({ uploadHandler: uploadCover, maxFiles: 1, maxFileSize: 5 * 1024 * 1024 }),
-      ],
-      async handler({ formData, params }) {
-        let result = s.parseSafe(coverForm, formData);
+    async action({ formData, params }) {
+      let result = s.parseSafe(coverForm, formData);
 
-        if (!result.success) {
-          return new Response("Choose a cover image", { status: 400 });
-        }
+      if (!result.success) {
+        return new Response("Choose a cover image", { status: 400 });
+      }
 
-        let coverKey = crypto.randomUUID();
-        await coverStorage.set(coverKey, result.value.cover);
+      let coverKey = crypto.randomUUID();
+      await coverStorage.set(coverKey, result.value.cover);
 
-        let album = await updateAlbum(params.albumId, { coverKey });
+      let album;
+      try {
+        album = await updateAlbum(params.albumId, { coverKey });
+      } catch (error) {
+        await coverStorage.remove(coverKey);
+        throw error;
+      }
 
-        if (album === undefined) {
-          await coverStorage.remove(coverKey);
-          return new Response("Album not found", { status: 404 });
-        }
+      if (album === undefined) {
+        await coverStorage.remove(coverKey);
+        return new Response("Album not found", { status: 404 });
+      }
 
-        return redirect(routes.albums.show.href({ albumId: album.id }), 303);
-      },
+      return redirect(routes.albums.show.href({ albumId: album.id }), 303);
     },
   },
 });

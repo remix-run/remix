@@ -4,12 +4,14 @@ import { renderToString } from 'remix/component/server'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
-import { createTestRouter } from '../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../test/helpers.ts'
 import { albumCoverTransition } from './ui/album-transitions.ts'
 
 describe('record store view transitions', () => {
   it('wires catalog and faceout cover classes to the page transition', async (t) => {
-    let markup = await renderToString(createElement('img', { mix: albumCoverTransition(1) }))
+    let markup = await renderToString(
+      createElement('img', { mix: albumCoverTransition('overpass-stereo') }),
+    )
     let coverClass = /class="([^"]+)"/.exec(markup)?.[1]
     assert.ok(coverClass)
     let page = await t.serve(
@@ -38,12 +40,7 @@ describe('record store view transitions', () => {
       })
     })
     await page.goto('/albums')
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
     let card = page.locator('[data-test-slug="overpass-stereo"]')
     assert.ok((await card.locator('img').getAttribute('class'))?.split(' ').includes(coverClass))
     assert.equal(
@@ -52,11 +49,16 @@ describe('record store view transitions', () => {
     )
     await card.getByRole('link', { name: 'View Details', exact: true }).click()
     await page.waitForFunction(
-      () => document.documentElement.dataset.testTransitionTypes === 'album-cover-1',
+      () => document.documentElement.dataset.testTransitionTypes === 'album-cover-overpass-stereo',
     )
     assert.equal(await page.locator('html').getAttribute('data-test-transition-calls'), '1')
     assert.ok(
-      (await page.locator('[data-album-faceout="1"]').getAttribute('class'))
+      (
+        await page
+          .locator('[role="region"][aria-label="Record images"] > div')
+          .first()
+          .getAttribute('class')
+      )
         ?.split(' ')
         .includes(coverClass),
     )

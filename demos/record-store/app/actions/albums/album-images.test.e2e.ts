@@ -4,9 +4,11 @@ import { describe, it } from 'remix/test'
 
 import { createTestRouter, expectSelectedImage } from '../../../test/helpers.ts'
 
+const router = await createTestRouter({ albumIds: [1, 2, 3, 4] })
+
 describe('album images', () => {
   it('server renders and preloads the requested image with a safe default for invalid values', async (t) => {
-    let server = await createTestServer((await createTestRouter()).fetch)
+    let server = await createTestServer(router.fetch)
     let runtimePage = await t.serve(server)
     let browser = runtimePage.context().browser()
     assert.ok(browser)
@@ -46,7 +48,6 @@ describe('album images', () => {
 
   it('selects mobile image variants and reuses homepage and selected faceout preloads', async (t) => {
     let requests: string[] = []
-    let router = await createTestRouter()
     let server = await createTestServer((request) => {
       let url = new URL(request.url)
       if (url.pathname.startsWith('/assets/app/images/')) requests.push(url.pathname + url.search)

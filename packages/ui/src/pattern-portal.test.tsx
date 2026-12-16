@@ -6,6 +6,7 @@ import * as dialog from './dialog.ts'
 import * as popover from './popover.ts'
 import * as menu from './menu.tsx'
 import * as select from './select.tsx'
+import * as autocomplete from './autocomplete.tsx'
 import * as combobox from './combobox.tsx'
 
 let roots: ReturnType<typeof createRoot>[] = []
@@ -177,6 +178,26 @@ describe('Portal components', () => {
     expect(document.querySelector('[aria-owns]')).toBe(null)
     expect(get('[role="dialog"]').getAttribute('aria-modal')).toBe('true')
   })
+  it('keeps autocomplete accessibility on its input instead of adding an origin owner', async () => {
+    render(
+      <autocomplete.Context>
+        <input aria-label="Autocomplete" mix={autocomplete.input()} />
+        <autocomplete.Portal>
+          <autocomplete.PopoverContext>
+            <section mix={autocomplete.popover()}>
+              <div mix={autocomplete.list()}>
+                <div mix={autocomplete.option({ value: 'Option' })}>Option</div>
+              </div>
+            </section>
+          </autocomplete.PopoverContext>
+        </autocomplete.Portal>
+      </autocomplete.Context>,
+    )
+    await settle()
+    expect(document.querySelector('[aria-owns]')).toBe(null)
+    let controlled = get('[role="combobox"]').getAttribute('aria-controls')!
+    expect(document.getElementById(controlled)).toBe(get('[role="listbox"]'))
+  })
   it('keeps combobox accessibility on its input instead of adding an origin owner', async () => {
     render(
       <combobox.Context>
@@ -269,40 +290,23 @@ describe('Portal components', () => {
     expect(html.includes('tabindex="0"')).toBe(false)
     expect(html.includes('<template')).toBe(false)
   })
-  it('requires the owning dialog context', (t) => {
+  it('requires the owning pattern context', (t) => {
     t.mock.method(console, 'error', () => {})
-    let { errors } = render(<dialog.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'dialog.Portal requires a dialog.Context ancestor',
-    )
-  })
-  it('requires the owning popover context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<popover.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'popover.Portal requires a popover.Context ancestor',
-    )
-  })
-  it('requires the owning menu context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<menu.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'menu.Portal requires a menu.Context ancestor',
-    )
-  })
-  it('requires the owning select context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<select.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'select.Portal requires a select.Context ancestor',
-    )
-  })
-  it('requires the owning combobox context', (t) => {
-    t.mock.method(console, 'error', () => {})
-    let { errors } = render(<combobox.Portal />)
-    expect(errors[0] instanceof Error && errors[0].message).toBe(
-      'combobox.Portal requires a combobox.Context ancestor',
-    )
+    expect(render(<dialog.Portal />).errors[0]).toMatchObject({
+      message: 'dialog.Portal requires a dialog.Context ancestor',
+    })
+    expect(render(<popover.Portal />).errors[0]).toMatchObject({
+      message: 'popover.Portal requires a popover.Context ancestor',
+    })
+    expect(render(<menu.Portal />).errors[0]).toMatchObject({
+      message: 'menu.Portal requires a menu.Context ancestor',
+    })
+    expect(render(<select.Portal />).errors[0]).toMatchObject({
+      message: 'select.Portal requires a select.Context ancestor',
+    })
+    expect(render(<combobox.Portal />).errors[0]).toMatchObject({
+      message: 'combobox.Portal requires a combobox.Context ancestor',
+    })
   })
   it('rejects a shadow-tree destination whose accessibility ownership cannot reach its origin', async (t) => {
     t.mock.method(console, 'error', () => {})

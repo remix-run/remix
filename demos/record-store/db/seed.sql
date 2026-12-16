@@ -176,6 +176,35 @@ from tracklists
 join albums on albums.slug = tracklists.slug
 cross join json_each(tracklists.titles) as track;
 
+-- An album's preview is a recorded clip of one of its tracks, stored in public/audio.
+with clips (slug, side, position) as (
+  values
+    ('overpass-stereo', 'A', 2),
+    ('shred-till-dawn', 'A', 1),
+    ('last-bell-first-kiss', 'A', 1),
+    ('flannel-overdrive', 'B', 3),
+    ('boom-bap-boulevard', 'A', 4),
+    ('mall-hair-forever', 'B', 3),
+    ('midnight-fax', 'B', 3),
+    ('pick-it-up-again', 'B', 1),
+    ('porchlight-mile', 'A', 3),
+    ('dial-up-heartbreak', 'A', 1),
+    ('half-a-basement', 'B', 2),
+    ('brass-at-the-laundromat', 'A', 1),
+    ('the-bodega-ledger', 'A', 1),
+    ('county-line-receiver', 'B', 1),
+    ('saturn-at-the-food-court', 'A', 2),
+    ('meet-me-after-nine', 'A', 2),
+    ('soft-hours', 'A', 1)
+)
+update album_tracks
+set audio_url = '/audio/' || clips.slug || '-' || lower(clips.side) || '-' || clips.position || '.mp3'
+from clips
+join albums on albums.slug = clips.slug
+where album_tracks.album_id = albums.id
+  and album_tracks.side = clips.side
+  and album_tracks.position = clips.position;
+
 -- Normalize the opening filename in existing seeded galleries after moving the scene photos.
 update albums
 set image_urls = json_set(

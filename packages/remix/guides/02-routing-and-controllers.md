@@ -112,6 +112,8 @@ export const routes = route({
 // routes.albums.show  -> GET /albums/:albumId
 ```
 
+The default asset allowlist permits `app/routes.ts` and `app/**/public/**`, so if browser modules import `app/routes.ts`, add composed route files such as `"app/actions/**/routes.ts"` to [`allowFiles`](/files-and-assets/#decide-what-browsers-can-load) too.
+
 `form(...)` creates the common page-plus-submit shape where a page and its action live at the same URL:
 
 ```ts filename=app/routes.ts
@@ -148,7 +150,7 @@ export const routes = route({
 // routes.albums.create -> POST   /albums
 ```
 
-These helpers produce ordinary route maps and leaves, so you can nest them with hand-written definitions. Pass a map to `createController(...)`, then register it with `router.map(...)` just as you would a hand-written map. The [`remix/router` overview](../src/fetch-router/README.md) covers the full route builder API.
+These helpers produce ordinary route maps and leaves, so you can nest them with hand-written definitions. Pass a map to `createController(...)`, then register it with `router.map(...)` just as you would a hand-written map. The [`remix/routes` overview](../src/fetch-router/README.md) covers the full route builder API.
 
 ## Controllers and actions
 

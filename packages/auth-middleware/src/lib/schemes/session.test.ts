@@ -2,202 +2,168 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { createCookie } from '@remix-run/cookie'
-import { createRouter } from '@remix-run/fetch-router'
-import type { Middleware } from '@remix-run/fetch-router'
+import { createRouter, RequestContext } from '@remix-run/fetch-router'
 import { createSession, Session } from '@remix-run/session'
 import { createMemorySessionStorage } from '@remix-run/session/memory-storage'
 import { session as sessionMiddleware } from '@remix-run/session-middleware'
 
-import { auth } from '../auth.ts'
+import { Auth, auth } from '../auth.ts'
 import { requireAuth } from '../require-auth.ts'
-import { Auth } from '../auth.ts'
 import { createSessionAuthScheme } from './session.ts'
 
-describe('createSessionAuthScheme scheme', () => {
+function createSessionContext(entries?: Record<string, unknown>): {
+  context: RequestContext
+  session: Session
+} {
+  let context = new RequestContext(new Request('https://remix.run/'))
+  let session = createSession()
+
+  if (entries != null) {
+    for (let [key, value] of Object.entries(entries)) {
+      session.set(key, value)
+    }
+  }
+
+  context.set(Session, session)
+
+  return { context, session }
+}
+
+describe('createSessionAuthScheme', () => {
   it('throws when Session is not available in request context', async () => {
-    let router = createRouter({
-      middleware: [
-        auth({
-          schemes: [
-            createSessionAuthScheme({
-              read() {
-                return null
-              },
-              verify() {
-                return { id: 'u1' }
-              },
-            }),
-          ],
-        }),
-      ],
+    let scheme = createSessionAuthScheme({
+      read() {
+        return null
+      },
+      verify() {
+        return { id: 'u1' }
+      },
     })
 
-    router.get('/', () => new Response('OK'))
-
     await assert.rejects(async () => {
-      await router.fetch('https://remix.run/')
+      await scheme.authenticate(new RequestContext(new Request('https://remix.run/')))
     }, new Error('Session not found. Make sure session() middleware runs before createSessionAuthScheme().'))
   })
 
-  it('skips when read() returns null', async () => {
-    let router = createRouter({
-      middleware: [
-        (context, next) => {
-          context.set(Session, createSession())
-          return next()
-        },
-        auth({
-          schemes: [
-            createSessionAuthScheme({
-              read() {
-                return null
-              },
-              verify() {
-                return { id: 'u1' }
-              },
-            }),
-          ],
-        }),
-      ],
+  it('skips when read() returns null or undefined', async () => {
+    let nullScheme = createSessionAuthScheme({
+      read() {
+        return null
+      },
+      verify() {
+        return { id: 'u1' }
+      },
+    })
+    let undefinedScheme = createSessionAuthScheme({
+      read(session) {
+        return session.get('auth')
+      },
+      verify() {
+        return { id: 'u1' }
+      },
     })
 
-    router.get('/', (context) => Response.json(context.get(Auth)))
+    let { context } = createSessionContext()
 
-    let response = await router.fetch('https://remix.run/')
-
-    assert.deepEqual(await response.json(), {
-      ok: false,
-    })
+    assert.equal(await nullScheme.authenticate(context), undefined)
+    assert.equal(await undefinedScheme.authenticate(context), undefined)
   })
 
   it('authenticates when verify() returns an identity', async () => {
-    let router = createRouter({
-      middleware: [
-        (context, next) => {
-          let session = createSession()
-          session.set('auth', { userId: 'u1' })
-          context.set(Session, session)
-          return next()
-        },
-        auth({
-          schemes: [
-            createSessionAuthScheme({
-              read(session) {
-                return session.get('auth')
-              },
-              verify(value: { userId: string }) {
-                return { id: value.userId, role: 'admin' }
-              },
-            }),
-          ],
-        }),
-      ],
-    })
+    let readContext: RequestContext | undefined
+    let verifyContext: RequestContext | undefined
 
-    router.get('/', (context) => Response.json(context.get(Auth)))
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.deepEqual(await response.json(), {
-      ok: true,
-      identity: { id: 'u1', role: 'admin' },
-      method: 'session',
-    })
-  })
-
-  it('fails and invalidates when verify() returns null', async () => {
-    let invalidated = false
-    let setSession: Middleware<{ key: typeof Session; value: Session }> = (context, next) => {
-      let session = createSession()
-      session.set('auth', { userId: 'u1' })
-      context.set(Session, session)
-      return next()
-    }
-
-    let router = createRouter({
-      middleware: [
-        setSession,
-        auth({
-          schemes: [
-            createSessionAuthScheme({
-              read(session) {
-                return session.get('auth')
-              },
-              verify() {
-                return null
-              },
-              invalidate(session) {
-                invalidated = true
-                session.unset('auth')
-              },
-              message: 'Session is no longer valid',
-            }),
-          ],
-        }),
-      ],
-    })
-
-    router.get('/', (context) => {
-      let session = context.get(Session)
-      return Response.json({
-        auth: context.get(Auth),
-        createSessionAuthScheme: session.get('auth') ?? null,
-      })
-    })
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.deepEqual(await response.json(), {
-      auth: {
-        ok: false,
-        error: {
-          method: 'session',
-          code: 'invalid_credentials',
-          message: 'Session is no longer valid',
-        },
+    let scheme = createSessionAuthScheme({
+      read(session, context) {
+        readContext = context
+        return session.get('auth') as { userId: string } | undefined
       },
-      createSessionAuthScheme: null,
-    })
-    assert.equal(invalidated, true)
-  })
-
-  it('uses a custom scheme name', async () => {
-    let router = createRouter({
-      middleware: [
-        (context, next) => {
-          let session = createSession()
-          session.set('member', { userId: 'u1' })
-          context.set(Session, session)
-          return next()
-        },
-        auth({
-          schemes: [
-            createSessionAuthScheme({
-              name: 'member-session',
-              read(session) {
-                return session.get('member')
-              },
-              verify(value: { userId: string }) {
-                return { id: value.userId }
-              },
-            }),
-          ],
-        }),
-      ],
+      verify(value, context) {
+        verifyContext = context
+        return { id: value.userId, role: 'admin' }
+      },
     })
 
-    router.get('/', (context) => Response.json(context.get(Auth)))
+    assert.equal(scheme.name, 'session')
 
-    let response = await router.fetch('https://remix.run/')
+    let { context } = createSessionContext({ auth: { userId: 'u1' } })
+    let result = await scheme.authenticate(context)
 
-    assert.deepEqual(await response.json(), {
-      ok: true,
+    assert.deepEqual(result, {
+      status: 'success',
+      identity: { id: 'u1', role: 'admin' },
+    })
+    assert.equal(readContext, context)
+    assert.equal(verifyContext, context)
+
+    let customScheme = createSessionAuthScheme({
+      name: 'member-session',
+      read(session) {
+        return session.get('auth') as { userId: string } | undefined
+      },
+      verify(value) {
+        return { id: value.userId }
+      },
+    })
+
+    assert.equal(customScheme.name, 'member-session')
+    assert.deepEqual(await customScheme.authenticate(context), {
+      status: 'success',
       identity: { id: 'u1' },
-      method: 'member-session',
     })
   })
 
-  it('invalidates stale session auth before requireAuth() returns 401', async () => {
+  it('fails with default error details when verify() returns null', async () => {
+    let scheme = createSessionAuthScheme({
+      read(session) {
+        return session.get('auth')
+      },
+      verify() {
+        return null
+      },
+    })
+
+    let { context } = createSessionContext({ auth: { userId: 'u1' } })
+    let result = await scheme.authenticate(context)
+
+    assert.deepEqual(result, {
+      status: 'failure',
+      code: 'invalid_credentials',
+      message: 'Invalid session',
+    })
+  })
+
+  it('invalidates session and reports custom code and message when verify() returns null', async () => {
+    let invalidatedContext: RequestContext | undefined
+
+    let scheme = createSessionAuthScheme({
+      read(session) {
+        return session.get('auth')
+      },
+      verify() {
+        return null
+      },
+      async invalidate(session, context) {
+        invalidatedContext = context
+        session.unset('auth')
+      },
+      code: 'missing_credentials',
+      message: 'Session is no longer valid',
+    })
+
+    let { context, session } = createSessionContext({ auth: { userId: 'u1' } })
+    let result = await scheme.authenticate(context)
+
+    assert.deepEqual(result, {
+      status: 'failure',
+      code: 'missing_credentials',
+      message: 'Session is no longer valid',
+    })
+    assert.equal(session.get('auth'), undefined)
+    assert.equal(invalidatedContext, context)
+  })
+
+  it('persists invalidated session auth before requireAuth() returns 401', async () => {
     let invalidated = false
     let cookie = createCookie('__session', { secrets: ['secret1'] })
     let storage = createMemorySessionStorage()
@@ -238,7 +204,7 @@ describe('createSessionAuthScheme scheme', () => {
     router.get('/inspect', ({ get }) =>
       Response.json({
         auth: get(Auth),
-        createSessionAuthScheme: get(Session).get('auth') ?? null,
+        sessionAuth: get(Session).get('auth') ?? null,
       }),
     )
 
@@ -259,7 +225,7 @@ describe('createSessionAuthScheme scheme', () => {
       auth: {
         ok: false,
       },
-      createSessionAuthScheme: null,
+      sessionAuth: null,
     })
   })
 })

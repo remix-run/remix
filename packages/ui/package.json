@@ -38,6 +38,14 @@
       "types": "./src/animation.ts",
       "default": "./src/animation.ts"
     },
+    "./autocomplete": {
+      "types": "./src/autocomplete.tsx",
+      "default": "./src/autocomplete.tsx"
+    },
+    "./button": {
+      "types": "./src/button.ts",
+      "default": "./src/button.ts"
+    },
     "./combobox": {
       "types": "./src/combobox.tsx",
       "default": "./src/combobox.tsx"
@@ -78,6 +86,10 @@
       "types": "./src/toggle.ts",
       "default": "./src/toggle.ts"
     },
+    "./tooltip": {
+      "types": "./src/tooltip.ts",
+      "default": "./src/tooltip.ts"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -93,6 +105,14 @@
       "./animation": {
         "types": "./dist/animation.d.ts",
         "default": "./dist/animation.js"
+      },
+      "./autocomplete": {
+        "types": "./dist/autocomplete.d.ts",
+        "default": "./dist/autocomplete.js"
+      },
+      "./button": {
+        "types": "./dist/button.d.ts",
+        "default": "./dist/button.js"
       },
       "./combobox": {
         "types": "./dist/combobox.d.ts",
@@ -133,6 +153,10 @@
       "./toggle": {
         "types": "./dist/toggle.d.ts",
         "default": "./dist/toggle.js"
+      },
+      "./tooltip": {
+        "types": "./dist/tooltip.d.ts",
+        "default": "./dist/tooltip.js"
       },
       "./package.json": "./package.json"
     }

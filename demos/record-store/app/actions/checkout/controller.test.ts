@@ -50,10 +50,9 @@ describe('checkout handlers', () => {
     sessionCookie = getSessionCookie(checkoutResponse) ?? sessionCookie
 
     assert.equal(checkoutResponse.status, 302)
-    assert.ok(confirmationUrl?.includes('/checkout/'))
-    assert.ok(confirmationUrl?.includes('/confirmation'))
+    assert.match(confirmationUrl ?? '', /^\/checkout\/\d+\/confirmation$/)
 
-    let orderId = confirmationUrl?.match(/\/checkout\/([^/]+)\/confirmation/)?.[1]
+    let orderId = confirmationUrl?.match(/^\/checkout\/(\d+)\/confirmation$/)?.[1]
     assert.ok(orderId)
 
     let orderDetailsRequest = requestWithSession(
@@ -65,6 +64,12 @@ describe('checkout handlers', () => {
     assert.equal(orderDetailsResponse.status, 200)
     let orderDetailsHtml = await orderDetailsResponse.text()
     assertContains(orderDetailsHtml, 'Overpass Stereo')
+
+    let cartResponse = await router.fetch(
+      requestWithSession('https://remix.run/cart/items', sessionCookie),
+    )
+    assert.equal(cartResponse.status, 200)
+    assertContains(await cartResponse.text(), 'Your cart is empty.')
   })
 
   it('POST /checkout returns shipping errors without clearing the cart', async () => {

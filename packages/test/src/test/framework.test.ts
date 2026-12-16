@@ -1,4 +1,4 @@
-import * as assert from 'node:assert/strict'
+import * as assert from '@remix-run/assert'
 import type { TestFn, TestMeta } from '../index.ts'
 import {
   afterAll,
@@ -17,516 +17,273 @@ import {
 function captureRegistration(fn: () => void): any[] {
   let suites = (globalThis as any).__testSuites as any[]
   let before = suites.length
-  fn()
-  return suites.splice(before)
+  try {
+    fn()
+    return suites.splice(before)
+  } catch (error) {
+    suites.splice(before)
+    throw error
+  }
 }
 
-// ── describe ──────────────────────────────────────────────────────────────────
-
 describe('describe', () => {
-  it('has skip, only, and todo sub-functions', () => {
-    assert.equal(typeof describe.skip, 'function')
-    assert.equal(typeof describe.only, 'function')
-    assert.equal(typeof describe.todo, 'function')
-  })
-
-  it('registers a suite with the given name', () => {
-    let [s] = captureRegistration(() => describe('my suite', () => {}))
-    assert.equal(s.name, 'my suite')
-  })
-
-  it('calls fn to register tests', () => {
-    let called = false
-    captureRegistration(() =>
-      describe('suite', () => {
-        called = true
-      }),
-    )
-    assert.equal(called, true)
-  })
-
-  it('registers tests added inside fn', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
+  it('registers suites, nested "Outer > Inner" names, tests, and metadata', () => {
+    let [outer, inner, skipped, todo] = captureRegistration(() => {
+      describe('outer', () => {
         it('test one', () => {})
         it('test two', () => {})
-      }),
-    )
-    assert.equal(s.tests.length, 2)
-    assert.equal(s.tests[0].name, 'test one')
-    assert.equal(s.tests[1].name, 'test two')
-  })
-
-  it('registers skip and todo reasons from metadata', () => {
-    let [skipped, todo] = captureRegistration(() => {
+        describe('inner', () => {})
+      })
       describe('skipped', { skip: 'needs credentials' }, () => {})
       describe('todo', { todo: 'needs design' }, () => {})
     })
+
+    assert.equal(outer.name, 'outer')
+    assert.deepEqual(
+      outer.tests.map((entry: any) => entry.name),
+      ['test one', 'test two'],
+    )
+    assert.equal(inner.name, 'outer > inner')
     assert.equal(skipped.skip, 'needs credentials')
     assert.equal(todo.todo, 'needs design')
   })
 
-  it('flattens nested describes into "Outer > Inner" names', () => {
-    let [outer, inner] = captureRegistration(() => {
-      describe('outer', () => {
-        describe('inner', () => {})
+  it('rolls back partial registrations when a suite callback throws', () => {
+    let suites = (globalThis as any).__testSuites as any[]
+    let before = suites.length
+
+    assert.throws(() => {
+      describe('broken', () => {
+        describe('nested', () => {})
+        throw new Error('registration failed')
       })
-    })
-    assert.equal(outer.name, 'outer')
-    assert.equal(inner.name, 'outer > inner')
-  })
-})
+    }, /registration failed/)
 
-describe('describe.skip', () => {
-  it('marks the suite as skipped', () => {
-    let [s] = captureRegistration(() => describe.skip('suite', () => {}))
-    assert.equal(s.skip, true)
+    assert.equal(suites.length, before)
   })
 
-  it('accepts a reason', () => {
-    let [s] = captureRegistration(() => describe.skip('suite', 'needs credentials', () => {}))
-    assert.equal(s.skip, 'needs credentials')
-  })
-
-  it('still calls fn to register tests', () => {
-    let [s] = captureRegistration(() =>
-      describe.skip('suite', () => {
+  it('supports describe.skip with optional reasons, nested propagation, and sibling isolation', () => {
+    let [plain, withReason, nestedChild, deepChild, sibling] = captureRegistration(() => {
+      describe.skip('plain', () => {
         it('test', () => {})
-      }),
-    )
-    assert.equal(s.tests.length, 1)
-  })
-})
-
-describe('describe.skip inheritance', () => {
-  it('propagates skip to nested describes', () => {
-    let captured = captureRegistration(() =>
-      describe.skip('parent', () => {
-        describe('child', () => {
-          it('test', () => {})
-        })
-      }),
-    )
-    let [parent, child] = captured
-    assert.equal(parent.skip, true)
-    assert.equal(child.name, 'parent > child')
-    assert.equal(child.skip, true)
-  })
-
-  it('propagates skip reasons to nested describes', () => {
-    let captured = captureRegistration(() =>
+      })
       describe.skip('parent', 'needs credentials', () => {
         describe('child', () => {
-          it('test', () => {})
-        })
-      }),
-    )
-    let [parent, child] = captured
-    assert.equal(parent.skip, 'needs credentials')
-    assert.equal(child.skip, 'needs credentials')
-  })
-
-  it('propagates skip through multiple levels of nesting', () => {
-    let captured = captureRegistration(() =>
-      describe.skip('a', () => {
-        describe('b', () => {
-          describe('c', () => {
+          describe('grandchild', () => {
             it('test', () => {})
           })
         })
-      }),
-    )
-    for (let suite of captured) {
-      assert.equal(suite.skip, true, `${suite.name} should be skipped`)
-    }
-  })
-
-  it('does not infect sibling describes registered after the skipped one', () => {
-    let captured = captureRegistration(() => {
-      describe.skip('skipped', () => {})
-      describe('not skipped', () => {})
+      })
+      describe('sibling', () => {})
     })
-    let [skipped, notSkipped] = captured
-    assert.equal(skipped.skip, true)
-    assert.equal(notSkipped.skip, undefined)
-  })
-})
 
-describe('describe.only', () => {
-  it('marks the suite as only', () => {
-    let [s] = captureRegistration(() => describe.only('suite', () => {}))
-    assert.equal(s.only, true)
+    assert.equal(plain.skip, true)
+    assert.equal(plain.tests.length, 1)
+    assert.equal(withReason.skip, 'needs credentials')
+    assert.equal(nestedChild.name, 'parent > child')
+    assert.equal(nestedChild.skip, 'needs credentials')
+    assert.equal(deepChild.name, 'parent > child > grandchild')
+    assert.equal(deepChild.skip, 'needs credentials')
+    assert.equal(sibling.skip, undefined)
   })
 
-  it('propagates only to nested describes', () => {
-    let captured = captureRegistration(() =>
+  it('propagates describe.only to nested describes', () => {
+    let [parent, child] = captureRegistration(() =>
       describe.only('parent', () => {
         describe('child', () => {
           it('test', () => {})
         })
       }),
     )
-    let [parent, child] = captured
+
     assert.equal(parent.only, true)
     assert.equal(child.only, true)
   })
-})
 
-describe('describe.todo', () => {
-  it('marks the suite as todo', () => {
-    let [s] = captureRegistration(() => describe.todo('suite'))
-    assert.equal(s.todo, true)
-  })
+  it('registers describe.todo with an optional reason and no tests', () => {
+    let [plain, withReason] = captureRegistration(() => {
+      describe.todo('plain')
+      describe.todo('reasoned', 'needs design')
+    })
 
-  it('accepts a reason', () => {
-    let [s] = captureRegistration(() => describe.todo('suite', 'needs design'))
-    assert.equal(s.todo, 'needs design')
-  })
-
-  it('registers with no tests', () => {
-    let [s] = captureRegistration(() => describe.todo('suite'))
-    assert.equal(s.tests.length, 0)
+    assert.equal(plain.todo, true)
+    assert.equal(plain.tests.length, 0)
+    assert.equal(withReason.todo, 'needs design')
+    assert.equal(withReason.tests.length, 0)
   })
 })
-
-// ── it ────────────────────────────────────────────────────────────────────────
 
 describe('it', () => {
-  it('has skip, only, and todo sub-functions', () => {
-    assert.equal(typeof it.skip, 'function')
-    assert.equal(typeof it.only, 'function')
-    assert.equal(typeof it.todo, 'function')
-  })
-
-  it('can be called outside describe (registers on implicit root suite)', () => {
-    let fn = () => {}
-    let captured = captureRegistration(() => it('orphan', fn))
-    let root = captured.find((s: any) => s.name === '')
-    assert.equal(
-      root?.tests.some((t: any) => t.fn === fn),
-      true,
-    )
-  })
-
-  it('registers a test with the given name and fn', () => {
-    let fn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it('my test', fn)
-      }),
-    )
-    assert.equal(s.tests[0].name, 'my test')
-    assert.equal(s.tests[0].fn, fn)
-  })
-
-  it('registers timeout and signal options', () => {
+  it('registers tests with metadata, implicit root fallback, and validates timeouts', () => {
+    let orphanFn: TestFn = () => {}
+    let fn: TestFn = () => {}
     let signal = new AbortController().signal
     let meta: TestMeta = { timeout: 100, signal }
-    let fn: TestFn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it('my test', meta, fn)
-      }),
-    )
-    assert.equal(s.tests[0].timeout, 100)
-    assert.equal(s.tests[0].signal, signal)
-  })
 
-  it('registers skip and todo reasons from metadata', () => {
-    let [s] = captureRegistration(() =>
+    let captured = captureRegistration(() => {
+      it('orphan', orphanFn)
       describe('suite', () => {
-        it('skipped test', { skip: 'needs credentials' }, () => {})
-        it('todo test', { todo: 'needs design' }, () => {})
-      }),
-    )
-    assert.equal(s.tests[0].skip, 'needs credentials')
-    assert.equal(s.tests[1].todo, 'needs design')
-  })
+        it('with options', meta, fn)
+        it('skipped', { skip: 'needs credentials' }, () => {})
+        it('todo', { todo: 'needs design' }, () => {})
+      })
+    })
 
-  it('throws on invalid timeout values', () => {
+    let root = captured.find((s) => s.name === '')
+    assert.equal(root?.tests[0]?.name, 'orphan')
+    assert.equal(root?.tests[0]?.fn, orphanFn)
+
+    let named = captured.find((s) => s.name === 'suite')
+    assert.equal(named.tests[0].name, 'with options')
+    assert.equal(named.tests[0].fn, fn)
+    assert.equal(named.tests[0].timeout, 100)
+    assert.equal(named.tests[0].signal, signal)
+    assert.equal(named.tests[1].skip, 'needs credentials')
+    assert.equal(named.tests[2].todo, 'needs design')
+
     assert.throws(
       () =>
         captureRegistration(() =>
-          describe('suite', () => {
+          describe('invalid timeout', () => {
             it('my test', { timeout: -1 }, () => {})
           }),
         ),
       /Test timeout must be a non-negative finite number/,
     )
   })
-})
 
-describe('it.skip', () => {
-  it('marks the test as skipped', () => {
-    let [s] = captureRegistration(() =>
+  it('supports it.skip, it.only, and it.todo modifiers with optional reasons', () => {
+    let captured = captureRegistration(() => {
+      it.todo('orphan todo')
       describe('suite', () => {
-        it.skip('skipped test', () => {})
-      }),
-    )
-    assert.equal(s.tests[0].skip, true)
-  })
+        it.skip('skipped with fn', () => {})
+        it.skip('skipped without fn')
+        it.skip('skipped with reason and fn', 'needs credentials', () => {})
+        it.skip('skipped with reason only', 'blocked')
+        it.only('focused', () => {})
+        it.todo('planned')
+        it.todo('planned with reason', 'needs design')
+      })
+    })
 
-  it('accepts an optional fn', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it.skip('no fn')
-      }),
-    )
-    assert.equal(s.tests[0].skip, true)
-    assert.equal(typeof s.tests[0].fn, 'function')
-  })
-
-  it('accepts a reason with or without a fn', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it.skip('with fn', 'needs credentials', () => {})
-        it.skip('without fn', 'blocked')
-      }),
-    )
-    assert.equal(s.tests[0].skip, 'needs credentials')
-    assert.equal(s.tests[1].skip, 'blocked')
-    assert.equal(typeof s.tests[1].fn, 'function')
-  })
-})
-
-describe('it.only', () => {
-  it('marks the test as only', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it.only('only test', () => {})
-      }),
-    )
-    assert.equal(s.tests[0].only, true)
-  })
-})
-
-describe('it.todo', () => {
-  it('marks the test as todo', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it.todo('todo test')
-      }),
-    )
-    assert.equal(s.tests[0].todo, true)
-    assert.equal(s.tests[0].name, 'todo test')
-  })
-
-  it('accepts a reason', () => {
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        it.todo('todo test', 'needs design')
-      }),
-    )
-    assert.equal(s.tests[0].todo, 'needs design')
-  })
-
-  it('can be called outside describe (registers on implicit root suite)', () => {
-    let captured = captureRegistration(() => it.todo('orphan'))
-    let root = captured.find((s: any) => s.name === '')
-    assert.equal(root?.tests[0]?.name, 'orphan')
+    let root = captured.find((s) => s.name === '')
+    assert.equal(root?.tests[0]?.name, 'orphan todo')
     assert.equal(root?.tests[0]?.todo, true)
-  })
-})
 
-// ── Duplicate detection ───────────────────────────────────────────────────────
-
-describe('duplicate detection', () => {
-  it('throws on duplicate suite name', () => {
-    let suites = (globalThis as any).__testSuites as any[]
-    let before = suites.length
-    try {
-      assert.throws(() => {
-        describe('__dup-suite__', () => {})
-        describe('__dup-suite__', () => {})
-      }, /Duplicate suite name: "__dup-suite__"/)
-    } finally {
-      suites.splice(before)
-    }
+    let named = captured.find((s) => s.name === 'suite')
+    assert.equal(named.tests[0].skip, true)
+    assert.equal(named.tests[1].skip, true)
+    assert.equal(typeof named.tests[1].fn, 'function')
+    assert.equal(named.tests[2].skip, 'needs credentials')
+    assert.equal(named.tests[3].skip, 'blocked')
+    assert.equal(typeof named.tests[3].fn, 'function')
+    assert.equal(named.tests[4].only, true)
+    assert.equal(named.tests[5].todo, true)
+    assert.equal(named.tests[6].todo, 'needs design')
   })
 
-  it('throws on duplicate describe.todo name', () => {
-    let suites = (globalThis as any).__testSuites as any[]
-    let before = suites.length
-    try {
-      assert.throws(() => {
-        describe.todo('__dup-todo-suite__')
-        describe.todo('__dup-todo-suite__')
-      }, /Duplicate suite name: "__dup-todo-suite__"/)
-    } finally {
-      suites.splice(before)
-    }
-  })
-
-  it('throws on duplicate test name within a suite', () => {
-    assert.throws(
-      () =>
-        captureRegistration(() =>
-          describe('suite', () => {
-            it('same name', () => {})
-            it('same name', () => {})
-          }),
-        ),
-      /Duplicate test name: "same name" in suite "suite"/,
-    )
-  })
-
-  it('throws on duplicate it.todo name within a suite', () => {
-    assert.throws(
-      () =>
-        captureRegistration(() =>
-          describe('suite', () => {
-            it.todo('same name')
-            it.todo('same name')
-          }),
-        ),
-      /Duplicate test name: "same name" in suite "suite"/,
-    )
-  })
-})
-
-// ── Aliases ───────────────────────────────────────────────────────────────────
-
-describe('suite alias', () => {
-  it('is an alias for describe', () => {
+  it('exposes suite and test aliases', () => {
     assert.equal(suite, describe)
-  })
-})
-
-describe('test alias', () => {
-  it('is an alias for it', () => {
     assert.equal(test, it)
   })
 })
 
-// ── Lifecycle hooks ───────────────────────────────────────────────────────────
+describe('duplicate detection', () => {
+  it('throws on duplicate suite and describe.todo names', () => {
+    assert.throws(
+      () =>
+        captureRegistration(() => {
+          describe('__dup-suite__', () => {})
+          describe('__dup-suite__', () => {})
+        }),
+      /Duplicate suite name: "__dup-suite__"/,
+    )
+    assert.throws(
+      () =>
+        captureRegistration(() => {
+          describe.todo('__dup-todo-suite__')
+          describe.todo('__dup-todo-suite__')
+        }),
+      /Duplicate suite name: "__dup-todo-suite__"/,
+    )
+  })
+
+  it('throws on duplicate test and it.todo names within a suite', () => {
+    assert.throws(
+      () =>
+        captureRegistration(() =>
+          describe('suite', () => {
+            it('same name', () => {})
+            it('same name', () => {})
+          }),
+        ),
+      /Duplicate test name: "same name" in suite "suite"/,
+    )
+    assert.throws(
+      () =>
+        captureRegistration(() =>
+          describe('suite', () => {
+            it.todo('same name')
+            it.todo('same name')
+          }),
+        ),
+      /Duplicate test name: "same name" in suite "suite"/,
+    )
+  })
+})
 
 describe('lifecycle hooks', () => {
-  it('beforeEach registers on the current suite', () => {
-    let fn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        beforeEach(fn)
-      }),
-    )
-    assert.equal(s.beforeEach[0].fn, fn)
-  })
-
-  it('afterEach registers on the current suite', () => {
-    let fn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        afterEach(fn)
-      }),
-    )
-    assert.equal(s.afterEach[0].fn, fn)
-  })
-
-  it('beforeAll registers on the current suite', () => {
-    let fn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        beforeAll(fn)
-      }),
-    )
-    assert.equal(s.beforeAll[0].fn, fn)
-  })
-
-  it('afterAll registers on the current suite', () => {
-    let fn = () => {}
-    let [s] = captureRegistration(() =>
-      describe('suite', () => {
-        afterAll(fn)
-      }),
-    )
-    assert.equal(s.afterAll[0].fn, fn)
-  })
-
-  it('registers timeout and signal options for hooks', () => {
+  it('registers hooks and options on the current suite and validates hook timeouts', () => {
+    let beforeEachFn = () => {}
+    let afterEachFn = () => {}
+    let beforeAllFn = () => {}
+    let afterAllFn = () => {}
     let signal = new AbortController().signal
-    let fn = () => {}
+
     let [s] = captureRegistration(() =>
       describe('suite', () => {
-        beforeEach(fn, { timeout: 50, signal })
+        beforeEach(beforeEachFn, { timeout: 50, signal })
+        afterEach(afterEachFn)
+        beforeAll(beforeAllFn)
+        afterAll(afterAllFn)
       }),
     )
-    assert.equal(s.beforeEach[0].fn, fn)
+
+    assert.equal(s.beforeEach[0].fn, beforeEachFn)
     assert.equal(s.beforeEach[0].timeout, 50)
     assert.equal(s.beforeEach[0].signal, signal)
+    assert.equal(s.afterEach[0].fn, afterEachFn)
+    assert.equal(s.beforeAll[0].fn, beforeAllFn)
+    assert.equal(s.afterAll[0].fn, afterAllFn)
+
+    assert.throws(
+      () =>
+        captureRegistration(() =>
+          describe('invalid hook timeout', () => {
+            beforeEach(() => {}, { timeout: -1 })
+          }),
+        ),
+      /Test timeout must be a non-negative finite number/,
+    )
   })
 
-  it('beforeEach can be called outside describe (registers on root hooks)', () => {
-    // Just verify it doesn't throw — root-level hooks are tested via inheritance
-    assert.doesNotThrow(() => {
-      let [s] = captureRegistration(() => {
-        beforeEach(() => {})
-        describe('suite', () => {})
-      })
-      assert.equal(typeof s.beforeEach[0].fn, 'function')
-    })
-  })
+  it('inherits root-level hooks registered outside describe', () => {
+    let beforeEachFn = () => {}
+    let afterEachFn = () => {}
+    let beforeAllFn = () => {}
+    let afterAllFn = () => {}
 
-  it('afterEach can be called outside describe (registers on root hooks)', () => {
-    assert.doesNotThrow(() => {
-      let [s] = captureRegistration(() => {
-        afterEach(() => {})
-        describe('suite', () => {})
-      })
-      assert.equal(typeof s.afterEach[0].fn, 'function')
+    let [s] = captureRegistration(() => {
+      beforeEach(beforeEachFn)
+      afterEach(afterEachFn)
+      beforeAll(beforeAllFn)
+      afterAll(afterAllFn)
+      describe('suite', () => {})
     })
-  })
 
-  it('beforeAll can be called outside describe (registers on root hooks)', () => {
-    assert.doesNotThrow(() => {
-      let [s] = captureRegistration(() => {
-        beforeAll(() => {})
-        describe('suite', () => {})
-      })
-      assert.equal(typeof s.beforeAll[0].fn, 'function')
-    })
-  })
-
-  it('afterAll can be called outside describe (registers on root hooks)', () => {
-    assert.doesNotThrow(() => {
-      let [s] = captureRegistration(() => {
-        afterAll(() => {})
-        describe('suite', () => {})
-      })
-      assert.equal(typeof s.afterAll[0].fn, 'function')
-    })
+    assert.equal(s.beforeEach.at(-1)?.fn, beforeEachFn)
+    assert.equal(s.afterEach.at(-1)?.fn, afterEachFn)
+    assert.equal(s.beforeAll.at(-1)?.fn, beforeAllFn)
+    assert.equal(s.afterAll.at(-1)?.fn, afterAllFn)
   })
 })
-
-describe('Example Test Suite', () => {
-  it('passes basic equality', () => {
-    assert.equal(1 + 1, 2)
-  })
-
-  it('passes deep equality', () => {
-    assert.deepEqual({ a: 1, b: 2 }, { a: 1, b: 2 })
-  })
-
-  it('can test async code', async () => {
-    let result = await Promise.resolve(42)
-    assert.equal(result, 42)
-  })
-
-  it('can assert throws', () => {
-    assert.throws(() => {
-      throw new Error('test error')
-    }, /test error/)
-  })
-
-  it.skip('skip: can skip tests', () => {
-    assert.equal(true, false)
-  })
-
-  it.todo('todo: can mark tests as todo')
-})
-
-describe.skip('skip: Skipped Test Suite', () => {
-  it('would fail', () => {
-    assert.equal(true, false)
-  })
-})
-
-describe.todo('todo: Test Suite')

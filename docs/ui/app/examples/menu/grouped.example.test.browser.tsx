@@ -10,9 +10,11 @@ describe('Grouped menu example', () => {
     let list = element(document.body, '[role="menu"]')
     let groups = list.querySelectorAll('[role="group"]')
     let selected: string | undefined
-    document.body.addEventListener('rmx:menu-select', (event) => {
+    function onSelect(event: HTMLElementEventMap['rmx:menu-select']) {
       selected = event.item.name
-    })
+    }
+    document.body.addEventListener('rmx:menu-select', onSelect)
+    t.after(() => document.body.removeEventListener('rmx:menu-select', onSelect))
 
     assert.equal(groups.length, 2)
     assert.deepEqual(

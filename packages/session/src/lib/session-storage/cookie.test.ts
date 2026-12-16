@@ -20,9 +20,11 @@ describe('cookie session storage', () => {
     assert.equal(response1.session.get('count'), 1)
 
     let response2 = await requestIndex(response1.cookie)
+    assert.equal(response2.session.id, response1.session.id)
     assert.equal(response2.session.get('count'), 2)
 
     let response3 = await requestIndex(response2.cookie)
+    assert.equal(response3.session.id, response1.session.id)
     assert.equal(response3.session.get('count'), 3)
   })
 
@@ -54,9 +56,11 @@ describe('cookie session storage', () => {
     assert.equal(response2.session.get('count'), 2)
 
     let response3 = await requestDestroy(response2.cookie)
-    assert.ok(response3.session.destroyed)
+    assert.equal(response3.session.destroyed, true)
+    assert.equal(response3.cookie, '')
 
     let response4 = await requestIndex(response3.cookie)
+    assert.notEqual(response4.session.id, response2.session.id)
     assert.equal(response4.session.get('count'), 1)
   })
 
@@ -71,9 +75,26 @@ describe('cookie session storage', () => {
       }
     }
 
-    let response = await requestIndex()
-    assert.equal(response.session.dirty, false)
-    assert.equal(response.cookie, null)
+    let newResponse = await requestIndex()
+    assert.equal(newResponse.session.dirty, false)
+    assert.equal(newResponse.cookie, null)
+
+    let session = await storage.read(null)
+    session.set('count', 1)
+    let savedCookie = await storage.save(session)
+
+    let unchangedResponse = await requestIndex(savedCookie)
+    assert.equal(unchangedResponse.session.get('count'), 1)
+    assert.equal(unchangedResponse.session.dirty, false)
+    assert.equal(unchangedResponse.cookie, null)
+  })
+
+  it('starts a new session when the cookie is invalid JSON', async () => {
+    let storage = createCookieSessionStorage()
+    let session = await storage.read('not-valid-json')
+    assert.equal(session.size, 0)
+    assert.equal(session.dirty, false)
+    assert.equal(await storage.save(session), null)
   })
 
   it('makes flash data available only on the next request', async () => {
@@ -98,15 +119,19 @@ describe('cookie session storage', () => {
 
     let response1 = await requestIndex()
     assert.equal(response1.session.get('message'), undefined)
+    assert.equal(response1.cookie, null)
 
     let response2 = await requestFlash(response1.cookie)
     assert.equal(response2.session.get('message'), undefined)
+    assert.notEqual(response2.cookie, null)
 
     let response3 = await requestIndex(response2.cookie)
     assert.equal(response3.session.get('message'), 'success!')
+    assert.notEqual(response3.cookie, null)
 
     let response4 = await requestIndex(response3.cookie)
     assert.equal(response4.session.get('message'), undefined)
+    assert.equal(response4.cookie, null)
   })
 
   it('leaves old session data in storage by default when the id is regenerated', async () => {
@@ -177,9 +202,25 @@ describe('cookie session storage', () => {
 
     assert.equal(consoleWarn.mock.calls.length, 1)
     let warning = consoleWarn.mock.calls[0].arguments[0] as string
-    assert.match(
+    assert.equal(
       warning,
-      /Session ID [\w-]+ was regenerated, but the old session cannot be deleted when using cookie storage/,
+      `Session ID ${response1.session.id} was regenerated, but the old session cannot be deleted when using cookie storage`,
     )
+  })
+
+  it('does not log a warning when a regenerated session is destroyed', async (t) => {
+    let consoleWarn = t.mock.method(console, 'warn', () => {})
+    let storage = createCookieSessionStorage()
+
+    let initial = await storage.read(null)
+    initial.set('user', 'alice')
+    let cookie = await storage.save(initial)
+
+    let session = await storage.read(cookie)
+    session.regenerateId(false)
+    session.destroy()
+
+    assert.equal(await storage.save(session), '')
+    assert.equal(consoleWarn.mock.calls.length, 0)
   })
 })

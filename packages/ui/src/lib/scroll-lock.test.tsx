@@ -6,33 +6,28 @@ import { lockScroll } from './scroll-lock.ts'
 let currentScrollX = 24
 let currentScrollY = 120
 let scrollToSpy: ReturnType<typeof mock.method>
+let restoreProperties: Array<() => void> = []
+
+function defineMockProperty(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
+  let previous = Object.getOwnPropertyDescriptor(target, key)
+  Object.defineProperty(target, key, { configurable: true, ...descriptor })
+  restoreProperties.push(() => {
+    if (previous) Object.defineProperty(target, key, previous)
+    else Reflect.deleteProperty(target, key)
+  })
+}
 
 beforeEach(() => {
   currentScrollX = 24
   currentScrollY = 120
+  restoreProperties = []
   document.body.removeAttribute('style')
   document.documentElement.removeAttribute('style')
 
-  Object.defineProperty(window, 'innerWidth', {
-    configurable: true,
-    value: 1000,
-    writable: true,
-  })
-
-  Object.defineProperty(window, 'scrollX', {
-    configurable: true,
-    get: () => currentScrollX,
-  })
-
-  Object.defineProperty(window, 'scrollY', {
-    configurable: true,
-    get: () => currentScrollY,
-  })
-
-  Object.defineProperty(document.documentElement, 'clientWidth', {
-    configurable: true,
-    value: 980,
-  })
+  defineMockProperty(window, 'innerWidth', { value: 1000, writable: true })
+  defineMockProperty(window, 'scrollX', { get: () => currentScrollX })
+  defineMockProperty(window, 'scrollY', { get: () => currentScrollY })
+  defineMockProperty(document.documentElement, 'clientWidth', { value: 980 })
 
   scrollToSpy = mock.method(
     window,
@@ -55,6 +50,8 @@ afterEach(() => {
   document.body.removeAttribute('style')
   document.documentElement.removeAttribute('style')
   scrollToSpy?.mock.restore!()
+  for (let restore of restoreProperties.toReversed()) restore()
+  restoreProperties = []
 })
 
 describe('lockScroll', () => {

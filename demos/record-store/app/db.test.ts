@@ -1,5 +1,5 @@
 import * as assert from 'remix/assert'
-import { beforeEach, describe, it } from 'remix/test'
+import { before, describe, it } from 'remix/test'
 import { sql } from 'remix/data-table'
 
 import { db, loadAppMigrations, loadAppSeed } from './db.ts'
@@ -7,11 +7,10 @@ import { albums, albumTracks, users } from './data/schema.ts'
 import { albumGenres } from './data/album-genres.ts'
 import { verifyPassword } from './utils/password-hash.ts'
 
-beforeEach(async () => {
-  await db.reset({ migrations: await loadAppMigrations(), seed: await loadAppSeed() })
-})
-
 describe('record store database seed', () => {
+  before(async () => {
+    await db.reset({ migrations: await loadAppMigrations(), seed: await loadAppSeed() })
+  })
   it('seeds 50 records across the supported categories', async () => {
     let catalog = await db.findMany(albums)
     assert.equal(catalog.length, 50)
@@ -64,6 +63,36 @@ describe('record store database seed', () => {
     assert.deepEqual([...sideLengths].sort(), [3, 4, 5, 6])
   })
 
+  it('links recorded clips to the seeded tracks that have one', async () => {
+    let tracks = await db.findMany(albumTracks)
+
+    assert.deepEqual(
+      tracks
+        .filter((track) => track.audio_url !== null)
+        .map((track) => `${track.title} ${track.audio_url}`)
+        .sort(),
+      [
+        'After Nine /audio/meet-me-after-nine-a-2.mp3',
+        'Blown Fuse /audio/shred-till-dawn-a-1.mp3',
+        'Busy Signal /audio/dial-up-heartbreak-a-1.mp3',
+        'Call Me Again /audio/last-bell-first-kiss-a-1.mp3',
+        'Call Me Thursday /audio/county-line-receiver-b-1.mp3',
+        'Dance Anyway /audio/pick-it-up-again-b-1.mp3',
+        'Driveway Radio /audio/overpass-stereo-a-2.mp3',
+        'Food Court Moon /audio/saturn-at-the-food-court-a-2.mp3',
+        'In Your Handwriting /audio/midnight-fax-b-3.mp3',
+        'Lip Gloss on the Payphone /audio/mall-hair-forever-b-3.mp3',
+        'Milk Crate Break /audio/boom-bap-boulevard-a-4.mp3',
+        'Nobody Home /audio/half-a-basement-b-2.mp3',
+        'Quarters Only /audio/brass-at-the-laundromat-a-1.mp3',
+        'Running Tab /audio/the-bodega-ledger-a-1.mp3',
+        'Soft Hours /audio/soft-hours-a-1.mp3',
+        'Two Dollars of Regular /audio/porchlight-mile-a-3.mp3',
+        'Water Damage /audio/flannel-overdrive-b-3.mp3',
+      ],
+    )
+  })
+
   it('stores verifiable password hashes for seeded users', async () => {
     let admin = await db.find(users, 1)
     let customer = await db.find(users, 2)
@@ -87,12 +116,10 @@ describe('record store database seed', () => {
     await seed(db)
 
     let journalAfter = await db.exec(sql`select count(*) as count from data_table_migrations`)
-    let seededUsers = await db.exec(sql`select count(*) as count from users`)
-    let seededAlbums = await db.count(albums)
 
     assert.deepEqual(journalAfter.rows, journalBefore.rows)
-    assert.equal(Number(seededUsers.rows?.[0]?.count), 2)
-    assert.equal(seededAlbums, 50)
+    assert.equal(await db.count(users), 2)
+    assert.equal(await db.count(albums), 50)
     assert.equal(await db.count(albumTracks), tracksBefore)
   })
 })

@@ -109,6 +109,7 @@ export const albumTracks = table({
     side: c.text(),
     position: c.integer(),
     title: c.text(),
+    audio_url: c.text().nullable(),
   },
 })
 

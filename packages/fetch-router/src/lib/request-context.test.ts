@@ -1,8 +1,10 @@
+import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import assert from '@remix-run/assert'
 import { createContextKey, RequestContext } from './request-context.ts'
 import type { ContextWithEntries, ContextWithEntry } from './request-context.ts'
+import { createRouter } from './router.ts'
 import type { IsEqual } from './type-utils.ts'
+import type { ContextKey } from '../index.ts'
 
 function expectTypeEquality<_check extends true>() {}
 
@@ -104,8 +106,8 @@ describe('new RequestContext()', () => {
     }
   })
 
-  it('stores arbitrary request methods as strings', () => {
-    let context = new RequestContext(new Request('https://remix.run/test', { method: 'PROPFIND' }))
+  it('normalizes arbitrary request methods to uppercase strings', () => {
+    let context = new RequestContext(new Request('https://remix.run/test', { method: 'propfind' }))
 
     assert.equal(context.method, 'PROPFIND')
   })
@@ -196,11 +198,15 @@ describe('new RequestContext()', () => {
 
     assert.equal('message' in context, true)
     assert.equal(aliasedContext.message, 'hello')
-    assert.deepEqual(Object.keys(context).includes('message'), false)
+    assert.equal(Object.keys(context).includes('message'), false)
 
     context.set(key, 'world')
 
     assert.equal(aliasedContext.message, 'world')
+
+    context.set(key, 'again', { property: 'message' })
+
+    assert.equal(aliasedContext.message, 'again')
   })
 
   it('does not install direct properties for unset default values', () => {
@@ -234,6 +240,15 @@ describe('new RequestContext()', () => {
     assert.throws(() => {
       context.set(second, 'two', { property: 'value' })
     }, new Error('Cannot install context property "value" because another context key already uses it.'))
+  })
+
+  it('rejects empty context property names', () => {
+    let key = createContextKey<string>()
+    let context = new RequestContext(new Request('https://remix.run/test'))
+
+    assert.throws(() => {
+      context.set(key, 'hello', { property: '' })
+    }, new Error('Cannot install an empty context property name.'))
   })
 
   it('rejects multiple context properties for the same context key', () => {
@@ -372,11 +387,48 @@ describe('new RequestContext()', () => {
     assert.equal(storedValue, value)
   })
 
+  it('allows explicitly setting null to override a default value', () => {
+    let key = createContextKey<string | null>('default')
+    let context = new RequestContext(new Request('https://remix.run/test'))
+
+    assert.equal(context.has(key), false)
+    assert.equal(context.get(key), 'default')
+
+    context.set(key, null)
+
+    assert.equal(context.has(key), true)
+    assert.equal(context.get(key), null)
+  })
+
+  it('throws when reading context.router before a router is assigned', () => {
+    let context = new RequestContext(new Request('https://remix.run/test'))
+
+    assert.throws(() => {
+      void context.router
+    }, new Error('No router found in request context.'))
+
+    let router = createRouter()
+    context.router = router
+    assert.equal(context.router, router)
+  })
+
   it('memoizes bound get/has/set helpers', () => {
     let context = new RequestContext(new Request('https://remix.run/test'))
 
     assert.equal(context.get, context.get)
     assert.equal(context.has, context.has)
     assert.equal(context.set, context.set)
+  })
+})
+
+describe('ContextKey', () => {
+  it('is exported from the package entry so libraries can name the keys they export', () => {
+    let key = createContextKey<string>()
+    expectTypeEquality<IsEqual<typeof key, ContextKey<string>>>()
+
+    let keyWithDefault = createContextKey('default')
+    expectTypeEquality<
+      IsEqual<typeof keyWithDefault, ContextKey<string> & { defaultValue: string }>
+    >()
   })
 })

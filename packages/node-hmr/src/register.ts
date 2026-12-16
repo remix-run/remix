@@ -71,7 +71,7 @@ function getRegisterUrlParam(name: string): string | undefined {
 function getBrowserEventUrl(): string | undefined {
   let eventUrl = getRegisterUrlParam('browserEventUrl')
   if (eventUrl === undefined) return undefined
-  return isHttpUrl(eventUrl) ? eventUrl : undefined
+  return eventUrl.startsWith('/') || isHttpUrl(eventUrl) ? eventUrl : undefined
 }
 
 function isHttpUrl(value: string): boolean {
@@ -94,6 +94,9 @@ process.on('message', (message: unknown) => {
   updateQueue = updateQueue.then(() => handleHotUpdateMessage(message))
   void updateQueue
 })
+// Node refs the IPC channel on the first `'message'` listener; unref it so node-hmr's channel
+// does not keep a child alive after the app closes its own handles during shutdown.
+process.channel?.unref()
 
 process.once('SIGINT', () => disposeOnSignal('SIGINT'))
 process.once('SIGTERM', () => disposeOnSignal('SIGTERM'))
@@ -393,8 +396,11 @@ function isInvalidatedUrls(value: unknown): value is Record<string, number> {
 }
 
 function disposeOnSignal(signal: NodeJS.Signals) {
+  // Check synchronously before `process.once` listeners registered by the app run and remove
+  // themselves.
+  let hasAppSignalListener = process.listenerCount(signal) > 0
   runtime.disposeAll().finally(() => {
-    if (process.listenerCount(signal) === 0) {
+    if (!hasAppSignalListener && process.listenerCount(signal) === 0) {
       process.exit(signal === 'SIGINT' ? 130 : 143)
     }
   })

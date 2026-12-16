@@ -8,10 +8,21 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createFsFileCache } from '../../assets.ts'
 
+async function withTempDir(
+  callback: (directory: string) => Promise<void>,
+  prefix = 'file-cache-',
+): Promise<void> {
+  let directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
+  try {
+    await callback(directory)
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+}
+
 describe('createFsFileCache', () => {
   it('defaults to a cache directory under cwd and accepts limits without a directory', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-default-'))
-    try {
+    await withTempDir(async (directory) => {
       let source = `
         import { createFsFileCache } from ${JSON.stringify(new URL('../../assets.ts', import.meta.url).href)}
         let cache = createFsFileCache()
@@ -31,14 +42,11 @@ describe('createFsFileCache', () => {
         path.join(directory, 'node_modules/.cache/remix/assets/files'),
       )
       assert.equal((await storage.list()).files.length, 1)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    }, 'file-cache-default-')
   })
 
   it('preserves file bytes and metadata across replacements and restarts', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory: path.relative(process.cwd(), directory) })
       let original = new File([new Uint8Array([0, 255, 10])], 'image\n☃.png', {
         type: 'image/png',
@@ -57,14 +65,11 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         1,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('preserves bytes and metadata when caching a LazyFile from filesystem storage', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let storage = createFsFileStorage(path.join(directory, 'source'))
       let cache = createFsFileCache({ directory: path.join(directory, 'cache') })
       let original = new File([new Uint8Array([0, 255, 10])], 'image.png', {
@@ -76,14 +81,11 @@ describe('createFsFileCache', () => {
       await cache.put('key', file)
 
       await assertCachedFile(await cache.get('key'), original)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('evicts the least recently used entry after a cache hit', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxEntries: 2 })
       await cache.put('a', new File(['a'], 'a.txt'))
       await cache.put('b', new File(['b'], 'b.txt'))
@@ -92,14 +94,11 @@ describe('createFsFileCache', () => {
       assert.equal(await cache.get('b'), null)
       assert.equal(await (await cache.get('a'))?.text(), 'a')
       assert.equal(await (await cache.get('c'))?.text(), 'c')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rebuilds recency from record timestamps instead of previous reads', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxEntries: 2 })
       await cache.put('a', new File(['a'], 'file.txt', { lastModified: 100 }))
       let storage = createFsFileStorage(path.join(directory, 'files'))
@@ -119,14 +118,11 @@ describe('createFsFileCache', () => {
       assert.equal(await restarted.get('a'), null)
       assert.equal(await (await restarted.get('b'))?.text(), 'b')
       assert.equal(await (await restarted.get('c'))?.text(), 'c')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('does not write filesystem metadata for cache hits or misses after initialization', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       await cache.put('b', new File(['b'], 'file.txt'))
@@ -139,14 +135,11 @@ describe('createFsFileCache', () => {
       assert.equal(await cache.get('missing'), null)
       assert.equal(await (await cache.get('b'))?.text(), 'b')
       assert.deepEqual(await snapshotCacheDirectory(directory), before)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('bounds disk entries across restarts and fills every available entry', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       for (let round = 0; round < 2; round++) {
         let cache = createFsFileCache({ directory, maxEntries: 4 })
         for (let index = 0; index < 5; index++) {
@@ -168,14 +161,11 @@ describe('createFsFileCache', () => {
         let entries = await createFsFileStorage(path.join(directory, 'files')).list({ limit: 1000 })
         assert.equal(entries.files.length, 4)
       }
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('treats incomplete and mixed record bytes as misses independently of storage metadata', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       let original = new File([new Uint8Array([1, 2, 3])], 'image.png', {
         type: 'image/png',
@@ -196,14 +186,11 @@ describe('createFsFileCache', () => {
       await cache.put('key', original)
       await storage.set(entry.key, new File([bytes.subarray(0, 80)], 'file-cache'))
       assert.equal(await cache.get('key'), null)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('treats incomplete storage metadata as a miss', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('key', new File(['hello'], 'file.txt'))
       let entries = await fs.readdir(directory, { recursive: true })
@@ -213,57 +200,54 @@ describe('createFsFileCache', () => {
       assert.equal(await cache.get('key'), null)
       await cache.put('key', new File(['replacement'], 'file.txt'))
       assert.equal(await (await cache.get('key'))?.text(), 'replacement')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('does not delete a replacement when an overlapping read finds a corrupt record', async (t) => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
     let started = Promise.withResolvers<void>()
     let resume = Promise.withResolvers<void>()
-    try {
-      let cache = createFsFileCache({ directory })
-      await cache.put('a', new File(['original'], 'file.txt'))
-      let storage = createFsFileStorage(path.join(directory, 'files'))
-      let [entry] = (await storage.list()).files
-      assert.ok(entry)
-      let record = await storage.get(entry.key)
-      assert.ok(record)
-      let bytes = new Uint8Array(await record.arrayBuffer())
-      bytes[bytes.length - 1] = 33
-      await storage.put(entry.key, new File([bytes], 'file-cache'))
+    await withTempDir(async (directory) => {
+      try {
+        let cache = createFsFileCache({ directory })
+        await cache.put('a', new File(['original'], 'file.txt'))
+        let storage = createFsFileStorage(path.join(directory, 'files'))
+        let [entry] = (await storage.list()).files
+        assert.ok(entry)
+        let record = await storage.get(entry.key)
+        assert.ok(record)
+        let bytes = new Uint8Array(await record.arrayBuffer())
+        bytes[bytes.length - 1] = 33
+        await storage.put(entry.key, new File([bytes], 'file-cache'))
 
-      let digest = crypto.subtle.digest.bind(crypto.subtle)
-      t.mock.method(
-        crypto.subtle,
-        'digest',
-        async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
-          let input = ArrayBuffer.isView(data)
-            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-            : new Uint8Array(data)
-          if (new TextDecoder().decode(input).endsWith('origina!')) {
-            started.resolve()
-            await resume.promise
-          }
-          return digest(algorithm, data)
-        },
-      )
-      let reading = cache.get('a')
-      await started.promise
-      await cache.put('a', new File(['replacement'], 'file.txt'))
-      resume.resolve()
-      assert.equal(await reading, null)
-      assert.equal(await (await cache.get('a'))?.text(), 'replacement')
-    } finally {
-      resume.resolve()
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+        let digest = crypto.subtle.digest.bind(crypto.subtle)
+        t.mock.method(
+          crypto.subtle,
+          'digest',
+          async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+            let input = ArrayBuffer.isView(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : new Uint8Array(data)
+            if (new TextDecoder().decode(input).endsWith('origina!')) {
+              started.resolve()
+              await resume.promise
+            }
+            return digest(algorithm, data)
+          },
+        )
+        let reading = cache.get('a')
+        await started.promise
+        await cache.put('a', new File(['replacement'], 'file.txt'))
+        resume.resolve()
+        assert.equal(await reading, null)
+        assert.equal(await (await cache.get('a'))?.text(), 'replacement')
+      } finally {
+        resume.resolve()
+      }
+    })
   })
 
   it('bounds concurrent writes within one cache instance', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxEntries: 8 })
       let results = await Promise.allSettled(
         Array.from({ length: 32 }, async (_, index) => {
@@ -280,14 +264,11 @@ describe('createFsFileCache', () => {
       let entries = await createFsFileStorage(path.join(directory, 'files')).list()
       assert.ok(entries.files.length > 0)
       assert.ok(entries.files.length <= 8)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('includes record metadata in the stored size limit', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxFileSize: 512 })
       let original = new File([], 'image.png', { type: 'image/png', lastModified: 123456 })
       await cache.put('key', original)
@@ -305,13 +286,11 @@ describe('createFsFileCache', () => {
       await cache.put('key', new File([body, 'x'], original.name, original))
       assert.equal(await cache.get('key'), null)
       assert.equal((await storage.list()).files.length, 0)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
+
   it('evicts by total stored bytes and counts replacement sizes correctly', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let original = new File(['x'], 'file.txt', { lastModified: 0 })
       let cache = createFsFileCache({ directory })
       await cache.put('a', original)
@@ -335,14 +314,11 @@ describe('createFsFileCache', () => {
       await cache.put('a', original)
       await cache.put('b', original)
       assert.equal((await storage.list()).files.length, 2)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('refreshes recency when replacing an entry', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxEntries: 2 })
       await cache.put('a', new File(['a'], 'file.txt'))
       await cache.put('b', new File(['b'], 'file.txt'))
@@ -350,14 +326,11 @@ describe('createFsFileCache', () => {
       await cache.put('c', new File(['c'], 'file.txt'))
       assert.equal(await cache.get('b'), null)
       assert.equal(await (await cache.get('a'))?.text(), 'updated')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('enforces smaller limits when reopening a directory', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       await cache.put('b', new File(['b'], 'file.txt'))
@@ -369,26 +342,20 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         1,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('allows a configured file limit larger than the default', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxFileSize: 8 * 1024 * 1024 })
       let file = new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'large.bin')
       await cache.put('large', file)
       await assertCachedFile(await cache.get('large'), file)
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('declines entries larger than the total byte budget', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxFileSize: 4096, maxTotalSize: 256 })
       await cache.put('key', new File([new Uint8Array(257)], 'file.txt'))
       assert.equal(await cache.get('key'), null)
@@ -396,14 +363,11 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         0,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('recovers an interrupted write without retaining unaccounted records', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       let storage = createFsFileStorage(path.join(directory, 'files'))
@@ -414,14 +378,11 @@ describe('createFsFileCache', () => {
       assert.equal((await storage.list()).files.length, 0)
       await restarted.put('b', new File(['b'], 'file.txt'))
       assert.equal(await (await restarted.get('b'))?.text(), 'b')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('recovers from corrupt storage metadata when rebuilding the index', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       let files = await fs.readdir(directory, { recursive: true })
@@ -434,14 +395,11 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         0,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('reuses records after the writing process exits', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let source = `
         import { createFsFileCache } from ${JSON.stringify(new URL('../../assets.ts', import.meta.url).href)}
         let cache = createFsFileCache({ directory: process.argv[1] })
@@ -453,14 +411,11 @@ describe('createFsFileCache', () => {
         await cache.get('a'),
         new File(['a'], 'file.txt', { lastModified: 123 }),
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('recovers from a failed write before admitting more entries', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory, maxEntries: 1 })
       await cache.put('a', new File(['a'], 'file.txt'))
       let files = await fs.readdir(directory, { recursive: true })
@@ -477,14 +432,11 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         1,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('discards invalid accounting metadata on restart', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       let files = await fs.readdir(directory, { recursive: true })
@@ -498,14 +450,11 @@ describe('createFsFileCache', () => {
         (await createFsFileStorage(path.join(directory, 'files')).list()).files.length,
         1,
       )
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('treats a missing backing file as a miss and allows it to be replaced', async () => {
-    let directory = await fs.mkdtemp(path.join(os.tmpdir(), 'file-cache-'))
-    try {
+    await withTempDir(async (directory) => {
       let cache = createFsFileCache({ directory })
       await cache.put('a', new File(['a'], 'file.txt'))
       let files = await fs.readdir(directory, { recursive: true })
@@ -515,9 +464,7 @@ describe('createFsFileCache', () => {
       assert.equal(await cache.get('a'), null)
       await cache.put('a', new File(['replacement'], 'file.txt'))
       assert.equal(await (await cache.get('a'))?.text(), 'replacement')
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects invalid limits before creating the cache directory', async () => {
@@ -550,5 +497,8 @@ async function assertCachedFile(actual: File | null, expected: File): Promise<vo
   assert.equal(actual.name, expected.name)
   assert.equal(actual.type, expected.type)
   assert.equal(actual.lastModified, expected.lastModified)
-  assert.deepEqual(await actual.arrayBuffer(), await expected.arrayBuffer())
+  assert.equal(
+    Buffer.from(await actual.arrayBuffer()).equals(new Uint8Array(await expected.arrayBuffer())),
+    true,
+  )
 }

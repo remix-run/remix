@@ -9,26 +9,39 @@ import { createMigrationRunner } from './migrations/runner.ts'
 import { MemoryMigrationDriver } from '../../test/memory-migration-driver.ts'
 import { createRecordingDriver, TestDatabase } from '../../test/recording-driver.ts'
 
+const userMigration = {
+  id: '20260101000000',
+  name: 'create_users',
+  up: 'create table users (id integer)',
+  down: 'drop table users',
+}
+
+const postMigration = {
+  id: '20260102000000',
+  name: 'create_posts',
+  up: 'create table posts (id integer)',
+  down: 'drop table posts',
+}
+
+const twoMigrations = [userMigration, postMigration]
+
+function createDb(journalTable?: string) {
+  let driver = new MemoryMigrationDriver()
+  if (journalTable) driver.journalTableName = journalTable
+  return { driver, db: new TestDatabase(driver) }
+}
+
 describe('Database migrations', () => {
   it('applies and reverts migrations through Database.migrate()', async () => {
-    let driver = new MemoryMigrationDriver()
-    let db = new TestDatabase(driver)
-    let migrations = [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-    ]
+    let { driver, db } = createDb()
 
-    let applied = await db.migrate(migrations)
+    let applied = await db.migrate([userMigration])
     assert.deepEqual(
       applied.applied.map((entry) => entry.id),
       ['20260101000000'],
     )
 
-    let reverted = await db.migrate(migrations, { direction: 'down', step: 1 })
+    let reverted = await db.migrate([userMigration], { direction: 'down', step: 1 })
     assert.deepEqual(
       reverted.reverted.map((entry) => entry.id),
       ['20260101000000'],
@@ -37,30 +50,31 @@ describe('Database migrations', () => {
   })
 
   it('uses journal configuration for migrate and status', async () => {
-    let driver = new MemoryMigrationDriver()
-    driver.journalTableName = 'app_migrations'
-    let db = new TestDatabase(driver)
+    let { driver, db } = createDb('app_migrations')
     let migrations = [{ id: '20260101000000', name: 'users', up: 'select 1' }]
 
     await db.migrate(migrations, { journalTable: 'app_migrations' })
-    await db.migrationStatus(migrations, { journalTable: 'app_migrations' })
+    let status = await db.migrationStatus(migrations, { journalTable: 'app_migrations' })
 
-    assert.equal(driver.journalTableName, 'app_migrations')
+    assert.equal(driver.journalTableCreated, true)
+    assert.deepEqual(
+      driver.journalRows.map((row) => row.id),
+      ['20260101000000'],
+    )
+    assert.deepEqual(
+      status.map(({ id, name, status, batch }) => ({ id, name, status, batch })),
+      [{ id: '20260101000000', name: 'users', status: 'applied', batch: 1 }],
+    )
   })
 
   it('supports targets, steps, and dry runs through Database.migrate()', async () => {
-    let driver = new MemoryMigrationDriver()
-    let db = new TestDatabase(driver)
-    let migrations = [
-      { id: '20260101000000', name: 'users', up: 'create table users (id integer)' },
-      { id: '20260102000000', name: 'posts', up: 'create table posts (id integer)' },
-    ]
+    let { driver, db } = createDb()
 
-    let plan = await db.migrate(migrations, { dryRun: true, step: 1 })
+    let plan = await db.migrate(twoMigrations, { dryRun: true, step: 1 })
     assert.deepEqual(plan.sql, ['create table users (id integer)'])
     assert.equal(driver.journalRows.length, 0)
 
-    await db.migrate(migrations, { to: '20260101000000_users' })
+    await db.migrate(twoMigrations, { to: '20260101000000_create_users' })
     assert.deepEqual(
       driver.journalRows.map((row) => row.id),
       ['20260101000000'],
@@ -68,42 +82,45 @@ describe('Database migrations', () => {
   })
 
   it('reports pending migrations without creating a journal table', async () => {
-    let driver = new MemoryMigrationDriver()
-    let db = new TestDatabase(driver)
-    let migrations = [{ id: '20260101000000', name: 'users', up: 'select 1' }]
+    let { driver, db } = createDb()
+    let status = await db.migrationStatus([{ id: '20260101000000', name: 'users', up: 'select 1' }])
 
-    let status = await db.migrationStatus(migrations)
-
-    assert.deepEqual(status, [
-      {
-        id: '20260101000000',
-        name: 'users',
-        status: 'pending',
-      },
-    ])
+    assert.deepEqual(status, [{ id: '20260101000000', name: 'users', status: 'pending' }])
     assert.equal(driver.journalTableCreated, false)
+  })
+
+  it('wipes, migrates, and seeds through Database.reset()', async () => {
+    let { driver, db } = createDb('app_migrations')
+    let seedEvents: Array<{ migrated: number; sameDb: boolean }> = []
+
+    await db.migrate([userMigration], { journalTable: 'app_migrations' })
+    driver.executedScripts.push({ sql: 'insert into users values (1)' })
+
+    await db.reset({
+      migrations: [userMigration],
+      journalTable: 'app_migrations',
+      seed(database) {
+        seedEvents.push({ migrated: driver.journalRows.length, sameDb: database === db })
+      },
+    })
+
+    assert.equal(driver.journalTableCreated, true)
+    assert.deepEqual(
+      driver.executedScripts.map((entry) => entry.sql),
+      ['create table users (id integer)'],
+    )
+    assert.deepEqual(
+      driver.journalRows.map((row) => row.id),
+      ['20260101000000'],
+    )
+    assert.deepEqual(seedEvents, [{ migrated: 1, sameDb: true }])
   })
 })
 
 describe('migration runner', () => {
   it('applies pending migrations and records them in the journal', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-      {
-        id: '20260102000000',
-        name: 'create_posts',
-        up: 'create table posts (id integer)',
-        down: 'drop table posts',
-      },
-    ])
-
-    let result = await runner.up()
+    let result = await createMigrationRunner(driver, twoMigrations).up()
 
     assert.deepEqual(
       result.applied.map((entry) => entry.id),
@@ -121,27 +138,12 @@ describe('migration runner', () => {
 
   it('reverts applied migrations using their down script', async () => {
     let driver = new MemoryMigrationDriver()
-    let migrations = [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-      {
-        id: '20260102000000',
-        name: 'create_posts',
-        up: 'create table posts (id integer)',
-        down: 'drop table posts',
-      },
-    ]
-    let runner = createMigrationRunner(driver, migrations)
+    let runner = createMigrationRunner(driver, twoMigrations)
 
     await runner.up()
     driver.executedScripts = []
 
     await runner.down({ step: 1 })
-
     assert.deepEqual(
       driver.executedScripts.map((entry) => entry.sql),
       ['drop table posts'],
@@ -158,11 +160,7 @@ describe('migration runner', () => {
   it('throws when reverting a migration that has no down script', async () => {
     let driver = new MemoryMigrationDriver()
     let runner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'irreversible',
-        up: 'create table users (id integer)',
-      },
+      { id: '20260101000000', name: 'irreversible', up: 'create table users (id integer)' },
     ])
 
     await runner.up()
@@ -176,7 +174,6 @@ describe('migration runner', () => {
     ])
 
     await runner.up()
-
     assert.equal(driver.executedScripts.length, 0)
     assert.equal(driver.journalRows.length, 1)
 
@@ -187,11 +184,7 @@ describe('migration runner', () => {
 
   it('supports dryRun without executing or journaling', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      { id: '20260101000000', name: 'create_users', up: 'create table users (id integer)' },
-    ])
-
-    let result = await runner.up({ dryRun: true })
+    let result = await createMigrationRunner(driver, [userMigration]).up({ dryRun: true })
 
     assert.deepEqual(result.sql, ['create table users (id integer)'])
     assert.equal(driver.executedScripts.length, 0)
@@ -200,13 +193,9 @@ describe('migration runner', () => {
 
   it('respects target and step boundaries on up()', async () => {
     let driver = new MemoryMigrationDriver()
-    let migrations = [
-      { id: '20260101000000', name: 'a', up: 'create table a (id integer)' },
-      { id: '20260102000000', name: 'b', up: 'create table b (id integer)' },
-    ]
+    let runner = createMigrationRunner(driver, twoMigrations)
 
-    let targetRunner = createMigrationRunner(driver, migrations)
-    await targetRunner.up({ to: '20260101000000' })
+    await runner.up({ to: '20260101000000' })
     assert.deepEqual(
       driver.journalRows.map((row) => row.id),
       ['20260101000000'],
@@ -216,8 +205,7 @@ describe('migration runner', () => {
     driver.journalTableCreated = false
     driver.executedScripts = []
 
-    let stepRunner = createMigrationRunner(driver, migrations)
-    await stepRunner.up({ step: 1 })
+    await runner.up({ step: 1 })
     assert.deepEqual(
       driver.journalRows.map((row) => row.id),
       ['20260101000000'],
@@ -226,9 +214,7 @@ describe('migration runner', () => {
 
   it('rejects invalid options', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      { id: '20260101000000', name: 'a', up: 'create table a (id integer)' },
-    ])
+    let runner = createMigrationRunner(driver, [userMigration])
 
     await assert.rejects(() => runner.up({ to: '99999999999999' }), /Unknown migration target/)
     await assert.rejects(() => runner.up({ to: '20260101000000_nope' }), /Unknown migration target/)
@@ -241,14 +227,7 @@ describe('migration runner', () => {
 
   it('rejects an empty rollback target without reverting migrations', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-    ])
+    let runner = createMigrationRunner(driver, [userMigration])
 
     await runner.up()
     driver.executedScripts = []
@@ -263,21 +242,7 @@ describe('migration runner', () => {
 
   it('resolves full id_name targets against bare migration ids', async () => {
     let driver = new MemoryMigrationDriver()
-    let migrations = [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-      {
-        id: '20260102000000',
-        name: 'create_posts',
-        up: 'create table posts (id integer)',
-        down: 'drop table posts',
-      },
-    ]
-    let runner = createMigrationRunner(driver, migrations)
+    let runner = createMigrationRunner(driver, twoMigrations)
 
     await runner.up({ to: '20260101000000_create_users' })
     assert.deepEqual(
@@ -305,23 +270,10 @@ describe('migration runner', () => {
 
   it('detects checksum drift from changed up.sql', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'users',
-        up: 'create table users (id integer)',
-      },
-    ])
-
-    await runner.up()
+    await createMigrationRunner(driver, [userMigration]).up()
 
     let driftedRunner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'users',
-        up: 'create table users (id integer, email text)',
-        down: 'drop table users',
-      },
+      { ...userMigration, up: 'create table users (id integer, email text)' },
     ])
 
     await assert.rejects(() => driftedRunner.up(), /checksum drift detected/)
@@ -330,32 +282,10 @@ describe('migration runner', () => {
 
   it('rejects up() when an applied migration is missing but still allows down()', async () => {
     let driver = new MemoryMigrationDriver()
-    let runner = createMigrationRunner(driver, [
-      {
-        id: '20260101000000',
-        name: 'create_users',
-        up: 'create table users (id integer)',
-        down: 'drop table users',
-      },
-      {
-        id: '20260102000000',
-        name: 'create_posts',
-        up: 'create table posts (id integer)',
-        down: 'drop table posts',
-      },
-    ])
-
-    await runner.up()
+    await createMigrationRunner(driver, twoMigrations).up()
     driver.executedScripts = []
 
-    let orphanedRunner = createMigrationRunner(driver, [
-      {
-        id: '20260102000000',
-        name: 'create_posts',
-        up: 'create table posts (id integer)',
-        down: 'drop table posts',
-      },
-    ])
+    let orphanedRunner = createMigrationRunner(driver, [postMigration])
 
     await assert.rejects(
       () => orphanedRunner.up(),
@@ -364,7 +294,6 @@ describe('migration runner', () => {
     assert.equal(driver.executedScripts.length, 0)
 
     let result = await orphanedRunner.down()
-
     assert.deepEqual(
       result.reverted.map((entry) => entry.id),
       ['20260102000000'],
@@ -574,13 +503,15 @@ describe('migration runner', () => {
     let runner = createMigrationRunner(driver, [
       { id: '20260101000000', name: 'a', up: 'create table a (id integer)' },
       { id: '20260102000000', name: 'b', up: 'create table b (id integer)' },
+      { id: '20260103000000', name: 'c', up: 'create table c (id integer)' },
     ])
 
-    await runner.up({ step: 1 })
+    await runner.up({ step: 2 })
 
     let driftedRunner = createMigrationRunner(driver, [
       { id: '20260101000000', name: 'a', up: 'create table a (id integer, email text)' },
       { id: '20260102000000', name: 'b', up: 'create table b (id integer)' },
+      { id: '20260103000000', name: 'c', up: 'create table c (id integer)' },
     ])
     let statuses = await driftedRunner.status()
 
@@ -588,7 +519,8 @@ describe('migration runner', () => {
       statuses.map((status) => ({ id: status.id, status: status.status })),
       [
         { id: '20260101000000', status: 'drifted' },
-        { id: '20260102000000', status: 'pending' },
+        { id: '20260102000000', status: 'applied' },
+        { id: '20260103000000', status: 'pending' },
       ],
     )
   })
@@ -644,15 +576,9 @@ describe('migration registry', () => {
   it('runs migrations supplied via a registry', async () => {
     let driver = new MemoryMigrationDriver()
     let registry = createMigrationRegistry()
+    registry.register(userMigration)
 
-    registry.register({
-      id: '20260101000000',
-      name: 'users',
-      up: 'create table users (id integer)',
-    })
-
-    let runner = createMigrationRunner(driver, registry)
-    await runner.up()
+    await createMigrationRunner(driver, registry).up()
 
     assert.deepEqual(
       driver.journalRows.map((row) => row.id),
@@ -662,79 +588,52 @@ describe('migration registry', () => {
 })
 
 describe('migration directory name parsing', () => {
-  it('parses migration ids and names from standard directory names', () => {
+  it('parses valid migration directory names', () => {
+    let longId = '9'.repeat(64)
+
     assert.deepEqual(parseMigrationDirectoryName('20260101010101_create_users'), {
       id: '20260101010101',
       name: 'create_users',
     })
-  })
-
-  it('parses zero-padded sequential ids', () => {
     assert.deepEqual(parseMigrationDirectoryName('0001_create_users'), {
       id: '0001',
       name: 'create_users',
     })
-  })
-
-  it('parses single-digit ids', () => {
     assert.deepEqual(parseMigrationDirectoryName('1_create_users'), {
       id: '1',
       name: 'create_users',
     })
-  })
-
-  it('parses 64-digit ids without numeric conversion', () => {
-    let id = '9'.repeat(64)
-
-    assert.deepEqual(parseMigrationDirectoryName(id + '_create_users'), {
-      id,
+    assert.deepEqual(parseMigrationDirectoryName(longId + '_create_users'), {
+      id: longId,
       name: 'create_users',
     })
   })
 
-  it('rejects ids longer than 64 digits', () => {
+  it('rejects malformed migration directory names', () => {
     assert.throws(
       () => parseMigrationDirectoryName('9'.repeat(65) + '_create_users'),
       /Expected format <digits>_<name> with 1 to 64 digits/,
     )
-  })
-
-  it('rejects directory names without an id', () => {
     assert.throws(
       () => parseMigrationDirectoryName('create_users'),
       /Expected format <digits>_<name>/,
     )
-  })
-
-  it('rejects empty ids', () => {
     assert.throws(
       () => parseMigrationDirectoryName('_create_users'),
       /Expected format <digits>_<name>/,
     )
-  })
-
-  it('rejects non-digit prefixes', () => {
     assert.throws(
       () => parseMigrationDirectoryName('000a_create_users'),
       /Expected format <digits>_<name>/,
     )
-  })
-
-  it('rejects signed ids', () => {
     assert.throws(
       () => parseMigrationDirectoryName('-0001_create_users'),
       /Expected format <digits>_<name>/,
     )
-  })
-
-  it('rejects decimal ids', () => {
     assert.throws(
       () => parseMigrationDirectoryName('1.5_create_users'),
       /Expected format <digits>_<name>/,
     )
-  })
-
-  it('rejects empty names', () => {
     assert.throws(() => parseMigrationDirectoryName('0001_'), /Expected format <digits>_<name>/)
   })
 })

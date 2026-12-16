@@ -5,7 +5,7 @@ import { assertContains, createTestRouter } from '../../../test/helpers.ts'
 import { db } from '../../db.ts'
 import { albums } from '../../data/schema.ts'
 
-const router = await createTestRouter()
+const router = await createTestRouter({ albumIds: [1, 2, 3, 4, 7, 8, 10, 41, 42, 43] })
 
 describe('albums handlers', () => {
   it('GET /albums lists records from the vinyl catalog', async () => {
@@ -21,11 +21,34 @@ describe('albums handlers', () => {
     assertFirstCoverPreload(html)
     assert.deepEqual(
       [...html.matchAll(/<img[^>]+loading="(eager|lazy)"/g)].map((match) => match[1]),
-      [...Array(4).fill('eager'), ...Array(46).fill('lazy')],
+      [...Array(4).fill('eager'), ...Array(6).fill('lazy')],
     )
   })
 
-  it('GET /albums/:slug returns album details', async () => {
+  it('offers a preview only for albums with a recorded clip', async () => {
+    let listing = await (await router.fetch('https://remix.run/albums')).text()
+    assert.ok(listing.includes('data-play-album="flannel-overdrive"'))
+    assert.ok(!listing.includes('data-play-album="static-in-the-floorboards"'))
+
+    let withPreview = await (
+      await router.fetch('https://remix.run/albums/flannel-overdrive')
+    ).text()
+    assert.deepEqual(
+      [...withPreview.matchAll(/<li\b[^>]*data-preview-track[^>]*>([^<]+)</g)].map(
+        (match) => match[1],
+      ),
+      ['Water Damage'],
+    )
+    assert.equal(withPreview.match(/data-play-album="flannel-overdrive"/g)?.length, 1)
+
+    let withoutPreview = await (
+      await router.fetch('https://remix.run/albums/static-in-the-floorboards')
+    ).text()
+    assert.ok(!/<li\b[^>]*data-preview-track/.test(withoutPreview))
+    assert.ok(!withoutPreview.includes('data-play-album="static-in-the-floorboards"'))
+  })
+
+  it('GET /albums/:slug returns album details and ordered tracklist', async () => {
     let response = await router.fetch('https://remix.run/albums/overpass-stereo')
 
     assert.equal(response.status, 200)
@@ -39,20 +62,6 @@ describe('albums handlers', () => {
       [...html.matchAll(/<img[^>]+loading="(eager|lazy)"/g)].map((match) => match[1]),
       ['eager', 'lazy', 'lazy'],
     )
-  })
-
-  it('GET /albums/:slug returns 404 for non-existent album', async () => {
-    let response = await router.fetch('https://remix.run/albums/does-not-exist')
-
-    assert.equal(response.status, 404)
-    let html = await response.text()
-    assertContains(html, 'Record Not Found')
-  })
-
-  it('GET /albums/:slug lists tracks in side and playback order', async () => {
-    let response = await router.fetch('https://remix.run/albums/overpass-stereo')
-    assert.equal(response.status, 200)
-    let html = await response.text()
     let tracklist = html.match(
       /<section[^>]+aria-labelledby="tracks-heading"[^>]*>([\s\S]*?)<\/section>/,
     )?.[1]
@@ -71,6 +80,14 @@ describe('albums handlers', () => {
         'Coming Home',
       ],
     )
+  })
+
+  it('GET /albums/:slug returns 404 for non-existent album', async () => {
+    let response = await router.fetch('https://remix.run/albums/does-not-exist')
+
+    assert.equal(response.status, 404)
+    let html = await response.text()
+    assertContains(html, 'Record Not Found')
   })
 
   it('returns at most three other albums from the same genre', async () => {

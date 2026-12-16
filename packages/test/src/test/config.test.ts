@@ -42,15 +42,10 @@ describe('resolveConfig', () => {
     )
   })
 
-  it('defaults to the forks pool', () => {
-    let config = resolveConfig()
+  it('defaults to the forks pool and applies structured invocation options', () => {
+    assert.equal(resolveConfig().pool, 'forks')
 
-    assert.equal(config.pool, 'forks')
-  })
-
-  it('uses structured invocation options', () => {
     let config = resolveConfig({ concurrency: 1, pool: 'threads', quiet: true })
-
     assert.equal(config.concurrency, 1)
     assert.equal(config.pool, 'threads')
     assert.equal(config.quiet, true)
@@ -69,18 +64,14 @@ describe('resolveConfig', () => {
     let explicitlyEnabled = resolveConfig({ coverage: true })
     let disabled = resolveConfig({ coverage: false })
     let inherited = resolveConfig({ coverage: { dir: 'settings-only', enabled: 'inherit' } })
+    // @ts-expect-error Runtime validation protects JavaScript callers.
+    let nullCoverage = resolveConfig({ coverage: null })
 
     assert.equal(enabled.coverage?.dir, 'enabled-inline')
     assert.equal(explicitlyEnabled.coverage?.dir, '.coverage')
     assert.equal(disabled.coverage, undefined)
     assert.equal(inherited.coverage, undefined)
-  })
-
-  it('treats null coverage as disabled', () => {
-    // @ts-expect-error Runtime validation protects JavaScript callers.
-    let config = resolveConfig({ coverage: null })
-
-    assert.equal(config.coverage, undefined)
+    assert.equal(nullCoverage.coverage, undefined)
   })
 
   it('rejects invalid concurrency values', () => {

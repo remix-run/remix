@@ -1,7 +1,8 @@
 import { createMixin, renderMixinElement } from '../runtime/mixins/mixin.ts'
 import type { MixinFactory, MixinType } from '../runtime/mixins/mixin.ts'
 import type { MixinDescriptor } from '../runtime/mixins/mixin.ts'
-import { invariant, type ElementProps } from '../runtime/vnode.ts'
+import { DIRECT_CSS, invariant, type ElementProps } from '../runtime/vnode.ts'
+import type { FrameHandle } from '../runtime/component.ts'
 import {
   getDefaultStyleManager,
   type DOMStyleProperties,
@@ -28,7 +29,215 @@ type StyleManagerLike = {
  */
 export type CSSMixinDescriptor = MixinDescriptor<Element, [styles: CSSProps], ElementProps>
 
-const clientStyleCache: StyleCache = new Map()
+// Bounded LRU cache shared across renders within a module instance. Per-render collectors
+// (used by SSR to emit <style> tags) are checked first so a single render never regenerates
+// rules it already collected, and oversized serialized styles bypass the shared cache so large
+// dynamic values (such as data URLs) cannot pin memory across requests.
+const STYLE_RULE_CACHE_LIMIT = 2000
+const MAX_CACHED_STYLE_LENGTH = 4096
+const styleRuleCache: StyleCache = new Map()
+const styleObjectCache = new WeakMap<object, { key: string; entry: StyleEntry }>()
+const EMPTY_STYLE_ENTRY: StyleEntry = { selector: '', css: '' }
+
+function isDeeplyImmutableStyle(obj: object): boolean {
+  if (!Object.isFrozen(obj)) return false
+  let proto = Object.getPrototypeOf(obj)
+  if (proto !== Object.prototype && proto !== null) return false
+  if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') return false
+  for (let key of Object.keys(obj)) {
+    let desc = Object.getOwnPropertyDescriptor(obj, key)
+    if (!desc || !('value' in desc)) return false
+    let value = desc.value
+    if (typeof value === 'object' && value !== null && !isDeeplyImmutableStyle(value)) {
+      return false
+    }
+  }
+  return true
+}
+
+type FrameStyleRuntime = {
+  styleCache?: StyleCache
+  styleManager?: StyleManagerLike
+  styleRoot?: ServerStyleSource
+}
+
+function getFrameStyleRuntime(frame: FrameHandle): FrameStyleRuntime {
+  let current = frame.$runtime as FrameStyleRuntime
+  invariant(current, 'css mixin requires frame runtime')
+  if (!current.styleManager && !current.styleCache) {
+    current.styleManager = getDefaultStyleManager()
+  }
+  if (current.styleRoot && current.styleManager) {
+    current.styleManager.adoptServerStyles?.(current.styleRoot)
+    current.styleRoot = undefined
+  }
+  return current
+}
+
+export type CssMixinRuntimeDescriptor = {
+  type: unknown
+  args: [styles: CSSProps]
+}
+
+export type DirectCssSync = (
+  frame: FrameHandle,
+  prev: DirectCssState | undefined,
+  descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
+) => DirectCssState | undefined
+
+const flatKeys: string[] = []
+
+function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
+  if (a === b) return depth === 0 && styleObjectCache.has(a)
+  let base = depth << 3
+  let n = 0
+  for (let k in a) {
+    if (a[k] === undefined) continue
+    if (n === 8) return false
+    flatKeys[base + n++] = k
+  }
+  let m = 0
+  for (let k in b) {
+    let bv = b[k]
+    if (bv === undefined) continue
+    if (m === n || k !== flatKeys[base + m]) return false
+    let av = a[k]
+    if (av === bv) {
+      if (isStyleObject(av) && !isDeeplyImmutableStyle(av)) return false
+    } else if (
+      !(
+        depth === 0 &&
+        isStyleObject(av) &&
+        isStyleObject(bv) &&
+        flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
+      )
+    ) {
+      return false
+    }
+    m++
+  }
+  return m === n
+}
+
+function applyStyleSlot(
+  styles: CSSProps,
+  prevSelector: string,
+  prevGen: number,
+  styleManager: StyleManagerLike | undefined,
+  styleCache: StyleCache | undefined,
+  styleGeneration: number,
+): string {
+  let entry = processStyleClass(styles, styleCache)
+  let selector = entry.selector
+  if (styleManager) {
+    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
+    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
+      styleManager.insert(selector, entry.css)
+    }
+  }
+  return selector
+}
+
+export class DirectCssState {
+  className = ''
+  styleManager?: StyleManagerLike
+  #selector = ''
+  #generation = -1
+  #style?: CSSProps
+  #rest?: DirectCssState[]
+
+  #syncOne(
+    nextStyles: CSSProps,
+    styleManager: StyleManagerLike | undefined,
+    styleCache: StyleCache | undefined,
+    styleGeneration: number,
+  ): string {
+    this.styleManager = styleManager
+    if (
+      this.#style !== undefined &&
+      this.#generation === styleGeneration &&
+      flatStyleEqual(this.#style, nextStyles)
+    ) {
+      this.#style = nextStyles
+      return this.#selector
+    }
+    let selector = applyStyleSlot(
+      nextStyles,
+      this.#selector,
+      this.#generation,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+    this.#selector = selector
+    this.#generation = selector ? styleGeneration : -1
+    this.#style = nextStyles
+    return selector
+  }
+
+  sync(
+    frame: FrameHandle,
+    descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
+  ): boolean {
+    let list = Array.isArray(descriptors) ? descriptors : null
+    let count = !descriptors ? 0 : list ? list.length : 1
+    if (count === 0) {
+      this.teardown()
+      return false
+    }
+
+    let { styleManager, styleCache } = getFrameStyleRuntime(frame)
+    let styleGeneration = styleManager?.getGeneration?.() ?? 0
+    let combined = this.#syncOne(
+      list ? list[0].args[0] : (descriptors as CssMixinRuntimeDescriptor).args[0],
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
+
+    if (count > 1 || this.#rest) {
+      let rest = (this.#rest ??= [])
+      for (let i = 1; i < count; i++) {
+        let slot = (rest[i - 1] ??= new DirectCssState())
+        let selector = slot.#syncOne(list![i].args[0], styleManager, styleCache, styleGeneration)
+        if (selector) combined = combined ? `${combined} ${selector}` : selector
+      }
+      for (let i = count - 1; i < rest.length; i++) rest[i].teardown()
+      rest.length = count - 1
+      if (count === 1) this.#rest = undefined
+    }
+
+    this.className = combined
+    return true
+  }
+
+  teardown(): void {
+    if (this.#selector) {
+      this.styleManager?.remove(this.#selector)
+      this.#selector = ''
+      this.#generation = -1
+      this.#style = undefined
+    }
+    if (this.#rest) {
+      for (let i = 0; i < this.#rest.length; i++) this.#rest[i].teardown()
+      this.#rest = undefined
+    }
+    this.className = ''
+  }
+}
+
+function syncDirectCss(
+  frame: FrameHandle,
+  prev: DirectCssState | undefined,
+  descriptors: CssMixinRuntimeDescriptor | CssMixinRuntimeDescriptor[] | undefined,
+): DirectCssState | undefined {
+  if (!descriptors || (Array.isArray(descriptors) && descriptors.length === 0)) {
+    prev?.teardown()
+    return undefined
+  }
+  let state = prev ?? new DirectCssState()
+  return state.sync(frame, descriptors) ? state : undefined
+}
 
 export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> = (handle) => {
   let activeSelector = ''
@@ -36,23 +245,23 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    runtime().styleManager?.remove(activeSelector)
+    getFrameStyleRuntime(handle.frame).styleManager?.remove(activeSelector)
     activeSelector = ''
     activeGeneration = -1
   })
 
   return (styles, props) => {
-    let { styleManager, styleCache = clientStyleCache } = runtime()
-    let { selector, css: cssText } = processStyleClass(styles, styleCache)
+    let { styleManager, styleCache } = getFrameStyleRuntime(handle.frame)
     let styleGeneration = styleManager?.getGeneration?.() ?? 0
-
+    let selector = applyStyleSlot(
+      styles,
+      activeSelector,
+      activeGeneration,
+      styleManager,
+      styleCache,
+      styleGeneration,
+    )
     if (styleManager) {
-      if (activeSelector && activeSelector !== selector) {
-        styleManager.remove(activeSelector)
-      }
-      if (selector && (activeSelector !== selector || activeGeneration !== styleGeneration)) {
-        styleManager.insert(selector, cssText)
-      }
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
     }
@@ -66,24 +275,9 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
       className: props?.className ? `${props.className} ${selector}` : selector,
     })
   }
-
-  function runtime() {
-    let current = handle.frame.$runtime as {
-      styleCache?: StyleCache
-      styleManager?: StyleManagerLike
-      styleRoot?: ServerStyleSource
-    }
-    invariant(current, 'css mixin requires frame runtime')
-    if (!current.styleManager && !current.styleCache) {
-      current.styleManager = getDefaultStyleManager()
-    }
-    if (current.styleRoot && current.styleManager) {
-      current.styleManager.adoptServerStyles?.(current.styleRoot)
-      current.styleRoot = undefined
-    }
-    return current
-  }
 }
+
+Object.defineProperty(cssMixinType, DIRECT_CSS, { value: syncDirectCss })
 
 /**
  * Applies generated class names for CSS object styles.
@@ -200,16 +394,49 @@ function atRuleBodyToCss(styles: StyleObject, pad = '  '): string {
   )
 }
 
-export function processStyleClass(styles: CSSProps, cache: StyleCache): StyleEntry {
-  if (Object.keys(styles).length === 0) return { selector: '', css: '' }
+function isEmptyStyle(styles: CSSProps): boolean {
+  for (let key in styles) {
+    if (styles[key] !== undefined) return false
+  }
+  return true
+}
 
-  // Key by the serialized styles so a cache hit skips hashing and rule generation.
+export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEntry {
+  let isFrozenObject = typeof styles === 'object' && styles !== null && Object.isFrozen(styles)
+  if (isFrozenObject) {
+    let cached = styleObjectCache.get(styles)
+    if (cached) {
+      if (cache) cache.set(cached.key, cached.entry)
+      return cached.entry
+    }
+  }
+  if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
+
+  // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
+  // picking up changes to unfrozen or shallowly frozen objects mutated in place.
   let serialized = JSON.stringify(styles)
-  let entry = cache.get(serialized)
-  if (!entry) {
+  let entry = cache?.get(serialized)
+  if (entry) return entry
+
+  entry = styleRuleCache.get(serialized)
+  if (entry) {
+    styleRuleCache.delete(serialized)
+    styleRuleCache.set(serialized, entry)
+  } else {
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = { selector, css: styleToCss(styles, `.${selector}`) }
-    cache.set(serialized, entry)
+    if (serialized.length <= MAX_CACHED_STYLE_LENGTH) {
+      if (styleRuleCache.size >= STYLE_RULE_CACHE_LIMIT) {
+        let oldest = styleRuleCache.keys().next()
+        if (!oldest.done) styleRuleCache.delete(oldest.value)
+      }
+      styleRuleCache.set(serialized, entry)
+    }
   }
+
+  if (isFrozenObject && isDeeplyImmutableStyle(styles)) {
+    styleObjectCache.set(styles, { key: serialized, entry })
+  }
+  if (cache) cache.set(serialized, entry)
   return entry
 }
