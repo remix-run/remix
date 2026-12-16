@@ -62,12 +62,14 @@ You can also write your own transform module and reference it by file path or pa
 
 ```ts
 // hmr-transform.ts
-import type { HmrTransformContext } from 'remix/bun-hmr'
+import type { HmrTransform } from 'remix/bun-hmr'
 
-export default function transform(source: string, { moduleUrl }: HmrTransformContext) {
+const transform: HmrTransform = (source, { moduleUrl }) => {
   if (!moduleUrl.endsWith('.tsx')) return
   return { code: source }
 }
+
+export default transform
 ```
 
 Relative paths and package specifiers resolve from the runner's `cwd`, which defaults to the current working directory. Modules are imported once per child process. Their functions run when the HMR loader loads an ES module, including accepted updates.
