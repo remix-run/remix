@@ -2,6 +2,15 @@
 
 This is the changelog for [`response`](https://github.com/remix-run/remix/tree/main/packages/response). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Fix the `406 Not Acceptable` response body from `compressResponse()` listing supported encodings as a single comma-joined string (for example, `'br,gzip,deflate', 'identity'`) instead of individually quoted values (`'br', 'gzip', 'deflate', 'identity'`). ([#12561](https://github.com/remix-run/remix/pull/12561))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`html-template@1.0.1`](https://github.com/remix-run/remix/releases/tag/html-template@1.0.1)
+
 ## v1.0.4
 
 ### Patch Changes

@@ -940,6 +940,51 @@ Consumers listen for it like any DOM event:
 - Put the data consumers need on the event object.
 - Keep state the gesture needs in setup scope, and clean up timers and global listeners in a `remove` listener.
 
+### Mixin Protocol
+
+Objects that hold state, methods, or child helpers alongside a mixin — such as DOM observers or headless UI parts — can implement the `[toMixin]()` protocol (`Mixable`) so callers can pass them directly to `mix`:
+
+```tsx
+import { ref, toMixin } from 'remix/component'
+import type { Handle, Mixable } from 'remix/component'
+
+class ElementSize implements Mixable<Element> {
+  width = 0
+  height = 0
+  #handle: Handle
+
+  constructor(handle: Handle) {
+    this.#handle = handle
+  }
+
+  [toMixin]() {
+    return ref((node, signal) => {
+      let observer = new ResizeObserver(([entry]) => {
+        let { width, height } = entry.contentRect
+        if (this.width === width && this.height === height) return
+        this.width = width
+        this.height = height
+        this.#handle.update()
+      })
+      observer.observe(node)
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    })
+  }
+}
+
+function Chart(handle: Handle) {
+  let size = new ElementSize(handle)
+
+  return () => (
+    <div mix={size}>{size.width > 0 && <Sparkline width={size.width} height={size.height} />}</div>
+  )
+}
+```
+
+- `[toMixin]()` may return any `MixInput`: a single descriptor, an array of descriptors, a falsy value to attach nothing, or another `Mixable`.
+- `[toMixin]()` runs each time the element renders, so it can return updated mixins or a falsy value as state changes.
+- `toMixin` is backed by `Symbol.for('remix.toMixin')`, so libraries and apps share the same protocol key across module boundaries.
+
 ## Rendering
 
 The same component can render in the browser, on the server, or both:
