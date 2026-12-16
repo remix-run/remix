@@ -2,6 +2,12 @@
 
 This is the changelog for [`html-template`](https://github.com/remix-run/remix/tree/main/packages/html-template). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.1
+
+### Patch Changes
+
+- Improve `html` and `html.raw` template rendering performance by replacing callback-based regex escaping with a fast character scan, skipping escaping for numbers and booleans, and avoiding intermediate array allocations when flattening interpolated arrays. Escaping and rendering behavior are unchanged. ([#12521](https://github.com/remix-run/remix/pull/12521))
+
 ## v1.0.0
 
 ### Major Changes

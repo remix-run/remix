@@ -2,6 +2,15 @@
 
 This is the changelog for [`data-table-postgres`](https://github.com/remix-run/remix/tree/main/packages/data-table-postgres). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.3
+
+### Patch Changes
+
+- Remove transaction tokens from the active transaction registry before awaiting `COMMIT` or `ROLLBACK`, preventing concurrent queries from pipelining behind transaction close onto a pooled client. ([#12534](https://github.com/remix-run/remix/pull/12534))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`data-table@1.2.1`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.1)
+
 ## v1.0.2
 
 ### Patch Changes

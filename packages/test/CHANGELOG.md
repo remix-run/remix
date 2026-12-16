@@ -1,3 +1,10 @@
+## v1.2.2
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`node-tsx@1.0.2`](https://github.com/remix-run/remix/releases/tag/node-tsx@1.0.2)
+
 ## v1.2.1
 
 ### Patch Changes

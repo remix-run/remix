@@ -1,1 +1,0 @@
-Fix the `406 Not Acceptable` response body from `compressResponse()` listing supported encodings as a single comma-joined string (for example, `'br,gzip,deflate', 'identity'`) instead of individually quoted values (`'br', 'gzip', 'deflate', 'identity'`).
