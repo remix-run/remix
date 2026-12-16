@@ -29,7 +29,7 @@ await plugin(loader.plugin)
 const runtime = installBunHmrRuntime({
   browserEventUrl:
     'browserEventUrl' in config && typeof config.browserEventUrl === 'string'
-      ? config.browserEventUrl
+      ? getBrowserEventUrl(config.browserEventUrl)
       : undefined,
   importModule: (url) => loader.importModule(url),
 })
@@ -75,6 +75,19 @@ async function dispose(signal: NodeJS.Signals): Promise<void> {
     await runtime.disposeAll()
   } finally {
     if (!handledByApp) process.exit(signal === 'SIGINT' ? 130 : 143)
+  }
+}
+
+function getBrowserEventUrl(eventUrl: string): string | undefined {
+  return eventUrl.startsWith('/') || isHttpUrl(eventUrl) ? eventUrl : undefined
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    let url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
   }
 }
 
