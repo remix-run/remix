@@ -1,0 +1,1 @@
+Open select, menu, combobox, and popover surfaces now keep the page from scrolling behind them on iOS, where touch drags could bypass the scroll lock. Content inside the popup remains scrollable, and pinch-to-zoom remains available.
