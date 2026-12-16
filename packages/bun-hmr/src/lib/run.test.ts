@@ -86,28 +86,71 @@ describe('bun-hmr', () => {
     'preserves canonical import.meta properties and built-in resolution',
     { skip: !isBun },
     async () => {
+      let getMetaMessageSource = (version: number) => `
+        let current = ${version}
+        export function getMessage() {
+          return JSON.stringify({
+            version: current,
+            builtin: import.meta.resolve('node:fs'),
+            builtinSync: import.meta.resolveSync('node:fs'),
+            resolvedRelative: import.meta.resolve('./sub/target.ts'),
+            resolvedWithParent: import.meta.resolve(
+              './target.ts',
+              new URL('./sub/other.ts', import.meta.url),
+            ),
+            resolvedSyncRelative: import.meta.resolveSync('./sub/target.ts'),
+            resolvedSyncWithParent: import.meta.resolveSync(
+              './target.ts',
+              new URL('./sub/other.ts', import.meta.url).href,
+            ),
+            url: import.meta.url,
+            path: import.meta.path,
+            file: import.meta.file,
+            filename: import.meta.filename,
+            dir: import.meta.dir,
+            dirname: import.meta.dirname,
+            envMatchesProcessEnv: import.meta.env === process.env,
+            main: import.meta.main,
+          })
+        }
+        if (import.meta.hot) {
+          import.meta.hot.accept((mod) => {
+            if (mod) current = JSON.parse(mod.getMessage()).version
+          })
+        }
+      `
       await using fixture = await createFixture({
         'server.ts': getServerSource('./message.ts', 'getMessage()'),
-        'message.ts': `export function getMessage() {
-        return JSON.stringify({
-          builtin: import.meta.resolve('node:fs'),
-          url: import.meta.url,
-          file: import.meta.filename,
-          directory: import.meta.dirname,
-          main: import.meta.main,
-        })
-      }`,
+        'message.ts': getMetaMessageSource(1),
+        'sub/target.ts': 'export const ok = true\n',
       })
       let server = startFixtureServer(fixture.path)
+      let messagePath = path.join(fixture.path, 'message.ts')
+      let targetPath = path.join(fixture.path, 'sub/target.ts')
+      let expected = (version: number) => ({
+        version,
+        builtin: 'node:fs',
+        builtinSync: 'node:fs',
+        resolvedRelative: pathToFileURL(targetPath).href,
+        resolvedWithParent: pathToFileURL(targetPath).href,
+        resolvedSyncRelative: targetPath,
+        resolvedSyncWithParent: targetPath,
+        url: pathToFileURL(messagePath).href,
+        path: messagePath,
+        file: 'message.ts',
+        filename: messagePath,
+        dir: fixture.path,
+        dirname: fixture.path,
+        envMatchesProcessEnv: true,
+        main: false,
+      })
       try {
         let ready = await server.waitForReady(0)
-        assert.deepEqual(JSON.parse(await fetchText(ready.port)), {
-          builtin: 'node:fs',
-          url: pathToFileURL(path.join(fixture.path, 'message.ts')).href,
-          file: path.join(fixture.path, 'message.ts'),
-          directory: fixture.path,
-          main: false,
-        })
+        assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(1))
+
+        await writeFileAtomically(messagePath, getMetaMessageSource(2))
+        await waitForHotUpdate(server, /message\.ts/)
+        assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(2))
       } finally {
         await server.stop()
       }
@@ -599,7 +642,7 @@ describe('bun-hmr', () => {
         'first-transform.ts': `import { readFile } from 'node:fs/promises'
           export default async function transform(source, { url }) {
             if (!url.endsWith('/message.ts')) return
-            if (url.includes('__hmr_')) throw new Error('Expected original file URL')
+            if (url.includes('?')) throw new Error('Expected original file URL')
             if (!process.send) throw new Error('Expected transform to run in the child process')
             let prefix = await readFile(new URL('./prefix.txt', import.meta.url), 'utf8')
             return { code: source.replaceAll('original-', prefix) }

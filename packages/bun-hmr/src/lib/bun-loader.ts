@@ -83,7 +83,7 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
 
   function moduleId(file: string): string {
     loadedFiles.add(file)
-    let id = `${file}.__hmr_${versions.get(file) ?? 0}`
+    let id = `${file}?t=${versions.get(file) ?? 0}`
     modules.set(id, file)
     return `${namespace}:${id}`
   }
@@ -184,19 +184,31 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
   Reflect.set(globalThis, '__remixBunHmrLoader', {
     createMeta(file: string, native: ImportMeta) {
       let url = pathToFileURL(file).href
-      let resolveDependency = (specifier: string) => {
-        let resolved = canonical(specifier, file)
+      let resolveDependencyPath = (specifier: string, parent?: string | URL) => {
+        if (specifier.startsWith('file:')) return fileURLToPath(specifier)
+        let wasResolving = resolving
+        resolving = true
+        try {
+          return resolveSync(specifier, resolveParentDir(parent, file))
+        } finally {
+          resolving = wasResolving
+        }
+      }
+      let resolveDependency = (specifier: string, parent?: string | URL) => {
+        let resolved = resolveDependencyPath(specifier, parent)
         return isAbsolute(resolved) ? pathToFileURL(resolved).href : resolved
       }
       return {
-        ...native,
         url,
         path: file,
+        file: basename(file),
         filename: file,
         dirname: dirname(file),
         dir: dirname(file),
+        env: native.env,
         main: file === options.entry,
         resolve: resolveDependency,
+        resolveSync: resolveDependencyPath,
         require: createRequire(file),
         hot: getBunHmrRuntime()?.createHotContext(url, resolveDependency),
         // Resolution and specifier conversion failures must reject the import promise.
@@ -258,6 +270,13 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
       }
     },
   }
+}
+
+function resolveParentDir(parent: string | URL | undefined, fallbackFile: string): string {
+  if (parent === undefined) return dirname(fallbackFile)
+  let raw = parent instanceof URL ? parent.href : parent
+  let parentPath = raw.startsWith('file:') ? fileURLToPath(raw) : raw
+  return /[\\/]$/.test(parentPath) ? parentPath : dirname(parentPath)
 }
 
 function reportModuleLoadFailed(file: string): void {
