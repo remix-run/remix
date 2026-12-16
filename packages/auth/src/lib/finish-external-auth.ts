@@ -3,7 +3,7 @@ import type { Session } from '@remix-run/session'
 
 import { getOAuthProviderRuntime } from './provider.ts'
 import type { OAuthProvider, OAuthResult, OAuthTokens, OAuthTransaction } from './provider.ts'
-import { getRequiredSearchParam, getSession, sanitizeReturnTo } from './utils.ts'
+import { constantTimeEqual, getRequiredSearchParam, getSession, sanitizeReturnTo } from './utils.ts'
 
 /**
  * Options for finishing an OAuth or OIDC callback flow.
@@ -64,7 +64,7 @@ export async function finishExternalAuth<
     }
 
     let state = getRequiredSearchParam(context, 'state')
-    if (state !== transaction.state) {
+    if (!constantTimeEqual(state, transaction.state)) {
       throw new Error('Invalid OAuth state.')
     }
 

@@ -144,6 +144,16 @@ describe('finishExternalAuth()', () => {
     assert.deepEqual(await invalidState.callbackResponse.json(), { error: 'Invalid OAuth state.' })
     assert.equal(invalidState.remainingTransaction, null)
 
+    let sameLengthInvalidState = await runGoogleCallback((state) => {
+      let wrongState = `${state.slice(0, -1)}${state.endsWith('a') ? 'b' : 'a'}`
+      return `https://app.example.com/auth/google/callback?code=good-code&state=${wrongState}`
+    })
+    assert.equal(sameLengthInvalidState.callbackResponse.status, 400)
+    assert.deepEqual(await sameLengthInvalidState.callbackResponse.json(), {
+      error: 'Invalid OAuth state.',
+    })
+    assert.equal(sameLengthInvalidState.remainingTransaction, null)
+
     let missingState = await runGoogleCallback(
       () => 'https://app.example.com/auth/google/callback?code=good-code',
     )
