@@ -4,6 +4,7 @@ import { getNonceManager, type ResourceNonces } from './nonce.ts'
 import {
   Fragment,
   FRAME_NODE,
+  getTrustedTypesFactory,
   invariant,
   jsx,
   type ElementFunction,
@@ -2414,14 +2415,27 @@ function makeSvgScriptsInert(source: ParentNode, trustedTypesPolicy?: TrustedTyp
     setInnerHTML(svg, '<script></script>', 'frame', trustedTypesPolicy)
     let replacement = svg.firstElementChild
     invariant(replacement, 'Missing SVG script')
+    let factory = getTrustedTypesFactory()
     for (let attribute of script.attributes) {
-      setTrustedAttribute(
-        replacement,
-        attribute.name,
-        attribute.value,
-        attribute.namespaceURI ?? undefined,
-        trustedTypesPolicy,
-      )
+      let attrNs = attribute.namespaceURI ?? undefined
+      if (
+        factory?.getAttributeType(
+          replacement.localName,
+          attribute.localName,
+          replacement.namespaceURI ?? undefined,
+          attrNs,
+        )
+      ) {
+        setTrustedAttribute(
+          replacement,
+          attribute.name,
+          attribute.value,
+          attrNs,
+          trustedTypesPolicy,
+        )
+      } else {
+        replacement.setAttributeNodeNS(doc.importNode(attribute, true))
+      }
     }
     if (script.hasAttribute('nonce')) replacement.setAttribute('nonce', script.nonce)
     replacement.replaceChildren(...script.childNodes)

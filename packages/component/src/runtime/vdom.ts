@@ -2327,7 +2327,11 @@ function reconcileRawHost(
       !isScriptDataBlock(dom, resolved.type) &&
       typeof resolved.children === 'string'
     ) {
-      if (!hydratedMatch || dom.textContent !== resolved.children) {
+      if (
+        !hydratedMatch ||
+        (dom.textContent !== resolved.children &&
+          dom.textContent !== escapeScriptTextContent(resolved.children))
+      ) {
         if (
           !curr ||
           prevProps.innerHTML != null ||
@@ -2349,7 +2353,7 @@ function reconcileRawHost(
         if (portalRanges?.has(dom)) {
           portalRanges.setInnerHTML(
             dom,
-            html == null ? '' : trustedHTML(html, 'raw-html', context.trustedTypesPolicy),
+            html == null ? null : trustedHTML(html, 'raw-html', context.trustedTypesPolicy),
           )
         } else if (html == null) {
           if (dom instanceof HTMLTemplateElement) dom.content.replaceChildren()
@@ -2358,8 +2362,9 @@ function reconcileRawHost(
           setInnerHTML(dom, html, 'raw-html', context.trustedTypesPolicy)
         }
       } else if (
+        prevProps.innerHTML == null &&
         isScriptElement(dom) &&
-        !isScriptDataBlock(dom, prevProps.type) &&
+        curr._children.length === 0 &&
         typeof prevProps.children === 'string'
       ) {
         dom.replaceChildren()
@@ -3969,6 +3974,16 @@ function sanitizeUrlValue(value: unknown): unknown {
   }
   // Browsers ignore leading C0 controls and spaces, plus tabs and newlines within URL schemes.
   return /^javascript:/i.test(str.replace(/^[\0- ]+|[\r\n\t]/g, '')) ? BLOCKED_JS_URL : value
+}
+
+const SCRIPT_TAG_PATTERN = /(<\/|<)(s)(cript)/gi
+
+export function escapeScriptTextContent(value: string): string {
+  return value.replace(
+    SCRIPT_TAG_PATTERN,
+    (_match, prefix: string, firstLetter: string, suffix: string) =>
+      `${prefix}${firstLetter === 's' ? '\\u0073' : '\\u0053'}${suffix}`,
+  )
 }
 
 export function sanitizeUrlAttribute(tagName: string, attrName: string, value: unknown): unknown {

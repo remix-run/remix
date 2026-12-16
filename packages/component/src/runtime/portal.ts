@@ -232,18 +232,18 @@ export class PortalRanges extends WeakMap<Node, Set<CommittedPortalNode>> {
     }
   }
 
-  setInnerHTML(element: Element, html: string | TrustedHTML): void {
+  setInnerHTML(element: Element, html: string | TrustedHTML | null): void {
     // A template's innerHTML updates its content fragment, leaving portal nodes untouched.
     if (element.localName === 'template') {
-      if (element instanceof HTMLTemplateElement && html === '') element.content.replaceChildren()
-      else Reflect.set(element, 'innerHTML', html)
+      if (html == null && element instanceof HTMLTemplateElement) element.content.replaceChildren()
+      else Reflect.set(element, 'innerHTML', html ?? '')
       return
     }
     // Keeping portal nodes connected preserves focus and custom element lifecycles.
     for (let node of this.exclude(Array.from(element.childNodes), element)) {
       element.removeChild(node)
     }
-    if (html === '') return
+    if (html == null) return
     if (element.localName === 'html') {
       // insertAdjacentHTML uses a body context for html elements, unlike innerHTML.
       let parsed = element.ownerDocument.createElement('html')

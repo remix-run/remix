@@ -1094,7 +1094,7 @@ The default prefetch strategy started by `run()` uses its policy for `prefetch()
 Send an enforcing response header that permits the application policy:
 
 ```http
-Content-Security-Policy: require-trusted-types-for 'script'; trusted-types app-runtime app-html;
+Content-Security-Policy: require-trusted-types-for 'script'; trusted-types app-runtime;
 ```
 
 The example relies on the [frame content trust contract](#trusted-content-and-module-loading). Same-origin user content still needs validation or sanitization before the resolver returns it. Frame input includes parser chunks and internal inert SVG script shells. A sanitizer that removes scripts, styles, import maps, or streaming markers changes application behavior; applying `setHTML()` to every frame is not a compatible replacement. Initial server HTML is parsed by the browser without calling the policy. Policies do not replace `script-src`, `style-src`, or nonce checks.

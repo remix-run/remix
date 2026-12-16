@@ -861,6 +861,115 @@ describe('Trusted Types enforcement', () => {
     expect(doc.documentElement.dataset.blocked).toContain('Executable script text rejected')
   })
 
+  it('does not duplicate script text when a mixin switches an active script to a data block', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript: script => script,
+      })
+      let type = 'module'
+      let update
+      let withType = createMixin(handle => {
+        update = () => { type = 'application/json'; handle.update() }
+        return props => jsx(handle.element, { ...props, type })
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('script', { mix: withType(), children: '{}' }))
+      root.flush()
+      update()
+      root.flush()
+      root.render(jsx('script', { mix: withType(), children: '{}' }))
+      root.flush()
+      document.documentElement.dataset.text = document.body.querySelector('script').textContent
+      document.documentElement.dataset.errors = String(errors.length)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.text).toBe('{}')
+    expect(doc.documentElement.dataset.errors).toBe('0')
+  })
+
+  it('hydrates an active SSR script containing escaped script tags without calling createScript', async (t) => {
+    let code = 'document.documentElement.dataset.ssr = "</script>"'
+    let body = await new Response(
+      renderToStream(jsx('script', { nonce: 'document-nonce', children: code })),
+    ).text()
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+        createScript() { throw new Error('Hydrated script must not call createScript') },
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('script', { nonce: 'document-nonce', children: 'document.documentElement.dataset.ssr = "</' + 'script>"' }))
+      root.flush()
+      document.documentElement.dataset.errors = JSON.stringify(errors)
+      root.dispose()
+    `,
+      { body },
+    )
+    expect(doc.documentElement.dataset.ssr).toBe('</script>')
+    expect(JSON.parse(doc.documentElement.dataset.errors ?? '[]')).toEqual([])
+  })
+
+  it('preserves script innerHTML on re-render when a string child is also passed', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let policy = trustedTypes.createPolicy('app-runtime', {
+        createHTML: html => html,
+      })
+      let root = createRoot(document.body, { trustedTypesPolicy: policy })
+      let errors = []
+      root.addEventListener('error', event => errors.push(String(event.error)))
+      root.render(jsx('script', { id: 'raw-script', type: 'text/javascript', innerHTML: unsafeHTML('void 1'), children: 'ignored' }))
+      root.flush()
+      root.render(jsx('script', { id: 'raw-script', type: 'text/javascript', innerHTML: unsafeHTML('void 1'), children: 'ignored' }))
+      root.flush()
+      document.documentElement.dataset.text = document.querySelector('#raw-script').textContent
+      document.documentElement.dataset.errors = String(errors.length)
+      root.dispose()
+    `,
+    )
+    expect(doc.documentElement.dataset.text).toBe('void 1')
+    expect(doc.documentElement.dataset.errors).toBe('0')
+  })
+
+  it('still rejects empty unsafeHTML updates on a portal container without a policy', async (t) => {
+    let doc = await renderTrustedTypesDocument(
+      t,
+      `
+      let html = trustedTypes.createPolicy('app-html', { createHTML: value => value })
+      let container = document.createElement('div')
+      document.body.append(container)
+      let root = createRoot(container)
+      let portalRoot = createRoot(document.createElement('div'))
+      let errors = []
+      root.addEventListener('error', event => errors.push(event.error.name))
+      root.render(jsx('article', { innerHTML: html.createHTML('<p>Initial</p>') }))
+      let target = container.querySelector('article')
+      portalRoot.render(jsx(Portal, { container: target, children: jsx('span', { children: 'Portal' }) }))
+      root.render(jsx('article', { innerHTML: unsafeHTML('') }))
+      root.flush()
+      root.render(jsx('article', { children: 'Cleared' }))
+      root.flush()
+      document.documentElement.dataset.errors = JSON.stringify(errors)
+      document.documentElement.dataset.text = target.textContent
+      portalRoot.dispose()
+      root.dispose()
+    `,
+    )
+    expect(JSON.parse(doc.documentElement.dataset.errors ?? '[]')).toEqual(['TypeError'])
+    expect(doc.documentElement.dataset.text).toBe('PortalCleared')
+  })
+
   it('retains legacy behavior when the browser has no Trusted Types API', async (t) => {
     let doc = await renderTrustedTypesDocument(
       t,

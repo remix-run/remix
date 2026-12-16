@@ -10,6 +10,7 @@ import type {
 import { isEntry, type EntryComponent } from '../runtime/client-entries.ts'
 import {
   createFrameHandle,
+  escapeScriptTextContent,
   EXEC_URL_ATTR,
   getSelectValues,
   isAllowedHostPropName,
@@ -1943,16 +1944,6 @@ function escapeTextContent(str: string): string {
 
 function escapeTemplateContent(html: string): string {
   return html.replace(/<\/template/gi, '<\\/template')
-}
-
-const SCRIPT_TAG_PATTERN = /(<\/|<)(s)(cript)/gi
-
-function escapeScriptTextContent(value: string): string {
-  return value.replace(
-    SCRIPT_TAG_PATTERN,
-    (_match, prefix: string, firstLetter: string, suffix: string) =>
-      `${prefix}${firstLetter === 's' ? '\\u0073' : '\\u0053'}${suffix}`,
-  )
 }
 
 function finalizeHtml(root: SsrBuffer, context: RenderContext): string {
