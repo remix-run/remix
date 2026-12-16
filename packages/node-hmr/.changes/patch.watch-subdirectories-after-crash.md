@@ -1,1 +1,0 @@
-Fixing a syntax error or other module load failure in a nested module during startup or restart now restarts the dev server automatically. Previously, edits to files outside the entry directory could be missed while waiting to recover from a load failure.

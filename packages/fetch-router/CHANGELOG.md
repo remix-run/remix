@@ -2,6 +2,14 @@
 
 This is the changelog for [`fetch-router`](https://github.com/remix-run/remix/tree/main/packages/fetch-router). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.1
+
+### Patch Changes
+
+- Fix middleware leaving a downstream `Response.body` stream open when it throws after calling `next()` or returns a replacement `Response` after a request abort. Abandoned downstream response bodies are now cancelled with the rejection reason (whether or not the request aborted), while leaving a thrown `Response` intact for outer error boundaries on non-aborted requests. ([#12531](https://github.com/remix-run/remix/pull/12531))
+
+- The `ContextKey` type is now exported, so libraries that export context keys created with `createContextKey()` can emit portable declarations instead of failing with TypeScript error TS2883. ([#12518](https://github.com/remix-run/remix/pull/12518))
+
 ## v1.1.0
 
 ### Minor Changes

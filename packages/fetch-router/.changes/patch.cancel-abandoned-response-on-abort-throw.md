@@ -1,1 +1,0 @@
-Fix middleware leaving a downstream `Response.body` stream open when it throws after calling `next()` or returns a replacement `Response` after a request abort. Abandoned downstream response bodies are now cancelled with the rejection reason (whether or not the request aborted), while leaving a thrown `Response` intact for outer error boundaries on non-aborted requests.

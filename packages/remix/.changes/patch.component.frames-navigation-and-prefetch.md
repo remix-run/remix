@@ -1,8 +1,0 @@
-Rendering, frame, navigation, and prefetch fixes in `remix/component`:
-
-- Calling `frame.reload()` on a disposed frame now returns an aborted `AbortSignal` without mutating `frame.src` or firing reload events, synchronous `reload()` or `dispose()` calls during lifecycle listeners no longer leave stale reload state behind, and switching a client `<Frame>` `src` settles superseded inherited reloads cleanly.
-- Client-side navigation interception in `run()` and `navigate()` preserves a non-aborted `event.finished` signal when a follow-up navigation starts immediately, handles server redirects to `#hash` destinations consistently (including `resetScroll: 'manual'`), returns immediately on `defaultPrevented` events and `downloadRequest` links, and avoids leaking unhandled `committed` rejections.
-- Link prefetching no longer prefetches `<script src>` elements from destination HTML (since frame navigations never load them; declare a `modulepreload` or `preload` link for scripts loaded another way). Prefetching also updates when an intent-prefetched link's destination mutates while hovered or focused, observes viewport links for late-mounting named `<Frame>` targets (and cancels on unmount), and avoids rejoining unrelated fetches for already-visited nested frames.
-- `<foreignObject>` is now created in the SVG namespace in the browser so its HTML children render inside the SVG, and hydrating server-rendered `<foreignObject>` markup adopts the existing element.
-
-See the [`@remix-run/component` changelog](https://github.com/remix-run/remix/blob/main/packages/component/CHANGELOG.md) for details.

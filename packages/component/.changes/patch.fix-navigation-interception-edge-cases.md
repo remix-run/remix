@@ -1,6 +1,0 @@
-Fix client-side navigation interception edge cases in `run()` and `navigate()`:
-
-- Completed navigations now keep a non-aborted `AbortSignal` on their `rmx:navigation` `event.finished` promise even when a follow-up navigation starts immediately from `navigatesuccess` or `window.navigation.navigate().finished`.
-- Server redirects to `#hash` destinations (both same-path `/target` → `/target#section` and cross-path `/a` → `/b#section`) are no longer bypassed by same-document hash-change handling, preserve fragment scrolling under default scroll behavior while honoring `resetScroll: 'manual'`, resolve `rmx:navigation` `event.finished` with an aborted signal without unhandled `committed` rejections when prevented or aborted, and preserve non-abort redirect handler rejections.
-- `defaultPrevented` navigate events and `downloadRequest` link clicks now return immediately before aborting active `FrameCommit` animations, updating scroll snapshots, or calling `event.intercept()`.
-- `navigate()`, legacy `data-rmx-history="replace"` replay (on engines without precommit redirect support), and failed `event.intercept()` calls no longer leak unhandled `committed` rejections or corrupt active navigation state.
