@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import {
   assertCount,
+  browserStartupTimeout,
   createHmrFixture,
   createHmrTestServer,
   createServerFrameHmrFixture,
@@ -448,7 +449,10 @@ export function Counter(handle) {
       clientFieldSource.replace('<ClientMessage />', 'Client: after server update!!!!!'),
     )
 
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'recovery'\n`)
     await serverFrameReloaded
 
@@ -457,7 +461,7 @@ export function Counter(handle) {
       '[data-testid="server-client-label"]',
       'Client: after server update!!!!!',
     )
-    await server.waitForReady(1)
+    assert.equal(server.readyCount, 2)
   })
 
   it('handles component, stylesheet, and server updates through node-hmr', async (t) => {
@@ -496,10 +500,12 @@ export function Counter(handle) {
     )
     assert.equal(server.readyCount, 1)
 
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
     await serverFrameReloaded
-    await server.waitForReady(1)
     assert.equal(server.readyCount, 2)
   })
 
@@ -532,7 +538,10 @@ export function Counter(handle) {
       let url = new URL(response.url())
       return url.pathname === '/' && response.request().headers().accept === 'text/html'
     })
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(
       fixture.rootDir,
       'server-message.ts',
@@ -550,7 +559,6 @@ export function Counter(handle) {
       await page.locator('[data-testid="document-field"]').inputValue(),
       'preserved browser state',
     )
-    await server.waitForReady(1)
     assert.equal(server.readyCount, 2)
   })
 
