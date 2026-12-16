@@ -40,7 +40,9 @@ This is the changelog for [`component`](https://github.com/remix-run/remix/tree/
     let size = new ElementSize(handle)
 
     return () => (
-      <div mix={size}>{size.width > 0 && <Sparkline width={size.width} height={size.height} />}</div>
+      <div mix={size}>
+        {size.width > 0 && <Sparkline width={size.width} height={size.height} />}
+      </div>
     )
   }
   ```
