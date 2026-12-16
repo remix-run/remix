@@ -64,17 +64,24 @@ process.on('message', (message: unknown) => {
       })
     })
 })
+// Bun refs the IPC channel on the first `'message'` listener; unref it so bun-hmr's channel
+// does not keep a child alive after the app closes its own handles during shutdown.
+process.channel?.unref()
 
 process.once('SIGINT', () => dispose('SIGINT'))
 process.once('SIGTERM', () => dispose('SIGTERM'))
 await loader.importModule(pathToFileURL(entry).href)
 
 async function dispose(signal: NodeJS.Signals): Promise<void> {
+  // Check synchronously before `process.once` listeners registered by the app run and remove
+  // themselves.
   let handledByApp = process.listenerCount(signal) > 0
   try {
     await runtime.disposeAll()
   } finally {
-    if (!handledByApp) process.exit(signal === 'SIGINT' ? 130 : 143)
+    if (!handledByApp && process.listenerCount(signal) === 0) {
+      process.exit(signal === 'SIGINT' ? 130 : 143)
+    }
   }
 }
 
