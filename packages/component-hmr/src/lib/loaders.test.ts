@@ -5,7 +5,11 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { createAssetsComponentHmrLoader, createServerComponentHmrModuleHooks } from './loaders.ts'
+import {
+  createAssetsComponentHmrLoader,
+  createServerComponentHmrModuleHooks,
+  transformComponentsForBunHmr,
+} from './loaders.ts'
 
 describe('component-hmr module loading', () => {
   it('transforms browser modules with an asset loader', async (t) => {
@@ -216,6 +220,57 @@ describe('component-hmr module loading', () => {
       loader(pathToFileURL(fixture.entryPath).href, baseContext, () => nextResult),
       nextResult,
     )
+  })
+
+  it('transforms server modules for bun-hmr and returns a source map', async (t) => {
+    let fixture = await createFixture({
+      'node_modules/remix/package.json': JSON.stringify({
+        exports: {
+          './component-hmr/runtime/server': './component-hmr/runtime/server.js',
+        },
+        name: 'remix',
+        type: 'module',
+      }),
+      'node_modules/remix/component-hmr/runtime/server.js': 'export {}',
+    })
+    t.after(fixture.close)
+
+    let moduleUrl = pathToFileURL(fixture.entryPath).href
+    let result = transformComponentsForBunHmr(componentSource, { moduleUrl })
+    assert.ok(result)
+    assert.match(result.code, /from "remix\/component-hmr\/runtime\/server"/)
+    assert.ok(result.map)
+    let decodedMap = JSON.parse(result.map)
+    assert.deepEqual(decodedMap.sources, [moduleUrl])
+
+    // Non-component modules, node_modules, and non-file URLs pass through unchanged.
+    assert.equal(transformComponentsForBunHmr('export const value = 1\n', { moduleUrl }), undefined)
+    assert.equal(transformComponentsForBunHmr(componentSource, { moduleUrl: 'node:fs' }), undefined)
+    assert.equal(
+      transformComponentsForBunHmr(componentSource, {
+        moduleUrl: pathToFileURL(path.join(fixture.rootDir, 'node_modules/pkg/Counter.tsx')).href,
+      }),
+      undefined,
+    )
+  })
+
+  it('falls back to @remix-run imports for bun-hmr when remix is absent', async (t) => {
+    let fixture = await createFixture({
+      'node_modules/@remix-run/component-hmr/package.json': JSON.stringify({
+        exports: {
+          './runtime/server': './runtime/server.js',
+        },
+        name: '@remix-run/component-hmr',
+        type: 'module',
+      }),
+      'node_modules/@remix-run/component-hmr/runtime/server.js': 'export {}',
+    })
+    t.after(fixture.close)
+
+    let moduleUrl = pathToFileURL(fixture.entryPath).href
+    let result = transformComponentsForBunHmr(componentSource, { moduleUrl })
+    assert.ok(result)
+    assert.match(result.code, /from "@remix-run\/component-hmr\/runtime\/server"/)
   })
 })
 

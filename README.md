@@ -62,6 +62,7 @@ For the ideas behind these principles, read [Wake up, Remix!](https://remix.run/
 - [async-context-middleware](packages/async-context-middleware): Middleware for storing request context in AsyncLocalStorage
 - [auth](packages/auth): Browser login, OAuth, and OIDC helpers for Remix
 - [auth-middleware](packages/auth-middleware): Pluggable authentication middleware for Remix
+- [bun-hmr](packages/bun-hmr): Run Bun applications with hot module reloading
 - [cli](packages/cli): Command-line interface for Remix
 - [component](packages/component): Component runtime with server rendering and browser hydration
 - [component-hmr](packages/component-hmr): Hot module replacement runtime and transforms for Remix components
