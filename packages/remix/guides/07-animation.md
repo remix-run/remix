@@ -9,8 +9,10 @@ states. When motion depends on what a component renders, such as a node entering
 in a keyed list, the [mixins](/interactivity/#the-mix-prop) and timing helpers in
 [`@remix-run/ui/animation`](/api/ui/animation/) take over.
 
-[`@remix-run/ui`](/api/ui/) is currently unstable and versioned independently. It
-is not available through the `remix` package, so install it separately:
+> [!WARNING]
+> [`@remix-run/ui`](/api/ui/) is experimental, versioned independently from `remix`, and subject to breaking changes. It is not included in the `remix` package.
+
+Install it separately:
 
 ```sh
 npm i remix @remix-run/ui
@@ -395,7 +397,7 @@ function shuffle<item>(array: item[]): item[] {
 
 `spring()` returns an iterator decorated for CSS transitions and the [Web Animations API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Animations_API) (WAAPI), the browser API behind `element.animate()`. Stringify it in CSS, spread it into animation options, or iterate it for custom JavaScript animation.
 
-```tsx filename=app/ui/public/bouncy-switch.tsx
+```tsx filename=app/ui/public/bouncy-switch.tsx lines=[34]
 import { clientEntry, css, on } from "remix/component";
 import { spring } from "@remix-run/ui/animation";
 import type { Handle } from "remix/component";
