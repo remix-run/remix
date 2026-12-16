@@ -847,6 +847,42 @@ describe('bun-hmr', () => {
     }
   })
 
+  it('resolves bare package transform specifiers from cwd', async () => {
+    await using fixture = await createFixture(
+      {
+        'server.ts': getServerSource('./message.ts', 'getMessage()'),
+        'message.ts': getSelfAcceptingMessageSource('original-one'),
+        'node_modules/fixture-transform/package.json': JSON.stringify({
+          name: 'fixture-transform',
+          type: 'module',
+          exports: {
+            './bun-hmr': './bun-hmr.ts',
+          },
+        }),
+        'node_modules/fixture-transform/bun-hmr.ts': `export default function transform(source, { moduleUrl }) {
+          if (!moduleUrl.endsWith('/message.ts')) return
+          return { code: source.replaceAll('original-', 'packaged-') }
+        }`,
+      },
+      { transforms: ['fixture-transform/bun-hmr'] },
+    )
+    let server = startFixtureServer(fixture.path)
+    try {
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'packaged-one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'message.ts'),
+        getSelfAcceptingMessageSource('original-two'),
+      )
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'packaged-two')
+      assert.equal(server.readyCount, 1)
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('watches modules first imported after an accepted hot update', async () => {
     await using fixture = await createFixture({
       'server.ts': [

@@ -43,6 +43,7 @@
     "./component": "./src/component.ts",
     "./component-hmr": "./src/component-hmr.ts",
     "./component-hmr/assets": "./src/component-hmr/assets.ts",
+    "./component-hmr/bun-hmr": "./src/component-hmr/bun-hmr.ts",
     "./component-hmr/node": "./src/component-hmr/node.ts",
     "./component-hmr/runtime/browser": "./src/component-hmr/runtime/browser.ts",
     "./component-hmr/runtime/server": "./src/component-hmr/runtime/server.ts",
@@ -193,6 +194,10 @@
       "./component-hmr/assets": {
         "types": "./dist/component-hmr/assets.d.ts",
         "default": "./dist/component-hmr/assets.js"
+      },
+      "./component-hmr/bun-hmr": {
+        "types": "./dist/component-hmr/bun-hmr.d.ts",
+        "default": "./dist/component-hmr/bun-hmr.js"
       },
       "./component-hmr/node": {
         "types": "./dist/component-hmr/node.d.ts",

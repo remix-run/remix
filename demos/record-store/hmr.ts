@@ -62,7 +62,7 @@ try {
       let { createHmrReadyFetch, run } = await import('remix/bun-hmr')
       hmrRunner = run('server.ts', {
         env,
-        transforms: ['./hmr-transform.ts'],
+        transforms: ['remix/component-hmr/bun-hmr'],
         browserHmrChannel,
       })
       hmrProxyFetch = createHmrReadyFetch(hmrRunner, proxyFetch)

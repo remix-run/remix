@@ -93,6 +93,15 @@ const importPresets = [
   serverRuntimeSpecifier: string
 }>
 
+export interface BunHmrTransformContext {
+  readonly moduleUrl: string
+}
+
+export interface BunHmrTransformResult {
+  code: string
+  map: string | null
+}
+
 export function createAssetsComponentHmrLoader(): BrowserModuleLoader {
   return (url, context, nextLoad) => {
     let result = nextLoad(url, context)
@@ -107,6 +116,25 @@ export function createServerComponentHmrModuleHooks(): ServerModuleHooks {
       return transformLoadResult(url, context, result, 'server')
     },
   }
+}
+
+export function transformComponentsForBunHmr(
+  source: string,
+  { moduleUrl }: BunHmrTransformContext,
+): BunHmrTransformResult | undefined {
+  if (!moduleUrl.startsWith('file:')) return undefined
+  if (moduleUrl.includes('/node_modules/')) return undefined
+
+  let importSource = detectImportSource(moduleUrl, 'server')
+  if (importSource === null) return undefined
+
+  let result = transformComponentsForServer(source, {
+    importSource,
+    moduleUrl,
+    sourceMap: true,
+  })
+
+  return result.transformed ? { code: result.code, map: result.map } : undefined
 }
 
 function transformLoadResult(

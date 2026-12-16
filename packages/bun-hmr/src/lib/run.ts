@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import process from 'node:process'
 
 import { createHmrSupervisor } from './runner.ts'
@@ -25,8 +25,9 @@ export interface RunOptions {
   /** Arguments passed to the child runtime before the entry path. Used with Bun. */
   bunArgs?: readonly string[]
   /**
-   * Paths to modules whose default exports transform ES module source, applied in array order.
-   * Relative paths resolve from `cwd`. Modules are imported in the supervised child process.
+   * Module specifiers or file paths whose default exports transform ES module source, applied in
+   * array order. Relative paths and package specifiers resolve from `cwd`. Modules are imported in
+   * the supervised child process.
    */
   transforms?: readonly string[]
   /** File watching options for the supervised process. */
@@ -235,7 +236,9 @@ export function run(entry: string, options: RunOptions = {}): BunHmrRunner {
     entryArgs: [...(options.entryArgs ?? [])],
     env: options.env ?? process.env,
     bunArgs: [...(options.bunArgs ?? [])],
-    transforms: (options.transforms ?? []).map((file) => pathToFileURL(resolve(cwd, file)).href),
+    transforms: (options.transforms ?? []).map((specifier) =>
+      resolveTransformSpecifier(specifier, cwd),
+    ),
     registerPath: resolveRegisterPath(),
     watch: options.watch,
   })
@@ -312,6 +315,14 @@ function normalizeBrowserHmrChannelOptions(
   }
 
   return options
+}
+
+function resolveTransformSpecifier(specifier: string, cwd: string): string {
+  if (specifier.startsWith('file:')) return specifier
+  if (isAbsolute(specifier) || /^\.\.?(?:[\\/]|$)/.test(specifier)) {
+    return pathToFileURL(resolve(cwd, specifier)).href
+  }
+  return specifier
 }
 
 function resolveRegisterPath(): string {

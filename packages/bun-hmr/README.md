@@ -47,34 +47,30 @@ Source transforms are optional functions that change module source code before i
 
 Transforms run on the ES modules managed by `bun-hmr`, before its own HMR analysis and instrumentation. CommonJS modules use Bun's native loader and are not passed through these transforms.
 
-For example, [Remix component HMR](https://github.com/remix-run/remix/tree/main/packages/component-hmr) provides a transform that lets components update while preserving their state. To use it, add a transform module to the runner's `transforms` array:
+For example, [Remix component HMR](https://github.com/remix-run/remix/tree/main/packages/component-hmr) provides a transform module (`remix/component-hmr/bun-hmr`) that lets components update while preserving their state:
 
 ```ts
 // hmr.ts
 import { run } from 'remix/bun-hmr'
 
 run('./server.ts', {
-  transforms: ['./hmr-transform.ts'],
+  transforms: ['remix/component-hmr/bun-hmr'],
 })
 ```
 
-Each transform module default-exports a function that receives source code and the original module URL:
+You can also write your own transform module and reference it by file path or package specifier. Each transform module default-exports a function that receives source code and the original module URL:
 
 ```ts
 // hmr-transform.ts
 import type { HmrTransformContext } from 'remix/bun-hmr'
-import { transformComponentsForServer } from 'remix/component-hmr'
 
 export default function transform(source: string, { moduleUrl }: HmrTransformContext) {
-  return transformComponentsForServer(source, {
-    moduleUrl,
-    importSource: 'remix',
-    sourceMap: true,
-  })
+  if (!moduleUrl.endsWith('.tsx')) return
+  return { code: source }
 }
 ```
 
-Transform paths resolve from the runner's `cwd`, which defaults to the current working directory. Modules are imported once per child process. Their functions run when the HMR loader loads an ES module, including accepted updates.
+Relative paths and package specifiers resolve from the runner's `cwd`, which defaults to the current working directory. Modules are imported once per child process. Their functions run when the HMR loader loads an ES module, including accepted updates.
 
 List multiple transforms in the order you want them to run:
 
@@ -83,7 +79,7 @@ List multiple transforms in the order you want them to run:
 import { run } from 'remix/bun-hmr'
 
 run('./server.ts', {
-  transforms: ['./hmr-instrument.ts', './hmr-transform.ts'],
+  transforms: ['./hmr-instrument.ts', 'remix/component-hmr/bun-hmr'],
 })
 ```
 
@@ -229,7 +225,7 @@ const hmrEventServer = await serve({
 })
 
 hmrRunner = run('./server.ts', {
-  transforms: ['./hmr-transform.ts'],
+  transforms: ['remix/component-hmr/bun-hmr'],
   browserHmrChannel: {
     mode: 'fetch',
     pathname: '/hmr',
@@ -247,7 +243,7 @@ const hmrRunner = run('./server.ts', {
     ...process.env,
     PORT: String(appPort),
   },
-  transforms: ['./hmr-transform.ts'],
+  transforms: ['remix/component-hmr/bun-hmr'],
   browserHmrChannel: 'fetch',
 })
 

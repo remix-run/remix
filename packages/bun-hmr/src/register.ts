@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url'
-import { plugin } from 'bun'
+import { plugin, resolveSync } from 'bun'
 import { createBunModuleLoader } from './lib/bun-loader.ts'
 import { loadTransforms, transformSource } from './lib/transforms.ts'
 import { markBunHmrParentProcess } from './lib/process-state.ts'
@@ -20,7 +20,13 @@ if (
 const entry = config.entry
 process.argv = [process.execPath, entry, ...process.argv.slice(3)]
 markBunHmrParentProcess()
-const transforms = await loadTransforms(config.transforms)
+const transforms = await loadTransforms(
+  config.transforms.map((specifier) =>
+    specifier.startsWith('file:')
+      ? specifier
+      : pathToFileURL(resolveSync(specifier, process.cwd())).href,
+  ),
+)
 const loader = createBunModuleLoader({
   entry,
   transform: (source, context) => transformSource(source, context, transforms),

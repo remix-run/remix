@@ -11,6 +11,7 @@
   "remix/component": "@remix-run/component",
   "remix/component-hmr": "@remix-run/component-hmr",
   "remix/component-hmr/assets": "@remix-run/component-hmr/assets",
+  "remix/component-hmr/bun-hmr": "@remix-run/component-hmr/bun-hmr",
   "remix/component-hmr/node": "@remix-run/component-hmr/node",
   "remix/component-hmr/runtime/browser": "@remix-run/component-hmr/runtime/browser",
   "remix/component-hmr/runtime/server": "@remix-run/component-hmr/runtime/server",
