@@ -94,22 +94,21 @@ my-remix-app/
 We're going to touch on each of these files in more depth by building out a small feature. The only file we won't touch is `server.ts`. Here's a simplified version:
 
 ```ts filename=server.ts
-import * as http from "node:http";
-import { createRequestListener } from "remix/node-fetch-server";
+import { serve } from "remix/node-fetch-server";
 
 import { router } from "./app/router.ts";
 
-const requestListener = createRequestListener(router.fetch);
-const server = http.createServer(requestListener);
-
-server.listen(44100, () => {
-  console.log("Server listening on http://localhost:44100");
+const server = await serve({
+  port: 44100,
+  fetch: router.fetch,
 });
+
+console.log(`Server listening on http://localhost:${server.port}`);
 ```
 
-`server.ts` is the runtime entrypoint. In our Node-based example, it creates an HTTP server, adapts each Node request into a Web `Request`, and passes it to `router.fetch(request)`.
+`server.ts` is the runtime entrypoint. In our Node-based example, `serve()` creates an HTTP server, adapts each Node request into a Web `Request`, and passes it to `router.fetch(request)`.
 
-Later you can read more about [`createRequestListener`](/request-handling/#createrequestlistener), [running on Bun, Deno, or Workers](/request-handling/#alternate-runtimes-bun-deno-workers), and [middleware ordering](/request-handling/#middleware-ordering).
+Later you can read more about [`serve()`](/request-handling/#serve), [running on Bun, Deno, or Workers](/request-handling/#alternate-runtimes-bun-deno-workers), and [middleware ordering](/request-handling/#middleware-ordering).
 
 ## Define your first route {#define-your-first-route}
 

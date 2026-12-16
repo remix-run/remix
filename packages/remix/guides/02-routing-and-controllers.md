@@ -3,9 +3,7 @@ title: Routing and Controllers
 description: How route maps, route helpers, controllers, actions, and responses define Remix request handling.
 ---
 
-When a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) reaches a Remix router, Remix matches it against a route, runs the controller action that owns that route, and sends back the Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) the action returns.
-
-This guide covers that route/controller boundary. `app/routes.ts` names the URLs and methods your app accepts, controllers in `app/actions/` implement them, and each action returns the response that becomes the page, redirect, JSON payload, file, or error the browser receives.
+When a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) reaches a Remix router, Remix matches it against a route in `app/routes.ts`, runs the owning controller action in `app/actions/`, and sends back the Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) that action returns.
 
 ## Routes as the URL contract
 
