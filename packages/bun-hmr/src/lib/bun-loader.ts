@@ -261,14 +261,12 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
 }
 
 function reportModuleLoadFailed(file: string): void {
-  try {
-    process.send?.({
-      type: 'bun-hmr:child:module-load-failed',
-      filePath: file,
-    })
-  } catch {
-    // Never mask the original module load error.
-  }
+  if (!process.connected) return
+
+  process.send?.({
+    type: 'bun-hmr:child:module-load-failed',
+    filePath: file,
+  })
 }
 
 function reportImport(importer: string, dependency: string): void {
