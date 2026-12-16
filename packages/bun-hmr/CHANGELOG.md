@@ -1,1 +1,3 @@
-## Unreleased
+# `bun-hmr` CHANGELOG
+
+This is the changelog for [`bun-hmr`](https://github.com/remix-run/remix/tree/main/packages/bun-hmr). It follows [semantic versioning](https://semver.org/).

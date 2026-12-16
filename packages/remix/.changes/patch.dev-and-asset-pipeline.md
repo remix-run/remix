@@ -1,0 +1,8 @@
+Development and asset pipeline improvements in `remix/assets`, `remix/component-hmr`, `remix/node-hmr`, and `remix/node-tsx`:
+
+- `remix/assets` no longer rejects project files when the path to `rootDir` contains glob characters such as parentheses (for example `app (copy)`), and rewrites every occurrence when a stylesheet repeats the same `url()` or `@import` instead of leaving internal placeholders after the first match.
+- `remix/component-hmr` supports HMR for arrow-function components and `clientEntry()` setups, and leaves non-component PascalCase exports (such as `async` or generator functions, helpers returning non-render values, and `clientEntry()` functions without a top-level return) untouched while tracking them for boundary invalidation.
+- `remix/node-hmr` restarts and shuts down cleanly without hanging when child servers close handles on `SIGINT` or `SIGTERM` instead of calling `process.exit()`, and detects recovery edits in nested subdirectories after a startup or restart module load failure.
+- `remix/node-tsx` fixes CommonJS `.ts` files with type-only `import type` or `export type` declarations failing to load on Node.js 24.
+
+See the [`@remix-run/assets`](https://github.com/remix-run/remix/blob/main/packages/assets/CHANGELOG.md), [`@remix-run/component-hmr`](https://github.com/remix-run/remix/blob/main/packages/component-hmr/CHANGELOG.md), [`@remix-run/node-hmr`](https://github.com/remix-run/remix/blob/main/packages/node-hmr/CHANGELOG.md), and [`@remix-run/node-tsx`](https://github.com/remix-run/remix/blob/main/packages/node-tsx/CHANGELOG.md) changelogs for details.
