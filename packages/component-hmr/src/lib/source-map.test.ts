@@ -625,6 +625,87 @@ export function Badge(name: string) {
     assert.equal(server.transformed, false)
     assert.equal(server.map, null)
   })
+
+  it('maps browser arrow components with block and concise bodies without mapping scaffolding', () => {
+    let source = `import { clientEntry } from '@remix-run/component'
+export const Counter = clientEntry(import.meta.url, (
+  handle = 'ARROW_BLOCK_PARAM'
+) => {
+  let value = 'ARROW_SETUP_VALUE'
+  return () => <output>{value + 'ARROW_BLOCK_RENDER'}</output>
+})
+export const Badge = (
+  handle = 'ARROW_CONCISE_PARAM',
+  prefix = 'ARROW_PREFIX'
+) => () => <output>{prefix + 'ARROW_CONCISE_RENDER'}</output>
+console.log('AFTER_ARROWS')`
+    let result = transformComponentsForBrowser(source, browserOptions)
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_BLOCK_PARAM')
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_SETUP_VALUE')
+    assertMapped(result, source, browserOptions.moduleUrl, 'value +')
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_BLOCK_RENDER')
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_CONCISE_PARAM')
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_PREFIX')
+    assertMapped(result, source, browserOptions.moduleUrl, 'prefix +')
+    assertMapped(result, source, browserOptions.moduleUrl, 'ARROW_CONCISE_RENDER')
+    assertMapped(result, source, browserOptions.moduleUrl, 'AFTER_ARROWS')
+    assertPosition(result, 'let __remixComponentHmrImpl_Counter__', {
+      source: null,
+      line: null,
+      column: null,
+    })
+    assertPosition(result, '__remixComponentHmrArgs__', {
+      source: null,
+      line: null,
+      column: null,
+    })
+    assertPosition(result, 'let __remixComponentHmrImpl_Badge__', {
+      source: null,
+      line: null,
+      column: null,
+    })
+    assertPosition(result, 'getComponentHandleForHmr', {
+      source: null,
+      line: null,
+      column: null,
+    })
+  })
+
+  it('maps server arrow components with block and concise bodies without mapping scaffolding', () => {
+    let source = `import { clientEntry } from '@remix-run/component'
+export const Counter = clientEntry(import.meta.url, (
+  handle = 'SERVER_ARROW_BLOCK_PARAM'
+) => {
+  let value = 'SERVER_ARROW_SETUP'
+  return () => <output>{value + 'SERVER_ARROW_BLOCK_RENDER'}</output>
+})
+export const Badge = (
+  handle = 'SERVER_ARROW_CONCISE_PARAM'
+) => () => 'SERVER_ARROW_CONCISE_RENDER'
+console.log('SERVER_AFTER_ARROWS')`
+    let result = transformComponentsForServer(source, serverOptions)
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ARROW_BLOCK_PARAM')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ARROW_SETUP')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ARROW_BLOCK_RENDER')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ARROW_CONCISE_PARAM')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_ARROW_CONCISE_RENDER')
+    assertMapped(result, source, serverOptions.moduleUrl, 'SERVER_AFTER_ARROWS')
+    assertPosition(result, 'let __remixComponentHmrImpl_Counter__', {
+      source: null,
+      line: null,
+      column: null,
+    })
+    assertPosition(result, 'let __remixComponentHmrImpl_Badge__', {
+      source: null,
+      line: null,
+      column: null,
+    })
+    assertPosition(result, 'getCurrentComponentForHmr', {
+      source: null,
+      line: null,
+      column: null,
+    })
+  })
 })
 
 function assertMapped(
