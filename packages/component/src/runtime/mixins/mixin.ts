@@ -1,8 +1,10 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
+  flattenMixInput,
   sharedAbortError,
   invariant,
+  isMixable,
   isMixinDescriptor,
   isRemixElement,
   jsx,
@@ -11,6 +13,7 @@ import {
   type ElementProps,
   type Key,
   type RemixElement,
+  type toMixin,
   type TypedEventTarget,
 } from '../vnode.ts'
 import {
@@ -51,7 +54,7 @@ export type MixinProps<
   node extends EventTarget = Element,
   props extends ElementProps = ElementProps,
 > = Omit<props, 'children' | 'innerHTML' | 'srcDoc' | 'srcdoc' | 'outerHTML' | 'mix'> & {
-  mix?: MixValue<node, props>
+  mix?: MixInput<node, props>
 }
 
 /**
@@ -263,13 +266,29 @@ type MixinInputDescriptor<
 }
 
 /**
+ * An object that provides one or more mixins through the {@link toMixin} protocol.
+ */
+export interface Mixable<
+  in node extends EventTarget = Element,
+  props extends ElementProps = ElementProps,
+> {
+  /** Returns the mixin input to apply when this object is passed to a host's `mix` prop. */
+  [toMixin](): MixInput<node, props>
+}
+
+type MixEntry<node extends EventTarget = Element, props extends ElementProps = ElementProps> =
+  | MixinInputDescriptor<node, props>
+  | Mixable<node, props>
+
+/**
  * Accepted authoring shape for the `mix` prop on host elements.
- * Nested arrays are flattened and falsy entries are ignored, allowing conditional mixins.
+ * Nested arrays are flattened, falsy entries are ignored, and objects implementing
+ * {@link Mixable} via `[toMixin]()` are resolved automatically.
  */
 export type MixInput<
   node extends EventTarget = Element,
   props extends ElementProps = ElementProps,
-> = NestedMixValue<MixinInputDescriptor<node, props>>
+> = NestedMixValue<MixEntry<node, props>>
 
 /**
  * Descriptor or flat descriptor array after nested and conditional mixin inputs are normalized.
@@ -1398,12 +1417,12 @@ export function composeMixedProps(
 
   // Fast path: single mixin (JSX normalizes single mixes to a 1-element array).
   let isArr = Array.isArray(rawMix)
-  let single = isArr
-    ? rawMix.length === 1
-      ? (rawMix[0] as MixDescriptor | undefined)
+  let candidate = isArr ? (rawMix.length === 1 ? rawMix[0] : undefined) : rawMix
+  let single =
+    candidate && !Array.isArray(candidate) && !isMixable(candidate)
+      ? (candidate as MixDescriptor)
       : undefined
-    : (rawMix as MixDescriptor)
-  if (isArr && rawMix.length === 1 && !single) return props
+  if (isArr && rawMix.length === 1 && !candidate) return props
 
   let descriptors: MixDescriptor[]
   let descriptorsCopied = true
@@ -1446,9 +1465,7 @@ export function composeMixedProps(
         descriptors = descriptors.slice()
         descriptorsCopied = true
       }
-      let previousLength = descriptors.length
       if (!appendMixDescriptors(result, descriptors)) {
-        descriptors.length = previousLength
         console.error(new Error('mixins must return a remix element'))
       }
       continue
@@ -1527,16 +1544,21 @@ function resolveMixDescriptors(props: ElementProps): MixDescriptor[] {
   let mix = props.mix
   if (!mix) return []
   if (Array.isArray(mix)) {
-    let allTruthy = true
+    let allFlat = true
     for (let i = 0; i < mix.length; i++) {
-      if (!mix[i]) {
-        allTruthy = false
+      let item = mix[i]
+      if (!item || Array.isArray(item) || isMixable(item)) {
+        allFlat = false
         break
       }
     }
-    return allTruthy ? (mix as MixDescriptor[]) : (mix.filter(Boolean) as MixDescriptor[])
+    if (allFlat) return mix as MixDescriptor[]
+  } else if (!isMixable(mix)) {
+    return [mix] as MixDescriptor[]
   }
-  return [mix] as MixDescriptor[]
+  let output: MixDescriptor[] = []
+  flattenMixInput(mix, output)
+  return output
 }
 
 function withoutMix(props: ElementProps): ElementProps {
@@ -1566,14 +1588,13 @@ function isMixinElementFunction(
 }
 
 function appendMixDescriptors(value: unknown, output: MixDescriptor[]): boolean {
-  if (!value) return true
-  if (Array.isArray(value)) {
-    for (let item of value) {
-      if (!appendMixDescriptors(item, output)) return false
+  let start = output.length
+  flattenMixInput(value, output)
+  for (let i = start; i < output.length; i++) {
+    if (!isMixinDescriptor(output[i])) {
+      output.length = start
+      return false
     }
-    return true
   }
-  if (!isMixinDescriptor(value)) return false
-  output.push(value)
   return true
 }
