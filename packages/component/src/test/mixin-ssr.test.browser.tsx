@@ -1,6 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { createMixin, createRoot, on, ref, toMixin } from '../index.ts'
+import { createMixin, createRoot, css, on, ref, toMixin } from '../index.ts'
 import type { ElementProps, Mixable, MixinHandle, MixinOptions } from '../index.ts'
 import { renderToString } from '../server/stream.ts'
 import { invariant } from '../runtime/vnode.ts'
@@ -260,5 +260,26 @@ describe('createMixin server rendering options', () => {
     } finally {
       root.dispose()
     }
+  })
+
+  it('handles Mixable returning css() and browser-only/empty mixins during SSR', async () => {
+    let styledPart: Mixable<HTMLDivElement> = {
+      [toMixin]() {
+        return css({ color: 'red' })
+      },
+    }
+    let emptyPart: Mixable<HTMLDivElement> = {
+      [toMixin]() {
+        return [false, ref(() => {})]
+      },
+    }
+
+    let styledHtml = await renderToString(<div mix={styledPart}>Styled</div>)
+    expect(styledHtml).toContain('class="rmxc-')
+    expect(styledHtml).toContain('color: red;')
+    expect(styledHtml).not.toContain('mix=')
+
+    let emptyHtml = await renderToString(<div mix={emptyPart}>Plain</div>)
+    expect(emptyHtml).toBe('<div>Plain</div>')
   })
 })

@@ -124,11 +124,12 @@ export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
 export const DIRECT_CSS = Symbol.for('remix.directCss')
 /**
- * Symbol implementing the mixin protocol. Objects with a `[toMixin]()` method can be passed
- * directly to a host element's `mix` prop or returned from another mixin.
+ * Well-known symbol (`Symbol.for('remix.toMixin')`) for the mixin protocol. Objects with a
+ * `[toMixin]()` method can be passed directly to a host element's `mix` prop or returned from
+ * another mixin.
  */
 export const toMixin: unique symbol = Symbol.for('remix.toMixin') as never
-export const MAX_MIX_PROTOCOL_DEPTH = 32
+const MAX_MIX_PROTOCOL_DEPTH = 32
 export let defaultMixinDriver: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
@@ -152,8 +153,8 @@ export function isMixable(value: unknown): value is { [toMixin](): unknown } {
   return (
     typeof value === 'object' &&
     value !== null &&
-    !isRemixElement(value) &&
-    typeof (value as { [toMixin]?: unknown })[toMixin] === 'function'
+    typeof (value as { [toMixin]?: unknown })[toMixin] === 'function' &&
+    !isRemixElement(value)
   )
 }
 
@@ -182,7 +183,7 @@ const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
 // Initialized at module scope so its stack never retains a teardown call frame.
 export const sharedAbortError = new DOMException('', 'AbortError')
 
-function flattenMixInput(value: unknown, output: unknown[], depth = 0): void {
+export function flattenMixInput(value: unknown, output: unknown[], depth = 0): void {
   if (!value) return
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {

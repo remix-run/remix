@@ -1858,6 +1858,193 @@ describe('vnode mixins', () => {
     root.dispose()
   })
 
+  it('backs toMixin with Symbol.for(remix.toMixin)', () => {
+    expect(toMixin).toBe(Symbol.for('remix.toMixin'))
+
+    let clicks = 0
+    let foreignPart = {
+      [Symbol.for('remix.toMixin')]() {
+        return on<HTMLButtonElement>('click', () => {
+          clicks++
+        })
+      },
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(createElement('button', { mix: foreignPart }, 'Go'))
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+      button.click()
+      expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('supports direct on() and css() fast paths via Mixable', () => {
+    let clicks = 0
+    let enabled = true
+    let eventOnly: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return (
+          enabled &&
+          on('click', () => {
+            clicks++
+          })
+        )
+      },
+    }
+    let styleOnly: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return css({ color: 'rgb(1, 2, 3)' })
+      },
+    }
+    let bothDirect: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return [
+          on('click', () => {
+            clicks += 10
+          }),
+          css({ backgroundColor: 'rgb(4, 5, 6)' }),
+        ]
+      },
+    }
+
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    try {
+      root.render(
+        <div>
+          <button id="ev" mix={eventOnly} />
+          <button id="css" mix={styleOnly} />
+          <button id="both" mix={bothDirect} />
+        </div>,
+      )
+      root.flush()
+
+      let evBtn = container.querySelector<HTMLButtonElement>('#ev')
+      let cssBtn = container.querySelector<HTMLButtonElement>('#css')
+      let bothBtn = container.querySelector<HTMLButtonElement>('#both')
+      invariant(evBtn && cssBtn && bothBtn)
+
+      evBtn.click()
+      bothBtn.click()
+      expect(clicks).toBe(11)
+      expect(getComputedStyle(cssBtn).color).toBe('rgb(1, 2, 3)')
+      expect(getComputedStyle(bothBtn).backgroundColor).toBe('rgb(4, 5, 6)')
+
+      enabled = false
+      root.render(
+        <div>
+          <button id="ev" mix={eventOnly} />
+          <button id="css" mix={styleOnly} />
+          <button id="both" mix={bothDirect} />
+        </div>,
+      )
+      root.flush()
+
+      evBtn.click()
+      expect(clicks).toBe(11)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+
+  it('preserves mixin slot identity across re-renders and cleans up when Mixable returns falsy', () => {
+    let inserts = 0
+    let removes = 0
+    let withLabel = createMixin<HTMLElement, [label: string]>((handle) => {
+      handle.addEventListener('insert', () => {
+        inserts++
+      })
+      handle.addEventListener('remove', () => {
+        removes++
+      })
+      return (label, props) => <handle.element {...props} data-label={label} />
+    })
+
+    class StatefulPart implements Mixable<HTMLElement> {
+      label: string
+      active = true
+
+      constructor(label: string) {
+        this.label = label
+      }
+
+      [toMixin](): MixInput<HTMLElement> {
+        return this.active && withLabel(this.label)
+      }
+    }
+
+    let part = new StatefulPart('first')
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(<div mix={part} />)
+      root.flush()
+      let div = container.querySelector('div')
+      invariant(div)
+      expect(div.getAttribute('data-label')).toBe('first')
+      expect(inserts).toBe(1)
+      expect(removes).toBe(0)
+
+      part.label = 'second'
+      root.render(<div mix={part} />)
+      root.flush()
+      expect(div.getAttribute('data-label')).toBe('second')
+      expect(inserts).toBe(1)
+      expect(removes).toBe(0)
+
+      part.active = false
+      root.render(<div mix={part} />)
+      root.flush()
+      expect(div.hasAttribute('data-label')).toBe(false)
+      expect(removes).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('resolves Mixable once when forwarded through a component mix prop', () => {
+    let calls = 0
+    let withAttr = createMixin<HTMLButtonElement, [name: string, value: string]>(
+      (handle) => (name, value, props) => <handle.element {...props} {...{ [name]: value }} />,
+    )
+
+    function ActionButton(handle: Handle<Props<'button'>>) {
+      return () => {
+        let { mix, ...props } = handle.props
+        return <button {...props} mix={[withAttr('data-local', '1'), mix]} />
+      }
+    }
+
+    let part: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        calls++
+        return withAttr('data-part', '2')
+      },
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(<ActionButton mix={part}>Save</ActionButton>)
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+      expect(button.getAttribute('data-local')).toBe('1')
+      expect(button.getAttribute('data-part')).toBe('2')
+      expect(calls).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
   it('guards against recursive Mixable cycles and rejects invalid protocol returns', (t) => {
     let cyclic: Mixable<HTMLElement> = {
       [toMixin]() {
@@ -1873,16 +2060,46 @@ describe('vnode mixins', () => {
     }
     let container = document.createElement('div')
     let root = createRoot(container)
-    expect(() => {
-      root.render(createElement('div', { mix: bad }))
-      root.flush()
-    }).toThrow('Invalid mix prop')
+    try {
+      expect(() => {
+        root.render(createElement('div', { mix: bad }))
+        root.flush()
+      }).toThrow('Invalid mix prop')
 
-    let errors = t.mock.method(console, 'error', () => {})
-    let cyclicWrapper = createMixin<HTMLElement>(() => () => cyclic)
-    root.render(<div mix={cyclicWrapper()} />)
-    root.flush()
-    expect(errors).toHaveBeenCalledTimes(1)
-    root.dispose()
+      let rootErrors: unknown[] = []
+      root.addEventListener('error', (event) => {
+        rootErrors.push((event as ErrorEvent).error)
+      })
+      let cyclicWrapper = createMixin<HTMLElement>(() => () => cyclic)
+      root.render(<div mix={cyclicWrapper()} />)
+      root.flush()
+      expect(rootErrors).toHaveLength(1)
+      invariant(rootErrors[0] instanceof Error)
+      expect(rootErrors[0].message).toContain('Mixin protocol exceeded maximum depth')
+
+      let withAttr = createMixin<HTMLElement>((handle) => (props) => (
+        <handle.element {...props} data-rolled-back="no" />
+      ))
+      let errors = t.mock.method(console, 'error', () => {})
+      let badWrapper = createMixin<HTMLElement>(() => () => [withAttr(), bad as never])
+      root.render(<div mix={badWrapper()} />)
+      root.flush()
+      let div = container.querySelector('div')
+      invariant(div)
+      expect(div.hasAttribute('data-rolled-back')).toBe(false)
+      expect(errors).toHaveBeenCalledTimes(1)
+
+      let elementWithProtocol = Object.assign(<span />, {
+        [toMixin]() {
+          return withAttr()
+        },
+      })
+      expect(() => {
+        root.render(createElement('div', { mix: elementWithProtocol }))
+        root.flush()
+      }).toThrow('Invalid mix prop')
+    } finally {
+      root.dispose()
+    }
   })
 })

@@ -156,15 +156,34 @@ describe('jsx', () => {
           return anyElement()
         },
       }
+      let structuralPart = {
+        [toMixin]() {
+          return ref((_node: Element) => {})
+        },
+      }
 
-      let okButton = <button mix={[genericPart, buttonPart]}>Click</button>
-      let okDiv = <div mix={genericPart} />
+      function Button(handle: Handle<Props<'button'>>) {
+        return () => {
+          let { mix, ...props } = handle.props
+          return <button {...props} mix={[buttonOnly(), mix]} />
+        }
+      }
+
+      let okButton = <button mix={[genericPart, buttonPart, structuralPart]}>Click</button>
+      let okDiv = <div mix={[genericPart, structuralPart]} />
+      let okSvg = <svg mix={structuralPart} />
+      let okComponent = <Button mix={buttonPart}>Save</Button>
       // @ts-expect-error buttonPart requires an HTMLButtonElement host
       let badDiv = <div mix={buttonPart} />
+      // @ts-expect-error genericPart requires an HTMLElement host, not SVGElement
+      let badSvg = <svg mix={genericPart} />
 
-      expect(okButton.props.mix).toHaveLength(2)
-      expect(okDiv.props.mix).toHaveLength(1)
+      expect(okButton.props.mix).toHaveLength(3)
+      expect(okDiv.props.mix).toHaveLength(2)
+      expect(okSvg.props.mix).toHaveLength(1)
+      expect(okComponent.props.mix).toHaveLength(1)
       void badDiv
+      void badSvg
     })
 
     it('does not accept children for textarea elements', () => {

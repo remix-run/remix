@@ -1,19 +1,19 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
+  flattenMixInput,
   sharedAbortError,
   invariant,
   isMixable,
   isMixinDescriptor,
   isRemixElement,
   jsx,
-  MAX_MIX_PROTOCOL_DEPTH,
   MIXIN_RUNTIME,
   setDefaultMixinDriver,
-  toMixin,
   type ElementProps,
   type Key,
   type RemixElement,
+  type toMixin,
   type TypedEventTarget,
 } from '../vnode.ts'
 import {
@@ -1465,9 +1465,7 @@ export function composeMixedProps(
         descriptors = descriptors.slice()
         descriptorsCopied = true
       }
-      let previousLength = descriptors.length
       if (!appendMixDescriptors(result, descriptors)) {
-        descriptors.length = previousLength
         console.error(new Error('mixins must return a remix element'))
       }
       continue
@@ -1555,16 +1553,12 @@ function resolveMixDescriptors(props: ElementProps): MixDescriptor[] {
       }
     }
     if (allFlat) return mix as MixDescriptor[]
-    let output: MixDescriptor[] = []
-    appendMixDescriptors(mix, output)
-    return output
+  } else if (!isMixable(mix)) {
+    return [mix] as MixDescriptor[]
   }
-  if (isMixable(mix)) {
-    let output: MixDescriptor[] = []
-    appendMixDescriptors(mix, output)
-    return output
-  }
-  return [mix] as MixDescriptor[]
+  let output: MixDescriptor[] = []
+  flattenMixInput(mix, output)
+  return output
 }
 
 function withoutMix(props: ElementProps): ElementProps {
@@ -1593,19 +1587,14 @@ function isMixinElementFunction(
   return typeof value === 'function' && '__rmxMixinElementType' in value
 }
 
-function appendMixDescriptors(value: unknown, output: MixDescriptor[], depth = 0): boolean {
-  if (!value) return true
-  if (Array.isArray(value)) {
-    for (let item of value) {
-      if (!appendMixDescriptors(item, output, depth)) return false
+function appendMixDescriptors(value: unknown, output: MixDescriptor[]): boolean {
+  let start = output.length
+  flattenMixInput(value, output)
+  for (let i = start; i < output.length; i++) {
+    if (!isMixinDescriptor(output[i])) {
+      output.length = start
+      return false
     }
-    return true
   }
-  if (isMixable(value)) {
-    if (depth >= MAX_MIX_PROTOCOL_DEPTH) return false
-    return appendMixDescriptors(value[toMixin](), output, depth + 1)
-  }
-  if (!isMixinDescriptor(value)) return false
-  output.push(value)
   return true
 }

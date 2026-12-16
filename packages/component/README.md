@@ -942,10 +942,11 @@ Consumers listen for it like any DOM event:
 
 ### Mixin Protocol
 
-Objects that hold state, methods, or child helpers alongside a mixin — such as DOM observers or headless UI parts — can implement the `[toMixin]()` protocol (`Mixable`) so callers can pass them straight to `mix` without unwrapping a descriptor property or mutating a `MixinDescriptor`:
+Objects that hold state, methods, or child helpers alongside a mixin — such as DOM observers or headless UI parts — can implement the `[toMixin]()` protocol (`Mixable`) so callers can pass them directly to `mix`:
 
 ```tsx
-import { ref, toMixin, type Handle, type Mixable } from 'remix/component'
+import { ref, toMixin } from 'remix/component'
+import type { Handle, Mixable } from 'remix/component'
 
 class ElementSize implements Mixable<Element> {
   width = 0
@@ -981,6 +982,7 @@ function Chart(handle: Handle) {
 ```
 
 - `[toMixin]()` may return any `MixInput`: a single descriptor, an array of descriptors, a falsy value to attach nothing, or another `Mixable`.
+- `[toMixin]()` runs each time the element renders, so it can return updated mixins or a falsy value as state changes.
 - `toMixin` is backed by `Symbol.for('remix.toMixin')`, so libraries and apps share the same protocol key across module boundaries.
 
 ## Rendering

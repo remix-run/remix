@@ -1,7 +1,8 @@
-Added the `toMixin` protocol symbol and `Mixable` interface so stateful objects and class instances (such as DOM observers or headless UI parts) can be passed directly to a host element's `mix` prop or returned from another mixin without mutating `MixinDescriptor` objects.
+Added the `toMixin` protocol symbol and `Mixable` interface so stateful objects and class instances (such as DOM observers or headless UI parts) can be passed directly to a host element's `mix` prop or returned from another mixin.
 
 ```tsx
-import { ref, toMixin, type Handle, type Mixable } from 'remix/component'
+import { ref, toMixin } from 'remix/component'
+import type { Handle, Mixable } from 'remix/component'
 
 class ElementSize implements Mixable<Element> {
   width = 0
