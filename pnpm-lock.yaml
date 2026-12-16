@@ -6,6 +6,9 @@ settings:
 
 catalogs:
   default:
+    '@types/bun':
+      specifier: 1.4.5
+      version: 1.4.5
     '@types/hast':
       specifier: 3.0.5
       version: 3.0.5
@@ -670,7 +673,7 @@ importers:
         specifier: workspace:^
         version: link:../test
       '@types/bun':
-        specifier: 1.4.5
+        specifier: 'catalog:'
         version: 1.4.5
       '@types/node':
         specifier: 'catalog:'
@@ -1350,7 +1353,7 @@ importers:
         version: link:../../../session-middleware
     devDependencies:
       '@types/bun':
-        specifier: 1.4.5
+        specifier: 'catalog:'
         version: 1.4.5
       typescript:
         specifier: 'catalog:'
@@ -1723,7 +1726,7 @@ importers:
         version: 0.2.5
     devDependencies:
       '@types/bun':
-        specifier: 1.4.5
+        specifier: 'catalog:'
         version: 1.4.5
       '@types/busboy':
         specifier: ^1.5.4
@@ -1739,7 +1742,7 @@ importers:
         version: 0.2.5
     devDependencies:
       '@types/bun':
-        specifier: 1.4.5
+        specifier: 'catalog:'
         version: 1.4.5
       '@types/tmp':
         specifier: ^0.2.6

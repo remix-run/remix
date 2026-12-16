@@ -70,7 +70,7 @@
     "@remix-run/test": "workspace:^",
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "@types/bun": "1.4.5"
+    "@types/bun": "catalog:"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-type-only-exports.ts .",
