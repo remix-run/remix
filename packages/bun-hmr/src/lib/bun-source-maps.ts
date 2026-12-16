@@ -2,14 +2,39 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAbsolute } from 'node:path'
 import { SourceMapConsumer } from 'source-map-js/source-map.js'
 
+const inlineSourceMapRE =
+  /\/[/\*]# sourceMappingURL=data:application\/json(?:;charset=[\w-]+)?;base64,([A-Za-z0-9+/=]+)(?: \*\/)?\s*$/
+
+interface SourceMapEntry {
+  file: string
+  consumers?: SourceMapConsumer[]
+  getRewriteMap?: () => string
+  transformMap?: string | null
+}
+
 export function installBunSourceMapSupport(): (
   id: string,
   file: string,
-  rewriteMap: string,
-  source: string,
+  getRewriteMap: () => string,
+  transformMap: string | null,
 ) => void {
-  let maps = new Map<string, { file: string; consumers: SourceMapConsumer[] }>()
+  let maps = new Map<string, SourceMapEntry>()
   let prepareStackTrace = Error.prepareStackTrace
+
+  function getConsumers(entry: SourceMapEntry): SourceMapConsumer[] {
+    if (entry.consumers !== undefined) return entry.consumers
+    let consumers: SourceMapConsumer[] = []
+    if (entry.getRewriteMap !== undefined) {
+      consumers.push(new SourceMapConsumer(JSON.parse(entry.getRewriteMap())))
+    }
+    if (entry.transformMap) {
+      consumers.push(new SourceMapConsumer(JSON.parse(entry.transformMap)))
+    }
+    entry.consumers = consumers
+    entry.getRewriteMap = undefined
+    entry.transformMap = undefined
+    return consumers
+  }
 
   Error.prepareStackTrace = (error, frames) => {
     let mapped = frames.map((frame) => {
@@ -26,7 +51,7 @@ export function installBunSourceMapSupport(): (
       if (locationIndex !== -1) column = parseInt(text.slice(locationIndex + prefix.length), 10)
       let location = `${file}:${line}:${column}`
       let source = entry.file
-      for (let consumer of entry.consumers) {
+      for (let consumer of getConsumers(entry)) {
         let original = consumer.originalPositionFor({ line, column: column - 1 })
         if (original.source === null || original.line === null || original.column === null) {
           return frame
@@ -58,18 +83,15 @@ export function installBunSourceMapSupport(): (
     return `${Error.prototype.toString.call(error)}${mapped.map((frame) => `\n    at ${frame}`).join('')}`
   }
 
-  return (id, file, rewriteMap, source) => {
-    let consumers = [new SourceMapConsumer(JSON.parse(rewriteMap))]
-    let inlineMap =
-      /\/[/\*]# sourceMappingURL=data:application\/json(?:;charset=[\w-]+)?;base64,([A-Za-z0-9+/=]+)(?: \*\/)?\s*$/.exec(
-        source,
-      )
-    if (inlineMap) {
-      consumers.push(
-        new SourceMapConsumer(JSON.parse(Buffer.from(inlineMap[1], 'base64').toString('utf8'))),
-      )
-    }
+  return (id, file, getRewriteMap, transformMap) => {
     // Old closures can still throw after an update, so retain the map for each module version.
-    maps.set(id, { file, consumers })
+    maps.set(id, { file, getRewriteMap, transformMap })
   }
+}
+
+export function extractInlineSourceMap(source: string): string | null {
+  if (!source.includes('sourceMappingURL=')) return null
+  let match = inlineSourceMapRE.exec(source)
+  if (!match) return null
+  return Buffer.from(match[1], 'base64').toString('utf8')
 }

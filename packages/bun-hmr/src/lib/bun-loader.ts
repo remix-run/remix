@@ -12,7 +12,7 @@ import type { Node, Program } from 'oxc-parser'
 import { analyzeBunHmrSource } from './hmr-analysis.ts'
 import { getModuleFormat } from './module-format.ts'
 import { getBunHmrRuntime } from './runtime.ts'
-import { installBunSourceMapSupport } from './bun-source-maps.ts'
+import { extractInlineSourceMap, installBunSourceMapSupport } from './bun-source-maps.ts'
 
 import type { HmrTransform } from './transforms.ts'
 
@@ -116,9 +116,7 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
     let original = await readFile(file, 'utf8')
     let result = await options.transform?.(original, { moduleUrl: pathToFileURL(file).href })
     let source = (result?.code ?? original).replace(/^#![^\n]*/, '')
-    if (result?.map) {
-      source += `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(result.map).toString('base64')}`
-    }
+    let transformMap = result?.map ?? extractInlineSourceMap(source)
     let parsed = parseSync(file, source, { sourceType: 'module' })
     if (parsed.errors.length > 0) throw new SyntaxError(`${file}: ${parsed.errors[0].message}`)
     let analysis = analyzeBunHmrSource(file, source, { language: 'tsx' })
@@ -175,8 +173,8 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
     registerSourceMap(
       id,
       file,
-      edited.generateMap({ source: file, hires: true }).toString(),
-      source,
+      () => edited.generateMap({ source: file, hires: true }).toString(),
+      transformMap,
     )
     return edited.toString()
   }
