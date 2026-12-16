@@ -183,7 +183,7 @@
 
   ::view-transition-old(record-store-page) {
     animation-name: record-store-page-fade-out;
-    animation-duration: 150ms;
+    animation-duration: 100ms;
     animation-timing-function: ease-in;
     animation-fill-mode: both;
     mix-blend-mode: normal;
@@ -193,7 +193,7 @@
     animation-name: record-store-page-fade-in;
     animation-duration: 150ms;
     /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
-    animation-delay: 150ms;
+    animation-delay: 100ms;
     animation-timing-function: ease-out;
     animation-fill-mode: both;
     mix-blend-mode: normal;
