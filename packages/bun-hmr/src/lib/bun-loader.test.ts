@@ -10,48 +10,26 @@ import { describe, it } from '@remix-run/test'
 import { createBunModuleLoader } from './bun-loader.ts'
 
 describe('createBunModuleLoader', () => {
-  it('loads CommonJS dependencies inside module packages without transforming them', async () => {
-    assert.deepEqual(await loadFixture('module.exports = { answer: 42 }', 'js'), {
-      answer: 42,
-      transformed: false,
-    })
-  })
+  it('skips transforms for CommonJS modules and transforms ES modules regardless of extension', async () => {
+    let cjsCases: Array<[string, string, boolean?]> = [
+      ['module.exports = { answer: 42 }', 'js'],
+      ['module.exports = { answer: 42 }', 'mjs'],
+      ["import type { Stats } from 'node:fs'; module.exports = { answer: 42 }", 'ts'],
+      ['export = { answer: 42 }', 'ts'],
+      ['module.exports = { answer: 42 }', 'ts', true],
+    ]
 
-  it('loads CommonJS dependencies with mjs extensions without transforming them', async () => {
-    assert.deepEqual(await loadFixture('module.exports = { answer: 42 }', 'mjs'), {
-      answer: 42,
-      transformed: false,
-    })
-  })
+    for (let [source, extension, isEntry] of cjsCases) {
+      assert.deepEqual(
+        await loadFixture(source, extension, isEntry),
+        { answer: 42, transformed: false },
+        `${extension}: ${source}`,
+      )
+    }
 
-  it('loads CommonJS dependencies with type-only imports without transforming them', async () => {
-    assert.deepEqual(
-      await loadFixture(
-        "import type { Stats } from 'node:fs'; module.exports = { answer: 42 }",
-        'ts',
-      ),
-      { answer: 42, transformed: false },
-    )
-  })
-
-  it('loads TypeScript export assignments without transforming them', async () => {
-    assert.deepEqual(await loadFixture('export = { answer: 42 }', 'ts'), {
-      answer: 42,
-      transformed: false,
-    })
-  })
-
-  it('transforms ES modules even with CommonJS extensions', async () => {
     assert.deepEqual(await loadFixture('export const answer = 42', 'cjs'), {
       answer: 42,
       transformed: true,
-    })
-  })
-
-  it('loads CommonJS entry points without transforming them', async () => {
-    assert.deepEqual(await loadFixture('module.exports = { answer: 42 }', 'ts', true), {
-      answer: 42,
-      transformed: false,
     })
   })
 

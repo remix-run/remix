@@ -18,13 +18,21 @@ import {
 } from './runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url))
-const isBun = Boolean(process.versions.bun)
 const isWindows = process.platform === 'win32'
 // Failure bounds for awaited signals. Tests resolve as soon as the signal arrives.
 const failureTimeout = 5_000
 const fixtureServerReadyTimeout = isWindows ? 15_000 : failureTimeout
 
 describe('bun-hmr', () => {
+  it('validates browserHmrChannel.port before starting', () => {
+    for (let port of [-1, 65_536, 1.5]) {
+      assert.throws(() => run('server.ts', { browserHmrChannel: { port } }), {
+        name: 'TypeError',
+        message: `Invalid browser HMR channel port: ${port}`,
+      })
+    }
+  })
+
   it('stops the fixture child server during cleanup', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
@@ -82,11 +90,8 @@ describe('bun-hmr', () => {
     }
   })
 
-  it(
-    'preserves canonical import.meta properties and built-in resolution',
-    { skip: !isBun },
-    async () => {
-      let getMetaMessageSource = (version: number) => `
+  it('preserves canonical import.meta properties and built-in resolution', async () => {
+    let getMetaMessageSource = (version: number) => `
         let current = ${version}
         export function getMessage() {
           return JSON.stringify({
@@ -119,45 +124,44 @@ describe('bun-hmr', () => {
           })
         }
       `
-      await using fixture = await createFixture({
-        'server.ts': getServerSource('./message.ts', 'getMessage()'),
-        'message.ts': getMetaMessageSource(1),
-        'sub/target.ts': 'export const ok = true\n',
-      })
-      let server = startFixtureServer(fixture.path)
-      let messagePath = path.join(fixture.path, 'message.ts')
-      let targetPath = path.join(fixture.path, 'sub/target.ts')
-      let expected = (version: number) => ({
-        version,
-        builtin: 'node:fs',
-        builtinSync: 'node:fs',
-        resolvedRelative: pathToFileURL(targetPath).href,
-        resolvedWithParent: pathToFileURL(targetPath).href,
-        resolvedSyncRelative: targetPath,
-        resolvedSyncWithParent: targetPath,
-        url: pathToFileURL(messagePath).href,
-        path: messagePath,
-        file: 'message.ts',
-        filename: messagePath,
-        dir: fixture.path,
-        dirname: fixture.path,
-        envMatchesProcessEnv: true,
-        main: false,
-      })
-      try {
-        let ready = await server.waitForReady(0)
-        assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(1))
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./message.ts', 'getMessage()'),
+      'message.ts': getMetaMessageSource(1),
+      'sub/target.ts': 'export const ok = true\n',
+    })
+    let server = startFixtureServer(fixture.path)
+    let messagePath = path.join(fixture.path, 'message.ts')
+    let targetPath = path.join(fixture.path, 'sub/target.ts')
+    let expected = (version: number) => ({
+      version,
+      builtin: 'node:fs',
+      builtinSync: 'node:fs',
+      resolvedRelative: pathToFileURL(targetPath).href,
+      resolvedWithParent: pathToFileURL(targetPath).href,
+      resolvedSyncRelative: targetPath,
+      resolvedSyncWithParent: targetPath,
+      url: pathToFileURL(messagePath).href,
+      path: messagePath,
+      file: 'message.ts',
+      filename: messagePath,
+      dir: fixture.path,
+      dirname: fixture.path,
+      envMatchesProcessEnv: true,
+      main: false,
+    })
+    try {
+      let ready = await server.waitForReady(0)
+      assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(1))
 
-        await writeFileAtomically(messagePath, getMetaMessageSource(2))
-        await waitForHotUpdate(server, /message\.ts/)
-        assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(2))
-      } finally {
-        await server.stop()
-      }
-    },
-  )
+      await writeFileAtomically(messagePath, getMetaMessageSource(2))
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.deepEqual(JSON.parse(await fetchText(ready.port)), expected(2))
+    } finally {
+      await server.stop()
+    }
+  })
 
-  it('loads CommonJS dependencies published as .js and restarts when they change', async () => {
+  it('loads CommonJS package dependencies and restarts when direct or transitive files change', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
       'message.ts': `import readMessage from 'fixture-commonjs'
@@ -174,41 +178,24 @@ describe('bun-hmr', () => {
     try {
       let ready = await server.waitForReady(0)
       assert.equal(await fetchText(ready.port), 'one')
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'node_modules/fixture-commonjs/index.js'),
-        `module.exports = function readMessage() { return 'two' }`,
-      )
-      let replacement = await server.waitForReady(1)
-      assert.notEqual(replacement.pid, ready.pid)
-      assert.equal(await fetchText(replacement.port), 'two')
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts when a transitive CommonJS package dependency changes', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('fixture-message', 'getMessage()'),
-      'node_modules/fixture-message/package.json': JSON.stringify({ main: 'index.cjs' }),
-      'node_modules/fixture-message/index.cjs': `module.exports = require('./message.cjs')`,
-      'node_modules/fixture-message/message.cjs': `exports.getMessage = () => 'one'`,
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
       await server.waitForRunnerReady()
 
       await writeFileAtomically(
-        path.join(fixture.path, 'node_modules/fixture-message/message.cjs'),
-        `exports.getMessage = () => 'two'`,
+        path.join(fixture.path, 'node_modules/fixture-commonjs/message.js'),
+        `module.exports = 'two'`,
       )
+      let firstRestart = await server.waitForReady(1)
+      assert.notEqual(firstRestart.pid, ready.pid)
+      assert.equal(await fetchText(firstRestart.port), 'two')
+      await server.waitForRunnerReady()
 
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), 'two')
+      await writeFileAtomically(
+        path.join(fixture.path, 'node_modules/fixture-commonjs/index.js'),
+        `module.exports = function readMessage() { return 'three' }`,
+      )
+      let secondRestart = await server.waitForReady(2)
+      assert.notEqual(secondRestart.pid, firstRestart.pid)
+      assert.equal(await fetchText(secondRestart.port), 'three')
     } finally {
       await server.stop()
     }
@@ -408,226 +395,152 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('restarts when JSON required by CommonJS changes', async () => {
+  it('restarts when imported or required JSON files change', async () => {
     await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.cjs', 'getMessage()'),
-      'message.cjs': `const data = require('./data.json'); exports.getMessage = () => data.message`,
-      'data.json': JSON.stringify({ message: 'one' }),
+      'server.ts': getServerSource('./message.ts', 'getMessage()'),
+      'message.ts': [
+        `import config from './config.json' with { type: 'json' }`,
+        `import { getData } from './reader.cjs'`,
+        `export function getMessage() { return config.message + ':' + getData() }`,
+      ].join('\n'),
+      'reader.cjs': `const data = require('./data.json'); exports.getData = () => data.message`,
+      'config.json': JSON.stringify({ message: 'esm-one' }),
+      'data.json': JSON.stringify({ message: 'cjs-one' }),
     })
     let server = startFixtureServer(fixture.path)
 
     try {
       let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
+      assert.equal(await fetchText(ready.port), 'esm-one:cjs-one')
       await server.waitForRunnerReady()
 
       await writeFileAtomically(
         path.join(fixture.path, 'data.json'),
-        JSON.stringify({ message: 'two' }),
+        JSON.stringify({ message: 'cjs-two' }),
       )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), 'two')
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts when an ESM dependency required by CommonJS changes below an accepting importer', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': [
-        `import dependency from './dependency.cjs'`,
-        `export function getMessage() { return dependency.message }`,
-        `if (import.meta.hot) import.meta.hot.accept()`,
-      ].join('\n'),
-      'dependency.cjs': `module.exports = require('./value.mjs')`,
-      'value.mjs': `export const message = 'one'`,
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
+      let firstRestart = await server.waitForReady(1)
+      assert.notEqual(firstRestart.pid, ready.pid)
+      assert.equal(await fetchText(firstRestart.port), 'esm-one:cjs-two')
       await server.waitForRunnerReady()
 
       await writeFileAtomically(
-        path.join(fixture.path, 'value.mjs'),
-        `export const message = 'two'`,
+        path.join(fixture.path, 'config.json'),
+        JSON.stringify({ message: 'esm-two' }),
       )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), 'two')
+      let secondRestart = await server.waitForReady(2)
+      assert.notEqual(secondRestart.pid, firstRestart.pid)
+      assert.equal(await fetchText(secondRestart.port), 'esm-two:cjs-two')
     } finally {
       await server.stop()
     }
   })
 
-  it('restarts when TypeScript loaded through createRequire changes below an accepting importer', async () => {
+  it('restarts when CommonJS or createRequire dependencies change below an accepting importer', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
       'message.ts': [
         `import { createRequire } from 'node:module'`,
+        `import dependency from './dependency.cjs'`,
         `let require = createRequire(import.meta.url)`,
-        `export let message = require('./value.ts').message`,
-        `export function getMessage() { return message }`,
-        `if (import.meta.hot) import.meta.hot.accept((module) => { message = module.message })`,
+        `let tsValue = require('./value.ts').message`,
+        `export function getMessage() { return dependency.message + ':' + tsValue }`,
+        `if (import.meta.hot) import.meta.hot.accept()`,
       ].join('\n'),
-      'value.ts': `export const message = 'one'`,
+      'dependency.cjs': `module.exports = require('./value.mjs')`,
+      'value.mjs': `export const message = 'mjs-one'`,
+      'value.ts': `export const message = 'ts-one'`,
     })
     let server = startFixtureServer(fixture.path)
 
     try {
       let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
+      assert.equal(await fetchText(ready.port), 'mjs-one:ts-one')
       await server.waitForRunnerReady()
 
-      await writeFileAtomically(path.join(fixture.path, 'value.ts'), `export const message = 'two'`)
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), 'two')
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts when an imported JSON configuration changes', { skip: !isBun }, async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': `import config from './config.json' with { type: 'json' }
-        export function getMessage() { return config.message }`,
-      'config.json': JSON.stringify({ message: 'one' }),
-    })
-    let server = startFixtureServer(fixture.path)
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
       await writeFileAtomically(
-        path.join(fixture.path, 'config.json'),
-        JSON.stringify({ message: 'two' }),
+        path.join(fixture.path, 'value.mjs'),
+        `export const message = 'mjs-two'`,
       )
-      let replacement = await server.waitForReady(1)
-      assert.notEqual(replacement.pid, ready.pid)
-      assert.equal(await fetchText(replacement.port), 'two')
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it(
-    'tracks computed dynamic imports and accepts dependency arrays',
-    { skip: !isBun },
-    async () => {
-      await using fixture = await createFixture({
-        'server.ts': getServerSource('./message.ts', 'getMessage()'),
-        'message.ts': `let specifier = './suffix.ts'
-        let { suffix } = await import(specifier)
-        export function getMessage() { return suffix }
-        import.meta.hot.accept(['./unused.ts', './suffix.ts'], (modules) => {
-          if (modules[0] !== undefined) throw new Error('Unexpected unchanged dependency')
-          suffix = modules[1].suffix
-        })`,
-        'suffix.ts': `export const suffix = 'one'`,
-        'unused.ts': `export const unused = true`,
-      })
-      let server = startFixtureServer(fixture.path)
-      try {
-        let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), 'one')
-        await writeFileAtomically(
-          path.join(fixture.path, 'suffix.ts'),
-          `export const suffix = 'two'`,
-        )
-        await waitForHotUpdate(server, /suffix\.ts/)
-        assert.equal(await fetchText(ready.port), 'two')
-        assert.equal(server.readyCount, 1)
-      } finally {
-        await server.stop()
-      }
-    },
-  )
-
-  it('does not resolve dynamic imports until they execute', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': `export function getMessage() { return 'loaded' }
-        export function loadOptional() { return import('./not-installed.ts') }`,
-    })
-    let server = startFixtureServer(fixture.path)
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'loaded')
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('rejects dynamic import failures through their returned promises', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': `let specifier = './missing-computed.ts'
-        let literal = await import('./missing-literal.ts').catch(() => 'literal fallback')
-        let computed = await import(specifier).catch(() => 'computed fallback')
-        let specifierObject = { toString() { throw new Error('conversion failed') } }
-        let conversion = await import(specifierObject).catch(() => 'conversion fallback')
-        export function getMessage() { return [literal, computed, conversion].join(', ') }`,
-    })
-    let server = startFixtureServer(fixture.path)
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(
-        await fetchText(ready.port),
-        'literal fallback, computed fallback, conversion fallback',
-      )
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('tracks URL-valued dynamic imports across repeated dependency updates', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': `let { suffix } = await import(new URL('./suffix.ts', import.meta.url))
-        export function getMessage() { return suffix }
-        import.meta.hot.accept('./suffix.ts', (module) => { suffix = module.suffix })`,
-      'suffix.ts': `export const suffix = 'one'`,
-    })
-    let server = startFixtureServer(fixture.path)
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
-
-      await writeFileAtomically(path.join(fixture.path, 'suffix.ts'), `export const suffix = 'two'`)
-      await waitForHotUpdate(server, /suffix\.ts/)
-      assert.equal(await fetchText(ready.port), 'two')
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'suffix.ts'),
-        `export const suffix = 'three'`,
-      )
-      await waitForOutput(server, /hmr update suffix\.ts[\s\S]*hmr update suffix\.ts/)
+      let firstRestart = await server.waitForReady(1)
+      assert.notEqual(firstRestart.pid, ready.pid)
+      assert.equal(await fetchText(firstRestart.port), 'mjs-two:ts-one')
       await server.waitForRunnerReady()
-      assert.equal(await fetchText(ready.port), 'three')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'value.ts'),
+        `export const message = 'ts-two'`,
+      )
+      let secondRestart = await server.waitForReady(2)
+      assert.notEqual(secondRestart.pid, firstRestart.pid)
+      assert.equal(await fetchText(secondRestart.port), 'mjs-two:ts-two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('tracks computed and URL-valued dynamic imports across repeated dependency updates', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./message.ts', 'getMessage()'),
+      'message.ts': [
+        `let specifier = './computed.ts'`,
+        `let { value: computed } = await import(specifier)`,
+        `let { value: fromUrl } = await import(new URL('./from-url.ts', import.meta.url))`,
+        `export function getMessage() { return computed + ':' + fromUrl }`,
+        `import.meta.hot.accept(['./unused.ts', './computed.ts'], (modules) => {`,
+        `  if (modules[0] !== undefined) throw new Error('Unexpected unchanged dependency')`,
+        `  computed = modules[1].value`,
+        `})`,
+        `import.meta.hot.accept('./from-url.ts', (module) => { fromUrl = module.value })`,
+      ].join('\n'),
+      'computed.ts': `export const value = 'c1'`,
+      'from-url.ts': `export const value = 'u1'`,
+      'unused.ts': `export const unused = true`,
+    })
+    let server = startFixtureServer(fixture.path)
+    try {
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'c1:u1')
+
+      await writeFileAtomically(path.join(fixture.path, 'computed.ts'), `export const value = 'c2'`)
+      await waitForHotUpdate(server, /computed\.ts/)
+      assert.equal(await fetchText(ready.port), 'c2:u1')
+
+      await writeFileAtomically(path.join(fixture.path, 'from-url.ts'), `export const value = 'u2'`)
+      await waitForHotUpdate(server, /from-url\.ts/)
+      assert.equal(await fetchText(ready.port), 'c2:u2')
+
+      await writeFileAtomically(path.join(fixture.path, 'from-url.ts'), `export const value = 'u3'`)
+      await waitForOutput(server, /hmr update from-url\.ts[\s\S]*hmr update from-url\.ts/)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'c2:u3')
       assert.equal(server.readyCount, 1)
     } finally {
       await server.stop()
     }
   })
 
-  it('preserves dynamic import options', async () => {
+  it('preserves dynamic import laziness, rejection semantics, and import options', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': `let text = await import('./config.json', { with: { type: 'text' } })
-        export function getMessage() { return text.default }`,
+      'message.ts': [
+        `export function loadOptional() { return import('./not-installed.ts') }`,
+        `let specifier = './missing-computed.ts'`,
+        `let literal = await import('./missing-literal.ts').catch(() => 'literal fallback')`,
+        `let computed = await import(specifier).catch(() => 'computed fallback')`,
+        `let specifierObject = { toString() { throw new Error('conversion failed') } }`,
+        `let conversion = await import(specifierObject).catch(() => 'conversion fallback')`,
+        `let text = await import('./config.json', { with: { type: 'text' } })`,
+        `export function getMessage() { return [literal, computed, conversion, text.default].join('|') }`,
+      ].join('\n'),
       'config.json': JSON.stringify({ message: 'read as text' }),
     })
     let server = startFixtureServer(fixture.path)
     try {
       let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), JSON.stringify({ message: 'read as text' }))
+      assert.equal(
+        await fetchText(ready.port),
+        `literal fallback|computed fallback|conversion fallback|${JSON.stringify({ message: 'read as text' })}`,
+      )
     } finally {
       await server.stop()
     }
@@ -758,7 +671,7 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('updates app modules when cwd is a symlink', { skip: !isBun }, async () => {
+  it('updates app modules when cwd is a symlink', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
       'message.ts': getSelfAcceptingMessageSource('one'),
@@ -930,24 +843,25 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('keeps watching the dependencies of a hot updated module', async () => {
+  it('keeps watching and preserving unchanged dependencies of a hot updated module', async () => {
     let getMessageSource = (prefix: string) =>
       [
-        `import { suffix } from './suffix.ts'`,
+        `import { marker, suffix } from './suffix.ts'`,
+        `export let initialMarker = marker`,
         `export let message = ${JSON.stringify(prefix)} + suffix`,
         `export function getMessage() {`,
         `  return message`,
         `}`,
         `if (import.meta.hot) {`,
         `  import.meta.hot.accept((module) => {`,
-        `    message = String(module.message)`,
+        `    message = String(module.message) + (module.initialMarker === initialMarker ? ':same' : ':new')`,
         `  })`,
         `}`,
       ].join('\n')
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
       'message.ts': getMessageSource('one'),
-      'suffix.ts': `export const suffix = '-a'`,
+      'suffix.ts': `export const marker = {}\nexport const suffix = '-a'`,
     })
     let server = startFixtureServer(fixture.path)
 
@@ -957,12 +871,14 @@ describe('bun-hmr', () => {
 
       await writeFileAtomically(path.join(fixture.path, 'message.ts'), getMessageSource('two'))
       await waitForHotUpdate(server, /message\.ts/)
-      assert.equal(await fetchText(ready.port), 'two-a')
+      assert.equal(await fetchText(ready.port), 'two-a:same')
 
-      // Node does not load the unchanged dependency again when the updated module imports it.
-      await writeFileAtomically(path.join(fixture.path, 'suffix.ts'), `export const suffix = '-b'`)
+      await writeFileAtomically(
+        path.join(fixture.path, 'suffix.ts'),
+        `export const marker = {}\nexport const suffix = '-b'`,
+      )
       await waitForHotUpdate(server, /suffix\.ts/)
-      assert.equal(await fetchText(ready.port), 'two-b')
+      assert.equal(await fetchText(ready.port), 'two-b:new')
       assert.equal(server.readyCount, 1)
     } finally {
       await server.stop()
@@ -1044,20 +960,17 @@ describe('bun-hmr', () => {
     }
   })
 
-  it(
-    'composes source maps across transform modules and preserves an existing stack formatter',
-    { skip: !isBun },
-    async () => {
-      let magicStringUrl = import.meta.resolve('magic-string')
-      await using fixture = await createFixture(
-        {
-          'server.ts': getServerSource('./message.ts', 'getMessage()'),
-          'message.ts': [
-            `export function getMessage() {`,
-            `  return JSON.stringify(new Error('mapped hook failure').stack)`,
-            `}`,
-          ].join('\n'),
-          'first-transform.ts': `import MagicString from ${JSON.stringify(magicStringUrl)}
+  it('composes source maps across transform modules and preserves an existing stack formatter', async () => {
+    let magicStringUrl = import.meta.resolve('magic-string')
+    await using fixture = await createFixture(
+      {
+        'server.ts': getServerSource('./message.ts', 'getMessage()'),
+        'message.ts': [
+          `export function getMessage() {`,
+          `  return JSON.stringify(new Error('mapped hook failure').stack)`,
+          `}`,
+        ].join('\n'),
+        'first-transform.ts': `import MagicString from ${JSON.stringify(magicStringUrl)}
         Error.prepareStackTrace = (error, frames) => JSON.stringify({
           message: error.message,
           frame: {
@@ -1074,30 +987,29 @@ describe('bun-hmr', () => {
           let map = edited.generateMap({ source: moduleUrl, includeContent: true, hires: true })
           return { code: edited.toString(), map: map.toString() }
         }`,
-          'second-transform.ts': `import MagicString from ${JSON.stringify(magicStringUrl)}
+        'second-transform.ts': `import MagicString from ${JSON.stringify(magicStringUrl)}
           export default function transform(source, { moduleUrl }) {
             let edited = new MagicString(source)
             edited.replace('  return JSON', '      return JSON')
             return { code: edited.toString(), map: edited.generateMap({ source: moduleUrl, includeContent: true, hires: true }).toString() }
           }`,
-          'skip-transform.ts': 'export default function transform() {}',
-        },
-        { transforms: ['./first-transform.ts', './skip-transform.ts', './second-transform.ts'] },
-      )
-      let server = startFixtureServer(fixture.path)
-      try {
-        let ready = await server.waitForReady(0)
-        let result = JSON.parse(JSON.parse(await fetchText(ready.port)))
-        assert.equal(result.message, 'mapped hook failure')
-        assert.equal(result.frame.file, path.join(fixture.path, 'message.ts'))
-        assert.equal(result.frame.line, 2)
-        assert.equal(result.frame.column, 29)
-        assert.match(result.frame.text, /getMessage .*message\.ts:2:29/)
-      } finally {
-        await server.stop()
-      }
-    },
-  )
+        'skip-transform.ts': 'export default function transform() {}',
+      },
+      { transforms: ['./first-transform.ts', './skip-transform.ts', './second-transform.ts'] },
+    )
+    let server = startFixtureServer(fixture.path)
+    try {
+      let ready = await server.waitForReady(0)
+      let result = JSON.parse(JSON.parse(await fetchText(ready.port)))
+      assert.equal(result.message, 'mapped hook failure')
+      assert.equal(result.frame.file, path.join(fixture.path, 'message.ts'))
+      assert.equal(result.frame.line, 2)
+      assert.equal(result.frame.column, 29)
+      assert.match(result.frame.text, /getMessage .*message\.ts:2:29/)
+    } finally {
+      await server.stop()
+    }
+  })
 
   it('restarts when a statically self-accepting module does not register an accept handler', async () => {
     await using fixture = await createFixture({
@@ -1982,36 +1894,12 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('hot updates self-accepted modules with mutable exports without restarting the server', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'Hello from generic boundary')
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({ message: 'Updated from generic boundary' }),
-      )
-
-      await waitForHotUpdate(server, /greeting\.tsx/)
-      assert.equal(await fetchText(ready.port), 'Updated from generic boundary')
-      assert.equal(server.readyCount, 1)
-    } finally {
-      await server.stop()
-    }
-  })
-
   it('keeps active server exports current across repeated updates', async () => {
-    let initialSource = getGenericGreetingSource({ message: 'initial' })
-    let updatedSource = getGenericGreetingSource({ message: 'updated' })
+    let initialSource = getSelfAcceptingMessageSource('initial')
+    let updatedSource = getSelfAcceptingMessageSource('updated')
     await using fixture = await createFixture({
-      'server.ts': getEventChannelGreetingServerSource(),
-      'greeting.tsx': initialSource,
+      'server.ts': getEventChannelMessageServerSource(),
+      'message.ts': initialSource,
     })
     let server = startFixtureServer(fixture.path)
 
@@ -2022,19 +1910,19 @@ describe('bun-hmr', () => {
         let ready = await server.waitForReady(0)
         assert.equal(await fetchText(ready.port), `${ready.pid}:initial`)
 
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), updatedSource)
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), updatedSource)
         assert.deepEqual(await events.read(), { type: 'server:update' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:updated`)
 
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), updatedSource)
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), updatedSource)
         assert.deepEqual(await events.read(), { type: 'server:update' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:updated`)
-        assert.equal(server.output.match(/hmr update greeting\.tsx/g)?.length, 2)
+        assert.equal(server.output.match(/hmr update message\.ts/g)?.length, 2)
 
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), initialSource)
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), initialSource)
         assert.deepEqual(await events.read(), { type: 'server:update' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:initial`)
-        assert.equal(server.output.match(/hmr update greeting\.tsx/g)?.length, 3)
+        assert.equal(server.output.match(/hmr update message\.ts/g)?.length, 3)
       } finally {
         await events.close()
       }
@@ -2043,212 +1931,21 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('restarts once when an accepted module export is added', async () => {
+  it('sends one readiness-gated server update when an accept handler invalidates', async () => {
+    let getInvalidatingSource = (message: string) =>
+      [
+        `export function getMessage() {`,
+        `  return ${JSON.stringify(message)}`,
+        `}`,
+        `if (import.meta.hot) {`,
+        `  import.meta.hot.accept(() => {`,
+        `    import.meta.hot.invalidate('Forced restart from accept')`,
+        `  })`,
+        `}`,
+      ].join('\n')
     await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export function addedExport() {`, `  return 'added'`, `}`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'addedExport'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module added export "addedExport"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      await server.waitForRunnerReady()
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module adds a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = true`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module added export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      await server.waitForRunnerReady()
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module removes a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = true`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({ message: 'Updated after restart' }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module removed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      await server.waitForRunnerReady()
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module changes a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = true`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = false`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module changed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      await server.waitForRunnerReady()
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('hot updates accepted modules when runtime exports are strictly equal', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`import { foo } from './stable.ts'`, `export { foo }`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-      'stable.ts': `export const foo = {}`,
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`import { foo } from './stable.ts'`, `export { foo }`],
-          message: 'Updated from generic boundary',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      await waitForHotUpdate(server, /greeting\.tsx/)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Updated from generic boundary`)
-      assert.equal(server.readyCount, 1)
-      assert.doesNotMatch(server.output, /restart/)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module recreates an object runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = {}`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = {}`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module changed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      await server.waitForRunnerReady()
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('sends one readiness-gated server update when accepted module exports change', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getEventChannelGreetingServerSource(),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
+      'server.ts': getEventChannelMessageServerSource(),
+      'message.ts': getInvalidatingSource('one'),
     })
     let server = startFixtureServer(fixture.path)
 
@@ -2257,20 +1954,18 @@ describe('bun-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
+        assert.equal(await fetchText(ready.port), `${ready.pid}:one`)
 
         await writeFileAtomically(
-          path.join(fixture.path, 'greeting.tsx'),
-          getGenericGreetingSource({
-            extraExports: [`export function addedExport() {`, `  return 'added'`, `}`],
-            message: 'Updated after restart',
-            runtimeExportNames: ['Greeting', 'addedExport'],
-          }),
+          path.join(fixture.path, 'message.ts'),
+          getInvalidatingSource('two'),
         )
 
         let restarted = await server.waitForReady(1)
         assert.notEqual(restarted.pid, ready.pid)
-        assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
+        assert.equal(await fetchText(restarted.port), `${restarted.pid}:two`)
+        assert.match(server.output, /restart Forced restart from accept/)
+        assert.doesNotMatch(server.output, /Failed to hot update/)
 
         let payload = await events.read()
         assert.deepEqual(payload, { type: 'server:update' })
@@ -2547,38 +2242,6 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('signals server restart recovery after fresh content can be fetched', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getEventChannelServerSource('one'),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let hmrUrl = await server.waitForHmrUrl(0)
-      let events = await connectHmrEvents(hmrUrl.url)
-      try {
-        let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), 'one')
-
-        await writeFileAtomically(fixture.entryPath, `export function broken( {\n`)
-        await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
-
-        await writeFileAtomically(fixture.entryPath, getEventChannelServerSource('two!!!'))
-
-        let restarted = await server.waitForReady(1)
-        assert.notEqual(restarted.pid, ready.pid)
-        assert.equal(await fetchText(restarted.port), 'two!!!')
-
-        let payload = await events.read()
-        assert.deepEqual(payload, { type: 'server:update' })
-      } finally {
-        await events.close()
-      }
-    } finally {
-      await server.stop()
-    }
-  })
-
   it(
     'waits for child process exit before restarting',
     { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
@@ -2820,38 +2483,6 @@ describe('bun-hmr', () => {
     }
     assert.equal(process.listenerCount('SIGINT'), before.SIGINT)
     assert.equal(process.listenerCount('SIGTERM'), before.SIGTERM)
-  })
-
-  it('removes fixture files after shutdown', async () => {
-    let fixture = await createFixture({
-      'server.ts': [
-        `import { emitServerReady } from ${JSON.stringify(pathToFileURL(path.join(packageRoot, 'src/runtime.bun-hmr.ts')).href)}`,
-        `import { createServer } from 'node:http'`,
-        ``,
-        `let server = createServer((_request, response) => {`,
-        `  response.end('ok')`,
-        `})`,
-        ``,
-        `server.listen(0, '127.0.0.1', () => {`,
-        `  let address = server.address()`,
-        `  if (address && typeof address === 'object') {`,
-        `    emitServerReady()`,
-        `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
-        `  }`,
-        `})`,
-        ``,
-        `setInterval(() => {}, 1_000)`,
-      ].join('\n'),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'ok')
-    } finally {
-      await server.stop()
-      await removeFixture(fixture.path)
-    }
   })
 
   it('serves same-origin browser HMR events via supervisor.fetch when mode is fetch', async () => {
@@ -3109,13 +2740,13 @@ function getEventChannelServerSource(message: string): string {
   ].join('\n')
 }
 
-function getEventChannelGreetingServerSource(): string {
+function getEventChannelMessageServerSource(): string {
   let bunHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.bun-hmr.ts')).href
 
   return [
     `import { createServer } from 'node:http'`,
     `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(bunHmrRuntimeUrl)}`,
-    `import { Greeting } from './greeting.tsx'`,
+    `import { getMessage } from './message.ts'`,
     ``,
     `let browserHmrChannel = await createBrowserHmrChannel()`,
     `console.log(JSON.stringify({ type: 'hmr-url', url: browserHmrChannel.url, pid: process.pid }))`,
@@ -3128,7 +2759,7 @@ function getEventChannelGreetingServerSource(): string {
     `    response.end('marker')`,
     `    return`,
     `  }`,
-    `  response.end(String(process.pid) + ':' + Greeting()())`,
+    `  response.end(String(process.pid) + ':' + getMessage())`,
     `})`,
     ``,
     `server.listen(0, '127.0.0.1', () => {`,
@@ -3303,48 +2934,6 @@ function getIdleHmrServerSource(): string {
     `import { emitServerReady } from ${JSON.stringify(bunHmrRuntimeUrl)}`,
     `emitServerReady()`,
     `setInterval(() => {}, 1_000)`,
-  ].join('\n')
-}
-
-function getGenericGreetingSource(options: {
-  extraExports?: Array<string>
-  message: string
-  runtimeExportNames?: Array<string>
-}): string {
-  let { extraExports = [], message, runtimeExportNames = ['Greeting'] } = options
-  let runtimeExports = `{ ${runtimeExportNames.join(', ')} }`
-
-  return [
-    `export let Greeting = () => () => ${JSON.stringify(message)}`,
-    ...extraExports,
-    ``,
-    `if (import.meta.hot) {`,
-    `  let runtimeExports = ${runtimeExports}`,
-    ``,
-    `  import.meta.hot.accept((module) => {`,
-    `    if (!module || typeof module !== 'object') return`,
-    ``,
-    `    for (let name of Object.keys(module)) {`,
-    `      if (!Object.prototype.hasOwnProperty.call(runtimeExports, name)) {`,
-    `        import.meta.hot.invalidate('Updated module added export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `    }`,
-    ``,
-    `    for (let name of Object.keys(runtimeExports)) {`,
-    `      if (!Object.prototype.hasOwnProperty.call(module, name)) {`,
-    `        import.meta.hot.invalidate('Updated module removed export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `      if (name !== 'Greeting' && runtimeExports[name] !== module[name]) {`,
-    `        import.meta.hot.invalidate('Updated module changed export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `    }`,
-    ``,
-    `    Greeting = module.Greeting`,
-    `  })`,
-    `}`,
   ].join('\n')
 }
 
