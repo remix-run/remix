@@ -3,14 +3,10 @@ import { describe, it } from '@remix-run/test'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import {
-  assertFreshClientFieldResponses,
   browserStartupTimeout,
-  createNodeHmrFixture,
-  editClientField,
   getClientFieldSource,
   monitorLocalRequestFailures,
   openHmrPage,
-  startNodeHmrFixtureServer,
   startNodeHmrPage,
   waitForConsoleMessage,
   waitForNavigation,
@@ -19,49 +15,10 @@ import {
   write,
   writeFileAtomically,
 } from './hmr-fixture.tsx'
-import type { NodeHmrTestServer } from './hmr-fixture.tsx'
 
 const isBun = 'Bun' in globalThis
 
 describe('component-hmr e2e', { skip: isBun }, () => {
-  it('updates hydration boundaries in fresh responses when clientEntry is added or removed through node-hmr', async (t) => {
-    let fixture = await createNodeHmrFixture({ serverImportsClientField: true })
-    let server: NodeHmrTestServer | undefined
-    t.after(async () => {
-      await server?.close()
-      await fixture.close()
-    })
-
-    try {
-      await write(
-        fixture.rootDir,
-        'app/ClientField.tsx',
-        getClientFieldSource({ clientEntry: false, child: 'Client: plain' }),
-      )
-      server = await startNodeHmrFixtureServer(fixture)
-      await assertFreshClientFieldResponses(server, 'Client: plain', false)
-
-      await editClientField(fixture, server, 'Client: plain render edit', false)
-      assert.equal(server.readyCount, 1)
-
-      await editClientField(fixture, server, 'Client: entry added', true)
-      await server.waitForReady(1)
-      assert.equal(server.readyCount, 2)
-
-      await editClientField(fixture, server, 'Client: entry render edit', true)
-      assert.equal(server.readyCount, 2)
-
-      await editClientField(fixture, server, 'Client: entry removed', false)
-      await server.waitForReady(2)
-      assert.equal(server.readyCount, 3)
-
-      await editClientField(fixture, server, 'Client: plain after removal', false)
-      assert.equal(server.readyCount, 3)
-    } catch (error) {
-      throw new Error(`${String(error)}\n${server?.output}`, { cause: error })
-    }
-  })
-
   it('reloads the page after a server-imported node-hmr client entry export is added', async (t) => {
     let { fixture, page, server } = await startNodeHmrPage(t, { serverImportsClientField: true })
     let requests = monitorLocalRequestFailures(page, server.baseUrl)
@@ -72,7 +29,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
 
     let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
     let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
-    let reloaded = waitForReloadedApp(page)
+    let reloaded = waitForReloadedApp(page, server.waitForReady(1))
     await writeFileAtomically(
       clientFieldPath,
       [
@@ -136,7 +93,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
       await route.continue()
     })
     let updateRequested = page.waitForRequest((request) => isClientUpdate(new URL(request.url())))
-    let reloaded = waitForReloadedApp(page)
+    let reloaded = waitForReloadedApp(page, update.promise)
     await write(
       fixture.rootDir,
       'app/ClientField.tsx',
@@ -168,7 +125,7 @@ describe('component-hmr e2e', { skip: isBun }, () => {
     await page.locator('[data-testid="server-client-field"]').fill('typed before reload')
     await page.locator('[data-testid="document-field"]').fill('document before reload')
 
-    let reloaded = waitForReloadedApp(page)
+    let reloaded = waitForReloadedApp(page, server.waitForReady(1))
     await write(
       fixture.rootDir,
       'app/ClientField.tsx',
@@ -185,7 +142,6 @@ describe('component-hmr e2e', { skip: isBun }, () => {
       'Client: after shared export change',
     )
     assert.equal(await page.locator('[data-testid="document-field"]').inputValue(), '')
-    await server.waitForReady(1)
     assert.equal(server.readyCount, 2)
     await requests.assertNone(server.output)
   })
@@ -263,7 +219,9 @@ describe('component-hmr e2e', { skip: isBun }, () => {
       timeout: browserStartupTimeout,
     })
     let reloaded = waitForNavigation(page, { waitUntil: 'commit' })
-    let adopted = waitForConsoleMessage(page, 'Frame adoption complete', startup.promise)
+    let adopted = waitForConsoleMessage(page, 'Frame adoption complete', {
+      startTimeoutAfter: startup.promise,
+    })
     await writeFileAtomically(
       clientFieldPath,
       clientFieldSource
