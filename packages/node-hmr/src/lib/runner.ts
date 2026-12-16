@@ -211,7 +211,7 @@ type SupervisorState =
   // Waiting for the previous child to exit before spawning a replacement.
   | { status: 'restarting'; child: ChildProcess | undefined }
   // The child exited unexpectedly. Any file change spawns a replacement.
-  | { status: 'crashed'; logged: boolean }
+  | { status: 'crashed' }
   // `stop()` was called. Nothing is respawned.
   | { status: 'stopping' }
 
@@ -349,7 +349,6 @@ export function createHmrSupervisor(options: {
       if (state.status === 'starting' || state.status === 'running') {
         resolvePendingBrowserHmrRequests([])
         pendingServerUpdateEvent = true
-        state = { status: 'crashed', logged: false }
         if (failedLoadDirectories.size > 0) {
           for (let directory of failedLoadDirectories) {
             retainedWatchedDirectories.add(directory)
@@ -357,7 +356,10 @@ export function createHmrSupervisor(options: {
           failedLoadDirectories.clear()
           syncWatchedDirectories()
         }
-        logCrashIfWatchersReady()
+        state = { status: 'crashed' }
+        if (startingDirectoryWatchers.size === 0) {
+          logCrash()
+        }
       } else if (state.status === 'restart-scheduled') {
         // The scheduled restart will spawn a replacement, so there is nothing to wait for.
         resolvePendingBrowserHmrRequests([])
@@ -578,25 +580,20 @@ export function createHmrSupervisor(options: {
       directoryWatcher.on('error', (error) => console.error(error))
       directoryWatcher.once('ready', () => {
         startingDirectoryWatchers.delete(directoryWatcher)
-        logCrashIfWatchersReady()
+        if (state.status === 'crashed' && startingDirectoryWatchers.size === 0) {
+          logCrash()
+        }
         resolveReadyWaiters()
       })
       startingDirectoryWatchers.add(directoryWatcher)
       directoryWatchers.set(directory, directoryWatcher)
     }
     browserWatchedFilePaths = nextBrowserWatchedFilePaths
-    // Closing a watcher that was still starting can be what makes the runner ready or finishes
-    // crash-watch setup.
-    logCrashIfWatchersReady()
+    // Closing a watcher that was still starting can be what makes the runner ready.
     resolveReadyWaiters()
   }
 
-  function logCrashIfWatchersReady(): void {
-    if (state.status !== 'crashed' || state.logged || startingDirectoryWatchers.size > 0) {
-      return
-    }
-
-    state = { status: 'crashed', logged: true }
+  function logCrash(): void {
     console.log(`Failed running ${options.entry}. Waiting for file changes before restarting...`)
   }
 
