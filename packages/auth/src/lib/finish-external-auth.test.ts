@@ -173,6 +173,42 @@ describe('finishExternalAuth()', () => {
     assert.equal(missingCode.remainingTransaction, null)
   })
 
+  it('rejects callbacks when the stored transaction is missing state and clears it', async () => {
+    let provider = createGoogleProvider()
+    let router = createSessionRouter()
+
+    router.get('/seed', ({ get }) => {
+      get(Session).set('__auth', { provider: 'google', codeVerifier: 'test-verifier' })
+      return new Response('ok')
+    })
+    router.get('/auth/google/callback', async (context) => {
+      try {
+        return Response.json(await finishExternalAuth(provider, context))
+      } catch (error) {
+        return Response.json(
+          { error: error instanceof Error ? error.message : 'unknown' },
+          { status: 400 },
+        )
+      }
+    })
+    router.get('/inspect', ({ get }) => Response.json(get(Session).get('__auth') ?? null))
+
+    let seedResponse = await router.fetch('https://app.example.com/seed')
+    let callbackResponse = await router.fetch(
+      createRequest(
+        'https://app.example.com/auth/google/callback?code=good-code&state=some-state',
+        seedResponse,
+      ),
+    )
+    let inspectResponse = await router.fetch(
+      createRequest('https://app.example.com/inspect', callbackResponse),
+    )
+
+    assert.equal(callbackResponse.status, 400)
+    assert.deepEqual(await callbackResponse.json(), { error: 'Invalid OAuth state.' })
+    assert.equal(await inspectResponse.json(), null)
+  })
+
   it('rejects callbacks when the stored transaction is missing or belongs to another provider', async () => {
     let google = createGoogleProvider()
     let github = createGitHubAuthProvider({

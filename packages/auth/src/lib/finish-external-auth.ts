@@ -64,7 +64,7 @@ export async function finishExternalAuth<
     }
 
     let state = getRequiredSearchParam(context, 'state')
-    if (!constantTimeEqual(state, transaction.state)) {
+    if (typeof transaction.state !== 'string' || !constantTimeEqual(state, transaction.state)) {
       throw new Error('Invalid OAuth state.')
     }
 
