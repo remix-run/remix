@@ -28,7 +28,11 @@ describe('Autocomplete highlight preview example', () => {
 
     // Pointer hover clears keyboard preview so swatch stays in sync with input text
     let options = document.body.querySelectorAll('[role="option"]')
-    await result.act(() => options[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true })))
+    await result.act(() =>
+      options[2].dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }),
+      ),
+    )
     assert.equal(search.value, 'blue')
     assert.equal(swatch.getAttribute('data-preview-color'), 'blue')
 

@@ -7,6 +7,7 @@ import { onComboboxChange, type ComboboxChangeEvent, type ComboboxHandle } from 
 import * as combobox from './combobox.tsx'
 import { holdAnimationFrames } from './test/animation-frames.ts'
 import { settle } from './test/settle.ts'
+import { pointer as mousePointer } from './test/pointer.ts'
 
 let roots: ReturnType<typeof createRoot>[] = []
 
@@ -392,6 +393,13 @@ describe('Combobox', () => {
     expect(document.activeElement).toBe(input)
     expect(input.getAttribute('aria-activedescendant')).toBe(null)
   })
+  it('keeps the input text cursor and text selection', () => {
+    let { container } = renderApp(renderCombobox())
+    let style = getComputedStyle(container.querySelector('input[type="text"]') as HTMLElement)
+
+    expect(style.cursor).not.toBe('default')
+    expect(style.userSelect).not.toBe('none')
+  })
 
   it('hides the popover when the input is empty or there are no matches', async () => {
     let { container, root } = renderApp(renderCombobox())
@@ -504,6 +512,41 @@ describe('Combobox', () => {
     expect(surface.matches('[data-open]')).toBe(true)
     expect(document.activeElement).toBe(input)
     expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
+  })
+
+  it('opens on the click of the input, not on mouse press', async () => {
+    let { container, root } = renderApp(renderCombobox())
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+    input.focus()
+
+    mousePointer(input, 'pointerdown')
+    await settle(root)
+
+    expect(surface.matches('[data-open]')).toBe(false)
+    expect(document.activeElement).toBe(input)
+
+    mousePointer(input, 'pointerup')
+    pointer(input, 'click')
+    await settle(root)
+
+    expect(surface.matches('[data-open]')).toBe(true)
+  })
+
+  it('waits for the click when the input is pressed by touch', async () => {
+    let { container, root } = renderApp(renderCombobox())
+    let input = container.querySelector('input[type="text"]') as HTMLInputElement
+    let surface = container.querySelector('[data-popover]') as HTMLElement
+    input.focus()
+
+    mousePointer(input, 'pointerdown', { pointerType: 'touch' })
+    await settle(root)
+    expect(surface.matches('[data-open]')).toBe(false)
+
+    pointer(input, 'click')
+    await settle(root)
+
+    expect(surface.matches('[data-open]')).toBe(true)
   })
 
   it('ArrowUp and ArrowDown navigate the active descendant while the input stays focused', async () => {
@@ -677,6 +720,8 @@ describe('Combobox', () => {
     let hiddenInput = container.querySelector('input[type="hidden"]') as HTMLInputElement
     let surface = container.querySelector('[data-popover]') as HTMLElement
     let react = getOptionByText(container, 'React')
+    let remix = getOptionByText(container, 'Remix')
+    let reactRouter = getOptionByText(container, 'React Router')
 
     input.focus()
     changeInputValue(input, 'rea')
@@ -699,6 +744,11 @@ describe('Combobox', () => {
     expect(changes[0]?.value).toBe('react')
     expect(surface.matches('[data-open]')).toBe(false)
     expect(input.getAttribute('data-surface-visible')).toBe('true')
+    expect(input.getAttribute('aria-activedescendant')).toBe(react.id)
+    expect(remix.hidden).toBe(true)
+    expect(getComputedStyle(remix).display).toBe('none')
+    expect(reactRouter.hidden).toBe(false)
+    expect(getComputedStyle(reactRouter).display).not.toBe('none')
 
     await finishCloseTransition(surface)
     await settle(root)
@@ -735,6 +785,33 @@ describe('Combobox', () => {
     expect(changes).toHaveLength(1)
     expect(changes[0]?.value).toBe('remix')
     expectInputSelection(input)
+  })
+
+  it('commits an option on the click, not on press, keeping focus on the input', async () => {
+    let changes: ComboboxChangeEvent[] = []
+    let { container, root } = renderObservedCombobox(changes)
+    let input = container.querySelector('input[role="combobox"]') as HTMLInputElement
+    input.focus()
+    changeInputValue(input, 'rea')
+    await settle(root)
+
+    let react = getOptionByText(container, 'React')
+    mousePointer(react, 'pointerdown')
+    await settle(root)
+
+    expect(input.value).toBe('rea')
+    expect(changes).toHaveLength(0)
+    expect(document.activeElement).toBe(input)
+
+    mousePointer(react, 'pointerup')
+    pointer(react, 'click')
+
+    expect(input.value).toBe('React framework')
+
+    await settle(root)
+
+    expect(container.querySelector<HTMLInputElement>('input[type="hidden"]')?.value).toBe('react')
+    expect(changes).toHaveLength(1)
   })
 
   it('pointer selection commits immediately and keeps focus on the input', async (t) => {

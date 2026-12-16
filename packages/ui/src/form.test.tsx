@@ -9,6 +9,7 @@ import { email, minLength, min, max } from '@remix-run/data-schema/checks'
 import * as form from './form.ts'
 import type { FieldBinding } from './form.ts'
 import { renderForm, renderServerForm, input, edit, blur } from './test/form.tsx'
+import { mouseClick } from './test/pointer.ts'
 
 describe('form.Context', () => {
   it('validates transformed outputs without projecting their bounds onto raw inputs', (t) => {
@@ -144,6 +145,25 @@ describe('form.Context', () => {
     let empty = fd.parseSafe(schema, new FormData(native))
     if (empty.success) throw new Error('Expected empty selection failure')
     expect(empty.values.topics).toEqual([])
+  })
+
+  it('toggles the checkbox once per click on its form.label()', (t) => {
+    let schema = fd.object({ agree: fd.checkbox() })
+    let view = renderForm(schema, ({ fields }) => (
+      <form mix={form.root()}>
+        <label mix={form.label(fields.agree)}>Agree</label>
+        <input type="checkbox" mix={form.control(fields.agree)} />
+      </form>
+    ))
+    t.after(view.cleanup)
+    let label = view.container.querySelector('label') as HTMLElement
+    let checkbox = input(view.container)
+
+    mouseClick(label)
+    expect(checkbox.checked).toBe(true)
+
+    mouseClick(label)
+    expect(checkbox.checked).toBe(false)
   })
 
   it('coordinates repeated checkbox values, group errors, and restored checked defaults', async (t) => {

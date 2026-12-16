@@ -348,12 +348,14 @@ export const label = createMixin<
   if (!owner) throw new Error('form.label() requires form.Context')
   return (field, value) => {
     getBinding(field, owner)
-    return attrs({
-      htmlFor:
-        typeof value === 'string' || typeof value === 'number'
-          ? optionId(field.id, value)
-          : field.id,
-    })
+    return [
+      attrs({
+        htmlFor:
+          typeof value === 'string' || typeof value === 'number'
+            ? optionId(field.id, value)
+            : field.id,
+      }),
+    ]
   }
 })
 

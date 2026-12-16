@@ -103,6 +103,7 @@ const styles = {
     outline: 0,
   }),
   option: css({
+    cursor: 'default',
     borderRadius: '4px',
     color: 'light-dark(#151515, #ececec)',
     font: '500 13px/18px "Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif',

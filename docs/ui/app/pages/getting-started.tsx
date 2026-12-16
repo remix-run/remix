@@ -155,7 +155,7 @@ export default function GettingStarted() {
           <p>
             Explore patterns such as <a href="/patterns/accordion/">accordions</a>,{' '}
             <a href="/patterns/menu/">menus</a> and <a href="/patterns/tabs/">tabs</a>, or browse
-            the animation utilities.
+            the animation utilities and <a href="/utils/fast-click/">interaction utils</a>.
           </p>
           <div class="ui-preview-grid">
             {previews.map(({ category, page, Preview }) => (

@@ -365,7 +365,7 @@ describe('autocomplete', () => {
     // Pointer hover clears keyboard inline preview so input matches what Enter commits
     let react = getOptionByText(container, 'React')
     ok(react)
-    react.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+    react.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await settle(root)
     expect(input.value).toBe('Re')
 
@@ -892,7 +892,7 @@ describe('autocomplete', () => {
 
     let react = getOptionByText(container, 'React')
     ok(react)
-    react.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
+    react.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
     await settle(root)
 
     input.dispatchEvent(

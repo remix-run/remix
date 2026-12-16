@@ -29,6 +29,8 @@ describe('UI docs pages', () => {
         'animation/reduced-motion',
         'animation/spring',
         'animation/tween',
+        'utils/fast-click',
+        'utils/press',
       ],
     )
   })

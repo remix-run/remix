@@ -6,6 +6,7 @@ import { animateEntrance, animateExit, animateLayout } from './animation.ts'
 import { onKeyDown } from './lib/keydown.ts'
 import { onOutsideClick } from './lib/outside-click.ts'
 import { hiddenTypeahead } from './lib/typeahead.ts'
+import { press, longPress } from './press.ts'
 import * as popover from './popover.ts'
 
 describe('browser-only mixins during server rendering', () => {
@@ -17,6 +18,8 @@ describe('browser-only mixins during server rendering', () => {
           animateEntrance(),
           animateExit(),
           animateLayout(),
+          press(),
+          longPress(1000),
           onKeyDown('Escape', () => {}),
           onOutsideClick(true, () => {}),
           hiddenTypeahead(() => {}),

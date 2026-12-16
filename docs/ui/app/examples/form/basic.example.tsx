@@ -102,6 +102,9 @@ const styles = {
   }),
   label: css({
     fontWeight: 600,
+    cursor: 'default',
+    userSelect: 'none',
+    webkitUserSelect: 'none',
   }),
   input: css({
     width: '100%',
