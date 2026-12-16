@@ -6,11 +6,13 @@ import { createSession } from './session.ts'
 describe('Session', () => {
   it('creates a new session', () => {
     let session = createSession()
-    assert.ok(session)
-    assert.ok(session.id)
+    assert.equal(typeof session.id, 'string')
+    assert.ok(session.id.length > 0)
+    assert.equal(session.deleteId, undefined)
     assert.equal(session.destroyed, false)
     assert.equal(session.dirty, false)
     assert.equal(session.size, 0)
+    assert.deepEqual(session.data, [{}, {}])
   })
 
   it('creates a new session with a custom ID', () => {
@@ -21,31 +23,51 @@ describe('Session', () => {
   it('creates a new session with initial data', () => {
     let session = createSession(undefined, [{ hello: 'world' }, {}])
     assert.equal(session.size, 1)
+    assert.equal(session.has('hello'), true)
     assert.equal(session.get('hello'), 'world')
     assert.equal(session.dirty, false)
+    assert.deepEqual(session.data, [{ hello: 'world' }, {}])
   })
 
   it('creates a new session with initial flash data', () => {
     let session = createSession(undefined, [{}, { hello: 'world' }])
+    assert.equal(session.size, 1)
+    assert.equal(session.has('hello'), true)
     assert.equal(session.get('hello'), 'world')
     assert.equal(session.dirty, true)
+    assert.deepEqual(session.data, [{}, {}])
+  })
+
+  it('flashes values for the next request without exposing them on the current session', () => {
+    let session = createSession()
+    session.flash('notice', 'saved')
+    assert.equal(session.dirty, true)
+    assert.equal(session.has('notice'), false)
+    assert.equal(session.get('notice'), undefined)
+    assert.equal(session.size, 0)
+    assert.deepEqual(session.data, [{}, { notice: 'saved' }])
   })
 
   it('sets and gets values', () => {
     let session = createSession()
     assert.equal(session.has('hello'), false)
     assert.equal(session.get('hello'), undefined)
+    assert.equal(session.size, 0)
     assert.equal(session.dirty, false)
 
     session.set('hello', 'world')
     assert.equal(session.has('hello'), true)
     assert.equal(session.get('hello'), 'world')
+    assert.equal(session.size, 1)
     assert.equal(session.dirty, true)
+    assert.deepEqual(session.data, [{ hello: 'world' }, {}])
 
     session.unset('hello')
     assert.equal(session.has('hello'), false)
     assert.equal(session.get('hello'), undefined)
+    assert.equal(session.size, 0)
     assert.equal(session.dirty, true)
+    assert.deepEqual(session.data, [{}, {}])
   })
 
   it('sets and gets values with complex types', () => {
@@ -65,11 +87,13 @@ describe('Session', () => {
     session.set('hello', 'world')
     assert.equal(session.has('hello'), true)
     assert.equal(session.get('hello'), 'world')
+    assert.equal(session.size, 1)
     assert.equal(session.dirty, true)
 
     session.set('hello', null)
     assert.equal(session.has('hello'), false)
     assert.equal(session.get('hello'), undefined)
+    assert.equal(session.size, 0)
     assert.equal(session.dirty, true)
   })
 
@@ -78,23 +102,31 @@ describe('Session', () => {
     session.set('hello', 'world')
     assert.equal(session.has('hello'), true)
     assert.equal(session.get('hello'), 'world')
+    assert.equal(session.size, 1)
     assert.equal(session.dirty, true)
 
     session.set('hello', undefined)
     assert.equal(session.has('hello'), false)
     assert.equal(session.get('hello'), undefined)
+    assert.equal(session.size, 0)
     assert.equal(session.dirty, true)
   })
 
-  it('regenerates the session ID', () => {
-    let session = createSession()
+  it('regenerates the session ID while preserving session data', () => {
+    let session = createSession<{ userId: string }, { notice?: string }>(undefined, [
+      { userId: '123' },
+      {},
+    ])
     let originalId = session.id
     assert.equal(session.dirty, false)
 
+    session.flash('notice', 'welcome')
     session.regenerateId()
     assert.notEqual(session.id, originalId)
     assert.equal(session.deleteId, undefined)
     assert.equal(session.dirty, true)
+    assert.equal(session.get('userId'), '123')
+    assert.deepEqual(session.data, [{ userId: '123' }, { notice: 'welcome' }])
   })
 
   it('deletes the old session ID', () => {
@@ -108,11 +140,38 @@ describe('Session', () => {
     assert.equal(session.dirty, true)
   })
 
+  it('marks the original session ID for deletion when destroyed after regenerateId(false)', () => {
+    let session = createSession('original-id')
+    session.regenerateId(false)
+    assert.equal(session.deleteId, undefined)
+
+    session.destroy()
+    assert.equal(session.destroyed, true)
+    assert.equal(session.deleteId, 'original-id')
+  })
+
+  it('keeps the original session ID marked for deletion when destroyed after regenerateId(true) or repeated regeneration', () => {
+    let session1 = createSession('orig-1')
+    session1.regenerateId(true)
+    session1.destroy()
+    assert.equal(session1.destroyed, true)
+    assert.equal(session1.deleteId, 'orig-1')
+
+    let session2 = createSession('orig-2')
+    session2.regenerateId(false)
+    session2.regenerateId(false)
+    assert.equal(session2.deleteId, undefined)
+    session2.destroy()
+    assert.equal(session2.destroyed, true)
+    assert.equal(session2.deleteId, 'orig-2')
+  })
+
   it('destroys the session', () => {
     let session = createSession()
     assert.equal(session.destroyed, false)
     session.destroy()
     assert.equal(session.destroyed, true)
+    assert.equal(session.deleteId, undefined)
   })
 
   it('deletes the original session when the session id is regenerated more than once', () => {
@@ -120,11 +179,13 @@ describe('Session', () => {
     let originalId = session.id
 
     session.regenerateId(true)
-    assert.notEqual(session.id, originalId)
+    let firstRegeneratedId = session.id
+    assert.notEqual(firstRegeneratedId, originalId)
     assert.equal(session.deleteId, originalId)
 
     session.regenerateId(true)
     assert.notEqual(session.id, originalId)
+    assert.notEqual(session.id, firstRegeneratedId)
     assert.equal(session.deleteId, originalId)
   })
 
@@ -154,19 +215,37 @@ describe('Session', () => {
     })
 
     it('get() returns undefined', () => {
-      let session = createSession()
-      session.set('hello', 'world')
+      let session = createSession(undefined, [{ hello: 'world' }, { notice: 'saved' }])
       assert.equal(session.get('hello'), 'world')
+      assert.equal(session.get('notice'), 'saved')
       session.destroy()
       assert.equal(session.get('hello'), undefined)
+      assert.equal(session.get('notice'), undefined)
     })
 
     it('has() returns false', () => {
-      let session = createSession()
-      session.set('hello', 'world')
+      let session = createSession(undefined, [{ hello: 'world' }, { notice: 'saved' }])
       assert.equal(session.has('hello'), true)
+      assert.equal(session.has('notice'), true)
       session.destroy()
       assert.equal(session.has('hello'), false)
+      assert.equal(session.has('notice'), false)
+    })
+
+    it('size returns 0', () => {
+      let session = createSession(undefined, [{ hello: 'world' }, { notice: 'saved' }])
+      assert.equal(session.size, 2)
+      session.destroy()
+      assert.equal(session.size, 0)
+    })
+
+    it('data returns empty value and flash objects', () => {
+      let session = createSession()
+      session.set('hello', 'world')
+      session.flash('notice', 'saved')
+      assert.deepEqual(session.data, [{ hello: 'world' }, { notice: 'saved' }])
+      session.destroy()
+      assert.deepEqual(session.data, [{}, {}])
     })
   })
 })

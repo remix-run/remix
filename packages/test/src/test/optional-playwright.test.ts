@@ -1,3 +1,4 @@
+import * as assert from '@remix-run/assert'
 import { execFile } from 'node:child_process'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +28,7 @@ describe('optional Playwright dependency', () => {
       .filter(Boolean)
       .join(' ')
 
-    await execFileAsync(
+    let { stdout } = await execFileAsync(
       process.execPath,
       [
         '../remix/src/cli-entry.ts',
@@ -43,5 +44,8 @@ describe('optional Playwright dependency', () => {
         env: { ...process.env, NODE_OPTIONS: nodeOptions },
       },
     )
+
+    assert.match(stdout, /files 1/)
+    assert.match(stdout, /fail 0/)
   })
 })

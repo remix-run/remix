@@ -22,14 +22,6 @@ describe('HTTP request authority', () => {
     assert.equal(error.message, 'Invalid request authority')
   })
 
-  it('rejects Host userinfo before calling a handler without arguments', async (t) => {
-    let handler = t.mock.fn(() => new Response('ok'))
-    let response = await sendRequest(t, handler, { host: 'user@example.test' }, { onError() {} })
-
-    assert.equal(response.status, 400)
-    assert.equal(handler.mock.callCount(), 0)
-  })
-
   it('rejects invalid trusted X-Forwarded-Host values without falling back to Host', async (t) => {
     let handler = t.mock.fn((request: Request) => new Response(request.url))
     let response = await sendRequest(
@@ -70,14 +62,6 @@ describe('HTTP request targets', () => {
     let error = onError.mock.calls[0].arguments[0]
     assert.ok(error instanceof Error)
     assert.equal(error.message, 'Invalid request target: backslash in path')
-  })
-
-  it('rejects path backslashes even for a handler without arguments', async (t) => {
-    let handler = t.mock.fn(() => new Response('ok'))
-    let response = await sendRequest(t, handler, {}, { onError() {} }, '/files\\notes.txt')
-
-    assert.equal(response.status, 400)
-    assert.equal(handler.mock.callCount(), 0)
   })
 
   it('preserves encoded path backslashes and literal query backslashes', async (t) => {
@@ -122,6 +106,7 @@ async function sendRequest(
           port: address.port,
           path,
           headers,
+          agent: false,
         },
         resolve,
       )

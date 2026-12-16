@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-
+import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 
 process.env.SESSION_SECRET = 'test-session-secret'
@@ -19,7 +18,6 @@ describe('schedule endpoints', () => {
         method: 'GET',
       }),
     )
-
     assert.equal(response.status, 401)
 
     let downloadResponse = await router.fetch(
@@ -27,8 +25,18 @@ describe('schedule endpoints', () => {
         method: 'GET',
       }),
     )
-
     assert.equal(downloadResponse.status, 401)
+
+    let showPageResponse = await router.fetch(
+      new Request(url(routes.schedules.show.href({ scheduleId: '1' })), {
+        headers: { Accept: 'text/html' },
+      }),
+    )
+    assert.equal(showPageResponse.status, 302)
+    assert.equal(
+      new URL(showPageResponse.headers.get('Location')!, 'http://localhost').pathname,
+      routes.auth.login.index.href(),
+    )
 
     let deleteResponse = await anonymousClient.fetchJson(
       routes.schedules.destroy.href({ scheduleId: '1' }),
@@ -36,20 +44,13 @@ describe('schedule endpoints', () => {
         method: 'DELETE',
       },
     )
-
     assert.equal(deleteResponse.status, 401)
   })
 
   it('creates schedules and replaces the full schedule document', async () => {
     let client = await createAuthenticatedClient()
 
-    let createScheduleResponse = await client.fetchJson(routes.schedules.create.href(), {
-      method: 'POST',
-      body: { name: 'regular schedule' },
-    })
-    assert.equal(createScheduleResponse.status, 201)
-
-    let { schedule: createdSchedule } = await createScheduleResponse.json()
+    let createdSchedule = await createSchedule(client, 'regular schedule')
     assert.equal(createdSchedule.name, 'regular schedule')
     assert.equal(createdSchedule.revision, 0)
     assert.deepEqual(createdSchedule.blocks, [])
@@ -73,7 +74,7 @@ describe('schedule endpoints', () => {
     assert.equal(invalidScheduleResponse.status, 400)
     let invalidScheduleJson = await invalidScheduleResponse.json()
     assert.equal(invalidScheduleJson.error, 'Validation failed.')
-    assert.equal(typeof invalidScheduleJson.fieldErrors.name, 'string')
+    assert.equal(invalidScheduleJson.fieldErrors.name, 'Name is required.')
 
     let listResponse = await client.fetchJson(routes.schedules.index.href(), {
       method: 'GET',
@@ -99,44 +100,31 @@ describe('schedule endpoints', () => {
     assert.match(schedulePageHtml, /aria-label="Delete regular schedule"/)
     assert.match(schedulePageHtml, /aria-current="page"/)
 
-    let showResponse = await client.fetchJson(
-      routes.schedules.show.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'GET',
-      },
-    )
-    assert.equal(showResponse.status, 200)
-    let { schedule: initialSchedule } = await showResponse.json()
+    let initialSchedule = await getSchedule(client, createdSchedule.id)
     assert.equal(initialSchedule.revision, 0)
 
-    let replaceScheduleResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'regular schedule',
-          baseRevision: initialSchedule.revision,
-          blocks: [
-            {
-              id: 'read',
-              name: 'read',
-              color: 'blue',
-              dayOfWeek: 0,
-              startMinute: 390,
-              endMinute: 450,
-            },
-            {
-              id: 'workout',
-              name: 'workout',
-              color: 'green',
-              dayOfWeek: 0,
-              startMinute: 480,
-              endMinute: 540,
-            },
-          ],
+    let replaceScheduleResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'regular schedule',
+      baseRevision: initialSchedule.revision,
+      blocks: [
+        {
+          id: 'read',
+          name: 'read',
+          color: 'blue',
+          dayOfWeek: 0,
+          startMinute: 390,
+          endMinute: 450,
         },
-      },
-    )
+        {
+          id: 'workout',
+          name: 'workout',
+          color: 'green',
+          dayOfWeek: 0,
+          startMinute: 480,
+          endMinute: 540,
+        },
+      ],
+    })
     assert.equal(replaceScheduleResponse.status, 200)
     let { schedule: savedSchedule } = await replaceScheduleResponse.json()
     assert.equal(savedSchedule.revision, 1)
@@ -165,60 +153,48 @@ describe('schedule endpoints', () => {
 
     let [readBlock, workoutBlock] = savedSchedule.blocks
 
-    let renameScheduleResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'regular schedule',
-          baseRevision: savedSchedule.revision,
-          blocks: [{ ...readBlock, name: 'reading' }, workoutBlock],
-        },
-      },
-    )
+    let renameScheduleResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'regular schedule',
+      baseRevision: savedSchedule.revision,
+      blocks: [{ ...readBlock, name: 'reading' }, workoutBlock],
+    })
     assert.equal(renameScheduleResponse.status, 200)
     let { schedule: renamedSchedule } = await renameScheduleResponse.json()
     assert.equal(renamedSchedule.revision, 2)
     assert.equal(renamedSchedule.blocks[0].name, 'reading')
 
-    let staleRevisionResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'regular schedule',
-          baseRevision: 0,
-          blocks: savedSchedule.blocks,
-        },
-      },
-    )
+    let staleRevisionResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'regular schedule',
+      baseRevision: 0,
+      blocks: savedSchedule.blocks,
+    })
     assert.equal(staleRevisionResponse.status, 409)
+    assert.deepEqual(await staleRevisionResponse.json(), {
+      error: 'Schedule is out of date.',
+    })
 
-    let overlappingScheduleResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'regular schedule',
-          baseRevision: renamedSchedule.revision,
-          blocks: [
-            {
-              ...renamedSchedule.blocks[0],
-              dayOfWeek: 0,
-              startMinute: 390,
-              endMinute: 480,
-            },
-            {
-              ...renamedSchedule.blocks[1],
-              dayOfWeek: 0,
-              startMinute: 450,
-              endMinute: 540,
-            },
-          ],
+    let overlappingScheduleResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'regular schedule',
+      baseRevision: renamedSchedule.revision,
+      blocks: [
+        {
+          ...renamedSchedule.blocks[0],
+          dayOfWeek: 0,
+          startMinute: 390,
+          endMinute: 480,
         },
-      },
-    )
+        {
+          ...renamedSchedule.blocks[1],
+          dayOfWeek: 0,
+          startMinute: 450,
+          endMinute: 540,
+        },
+      ],
+    })
     assert.equal(overlappingScheduleResponse.status, 400)
+    assert.deepEqual(await overlappingScheduleResponse.json(), {
+      error: 'Scheduled blocks cannot overlap.',
+    })
 
     let persistedSchedule = await getSchedule(client, createdSchedule.id)
     assert.equal(persistedSchedule.revision, 2)
@@ -234,22 +210,21 @@ describe('schedule endpoints', () => {
     )
   })
 
-  it('lists schedules by creation date with newest first', async () => {
+  it('lists schedules by creation date with newest first', async (t) => {
     let client = await createAuthenticatedClient()
+    let now = 1000
+    t.mock.method(Date, 'now', () => now)
 
-    let olderSchedule = await createScheduleAt(client, 'older schedule', 1000)
-    let newerSchedule = await createScheduleAt(client, 'newer schedule', 2000)
+    let olderSchedule = await createSchedule(client, 'older schedule')
+    now = 2000
+    let newerSchedule = await createSchedule(client, 'newer schedule')
 
-    let updateOlderResponse = await withMockedNow(3000, () =>
-      client.fetchJson(routes.schedules.update.href({ scheduleId: String(olderSchedule.id) }), {
-        method: 'PUT',
-        body: {
-          name: olderSchedule.name,
-          baseRevision: olderSchedule.revision,
-          blocks: [],
-        },
-      }),
-    )
+    now = 3000
+    let updateOlderResponse = await replaceSchedule(client, olderSchedule.id, {
+      name: olderSchedule.name,
+      baseRevision: olderSchedule.revision,
+      blocks: [],
+    })
     assert.equal(updateOlderResponse.status, 200)
 
     let listResponse = await client.fetchJson(routes.schedules.index.href(), {
@@ -271,25 +246,29 @@ describe('schedule endpoints', () => {
     )
   })
 
-  it('deletes schedules', async () => {
+  it('deletes schedules and returns the next active schedule href', async () => {
     let client = await createAuthenticatedClient()
 
-    let createScheduleResponse = await client.fetchJson(routes.schedules.create.href(), {
-      method: 'POST',
-      body: { name: 'temporary schedule' },
-    })
-    assert.equal(createScheduleResponse.status, 201)
-    let { schedule: createdSchedule } = await createScheduleResponse.json()
+    let firstSchedule = await createSchedule(client, 'first schedule')
+    let secondSchedule = await createSchedule(client, 'second schedule')
 
-    let deleteScheduleResponse = await client.fetchJson(
-      routes.schedules.destroy.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'DELETE',
-      },
+    let deleteSecondResponse = await client.fetchJson(
+      routes.schedules.destroy.href({ scheduleId: String(secondSchedule.id) }),
+      { method: 'DELETE' },
     )
-    assert.equal(deleteScheduleResponse.status, 200)
-    assert.deepEqual(await deleteScheduleResponse.json(), {
-      deletedScheduleId: createdSchedule.id,
+    assert.equal(deleteSecondResponse.status, 200)
+    assert.deepEqual(await deleteSecondResponse.json(), {
+      deletedScheduleId: secondSchedule.id,
+      nextScheduleHref: routes.schedules.show.href({ scheduleId: String(firstSchedule.id) }),
+    })
+
+    let deleteFirstResponse = await client.fetchJson(
+      routes.schedules.destroy.href({ scheduleId: String(firstSchedule.id) }),
+      { method: 'DELETE' },
+    )
+    assert.equal(deleteFirstResponse.status, 200)
+    assert.deepEqual(await deleteFirstResponse.json(), {
+      deletedScheduleId: firstSchedule.id,
       nextScheduleHref: routes.home.index.href(),
     })
 
@@ -300,15 +279,13 @@ describe('schedule endpoints', () => {
     assert.deepEqual(await listResponse.json(), { schedules: [] })
 
     let deletedScheduleResponse = await client.fetchJson(
-      routes.schedules.show.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'GET',
-      },
+      routes.schedules.show.href({ scheduleId: String(firstSchedule.id) }),
+      { method: 'GET' },
     )
     assert.equal(deletedScheduleResponse.status, 404)
 
     let deletedScheduleRow = await db.findOne(schedules, {
-      where: { id: createdSchedule.id },
+      where: { id: firstSchedule.id },
     })
     assert.ok(deletedScheduleRow)
     assert.equal(deletedScheduleRow.status, 'deleted')
@@ -316,42 +293,30 @@ describe('schedule endpoints', () => {
 
   it('treats duplicated block names as independent events', async () => {
     let client = await createAuthenticatedClient()
+    let createdSchedule = await createSchedule(client, 'multi-day schedule')
 
-    let createScheduleResponse = await client.fetchJson(routes.schedules.create.href(), {
-      method: 'POST',
-      body: { name: 'multi-day schedule' },
-    })
-    assert.equal(createScheduleResponse.status, 201)
-    let { schedule: createdSchedule } = await createScheduleResponse.json()
-
-    let replaceScheduleResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'multi-day schedule',
-          baseRevision: createdSchedule.revision,
-          blocks: [
-            {
-              id: 'breakfast-monday',
-              name: 'breakfast',
-              color: null,
-              dayOfWeek: 0,
-              startMinute: 480,
-              endMinute: 540,
-            },
-            {
-              id: 'breakfast-tuesday',
-              name: 'breakfast',
-              color: null,
-              dayOfWeek: 1,
-              startMinute: 480,
-              endMinute: 540,
-            },
-          ],
+    let replaceScheduleResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'multi-day schedule',
+      baseRevision: createdSchedule.revision,
+      blocks: [
+        {
+          id: 'breakfast-monday',
+          name: 'breakfast',
+          color: null,
+          dayOfWeek: 0,
+          startMinute: 480,
+          endMinute: 540,
         },
-      },
-    )
+        {
+          id: 'breakfast-tuesday',
+          name: 'breakfast',
+          color: null,
+          dayOfWeek: 1,
+          startMinute: 480,
+          endMinute: 540,
+        },
+      ],
+    })
     assert.equal(replaceScheduleResponse.status, 200)
 
     let { schedule: savedSchedule } = await replaceScheduleResponse.json()
@@ -368,17 +333,11 @@ describe('schedule endpoints', () => {
     )
 
     let [mondayBreakfast, tuesdayBreakfast] = savedSchedule.blocks
-    let renameOneDuplicateResponse = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: String(createdSchedule.id) }),
-      {
-        method: 'PUT',
-        body: {
-          name: 'multi-day schedule',
-          baseRevision: savedSchedule.revision,
-          blocks: [{ ...mondayBreakfast, name: 'early breakfast' }, tuesdayBreakfast],
-        },
-      },
-    )
+    let renameOneDuplicateResponse = await replaceSchedule(client, createdSchedule.id, {
+      name: 'multi-day schedule',
+      baseRevision: savedSchedule.revision,
+      blocks: [{ ...mondayBreakfast, name: 'early breakfast' }, tuesdayBreakfast],
+    })
     assert.equal(renameOneDuplicateResponse.status, 200)
 
     let { schedule: renamedSchedule } = await renameOneDuplicateResponse.json()
@@ -395,6 +354,8 @@ describe('schedule endpoints', () => {
     )
   })
 })
+
+let nextUserId = 0
 
 async function createAnonymousClient() {
   let cookie = ''
@@ -423,7 +384,7 @@ async function createAuthenticatedClient() {
   let csrfToken = extractCsrfToken(await signupResponse.text())
 
   let formData = new FormData()
-  formData.set('username', `user-${process.pid}-${Date.now()}`)
+  formData.set('username', `user-${process.pid}-${++nextUserId}`)
   formData.set('password', 'password123')
   formData.set('_csrf', csrfToken)
 
@@ -470,6 +431,31 @@ async function createAuthenticatedClient() {
   }
 }
 
+async function createSchedule(
+  client: Awaited<ReturnType<typeof createAuthenticatedClient>>,
+  name: string,
+) {
+  let response = await client.fetchJson(routes.schedules.create.href(), {
+    method: 'POST',
+    body: { name },
+  })
+  assert.equal(response.status, 201)
+
+  let { schedule } = await response.json()
+  return schedule
+}
+
+async function replaceSchedule(
+  client: Awaited<ReturnType<typeof createAuthenticatedClient>>,
+  scheduleId: number,
+  body: unknown,
+) {
+  return await client.fetchJson(routes.schedules.update.href({ scheduleId: String(scheduleId) }), {
+    method: 'PUT',
+    body,
+  })
+}
+
 async function getSchedule(
   client: Awaited<ReturnType<typeof createAuthenticatedClient>>,
   scheduleId: number,
@@ -483,34 +469,6 @@ async function getSchedule(
   assert.equal(response.status, 200)
   let json = await response.json()
   return json.schedule
-}
-
-async function createScheduleAt(
-  client: Awaited<ReturnType<typeof createAuthenticatedClient>>,
-  name: string,
-  timestamp: number,
-) {
-  let response = await withMockedNow(timestamp, () =>
-    client.fetchJson(routes.schedules.create.href(), {
-      method: 'POST',
-      body: { name },
-    }),
-  )
-  assert.equal(response.status, 201)
-
-  let { schedule } = await response.json()
-  return schedule
-}
-
-async function withMockedNow<T>(timestamp: number, callback: () => Promise<T>): Promise<T> {
-  let originalNow = Date.now
-  Date.now = () => timestamp
-
-  try {
-    return await callback()
-  } finally {
-    Date.now = originalNow
-  }
 }
 
 function jsonRequest(

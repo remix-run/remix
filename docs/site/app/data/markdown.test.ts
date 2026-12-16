@@ -13,28 +13,19 @@ describe('renderMarkdownFile()', () => {
       '# API Name\n\n## Summary\n\n### Detail\n\n## Summary\n\n## `Code` and *emphasis*\n',
     )
 
-    assert.equal(result.html.includes('<h1 id="api-name">'), true)
-    assert.equal(result.html.includes('class="docs-heading-link" href="#summary"'), true)
-    assert.equal(result.headings.length, 4)
-    assert.deepEqual(result.headings[0], {
-      id: 'summary',
-      depth: 2,
-      title: 'Summary',
-      titleHtml: 'Summary',
-    })
-    assert.deepEqual(result.headings[1], {
-      id: 'detail',
-      depth: 3,
-      title: 'Detail',
-      titleHtml: 'Detail',
-    })
-    assert.equal(result.headings[2].id, 'summary-1')
-    assert.deepEqual(result.headings[3], {
-      id: 'code-and-emphasis',
-      depth: 2,
-      title: 'Code and emphasis',
-      titleHtml: '<code>Code</code> and <em>emphasis</em>',
-    })
+    assert.match(result.html, /<h1 id="api-name">/)
+    assert.match(result.html, /class="docs-heading-link" href="#summary"/)
+    assert.deepEqual(result.headings, [
+      { id: 'summary', depth: 2, title: 'Summary', titleHtml: 'Summary' },
+      { id: 'detail', depth: 3, title: 'Detail', titleHtml: 'Detail' },
+      { id: 'summary-1', depth: 2, title: 'Summary', titleHtml: 'Summary' },
+      {
+        id: 'code-and-emphasis',
+        depth: 2,
+        title: 'Code and emphasis',
+        titleHtml: '<code>Code</code> and <em>emphasis</em>',
+      },
+    ])
   })
 
   it('renders highlighted code blocks with the shared copy contract', async (t) => {
@@ -57,8 +48,8 @@ describe('renderMarkdownFile()', () => {
         titleHtml: 'Custom title',
       },
     ])
-    assert.equal(result.html.includes('<h2 id="custom-id">'), true)
-    assert.equal(result.html.includes('{#custom-id}'), false)
+    assert.match(result.html, /<h2 id="custom-id">/)
+    assert.doesNotMatch(result.html, /\{#custom-id\}/)
   })
 
   it('preserves raw HTML', async (t) => {
@@ -76,21 +67,50 @@ describe('renderMarkdownFile()', () => {
     assert.match(result.html, /href="\/api\/router\/type\/Route.md\?raw=true#details"/)
   })
 
-  it('links API symbols inside highlighted code', async (t) => {
+  it('links API and MDN symbols inside highlighted code without self-linking', async (t) => {
     let routeDoc: DocFile = {
       kind: 'api',
-      path: '/tmp/Route.md',
+      path: '/docs/Route.md',
       type: 'type',
       name: 'Route',
       package: 'remix/router',
       urlPath: 'router/type/Route',
     }
-    let result = await renderMarkdown(t, '```ts\nlet route: Route\n```\n', {
-      addCodeLinks: true,
-      docFilesLookup: new Map([['Route', routeDoc]]),
-    })
+    let routerDoc: DocFile = {
+      kind: 'api',
+      path: '/docs/Router.md',
+      type: 'interface',
+      name: 'Router',
+      package: 'remix/router',
+      urlPath: 'router/interface/Router',
+    }
+    let result = await renderMarkdown(
+      t,
+      '---\ntitle: Router\n---\n\n```ts\nlet route: Route\nlet router: Router\nlet res: Response\n```\n',
+      {
+        addCodeLinks: true,
+        docFilesLookup: new Map([
+          ['Route', routeDoc],
+          ['Router', routerDoc],
+        ]),
+      },
+    )
 
     assert.match(result.html, /href="\/api\/router\/type\/Route\/"/)
+    assert.doesNotMatch(result.html, /href="\/api\/router\/interface\/Router\/"/)
+    assert.match(
+      result.html,
+      /href="https:\/\/developer\.mozilla\.org\/en-US\/docs\/Web\/API\/Response" target="_blank"/,
+    )
+  })
+
+  it('returns an error fallback when the markdown file cannot be read', async () => {
+    let missingFile = path.join(os.tmpdir(), 'remix-docs-missing-file.md')
+    let result = await renderMarkdownFile(missingFile, new Map(), false)
+
+    assert.deepEqual(result.headings, [])
+    assert.match(result.html, /Error loading file/)
+    assert.ok(result.html.includes(missingFile))
   })
 })
 
@@ -105,7 +125,7 @@ async function renderMarkdown(
   let directory = fs.mkdtempSync(path.join(os.tmpdir(), 'remix-docs-markdown-'))
   let file = path.join(directory, 'page.md')
   fs.writeFileSync(file, source)
-  t.after(() => fs.rmSync(directory, { recursive: true }))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
 
   return renderMarkdownFile(
     file,

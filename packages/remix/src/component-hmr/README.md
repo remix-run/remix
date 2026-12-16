@@ -1,14 +1,15 @@
 # component-hmr
 
-Hot module replacement transforms for Remix components, with integrations for Node and `remix/assets`.
+Hot module replacement transforms for Remix components, with integrations for Node, `remix/bun-hmr`, and `remix/assets`.
 
-`component-hmr` rewrites supported Remix component modules so they can use the standard `import.meta.hot` APIs provided by packages like [`assets`](../assets/README.md) and [`node-hmr`](../node-hmr/README.md).
+`component-hmr` rewrites supported Remix component modules so they can use the standard `import.meta.hot` APIs provided by packages like [`assets`](../assets/README.md), [`node-hmr`](../node-hmr/README.md), and [`bun-hmr`](../bun-hmr/README.md).
 
 ## Features
 
 - **Stable Components** - Keep component identity stable while swapping implementations
 - **Remount Fallbacks** - Mark components stale when their setup scope changes
 - **Node Module Hooks** - Transform server component modules through Node's module customization hooks API
+- **Bun HMR Transform** - Transform server component modules through `remix/bun-hmr`
 - **Assets Loader** - Transform component modules for the browser through `remix/assets`
 
 ## Installation
@@ -23,6 +24,16 @@ Use `remix/component-hmr/node` as a Node import hook for server modules:
 
 ```sh
 node --import remix/node-tsx --import remix/component-hmr/node ./server.ts
+```
+
+Use `remix/component-hmr/bun-hmr` as a source transform with `remix/bun-hmr` for Bun server modules:
+
+```ts
+import { run } from 'remix/bun-hmr'
+
+run('./server.ts', {
+  transforms: ['remix/component-hmr/bun-hmr'],
+})
 ```
 
 Use `componentHmr()` from `remix/component-hmr/assets` with `remix/assets` for browser modules:
@@ -115,6 +126,7 @@ transformComponentsForServer(source, {
 ## Related Packages
 
 - [`assets`](../assets/README.md) - Runs loaders while compiling assets
+- [`bun-hmr`](../bun-hmr/README.md) - Provides the Bun server-side `import.meta.hot` runtime
 - [`node-hmr`](../node-hmr/README.md) - Provides the server-side `import.meta.hot` runtime
 - [`component`](../component/README.md) - Component APIs transformed by `component-hmr`
 

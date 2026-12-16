@@ -10,9 +10,11 @@ describe('Context menu example', () => {
     let surface = element(document.body, '[data-popover]')
     let list = element(document.body, '[role="menu"]')
     let selected: string | undefined
-    document.body.addEventListener('rmx:menu-select', (event) => {
+    function onSelect(event: HTMLElementEventMap['rmx:menu-select']) {
       selected = event.item.name
-    })
+    }
+    document.body.addEventListener('rmx:menu-select', onSelect)
+    t.after(() => document.body.removeEventListener('rmx:menu-select', onSelect))
 
     let event = new MouseEvent('contextmenu', {
       bubbles: true,

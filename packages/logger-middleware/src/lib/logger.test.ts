@@ -8,7 +8,6 @@ import { createStyles } from '@remix-run/terminal'
 import { Logger, logger } from './logger.ts'
 
 const styles = createStyles({ colors: true, env: {} })
-const ANSI_CSI = `${String.fromCharCode(27)}[`
 
 describe('logger', () => {
   it('provides the configured logger on request context', async () => {
@@ -36,189 +35,345 @@ describe('logger', () => {
     assert.deepEqual(messages, ['direct', 'keyed', 'access'])
   })
 
-  it('logs the request', async () => {
-    let { message, response } = await logRequest({
-      loggerOptions: { colors: false },
-      response: new Response('Home', {
+  it('logs the default format to console.log when no log function is provided', async (t) => {
+    let now = new Date(2025, 8, 23, 11, 34, 12)
+    t.useFakeTimers({ now })
+
+    let consoleLog = t.mock.method(console, 'log', () => {})
+    let routes = route({ home: '/' })
+    let router = createRouter({
+      middleware: [logger({ colors: false })],
+    })
+
+    router.map(routes.home, (context) => {
+      assert.equal(context.logger, console.log)
+      assert.equal(context.get(Logger), console.log)
+      return new Response('Home', {
         headers: {
           'Content-Length': '4',
           'Content-Type': 'text/plain',
         },
-      }),
+      })
     })
+
+    let response = await router.fetch('https://remix.run/')
 
     assert.equal(response.status, 200)
     assert.equal(await response.text(), 'Home')
-    assert.match(message, /\[\d{2}\/\w{3}\/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] GET \/ \d+ \d+/)
+    assert.equal(consoleLog.mock.callCount(), 1)
+    assert.equal(
+      consoleLog.mock.calls[0].arguments[0],
+      `[23/Sep/2025:11:34:12 ${formatTimezoneOffset(now)}] GET / 200 4`,
+    )
   })
 
-  it('colorizes high-signal tokens when colors are enabled', async () => {
-    await withNoColor(undefined, async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
-          colors: true,
-          format: '%method %status %duration %contentLength',
+  it('formats all supported tokens and falls back to "-" for missing headers and unknown tokens', async (t) => {
+    let timers = t.useFakeTimers({ now: new Date('2025-09-23T18:34:12.345Z') })
+
+    let { message } = await logRequest({
+      url: 'https://example.com:8443/posts?sort=asc',
+      loggerOptions: {
+        colors: false,
+        format:
+          '%dateISO|%duration|%contentLength|%contentType|%host|%hostname|%method|%path|%pathname|%port|%protocol|%query|%referer|%search|%status|%statusText|%url|%userAgent|%unknown',
+      },
+      requestInit: {
+        method: 'POST',
+        headers: {
+          Referer: 'https://remix.run/',
+          'User-Agent': 'RemixTest/1.0',
         },
-        response: new Response('Home', {
+      },
+      handler: () => {
+        timers.advance(42)
+        return new Response('Hello', {
+          status: 201,
+          statusText: 'Created',
           headers: {
-            'Content-Length': '2048',
+            'Content-Length': '5',
+            'Content-Type': 'text/plain',
           },
-        }),
-      })
-
-      let [method, status, duration, contentLength] = message.split(' ')
-
-      assert.equal(method, styles.green('GET'))
-      assert.equal(status, styles.green('200'))
-      let durationColor = ['32', '33', '35', '31'].find((color) =>
-        duration.startsWith(`${ANSI_CSI}${color}m`),
-      )
-      assert.ok(durationColor)
-      assert.ok(duration.endsWith(`${ANSI_CSI}39m`))
-      assert.match(
-        duration.slice(`${ANSI_CSI}${durationColor}m`.length, -`${ANSI_CSI}39m`.length),
-        /^\d+$/,
-      )
-      assert.equal(contentLength, styles.cyan('2048'))
+        })
+      },
     })
+
+    assert.equal(
+      message,
+      [
+        '2025-09-23T18:34:12.345Z',
+        '42',
+        '5',
+        'text/plain',
+        'example.com:8443',
+        'example.com',
+        'POST',
+        '/posts?sort=asc',
+        '/posts',
+        '8443',
+        'https:',
+        '?sort=asc',
+        'https://remix.run/',
+        '?sort=asc',
+        '201',
+        'Created',
+        'https://example.com:8443/posts?sort=asc',
+        'RemixTest/1.0',
+        '-',
+      ].join('|'),
+    )
+
+    let missing = await logRequest({
+      loggerOptions: {
+        colors: false,
+        format: '%contentLength %contentType %referer %userAgent %unknown',
+      },
+      response: new Response(null, { status: 204 }),
+    })
+
+    assert.equal(missing.message, '- - - - -')
   })
 
-  it('colorizes methods, statuses, and content lengths by severity', async () => {
-    await withNoColor(undefined, async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
-          colors: true,
-          format: '%method %status %contentLength',
-        },
-        requestInit: {
-          method: 'DELETE',
-        },
-        response: new Response('Nope', {
-          status: 404,
-          headers: {
-            'Content-Length': '204800',
-          },
-        }),
-      })
-
-      assert.equal(
-        message,
-        `${styles.red('DELETE')} ${styles.yellow('404')} ${styles.yellow('204800')}`,
-      )
-    })
-  })
-
-  it('opts out of colors with the colors option', async () => {
-    await withNoColor(undefined, async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
+  it('does not log when the downstream handler throws', async () => {
+    let messages: string[] = []
+    let router = createRouter({
+      middleware: [
+        logger({
           colors: false,
-          format: '%method %status %contentLength',
-        },
-        response: new Response('Home', {
-          headers: {
-            'Content-Length': '2048',
-          },
+          log: (message) => messages.push(message),
         }),
-      })
-
-      assert.equal(message, 'GET 200 2048')
+      ],
     })
+
+    router.get('/', () => {
+      throw new Error('boom')
+    })
+
+    await assert.rejects(() => router.fetch('https://remix.run/'), {
+      name: 'Error',
+      message: 'boom',
+    })
+    assert.deepEqual(messages, [])
   })
 
-  it('respects NO_COLOR by default when the process global is defined', async () => {
-    await withNoColor('1', async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
-          format: '%method %status %contentLength',
-        },
-        response: new Response('Home', {
-          headers: {
-            'Content-Length': '2048',
-          },
-        }),
-      })
+  it('colorizes methods and statuses by severity', async () => {
+    let format = '%method %status'
+    let loggerOptions = { colors: true, format }
 
-      assert.equal(message, 'GET 200 2048')
+    let get200 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'GET' },
+      response: new Response('OK', { status: 200 }),
     })
+    assert.equal(get200.message, `${styles.green('GET')} ${styles.green('200')}`)
+
+    let head302 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'HEAD' },
+      response: new Response(null, { status: 302 }),
+    })
+    assert.equal(head302.message, `${styles.green('HEAD')} ${styles.cyan('302')}`)
+
+    let post404 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'POST' },
+      response: new Response('Nope', { status: 404 }),
+    })
+    assert.equal(post404.message, `${styles.cyan('POST')} ${styles.yellow('404')}`)
+
+    let put500 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'PUT' },
+      response: new Response('Err', { status: 500 }),
+    })
+    assert.equal(put500.message, `${styles.yellow('PUT')} ${styles.red('500')}`)
+
+    let patch200 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'PATCH' },
+      response: new Response('OK', { status: 200 }),
+    })
+    assert.equal(patch200.message, `${styles.yellow('PATCH')} ${styles.green('200')}`)
+
+    let delete200 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'DELETE' },
+      response: new Response('OK', { status: 200 }),
+    })
+    assert.equal(delete200.message, `${styles.red('DELETE')} ${styles.green('200')}`)
+
+    let options204 = await logRequest({
+      loggerOptions,
+      requestInit: { method: 'OPTIONS' },
+      response: new Response(null, { status: 204 }),
+    })
+    assert.equal(options204.message, `${styles.magenta('OPTIONS')} ${styles.green('204')}`)
   })
 
-  it('forces colors on with the colors option', async () => {
-    await withNoColor('1', async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
-          colors: true,
-          format: '%method %status',
-        },
-      })
+  it('colorizes durations by threshold', async (t) => {
+    let timers = t.useFakeTimers({ now: 0 })
+    let loggerOptions = { colors: true, format: '%duration' }
 
-      assert.equal(message, `${styles.green('GET')} ${styles.green('200')}`)
+    let fast = await logRequest({
+      loggerOptions,
+      handler: () => {
+        timers.advance(99)
+        return new Response('OK')
+      },
     })
+    assert.equal(fast.message, styles.green('99'))
+
+    let slow = await logRequest({
+      loggerOptions,
+      handler: () => {
+        timers.advance(100)
+        return new Response('OK')
+      },
+    })
+    assert.equal(slow.message, styles.yellow('100'))
+
+    let slower = await logRequest({
+      loggerOptions,
+      handler: () => {
+        timers.advance(500)
+        return new Response('OK')
+      },
+    })
+    assert.equal(slower.message, styles.magenta('500'))
+
+    let verySlow = await logRequest({
+      loggerOptions,
+      handler: () => {
+        timers.advance(1000)
+        return new Response('OK')
+      },
+    })
+    assert.equal(verySlow.message, styles.red('1000'))
   })
 
-  it('enables colors by default in TTY environments', async () => {
-    await withDefaultColorEnvironment(async () => {
+  it('colorizes content lengths by size and leaves missing, small, or invalid values uncolored', async () => {
+    let loggerOptions = { colors: true, format: '%contentLength' }
+
+    let missing = await logRequest({
+      loggerOptions,
+      response: new Response('Home'),
+    })
+    assert.equal(missing.message, '-')
+
+    let small = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '1023' } }),
+    })
+    assert.equal(small.message, '1023')
+
+    let medium = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '1024' } }),
+    })
+    assert.equal(medium.message, styles.cyan('1024'))
+
+    let large = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '102400' } }),
+    })
+    assert.equal(large.message, styles.yellow('102400'))
+
+    let huge = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '1048576' } }),
+    })
+    assert.equal(huge.message, styles.red('1048576'))
+
+    let invalid = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': 'bad' } }),
+    })
+    assert.equal(invalid.message, 'bad')
+
+    let negative = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '-1' } }),
+    })
+    assert.equal(negative.message, '-1')
+
+    let float = await logRequest({
+      loggerOptions,
+      response: new Response('Home', { headers: { 'Content-Length': '1.5' } }),
+    })
+    assert.equal(float.message, '1.5')
+  })
+
+  it('controls colorization via colors option and terminal environment defaults', async () => {
+    let defaultEnv = {
+      NO_COLOR: undefined,
+      FORCE_COLOR: undefined,
+      CI: undefined,
+      TERM: undefined,
+    }
+    let responseHeaders = { 'Content-Length': '2048' }
+    let format = '%method %status %contentLength'
+
+    await withEnv(defaultEnv, async () => {
       await withTTY(true, async () => {
-        let { message } = await logRequest({
-          loggerOptions: {
-            format: '%method %status',
-          },
+        let enabledInTTY = await logRequest({
+          loggerOptions: { format },
+          response: new Response('Home', { headers: responseHeaders }),
         })
+        assert.equal(
+          enabledInTTY.message,
+          `${styles.green('GET')} ${styles.green('200')} ${styles.cyan('2048')}`,
+        )
 
-        assert.equal(message, `${styles.green('GET')} ${styles.green('200')}`)
+        let optedOutInTTY = await logRequest({
+          loggerOptions: { colors: false, format },
+          response: new Response('Home', { headers: responseHeaders }),
+        })
+        assert.equal(optedOutInTTY.message, 'GET 200 2048')
+
+        await withEnv({ NO_COLOR: '1' }, async () => {
+          let disabledByNoColor = await logRequest({
+            loggerOptions: { format },
+            response: new Response('Home', { headers: responseHeaders }),
+          })
+          assert.equal(disabledByNoColor.message, 'GET 200 2048')
+
+          let forcedOnOverNoColor = await logRequest({
+            loggerOptions: { colors: true, format },
+            response: new Response('Home', { headers: responseHeaders }),
+          })
+          assert.equal(
+            forcedOnOverNoColor.message,
+            `${styles.green('GET')} ${styles.green('200')} ${styles.cyan('2048')}`,
+          )
+        })
       })
-    })
-  })
 
-  it('leaves colors off by default outside TTY environments', async () => {
-    await withDefaultColorEnvironment(async () => {
       await withTTY(false, async () => {
-        let { message } = await logRequest({
-          loggerOptions: {
-            format: '%method %status %contentLength',
-          },
-          response: new Response('Home', {
-            headers: {
-              'Content-Length': '2048',
-            },
-          }),
+        let disabledOutsideTTY = await logRequest({
+          loggerOptions: { format },
+          response: new Response('Home', { headers: responseHeaders }),
         })
-
-        assert.equal(message, 'GET 200 2048')
+        assert.equal(disabledOutsideTTY.message, 'GET 200 2048')
       })
-    })
-  })
-
-  it('leaves invalid content lengths uncolored', async () => {
-    await withNoColor(undefined, async () => {
-      let { message } = await logRequest({
-        loggerOptions: {
-          colors: true,
-          format: '%contentLength',
-        },
-        response: new Response('Home', {
-          headers: {
-            'Content-Length': 'bad',
-          },
-        }),
-      })
-
-      assert.equal(message, 'bad')
     })
   })
 })
 
 async function logRequest({
+  url = 'https://remix.run/',
   loggerOptions = {},
   requestInit,
   response = new Response('Home'),
+  handler,
 }: {
+  url?: string
   loggerOptions?: Parameters<typeof logger>[0]
   requestInit?: RequestInit
   response?: Response
+  handler?: () => Response | Promise<Response>
 }): Promise<{ message: string; response: Response }> {
+  let pathname = new URL(url).pathname
   let routes = route({
-    home: '/',
+    target: pathname,
   })
 
   let messages: string[] = []
@@ -232,9 +387,9 @@ async function logRequest({
     ],
   })
 
-  router.map(routes.home, () => response)
+  router.map(routes.target, () => (handler ? handler() : response))
 
-  let result = await router.fetch('https://remix.run', requestInit)
+  let result = await router.fetch(url, requestInit)
 
   assert.equal(messages.length, 1)
 
@@ -244,44 +399,42 @@ async function logRequest({
   }
 }
 
-async function withDefaultColorEnvironment<result>(
-  callback: () => Promise<result>,
-): Promise<result> {
-  return withEnv('NO_COLOR', undefined, () =>
-    withEnv('FORCE_COLOR', undefined, () =>
-      withEnv('CI', undefined, () => withEnv('TERM', undefined, callback)),
-    ),
-  )
-}
-
-async function withNoColor<result>(
-  value: string | undefined,
-  callback: () => Promise<result>,
-): Promise<result> {
-  return withEnv('NO_COLOR', value, callback)
+function formatTimezoneOffset(date: Date): string {
+  let timezoneOffset = date.getTimezoneOffset()
+  let sign = timezoneOffset <= 0 ? '+' : '-'
+  let hours = String(Math.floor(Math.abs(timezoneOffset) / 60)).padStart(2, '0')
+  let minutes = String(Math.abs(timezoneOffset) % 60).padStart(2, '0')
+  return `${sign}${hours}${minutes}`
 }
 
 async function withEnv<result>(
-  name: string,
-  value: string | undefined,
+  overrides: Record<string, string | undefined>,
   callback: () => Promise<result>,
 ): Promise<result> {
-  let hadValue = Object.hasOwn(process.env, name)
-  let previous = process.env[name]
+  let previous = Object.entries(overrides).map(([name, value]) => ({
+    name,
+    hadValue: Object.hasOwn(process.env, name),
+    value: process.env[name],
+    nextValue: value,
+  }))
 
-  if (value === undefined) {
-    delete process.env[name]
-  } else {
-    process.env[name] = value
+  for (let entry of previous) {
+    if (entry.nextValue === undefined) {
+      delete process.env[entry.name]
+    } else {
+      process.env[entry.name] = entry.nextValue
+    }
   }
 
   try {
     return await callback()
   } finally {
-    if (hadValue) {
-      process.env[name] = previous
-    } else {
-      delete process.env[name]
+    for (let entry of previous) {
+      if (entry.hadValue) {
+        process.env[entry.name] = entry.value
+      } else {
+        delete process.env[entry.name]
+      }
     }
   }
 }

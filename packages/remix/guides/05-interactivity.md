@@ -885,8 +885,8 @@ through the frame resolver.
 
 ## Prefetch links before navigation
 
-You can opt into link prefetching to speed up client-side navigations with the `data-rmx-prefetch="intent|viewport"` attribute. Remix loads the destination HTML to discover JavaScript, CSS, and declared image and font
-preloads without running the destination's code. Navigation reuses matching fresh HTML and asset
+You can opt into link prefetching to speed up client-side navigations with the `data-rmx-prefetch="intent|viewport"` attribute. Remix loads the destination HTML to discover stylesheets, module preloads, and declared script,
+image, and font preloads without running the destination's code. Navigation reuses matching fresh HTML and asset
 responses from the browser HTTP cache.
 
 Use `intent` to prefetch on hover, focus, or pointer press. Or use the more aggressive `viewport`
@@ -915,7 +915,7 @@ Only prefetch links whose GET requests are safe to make speculatively. See the [
 
 Once [`run()`](#browser-entry-with-run) boots the runtime, Remix already submits forms as
 [frame navigations](/streaming-ui-with-frames/#navigate-a-frame-with-a-form) without a full page
-reload. Write your own submit handler when you need behavior that doesn't provide, such as handling
+reload. Write your own submit handler when you need behavior that frame navigation doesn't provide, such as handling
 an error response inside the component.
 
 You can do that without adding a second mutation API. The submit handler sends the form's existing

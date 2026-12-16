@@ -18,7 +18,7 @@
 //   them releases its ref. A refcounted rule upgrades to pinned if a server
 //   tag for the same selector is adopted later.
 
-type RuleEntry = { count: number; index: number }
+type RuleEntry = { count: number; start: number; length: number; inLayer: boolean }
 export type ServerStyleSource = ParentNode | Iterable<Node>
 
 export interface StyleManager {
@@ -55,8 +55,11 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
   })
 }
 
+let parserSheet: CSSStyleSheet | undefined
+
 export function createStyleManager(): StyleManager {
   let stylesheet: CSSStyleSheet | null = null
+  let layerBlock: CSSGroupingRule | null = null
   let generation = 0
 
   let ruleMap = new Map<string, RuleEntry>()
@@ -69,19 +72,48 @@ export function createStyleManager(): StyleManager {
     return stylesheet
   }
 
+  function getLayerBlock(): CSSGroupingRule {
+    let sheet = getStylesheet()
+    if (!layerBlock) {
+      // Insert the shared @layer block once so later rule mutations stay on Blink's incremental
+      // RuleSetDiff path instead of invalidating the document's CascadeLayerMap.
+      let index = sheet.cssRules.length
+      sheet.insertRule(`@layer ${REMIX_UI_STYLE_LAYER} {}`, index)
+      layerBlock = sheet.cssRules[index] as CSSGroupingRule
+    }
+    return layerBlock
+  }
+
   function removeStylesheet() {
     if (!stylesheet) return
     document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).filter(
       (s) => s !== stylesheet,
     )
     stylesheet = null
+    layerBlock = null
   }
 
-  function addRule(className: string, css: string, count: number) {
+  function insertRulesIntoLayer(className: string, rules: CSSRuleList, count: number) {
+    let layer = getLayerBlock()
+    let start = layer.cssRules.length
+    let inserted = 0
+    try {
+      for (let i = 0; i < rules.length; i++) {
+        layer.insertRule(rules[i].cssText, start + inserted)
+        inserted++
+      }
+    } catch (error) {
+      for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
+      throw error
+    }
+    ruleMap.set(className, { count, start, length: inserted, inLayer: true })
+  }
+
+  function addSheetRule(className: string, css: string, count: number) {
     let sheet = getStylesheet()
-    let index = sheet.cssRules.length
-    sheet.insertRule(css, index)
-    ruleMap.set(className, { index, count })
+    let start = sheet.cssRules.length
+    sheet.insertRule(css, start)
+    ruleMap.set(className, { count, start, length: 1, inLayer: false })
   }
 
   function adoptServerStyleTag(styleEl: HTMLStyleElement): string | undefined {
@@ -104,7 +136,22 @@ export function createStyleManager(): StyleManager {
         return undefined
       }
       try {
-        addRule(selector, css, Infinity)
+        let parsedRules = styleEl.sheet.cssRules
+        let singleRule = parsedRules.length === 1 ? parsedRules[0] : undefined
+        if (
+          singleRule &&
+          'cssRules' in singleRule &&
+          'name' in singleRule &&
+          (singleRule as { name: unknown }).name === REMIX_UI_STYLE_LAYER
+        ) {
+          insertRulesIntoLayer(
+            selector,
+            (singleRule as unknown as CSSGroupingRule).cssRules,
+            Infinity,
+          )
+        } else {
+          addSheetRule(selector, css, Infinity)
+        }
       } catch {
         // Leave the server tag in place if the browser rejects its rule.
         return undefined
@@ -127,7 +174,18 @@ export function createStyleManager(): StyleManager {
     if (entry) {
       entry.count++
     } else {
-      addRule(className, `@layer ${REMIX_UI_STYLE_LAYER}.${className} { ${rule} }`, 1)
+      let layer = getLayerBlock()
+      let start = layer.cssRules.length
+      try {
+        layer.insertRule(rule, start)
+        ruleMap.set(className, { count: 1, start, length: 1, inLayer: true })
+      } catch {
+        // Fall back to an unadopted stylesheet so the browser's CSS parser splits multi-rule
+        // blocks and preserves block-level error recovery for unrecognized at-rules.
+        let scratch = (parserSheet ??= new CSSStyleSheet())
+        scratch.replaceSync(rule)
+        insertRulesIntoLayer(className, scratch.cssRules, 1)
+      }
     }
   }
 
@@ -136,9 +194,16 @@ export function createStyleManager(): StyleManager {
     // Server-adopted rules have an infinite reference count.
     if (!entry || --entry.count > 0) return
     ruleMap.delete(className)
-    stylesheet?.deleteRule(entry.index)
-    for (let data of ruleMap.values()) {
-      if (data.index > entry.index) data.index--
+    let target = entry.inLayer ? layerBlock : stylesheet
+    if (target) {
+      for (let i = 0; i < entry.length; i++) target.deleteRule(entry.start)
+    }
+    if (entry.length > 0) {
+      for (let data of ruleMap.values()) {
+        if (data.inLayer === entry.inLayer && data.start > entry.start) {
+          data.start -= entry.length
+        }
+      }
     }
   }
 

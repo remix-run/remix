@@ -2725,11 +2725,6 @@ function createTestHmrEventStream() {
   let clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
   let encoder = new TextEncoder()
 
-  let sendComment = (comment: string) => {
-    let event = encoder.encode(`: ${comment}\n\n`)
-    for (let client of clients) client.enqueue(event)
-  }
-
   let send = (payload: HmrPayload | { data: Record<string, unknown>; type: 'browser:update' }) => {
     let event = encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)
     for (let client of clients) client.enqueue(event)
@@ -2746,7 +2741,7 @@ function createTestHmrEventStream() {
         start(controller) {
           client = controller
           clients.add(controller)
-          sendComment('connected')
+          controller.enqueue(encoder.encode(': connected\n\n'))
         },
         cancel() {
           clients.delete(client)

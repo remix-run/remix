@@ -25,7 +25,7 @@ describe('createScheduleIcs', () => {
   })
 
   it('folds long lines', () => {
-    let longName = 'A'.repeat(100)
+    let longName = 'A'.repeat(150)
     let ics = createScheduleIcs(
       schedule({
         blocks: [
@@ -39,7 +39,8 @@ describe('createScheduleIcs', () => {
     let lines = ics.split('\r\n')
 
     assert.ok(lines.includes(`SUMMARY:${'A'.repeat(67)}`))
-    assert.ok(lines.includes(` ${'A'.repeat(33)}`))
+    assert.ok(lines.includes(` ${'A'.repeat(74)}`))
+    assert.ok(lines.includes(` ${'A'.repeat(9)}`))
 
     for (let line of lines) {
       if (line) {
@@ -113,6 +114,14 @@ describe('createScheduleIcs', () => {
     assertIcsIncludes(ics, 'DTSTAMP:20260108T123456Z\r\n')
     assertIcsIncludes(ics, 'DTSTART:20260107T090500\r\n')
     assertIcsIncludes(ics, 'DTEND:20260107T101500\r\n')
+
+    let sundayIcs = createScheduleIcs(
+      schedule({
+        blocks: [block({ dayOfWeek: 0 })],
+      }),
+      new Date(Date.UTC(2026, 0, 11, 23, 0, 0)),
+    )
+    assertIcsIncludes(sundayIcs, 'DTSTART:20260105T090000\r\n')
   })
 
   it('creates independent events for duplicate block names', () => {
@@ -127,8 +136,8 @@ describe('createScheduleIcs', () => {
       fixedNow,
     )
 
-    assert.equal(countOccurrences(ics, 'BEGIN:VEVENT\r\n'), 2)
-    assert.equal(countOccurrences(ics, 'SUMMARY:Deep work\r\n'), 2)
+    assert.equal(ics.split('BEGIN:VEVENT\r\n').length - 1, 2)
+    assert.equal(ics.split('SUMMARY:Deep work\r\n').length - 1, 2)
     assertIcsIncludes(ics, 'UID:99-deep-work-a@timeboxer\r\n')
     assertIcsIncludes(ics, 'UID:99-deep-work-b@timeboxer\r\n')
   })
@@ -172,16 +181,4 @@ function block(
     startMinute: 9 * 60,
     ...overrides,
   }
-}
-
-function countOccurrences(value: string, search: string) {
-  let count = 0
-  let index = value.indexOf(search)
-
-  while (index !== -1) {
-    count++
-    index = value.indexOf(search, index + search.length)
-  }
-
-  return count
 }

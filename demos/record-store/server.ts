@@ -2,13 +2,14 @@ import { serve } from 'remix/node-fetch-server'
 
 import { createRecordStoreRouter } from './app/router.ts'
 import { assets } from './app/utils/assets.ts'
+import { hmrRuntime } from './app/utils/hmr-runtime.ts'
 
 const router = createRecordStoreRouter()
 const port = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 44100
 const hmrProxyPort = process.env.HMR_PROXY_PORT
   ? Number.parseInt(process.env.HMR_PROXY_PORT, 10)
   : null
-const isHmr = process.env.REMIX_NODE_HMR === '1'
+const isHmr = hmrRuntime !== undefined
 
 const server = await serve({
   port,
@@ -16,10 +17,7 @@ const server = await serve({
   fetch: router.fetch,
 })
 
-if (isHmr) {
-  let nodeHmr = await import('remix/node-hmr/runtime')
-  nodeHmr.emitServerReady()
-}
+hmrRuntime?.emitServerReady()
 
 console.log(`Record Store is running on http://localhost:${hmrProxyPort ?? server.port}`)
 console.log('')

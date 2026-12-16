@@ -123,8 +123,11 @@ describe('tar entry sizes', () => {
     await assertInvalidArchive([createHeader('9')])
   })
 
-  it('rejects partially numeric octal sizes', async () => {
-    assert.throws(() => parseTarHeader(createHeader('17x')), TarParseError)
+  it('rejects partially numeric octal sizes', () => {
+    assert.throws(() => parseTarHeader(createHeader('17x')), {
+      name: 'TarParseError',
+      message: 'Invalid tar entry size',
+    })
   })
 
   it('rejects negative base-256 sizes before delivering entries', async () => {
@@ -140,11 +143,17 @@ describe('tar entry sizes', () => {
   it('rejects unsupported base-256 markers', () => {
     let size = base256(0n)
     size[0] = 0x81
-    assert.throws(() => parseTarHeader(createHeader(size)), TarParseError)
+    assert.throws(() => parseTarHeader(createHeader(size)), {
+      name: 'TarParseError',
+      message: 'Invalid tar entry size',
+    })
   })
 
   it('rejects base-256 sizes outside the safe integer range', () => {
-    assert.throws(() => parseTarHeader(createHeader(base256(2n ** 53n))), TarParseError)
+    assert.throws(() => parseTarHeader(createHeader(base256(2n ** 53n))), {
+      name: 'TarParseError',
+      message: 'Invalid tar entry size',
+    })
   })
 
   it('rejects invalid extension header sizes', async () => {
@@ -185,7 +194,7 @@ describe('tar entry sizes', () => {
     header[147] = 253
     setChecksum(header)
     assert.equal(parseTarHeader(header).size, Number.MAX_SAFE_INTEGER)
-    assert.ok(Number(parseTarHeader(header).mtime) < 0)
+    assert.equal(parseTarHeader(header).mtime, -2)
   })
 
   it('uses PAX sizes for content and padding', async () => {
@@ -1064,13 +1073,21 @@ describe('TarEntry body readers', () => {
 
   it('observes rejected handlers while waiting for more input', async () => {
     let error = new Error('Handler failed')
+    let { port1, port2 } = new MessageChannel()
+    let continued = Promise.withResolvers<void>()
+    port2.onmessage = () => {
+      port1.close()
+      port2.close()
+      continued.resolve()
+    }
     async function* source() {
       yield createHeader(0)
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await continued.promise
     }
     await assert.rejects(
       () =>
         parseTar(source(), async () => {
+          port1.postMessage(null)
           throw error
         }),
       /Handler failed/,

@@ -22,32 +22,26 @@ describe('transformComponentsForBrowser', () => {
   })
 
   it('derives browser runtime imports from the import source', () => {
-    let result = transformComponentsForBrowser(
-      `export function Counter() {
+    let source = `export function Counter() {
   return () => <button>Count</button>
 }
-`,
-      { importSource: 'remix', moduleUrl: '/app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), [
+`
+    let remixResult = transformComponentsForBrowser(source, {
+      importSource: 'remix',
+      moduleUrl: '/app/Counter.tsx',
+    })
+    assert.equal(remixResult.transformed, true)
+    assert.deepEqual(getImportSources(remixResult.code), [
       'remix/component-hmr/runtime/browser',
       'remix/component/dev/refresh',
     ])
-  })
 
-  it('supports custom browser runtime import sources', () => {
-    let result = transformComponentsForBrowser(
-      `export function Counter() {
-  return () => <button>Count</button>
-}
-`,
-      { importSource: '@acme/remix', moduleUrl: '/app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), [
+    let customResult = transformComponentsForBrowser(source, {
+      importSource: '@acme/remix',
+      moduleUrl: '/app/Counter.tsx',
+    })
+    assert.equal(customResult.transformed, true)
+    assert.deepEqual(getImportSources(customResult.code), [
       '@acme/remix/component-hmr/runtime/browser',
       '@acme/remix/component/dev/refresh',
     ])
@@ -1097,6 +1091,321 @@ export {
     assert.equal(await fixture.render(), '<button>10</button>')
   })
 
+  it('supports exported arrow components with block bodies and preserves setup state', async (t) => {
+    let source = `export const Counter = (handle) => {
+  let count = 0
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return () => <button>{count}</button>
+}
+`
+    let fixture = await createComponent(t, source, 'Counter')
+    fixture.actions.setCount(5)
+    await fixture.update(source.replace('{count}', '{count * 2}'))
+    assert.equal(await fixture.render(), '<button>10</button>')
+  })
+
+  it('supports exported arrow components with concise bodies without rerunning setup', async (t) => {
+    let source = `let defaults = 0
+export const Card = (handle, model = { value: ++defaults }, _ = (handle.props.actions.setValue = (next) => { model.value = next })) => () => (
+  <output>v1:{model.value}:{defaults}</output>
+)
+`
+    let fixture = await createComponent(t, source, 'Card')
+    assert.equal(await fixture.render(), '<output>v1:1:1</output>')
+    fixture.actions.setValue(5)
+    await fixture.update(source.replace('v1:', 'v2:'))
+    assert.equal(await fixture.render(), '<output>v2:5:0</output>')
+  })
+
+  it('supports concise arrow components with unparenthesized, zero, and function-expression forms', async (t) => {
+    let unparenthesized = `export const Card = handle => ({ count }) => <output>v1:{count}</output>`
+    let unparenthesizedFixture = await createComponent(t, unparenthesized, 'Card')
+    await unparenthesizedFixture.update(unparenthesized.replace('v1:', 'v2:'))
+    assert.equal(await unparenthesizedFixture.render({ count: 3 }), '<output>v2:3</output>')
+
+    let zeroParams = `export const Empty = () => () => <output>v1</output>`
+    let zeroParamsFixture = await createComponent(t, zeroParams, 'Empty')
+    await zeroParamsFixture.update(zeroParams.replace('v1', 'v2'))
+    assert.equal(await zeroParamsFixture.render(), '<output>v2</output>')
+
+    let parenthesizedAndFn = `export const Wrapped = (handle, prefix = 'v1') => (function render({ label }) {
+  return <output>{prefix}:{label}</output>
+}) as (props: { label: string }) => unknown`
+    let wrappedFixture = await createComponent(t, parenthesizedAndFn, 'Wrapped')
+    await wrappedFixture.update(parenthesizedAndFn.replace('{label}', '{label.toUpperCase()}'))
+    assert.equal(await wrappedFixture.render({ label: 'ok' }), '<output>v1:OK</output>')
+  })
+
+  it('supports arrow components with separate named exports', async (t) => {
+    let source = `const Counter = (handle) => {
+  let count = 0
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return () => <button>{count}</button>
+}
+export { Counter }
+`
+    let fixture = await createComponent(t, source, 'Counter')
+    fixture.actions.setCount(4)
+    await fixture.update(source.replace('{count}', '{count + 1}'))
+    assert.equal(await fixture.render(), '<button>5</button>')
+  })
+
+  it('supports clientEntry arrow components with block, concise, and helper-wrapped bodies', async (t) => {
+    let blockSource = `import { clientEntry } from '@remix-run/component'
+export const Counter = clientEntry(import.meta.url, (handle) => {
+  let count = 0
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return () => <button>{count}</button>
+})
+`
+    let blockFixture = await createComponent(t, blockSource, 'Counter')
+    blockFixture.actions.setCount(5)
+    await blockFixture.update(blockSource.replace('{count}', '{count * 2}'))
+    assert.equal(await blockFixture.render(), '<button>10</button>')
+
+    let conciseSource = `import { clientEntry } from '@remix-run/component'
+export const Badge = clientEntry(import.meta.url, (handle, { prefix = 'v1' } = {}) => ({ label }) => (
+  <span>{prefix}:{label}</span>
+))
+`
+    let conciseFixture = await createComponent(t, conciseSource, 'Badge')
+    await conciseFixture.update(conciseSource.replace('{label}', '{label.toUpperCase()}'))
+    assert.equal(await conciseFixture.render({ label: 'hot' }), '<span>v1:HOT</span>')
+
+    let helperWrapped = `function __name(fn, name) {
+  Object.defineProperty(fn, 'name', { value: name })
+  return fn
+}
+import { clientEntry } from '@remix-run/component'
+const Counter = clientEntry(
+  import.meta.url,
+  __name((handle) => {
+    let count = 0
+    handle.props.actions.setCount = (nextValue) => {
+      count = nextValue
+    }
+    return () => <button>{count}</button>
+  }, 'Counter'),
+)
+export { Counter }
+`
+    let helperFixture = await createComponent(t, helperWrapped, 'Counter')
+    helperFixture.actions.setCount(7)
+    await helperFixture.update(helperWrapped.replace('{count}', '{count + 3}'))
+    assert.equal(await helperFixture.render(), '<button>10</button>')
+  })
+
+  it('supports destructured, default, rest, and TypeScript-typed arrow component parameters', async (t) => {
+    let source = `import type { Component, Handle, RemixNode } from '@remix-run/component'
+export const Card: Component = (
+  handle: Handle,
+  { step = 2 }: { step?: number } = {},
+  ...rest: number[]
+): (() => RemixNode) => {
+  let count = rest[0] ?? 1
+  handle.props.actions.setCount = (next: number) => {
+    count = next
+  }
+  return () => <output>v1:{count * step}</output>
+}
+`
+    let fixture = await createComponent(t, source, 'Card')
+    fixture.actions.setCount(5)
+    await fixture.update(source.replace('v1:', 'v2:'))
+    assert.equal(await fixture.render(), '<output>v2:10</output>')
+
+    let genericSource = `import type { Handle } from '@remix-run/component'
+export const List = <T,>(handle?: Handle<T>, label: string = 'items') => () => (
+  <output>v1:{label}</output>
+)
+`
+    let genericFixture = await createComponent(t, genericSource, 'List')
+    await genericFixture.update(genericSource.replace('v1:', 'v2:'))
+    assert.equal(await genericFixture.render(), '<output>v2:items</output>')
+
+    let destructuredHandle = `export const Destructured = ({ props }: { props: { actions: Record<string, unknown> }; signal: AbortSignal }) => {
+  let count = 0
+  props.actions.setCount = (next: number) => {
+    count = next
+  }
+  return () => <output>v1:{count}</output>
+}
+`
+    let destructuredFixture = await createComponent(t, destructuredHandle, 'Destructured')
+    destructuredFixture.actions.setCount(4)
+    await destructuredFixture.update(destructuredHandle.replace('v1:', 'v2:'))
+    assert.equal(await destructuredFixture.render(), '<output>v2:4</output>')
+  })
+
+  it('supports parenthesized and TypeScript-asserted arrow components and render functions', async (t) => {
+    let satisfiesSource = `import type { Component } from '@remix-run/component'
+export const Card = ((handle) => {
+  let count = 0
+  handle.props.actions.setCount = (next: number) => { count = next }
+  return () => <output>v1:{count}</output>
+}) satisfies Component
+`
+    let satisfiesFixture = await createComponent(t, satisfiesSource, 'Card')
+    satisfiesFixture.actions.setCount(3)
+    await satisfiesFixture.update(satisfiesSource.replace('v1:', 'v2:'))
+    assert.equal(await satisfiesFixture.render(), '<output>v2:3</output>')
+
+    let parenthesizedEntry = `import { clientEntry } from '@remix-run/component'
+export const Counter = (clientEntry(import.meta.url, ((handle) => (<T,>(x: T) => <output>v1:{String(x)}</output>)<string>)))
+`
+    let entryFixture = await createComponent(t, parenthesizedEntry, 'Counter')
+    await entryFixture.update(parenthesizedEntry.replace('v1:', 'v2:'))
+    assert.equal(await entryFixture.render('ok'), '<output>v2:ok</output>')
+  })
+
+  it('shares mutated parameter bindings in concise arrow components across updates', async (t) => {
+    let source = `export const Counter = (handle, { count = 1 } = {}) => () => {
+  count += 1
+  return <output>{count}</output>
+}
+`
+    let fixture = await createComponent(t, source, 'Counter')
+    assert.equal(await fixture.render(), '<output>2</output>')
+    await fixture.update(source.replace('count += 1', 'count += 10'))
+    assert.equal(await fixture.render(), '<output>12</output>')
+  })
+
+  it('preserves lexical this and avoids synthetic arguments bindings in arrow components', async (t) => {
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    let source = `export const Component = (handle) => {
+  let setupThis = this
+  let setupArgs = typeof arguments
+  return () => {
+    function nested(value = arguments[1]) {
+      return value
+    }
+    return <output>v1:{String(setupThis)}:{String(this)}:{setupArgs}:{typeof arguments}:{nested(undefined, 7)}</output>
+  }
+}
+`
+    let Component = getComponent(await host.load(source), 'Component')
+    let controller = new AbortController()
+    t.after(() => controller.abort())
+    let render = Reflect.apply(Component, { custom: true }, [
+      { signal: controller.signal, props: {} },
+    ])
+    await host.update(source.replace('v1:', 'v2:'))
+    assert.equal(
+      await renderToString(render()),
+      '<output>v2:undefined:undefined:undefined:undefined:7</output>',
+    )
+  })
+
+  it('avoids collisions with generated arrow args names and parameter shadowing', async (t) => {
+    let source = `let __remixComponentHmrArgs__ = 'outer'
+export const Component = (handle, Component = 1) => {
+  handle.props.actions.setValue = (next) => { Component = next }
+  return () => <output>{__remixComponentHmrArgs__}:{Component}</output>
+}
+`
+    let fixture = await createComponent(t, source, 'Component')
+    fixture.actions.setValue(5)
+    await fixture.update(source.replace('{Component}', '{Component * 2}'))
+    assert.equal(await fixture.render(), '<output>outer:10</output>')
+  })
+
+  it('preserves companions and multiple arrow components in shared declarations', async (t) => {
+    let source = `export const before = 'before', Component = (handle) => {
+  let value = 1
+  handle.props.actions.setValue = (next) => { value = next }
+  return () => <output>v1:{before}:{value}:{after}:{Other.name}</output>
+}, after = 'after', Other = () => () => <span>other</span>
+`
+    let fixture = await createComponent(t, source)
+    let other = await createComponent(t, source, 'Other')
+    fixture.actions.setValue(5)
+    let updated = source.replace('v1:', 'v2:').replace('>other<', '>edited<')
+    await fixture.update(updated)
+    await other.update(updated)
+    assert.equal(await fixture.render(), '<output>v2:before:5:after:Other</output>')
+    assert.equal(await other.render(), '<span>edited</span>')
+  })
+
+  it('remounts concise arrow components when parameters or setup change', async (t) => {
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    let source = `let runs = 0
+export const Card = (handle, value = ++runs) => () => <output>v1:{value}</output>
+`
+    let Card = getComponent(await host.load(source), 'Card')
+    let controller = new AbortController()
+    t.after(() => controller.abort())
+    let handle = { signal: controller.signal, props: {} }
+    let render = Card(handle)
+    assert.equal(await renderToString(render()), '<output>v1:1</output>')
+
+    await host.update(source.replace('v1:', 'v2:'))
+    assert.equal(await renderToString(render()), '<output>v2:1</output>')
+
+    let next = `let runs = 0
+export const Card = (handle, value = ++runs + 10) => () => <output>v3:{value}</output>
+`
+    await host.update(next)
+    assert.throws(() => render(), /Missing HMR component render function/)
+    let remountedRender = Card(handle)
+    assert.equal(await renderToString(remountedRender()), '<output>v3:11</output>')
+  })
+
+  it('does not transform non-component PascalCase arrow helpers', () => {
+    let cases = [
+      `export const Format = (value: string) => value.trim()`,
+      `export const Config = () => ({ ok: true })`,
+      `export const Element = () => <div />`,
+      `export const Compute = (x: number) => { let y = x + 1; return y * 2 }`,
+      `export const SideEffect = () => { console.log('hi') }`,
+      `export const EmptyReturn = () => { return }`,
+      `export const AsyncSetup = async (handle) => () => <div />`,
+      `export const AsyncBlock = async (handle) => { return () => <div /> }`,
+      `export const AsyncRender = (handle) => async () => <div />`,
+      `export const GeneratorRender = (handle) => function* () { yield <div /> }`,
+      `import { clientEntry } from '@remix-run/component'\nexport const AsyncEntry = clientEntry(import.meta.url, async (handle) => () => <div />)`,
+      `import { clientEntry } from '@remix-run/component'\nexport const ElementEntry = clientEntry(import.meta.url, (handle) => <div />)`,
+      `const Card = (handle) => () => <div />\nexport { Card as Renamed }`,
+      `export const EarlyReturn = (handle) => { if (handle.props.skip) return () => null; return () => <div /> }`,
+      `export const EvalSetup = (handle) => { let x = 1; eval('x = 2'); return () => <div>{x}</div> }`,
+    ]
+    for (let source of cases) {
+      let result = transformComponentsForBrowser(source, {
+        importSource: '@remix-run',
+        moduleUrl: '/app/helper.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('tracks non-component PascalCase arrow helpers separately from components', async (t) => {
+    let source = `export const Format = (value: number) => \`#\${value}\`
+export const Counter = (handle) => {
+  let count = 1
+  return () => <output>{Format(count)}</output>
+}
+`
+    let result = transformComponentsForBrowser(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/Counter.tsx',
+    })
+    assert.equal(result.transformed, true)
+    assert.deepEqual(result.componentNames, ['Counter'])
+
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    await host.load(source)
+    await host.update(source.replace('<output>', '<p>').replace('</output>', '</p>'))
+    assert.deepEqual(host.messages, [
+      'Updated component module changed non-component export "Format"',
+    ])
+  })
+
   it('does not transform aliased component exports', () => {
     let source = `function Counter() {
   return () => <button>Count</button>
@@ -1145,6 +1454,310 @@ export const Counter = Math.random() > 0.5 ? CounterA : CounterB
 
     assert.equal(result.transformed, false)
     assert.equal(result.code, source)
+  })
+
+  it('does not transform async PascalCase function exports', () => {
+    let sources = [
+      `export async function FetchUser() {
+  await Promise.resolve()
+  return () => <div>user</div>
+}
+`,
+      `export const FetchUser = async function () {
+  await Promise.resolve()
+  return () => <div>user</div>
+}
+`,
+      `import { clientEntry } from '@remix-run/component'
+export const FetchUser = clientEntry(import.meta.url, async function FetchUser() {
+  await Promise.resolve()
+  return () => <div>user</div>
+})
+`,
+      `async function FetchUser() {
+  await Promise.resolve()
+  return () => <div>user</div>
+}
+export { FetchUser }
+`,
+    ]
+
+    for (let source of sources) {
+      let result = transformComponentsForBrowser(source, {
+        importSource: '@remix-run',
+        moduleUrl: '/app/FetchUser.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.deepEqual(result.componentNames, [], source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('does not transform generator PascalCase function exports', () => {
+    let sources = [
+      `export function* Items() {
+  yield 1
+  return () => <div>items</div>
+}
+`,
+      `export const Items = function* () {
+  yield 1
+  return () => <div>items</div>
+}
+`,
+      `export async function* StreamItems() {
+  yield await Promise.resolve(1)
+  return () => <div>items</div>
+}
+`,
+      `import { clientEntry } from '@remix-run/component'
+export const Items = clientEntry(import.meta.url, function* Items() {
+  yield 1
+  return () => <div>items</div>
+})
+`,
+    ]
+
+    for (let source of sources) {
+      let result = transformComponentsForBrowser(source, {
+        importSource: '@remix-run',
+        moduleUrl: '/app/Items.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.deepEqual(result.componentNames, [], source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('does not transform PascalCase functions returning non-render values', () => {
+    let sources = [
+      `export function UserBadge(name: string) {
+  return <span>{name}</span>
+}
+`,
+      `export const UserBadge = function (name: string) {
+  return <span>{name}</span>
+}
+`,
+      `import { clientEntry } from '@remix-run/component'
+export const UserBadge = clientEntry(import.meta.url, function UserBadge(name: string) {
+  return <span>{name}</span>
+})
+`,
+      `export function CreateConfig() {
+  return { ok: true }
+}
+`,
+      `export function FormatLabel(name: string) {
+  return \`Hello \${name}\`
+}
+`,
+      `export function CreateLoader() {
+  return async () => 'data'
+}
+`,
+      `export function CreateIterator() {
+  return function* () {
+    yield 1
+  }
+}
+`,
+      `export function CreateTypedAsyncLoader() {
+  return (async () => 'data') as () => unknown
+}
+`,
+      `export function CastNonRender(name: string) {
+  return (<span>{name}</span>) as unknown as () => unknown
+}
+`,
+    ]
+
+    for (let source of sources) {
+      let result = transformComponentsForBrowser(source, {
+        importSource: '@remix-run',
+        moduleUrl: '/app/helpers.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.deepEqual(result.componentNames, [], source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('does not throw or transform client entries without a top-level render return', () => {
+    let sources = [
+      `import { clientEntry } from '@remix-run/component'
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('todo')
+})
+`,
+      `import { clientEntry } from '@remix-run/component'
+export const Empty = clientEntry(import.meta.url, function Empty() {
+  return
+})
+`,
+      `import { clientEntry } from '@remix-run/component'
+function __name(fn, name) {
+  return fn
+}
+export const Todo = clientEntry(import.meta.url, __name(function Todo() {
+  throw new Error('todo')
+}, 'Todo'))
+`,
+    ]
+
+    for (let source of sources) {
+      let result = transformComponentsForBrowser(source, {
+        importSource: '@remix-run',
+        moduleUrl: '/app/Todo.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.deepEqual(result.componentNames, [], source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('preserves async and generator PascalCase exports alongside components and invalidates updates', async (t) => {
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    let source = `export async function FetchUser() {
+  let name = await Promise.resolve('Ada')
+  return name
+}
+export function* Numbers() {
+  yield 1
+  return 2
+}
+${plainComponentSource}`
+
+    let result = transformComponentsForBrowser(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/mixed.tsx',
+    })
+    assert.equal(result.transformed, true)
+    assert.deepEqual(result.componentNames, ['Component'])
+
+    let module = (await host.load(source)) as {
+      FetchUser(): Promise<string>
+      Numbers(): Generator<number, number>
+      Component: ComponentFunction
+    }
+    assert.equal(await module.FetchUser(), 'Ada')
+    let iterator = module.Numbers()
+    assert.deepEqual(iterator.next(), { value: 1, done: false })
+    assert.deepEqual(iterator.next(), { value: 2, done: true })
+
+    let controller = new AbortController()
+    t.after(() => controller.abort())
+    let render = module.Component({ signal: controller.signal, props: {} })
+    assert.equal(await renderToString(render()), 'Count')
+
+    await host.update(source.replace("'Count'", "'Updated'"))
+    assert.deepEqual(host.messages, [
+      'Updated component module changed non-component export "FetchUser"',
+    ])
+  })
+
+  it('preserves PascalCase helper exports alongside components and invalidates updates', async (t) => {
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    let source = `export function UserBadge(name: string) {
+  return <span>{name}</span>
+}
+export const InlineBadge = function (name: string) {
+  return <em>{name}</em>
+}, Component = function () {
+  return () => 'Count'
+}`
+
+    let result = transformComponentsForBrowser(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/mixed-helper.tsx',
+    })
+    assert.equal(result.transformed, true)
+    assert.deepEqual(result.componentNames, ['Component'])
+
+    let module = (await host.load(source)) as {
+      UserBadge(name: string): RemixNode
+      InlineBadge(name: string): RemixNode
+      Component: ComponentFunction
+    }
+    assert.equal(await renderToString(module.UserBadge('Ada')), '<span>Ada</span>')
+    assert.equal(await renderToString(module.InlineBadge('Ada')), '<em>Ada</em>')
+
+    await host.update(source.replace("'Count'", "'Updated'"))
+    assert.deepEqual(host.messages, [
+      'Updated component module changed non-component export "UserBadge"',
+    ])
+  })
+
+  it('skips returnless client entries alongside components and invalidates updates', async (t) => {
+    let host = createModuleHost(t, transformComponentsForBrowser)
+    let source = `import { clientEntry } from '@remix-run/component'
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('todo')
+})
+${plainComponentSource}`
+
+    let result = transformComponentsForBrowser(source, {
+      importSource: '@remix-run',
+      moduleUrl: '/app/mixed-todo.tsx',
+    })
+    assert.equal(result.transformed, true)
+    assert.deepEqual(result.componentNames, ['Component'])
+
+    let module = (await host.load(source)) as {
+      Todo(): unknown
+      Component: ComponentFunction
+    }
+    assert.throws(() => module.Todo(), /todo/)
+
+    await host.update(source.replace("'Count'", "'Updated'"))
+    assert.deepEqual(host.messages, [
+      'Updated component module changed non-component export "Todo"',
+    ])
+  })
+
+  it('supports function expression and type-asserted render functions', async (t) => {
+    let fnExprSource = `export function Counter(handle) {
+  let count = 1
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return function render() {
+    return <button>{count}</button>
+  }
+}
+`
+    let fnExprFixture = await createComponent(t, fnExprSource, 'Counter')
+    fnExprFixture.actions.setCount(5)
+    await fnExprFixture.update(fnExprSource.replace('{count}', '{count * 2}'))
+    assert.equal(await fnExprFixture.render(), '<button>10</button>')
+
+    let asSource = `import type { RemixNode } from '@remix-run/component'
+export function Counter(handle) {
+  let count = 1
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return (() => <button>{count}</button>) as () => RemixNode
+}
+`
+    let asFixture = await createComponent(t, asSource, 'Counter')
+    asFixture.actions.setCount(4)
+    await asFixture.update(asSource.replace('{count}', '{count * 3}'))
+    assert.equal(await asFixture.render(), '<button>12</button>')
+
+    let satisfiesSource = `import type { RemixNode } from '@remix-run/component'
+export function Counter(handle) {
+  let count = 1
+  handle.props.actions.setCount = (nextValue) => {
+    count = nextValue
+  }
+  return (() => <button>{count}</button>) satisfies () => RemixNode
+}
+`
+    let satisfiesFixture = await createComponent(t, satisfiesSource, 'Counter')
+    satisfiesFixture.actions.setCount(3)
+    await satisfiesFixture.update(satisfiesSource.replace('{count}', '{count + 1}'))
+    assert.equal(await satisfiesFixture.render(), '<button>4</button>')
   })
 
   it('tracks unsupported component-like exports as non-component exports', async (t) => {
@@ -1444,29 +2057,25 @@ describe('transformComponentsForServer', () => {
   })
 
   it('derives server runtime imports from the import source', () => {
-    let result = transformComponentsForServer(
-      `export function Counter() {
+    let source = `export function Counter() {
   return () => <button>Count</button>
 }
-`,
-      { importSource: 'remix', moduleUrl: 'file:///app/Counter.tsx' },
-    )
+`
+    let remixResult = transformComponentsForServer(source, {
+      importSource: 'remix',
+      moduleUrl: 'file:///app/Counter.tsx',
+    })
+    assert.equal(remixResult.transformed, true)
+    assert.deepEqual(getImportSources(remixResult.code), ['remix/component-hmr/runtime/server'])
 
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), ['remix/component-hmr/runtime/server'])
-  })
-
-  it('supports custom server runtime import sources', () => {
-    let result = transformComponentsForServer(
-      `export function Counter() {
-  return () => <button>Count</button>
-}
-`,
-      { importSource: '@acme/remix', moduleUrl: 'file:///app/Counter.tsx' },
-    )
-
-    assert.equal(result.transformed, true)
-    assert.deepEqual(getImportSources(result.code), ['@acme/remix/component-hmr/runtime/server'])
+    let customResult = transformComponentsForServer(source, {
+      importSource: '@acme/remix',
+      moduleUrl: 'file:///app/Counter.tsx',
+    })
+    assert.equal(customResult.transformed, true)
+    assert.deepEqual(getImportSources(customResult.code), [
+      '@acme/remix/component-hmr/runtime/server',
+    ])
   })
 
   it('supports exported client entry function components without retaining setup state', async (t) => {
@@ -1529,6 +2138,93 @@ export const Component = clientEntry(import.meta.url, countCalls(function Self()
     )
   })
 
+  it('supports exported arrow components with block and concise bodies on the server', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let source = `import type { Handle } from '@remix-run/component'
+export const Counter = (handle: Handle) => {
+  let count = 0
+  return () => <button>v1:{++count}</button>
+}
+export const Badge = (handle: Handle<{ label: string }>, { prefix = 'v1' }: { prefix?: string } = {}) => () => (
+  <span>{prefix}:{handle.props.label}</span>
+)
+`
+    let module = await host.load(source)
+    let Counter = getComponent(module, 'Counter')
+    let Badge = getComponent(module, 'Badge')
+    assert.equal(await renderToString(jsx(Counter, {})), '<button>v1:1</button>')
+    assert.equal(await renderToString(jsx(Counter, {})), '<button>v1:1</button>')
+    assert.equal(await renderToString(jsx(Badge, { label: 'ok' })), '<span>v1:ok</span>')
+
+    await host.update(
+      source
+        .replace('v1:{++count}', 'v2:{++count * 2}')
+        .replace('{handle.props.label}', '{handle.props.label.toUpperCase()}'),
+    )
+    assert.equal(await renderToString(jsx(Counter, {})), '<button>v2:2</button>')
+    assert.equal(await renderToString(jsx(Badge, { label: 'ok' })), '<span>v1:OK</span>')
+    assert.deepEqual(host.messages, [])
+  })
+
+  it('supports exported clientEntry arrow components on the server', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let source = `import { clientEntry } from '@remix-run/component'
+export const Counter = clientEntry(import.meta.url, (handle) => {
+  let count = 0
+  return () => <button>v1:{++count}</button>
+})
+export const Badge = clientEntry(import.meta.url, (handle) => () => <span>v1:{handle.props.label}</span>)
+`
+    let module = await host.load(source)
+    let Counter = getComponent(module, 'Counter')
+    let Badge = getComponent(module, 'Badge')
+    assert.match(await renderToString(jsx(Counter, {})), /<button>v1:1<\/button>/)
+    assert.match(await renderToString(jsx(Badge, { label: 'hi' })), /<span>v1:hi<\/span>/)
+
+    await host.update(
+      source
+        .replace('v1:{++count}', 'v2:{++count * 2}')
+        .replace('v1:{handle.props.label}', 'v2:{handle.props.label}'),
+    )
+    assert.match(await renderToString(jsx(Counter, {})), /<button>v2:2<\/button>/)
+    assert.match(await renderToString(jsx(Badge, { label: 'hi' })), /<span>v2:hi<\/span>/)
+    assert.deepEqual(host.messages, [])
+  })
+
+  it('preserves lexical this and avoids synthetic arguments bindings in server arrow components', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let source = `export const Component = (handle) => () => (
+  <output>v1:{String(this)}:{typeof arguments}</output>
+)
+`
+    let Component = getComponent(await host.load(source), 'Component')
+    await host.update(source.replace('v1:', 'v2:'))
+    let controller = new AbortController()
+    t.after(() => controller.abort())
+    let render = Reflect.apply(Component, { custom: true }, [
+      { signal: controller.signal, props: {} },
+    ])
+    assert.equal(await renderToString(render()), '<output>v2:undefined:undefined</output>')
+  })
+
+  it('does not transform non-component PascalCase arrow helpers on the server', () => {
+    let cases = [
+      `export const Format = (value: string) => value.trim()`,
+      `export const Element = () => <div />`,
+      `export const AsyncSetup = async (handle) => () => <div />`,
+      `export const AsyncRender = (handle) => async () => <div />`,
+      `export const GeneratorRender = (handle) => function* () { yield <div /> }`,
+    ]
+    for (let source of cases) {
+      let result = transformComponentsForServer(source, {
+        importSource: '@remix-run',
+        moduleUrl: 'file:///app/helper.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.equal(result.code, source)
+    }
+  })
+
   it('does not transform non-component functions', () => {
     let source = `export function loader() {
   return new Response('ok')
@@ -1541,6 +2237,82 @@ export const Component = clientEntry(import.meta.url, countCalls(function Self()
 
     assert.equal(result.transformed, false)
     assert.equal(result.code, source)
+  })
+
+  it('does not transform async, generator, non-render, or returnless client-entry PascalCase exports', () => {
+    let sources = [
+      `export async function FetchUser() {
+  await Promise.resolve()
+  return () => <div>user</div>
+}
+`,
+      `export function* Items() {
+  yield 1
+  return () => <div>items</div>
+}
+`,
+      `export function UserBadge(name: string) {
+  return <span>{name}</span>
+}
+`,
+      `export function CreateLoader() {
+  return async () => 'data'
+}
+`,
+      `import { clientEntry } from '@remix-run/component'
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('todo')
+})
+`,
+    ]
+
+    for (let source of sources) {
+      let result = transformComponentsForServer(source, {
+        importSource: '@remix-run',
+        moduleUrl: 'file:///app/non-components.tsx',
+      })
+      assert.equal(result.transformed, false, source)
+      assert.deepEqual(result.componentNames, [], source)
+      assert.equal(result.code, source)
+    }
+  })
+
+  it('preserves non-component PascalCase exports alongside components on the server and invalidates updates', async (t) => {
+    let host = createModuleHost(t, transformComponentsForServer)
+    let source = `import { clientEntry } from '@remix-run/component'
+export async function FetchUser() {
+  return await Promise.resolve('Ada')
+}
+export function UserBadge(name: string) {
+  return <span>{name}</span>
+}
+export const Todo = clientEntry(import.meta.url, function Todo() {
+  throw new Error('todo')
+})
+${plainComponentSource}`
+
+    let result = transformComponentsForServer(source, {
+      importSource: '@remix-run',
+      moduleUrl: 'file:///app/mixed.tsx',
+    })
+    assert.equal(result.transformed, true)
+    assert.deepEqual(result.componentNames, ['Component'])
+
+    let module = (await host.load(source)) as {
+      FetchUser(): Promise<string>
+      UserBadge(name: string): RemixNode
+      Todo(): unknown
+      Component: ComponentFunction
+    }
+    assert.equal(await module.FetchUser(), 'Ada')
+    assert.equal(await renderToString(module.UserBadge('Ada')), '<span>Ada</span>')
+    assert.throws(() => module.Todo(), /todo/)
+    assert.equal(await renderToString(jsx(module.Component, {})), 'Count')
+
+    await host.update(source.replace("'Count'", "'Updated'"))
+    assert.deepEqual(host.messages, [
+      'Updated component module changed non-component export "FetchUser"',
+    ])
   })
 
   it('transforms component modules with non-component tracked exports', async (t) => {

@@ -384,12 +384,7 @@ describe('nested client entry regressions', () => {
 
   it('preserves context set on a rendered nested client entry across hydration and outer updates', async (t) => {
     let updateOuter = () => {}
-    let errors: unknown[][] = []
-    let originalError = console.error
-    console.error = (...args: unknown[]) => errors.push(args)
-    t.after(() => {
-      console.error = originalError
-    })
+    let errorSpy = t.mock.method(console, 'error', () => {})
 
     function Consumer(handle: Handle) {
       let ctx = handle.context.get(Toggle)
@@ -426,7 +421,7 @@ describe('nested client entry regressions', () => {
     t.after(() => app.dispose())
     await app.ready()
     expect(document.getElementById('ctx-value')?.textContent).toBe('toggle-ctx')
-    expect(errors).toEqual([])
+    expect(errorSpy).not.toHaveBeenCalled()
 
     updateOuter()
     app.flush()

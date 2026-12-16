@@ -1,7 +1,7 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { createCookie } from '@remix-run/cookie'
+import { createCookie, type CookieOptions } from '@remix-run/cookie'
 import { SetCookie } from '@remix-run/headers/set-cookie'
 import { createSession, Session } from '@remix-run/session'
 import { createCookieSessionStorage } from '@remix-run/session/cookie-storage'
@@ -9,8 +9,15 @@ import { createRouter } from '@remix-run/fetch-router'
 
 import { session as sessionMiddleware } from './session.ts'
 
-// Create a new request using the cookie in the given response
-function createRequest(fromResponse?: Response): Request {
+function createSessionRouter(cookieOptions?: CookieOptions) {
+  let cookie = createCookie('__sess', { secrets: ['secret1'], ...cookieOptions })
+  let router = createRouter({
+    middleware: [sessionMiddleware(cookie, createCookieSessionStorage())],
+  })
+  return { cookie, router }
+}
+
+function createRequest(fromResponse?: Response, url = 'https://remix.run'): Request {
   let headers = new Headers()
   if (fromResponse) {
     let setCookie = fromResponse.headers.getSetCookie()
@@ -19,79 +26,53 @@ function createRequest(fromResponse?: Response): Request {
       headers.append('Cookie', `${cookie.name}=${cookie.value}`)
     }
   }
-  return new Request('https://remix.run', { headers })
+  return new Request(url, { headers })
 }
 
 describe('session middleware', () => {
-  it('defaults Secure to the request protocol', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, createCookieSessionStorage())],
-    })
+  it('defaults HttpOnly to true and Secure to the request protocol', async () => {
+    let { router } = createSessionRouter()
     router.map('/', ({ session }) => {
       session.set('userId', '123')
       return new Response('ok')
     })
 
-    let httpsResponse = await router.fetch('https://remix.run')
-    assert.equal(new SetCookie(httpsResponse.headers.getSetCookie()[0]).secure, true)
-    let httpResponse = await router.fetch('http://localhost')
-    assert.equal(new SetCookie(httpResponse.headers.getSetCookie()[0]).secure, undefined)
+    let httpsCookie = new SetCookie(
+      (await router.fetch('https://remix.run')).headers.getSetCookie()[0],
+    )
+    assert.equal(httpsCookie.httpOnly, true)
+    assert.equal(httpsCookie.secure, true)
+
+    let httpCookie = new SetCookie(
+      (await router.fetch('http://localhost')).headers.getSetCookie()[0],
+    )
+    assert.equal(httpCookie.httpOnly, true)
+    assert.equal(httpCookie.secure, undefined)
   })
 
-  it('preserves explicitly disabling Secure on HTTPS', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'], secure: false })
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, createCookieSessionStorage())],
-    })
-    router.map('/', ({ session }) => {
+  it('preserves explicit Secure cookie overrides', async () => {
+    let { router: insecureRouter } = createSessionRouter({ secure: false })
+    insecureRouter.map('/', ({ session }) => {
       session.set('userId', '123')
       return new Response('ok')
     })
 
-    let response = await router.fetch('https://remix.run')
-    assert.equal(new SetCookie(response.headers.getSetCookie()[0]).secure, undefined)
-  })
+    let httpsResponse = await insecureRouter.fetch('https://remix.run')
+    assert.equal(new SetCookie(httpsResponse.headers.getSetCookie()[0]).secure, undefined)
 
-  it('preserves explicitly enabling Secure on HTTP', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'], secure: true })
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, createCookieSessionStorage())],
-    })
-    router.map('/', ({ session }) => {
+    let { router: secureRouter } = createSessionRouter({ secure: true })
+    secureRouter.map('/', ({ session }) => {
       session.set('userId', '123')
       return new Response('ok')
     })
 
-    let response = await router.fetch('http://localhost')
-    assert.equal(new SetCookie(response.headers.getSetCookie()[0]).secure, true)
-  })
-
-  it('defaults session cookies to HTTP-only', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let storage = createCookieSessionStorage()
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
-
-    router.map('/', ({ session }) => {
-      session.set('userId', '123')
-      return new Response('ok')
-    })
-
-    let response = await router.fetch('https://remix.run')
-    let setCookie = new SetCookie(response.headers.getSetCookie()[0])
-
-    assert.equal(setCookie.httpOnly, true)
+    let httpResponse = await secureRouter.fetch('http://localhost')
+    assert.equal(new SetCookie(httpResponse.headers.getSetCookie()[0]).secure, true)
   })
 
   it('respects and warns about explicitly disabling HTTP-only', async (t) => {
     let consoleWarn = t.mock.method(console, 'warn', () => {})
-    let cookie = createCookie('__sess', { secrets: ['secret1'], httpOnly: false })
-    let storage = createCookieSessionStorage()
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
+    let { router } = createSessionRouter({ httpOnly: false })
 
     router.map('/', ({ session }) => {
       session.set('userId', '123')
@@ -108,48 +89,48 @@ describe('session middleware', () => {
     ])
   })
 
-  it('persists session data across requests', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let storage = createCookieSessionStorage()
-
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
+  it('persists session data across requests and omits Set-Cookie on unmodified reads', async () => {
+    let { router } = createSessionRouter()
 
     router.map('/', ({ session }) => {
       session.set('count', Number(session.get('count') ?? 0) + 1)
       return new Response(`Count: ${session.get('count')}`)
     })
+    router.map('/read', ({ session }) => new Response(`Count: ${session.get('count')}`))
 
     let response1 = await router.fetch('https://remix.run')
     assert.equal(await response1.text(), 'Count: 1')
 
+    let readResponse = await router.fetch(createRequest(response1, 'https://remix.run/read'))
+    assert.equal(await readResponse.text(), 'Count: 1')
+    assert.deepEqual(readResponse.headers.getSetCookie(), [])
+
     let response2 = await router.fetch(createRequest(response1))
     assert.equal(await response2.text(), 'Count: 2')
-
-    let response3 = await router.fetch(createRequest(response2))
-    assert.equal(await response3.text(), 'Count: 3')
   })
 
-  it('allows for direct return of fetch() call', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let storage = createCookieSessionStorage()
-
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
+  it('appends Set-Cookie when the handler returns an immutable fetch() response', async () => {
+    let { router } = createSessionRouter()
 
     router.map('/', ({ session }) => {
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+      session.set('userId', '123')
       return fetch('data:text/plain,ok')
     })
+    router.map('/read', ({ session }) => new Response(String(session.get('userId') ?? 'none')))
 
     let response = await router.fetch('https://remix.run')
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'ok')
 
-    assert.equal(response.headers.get('Set-Cookie')?.length != null, true)
+    let setCookies = response.headers.getSetCookie()
+    assert.equal(setCookies.length, 1)
+    assert.equal(new SetCookie(setCookies[0]).name, '__sess')
+
+    let followUp = await router.fetch(createRequest(response, 'https://remix.run/read'))
+    assert.equal(await followUp.text(), '123')
   })
 
-  it('throws if the session cookie is not signed', async () => {
+  it('throws if the session cookie is not signed', () => {
     let cookie = createCookie('__sess', { secrets: [] })
     let storage = createCookieSessionStorage()
 
@@ -163,11 +144,7 @@ describe('session middleware', () => {
     let storage = createCookieSessionStorage()
 
     let router = createRouter({
-      middleware: [
-        sessionMiddleware(cookie, storage),
-        // The second session middleware should throw an error
-        sessionMiddleware(cookie, storage),
-      ],
+      middleware: [sessionMiddleware(cookie, storage), sessionMiddleware(cookie, storage)],
     })
 
     router.map('/', () => new Response('Home'))
@@ -178,12 +155,7 @@ describe('session middleware', () => {
   })
 
   it('throws at request time if the session is modified by another middleware/handler', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let storage = createCookieSessionStorage()
-
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
+    let { router } = createSessionRouter()
 
     router.map('/', (context) => {
       context.set(Session, createSession())
@@ -196,12 +168,7 @@ describe('session middleware', () => {
   })
 
   it('does not overwrite cookies set by other middleware/handlers', async () => {
-    let cookie = createCookie('__sess', { secrets: ['secret1'] })
-    let storage = createCookieSessionStorage()
-
-    let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
-    })
+    let { router } = createSessionRouter()
 
     router.map('/', ({ session }) => {
       session.set('count', Number(session.get('count') ?? 0) + 1)
@@ -214,7 +181,9 @@ describe('session middleware', () => {
 
     let response = await router.fetch('https://remix.run')
 
-    let setCookie = response.headers.getSetCookie()
-    assert.equal(setCookie.length, 2)
+    let setCookies = response.headers.getSetCookie()
+    assert.equal(setCookies.length, 2)
+    assert.equal(setCookies[0], 'count=1')
+    assert.equal(new SetCookie(setCookies[1]).name, '__sess')
   })
 })

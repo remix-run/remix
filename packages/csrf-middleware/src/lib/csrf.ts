@@ -290,7 +290,7 @@ async function validateRequestOrigin(
   }
 
   if (configuredOrigin instanceof RegExp) {
-    return configuredOrigin.test(requestOrigin)
+    return matchesOriginPattern(configuredOrigin, requestOrigin)
   }
 
   for (let allowedOrigin of configuredOrigin) {
@@ -298,12 +298,17 @@ async function validateRequestOrigin(
       return true
     }
 
-    if (allowedOrigin instanceof RegExp && allowedOrigin.test(requestOrigin)) {
+    if (allowedOrigin instanceof RegExp && matchesOriginPattern(allowedOrigin, requestOrigin)) {
       return true
     }
   }
 
   return false
+}
+
+function matchesOriginPattern(pattern: RegExp, requestOrigin: string): boolean {
+  let normalizedPattern = new RegExp(pattern.source, pattern.flags)
+  return normalizedPattern.test(requestOrigin)
 }
 
 function getRequestOrigin(context: AnyRequestContext): string | null {

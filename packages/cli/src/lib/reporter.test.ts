@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import { withCapturedWrites, withTTY } from '../../test/capture-output.ts'
 import { withEnv } from '../../test/with-env.ts'
 import { createCommandReporter } from './reporter.ts'
 import { configureColors } from './terminal.ts'
@@ -119,26 +120,28 @@ describe('reporter', () => {
   })
 
   it('renders non-interactive progress as stable stderr lines', async () => {
-    await withEnv({ NO_COLOR: undefined, TERM: 'xterm-256color' }, async () =>
-      withTTY(process.stderr, false, async () =>
-        withCapturedWrites(process.stderr, async (writes) => {
-          configureColors({ disabled: false })
-          let reporter = createCommandReporter()
+    await withEnv(
+      { FORCE_COLOR: undefined, NO_COLOR: undefined, TERM: 'xterm-256color' },
+      async () =>
+        withTTY(process.stderr, false, async () =>
+          withCapturedWrites(process.stderr, async (writes) => {
+            configureColors({ disabled: false })
+            let reporter = createCommandReporter()
 
-          reporter.status.startStep('Checking project')
-          reporter.status.failStep()
-          reporter.status.skipStep('actions', 'Blocked by project warnings.')
-          reporter.finish()
+            reporter.status.startStep('Checking project')
+            reporter.status.failStep()
+            reporter.status.skipStep('actions', 'Blocked by project warnings.')
+            reporter.finish()
 
-          assert.deepEqual(writes, [
-            '\n',
-            '• Checking project...\n',
-            '✗ Checking project\n',
-            '• actions (skipped: Blocked by project warnings.)\n',
-            '\n',
-          ])
-        }),
-      ),
+            assert.deepEqual(writes, [
+              '\n',
+              '• Checking project...\n',
+              '✗ Checking project\n',
+              '• actions (skipped: Blocked by project warnings.)\n',
+              '\n',
+            ])
+          }),
+        ),
     )
   })
 
@@ -164,29 +167,31 @@ describe('reporter', () => {
   })
 
   it('does not add a second preamble when progress is on stderr and the summary is on stdout', async () => {
-    await withEnv({ NO_COLOR: undefined, TERM: 'xterm-256color' }, async () =>
-      withTTY(process.stderr, false, async () =>
-        withCapturedWrites(process.stdout, async (stdoutWrites) =>
-          withCapturedWrites(process.stderr, async (stderrWrites) => {
-            configureColors({ disabled: false })
-            let reporter = createCommandReporter()
+    await withEnv(
+      { FORCE_COLOR: undefined, NO_COLOR: undefined, TERM: 'xterm-256color' },
+      async () =>
+        withTTY(process.stderr, false, async () =>
+          withCapturedWrites(process.stdout, async (stdoutWrites) =>
+            withCapturedWrites(process.stderr, async (stderrWrites) => {
+              configureColors({ disabled: false })
+              let reporter = createCommandReporter()
 
-            reporter.status.startStep('Checking routes')
-            reporter.status.succeedStep()
-            reporter.status.summaryGap()
-            reporter.out.line('Checked Remix routes: 2 found.')
-            reporter.finish()
+              reporter.status.startStep('Checking routes')
+              reporter.status.succeedStep()
+              reporter.status.summaryGap()
+              reporter.out.line('Checked Remix routes: 2 found.')
+              reporter.finish()
 
-            assert.deepEqual(stderrWrites, [
-              '\n',
-              '• Checking routes...\n',
-              '✓ Checking routes\n',
-              '\n',
-            ])
-            assert.deepEqual(stdoutWrites, ['Checked Remix routes: 2 found.\n', '\n'])
-          }),
+              assert.deepEqual(stderrWrites, [
+                '\n',
+                '• Checking routes...\n',
+                '✓ Checking routes\n',
+                '\n',
+              ])
+              assert.deepEqual(stdoutWrites, ['Checked Remix routes: 2 found.\n', '\n'])
+            }),
+          ),
         ),
-      ),
     )
   })
 
@@ -200,44 +205,3 @@ describe('reporter', () => {
     }
   })
 })
-
-async function withCapturedWrites<T>(
-  stream: NodeJS.WriteStream,
-  callback: (writes: string[]) => Promise<T> | T,
-): Promise<T> {
-  let writes: string[] = []
-  let originalWrite = stream.write.bind(stream)
-
-  stream.write = ((chunk: string | Uint8Array) => {
-    writes.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
-    return true
-  }) as typeof stream.write
-
-  try {
-    return await callback(writes)
-  } finally {
-    stream.write = originalWrite
-  }
-}
-
-async function withTTY<T>(
-  stream: NodeJS.WriteStream,
-  isTTY: boolean,
-  callback: () => Promise<T> | T,
-): Promise<T> {
-  let previous = Object.getOwnPropertyDescriptor(stream, 'isTTY')
-  Object.defineProperty(stream, 'isTTY', {
-    configurable: true,
-    value: isTTY,
-  })
-
-  try {
-    return await callback()
-  } finally {
-    if (previous == null) {
-      delete (stream as { isTTY?: boolean }).isTTY
-    } else {
-      Object.defineProperty(stream, 'isTTY', previous)
-    }
-  }
-}

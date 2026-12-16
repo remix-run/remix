@@ -245,45 +245,37 @@ function Clock(handle: Handle) {
 
 Use `handle.signal` for work started this way, because it's only aborted when the component is removed. Pass it to `fetch()` for a one-time load that later renders shouldn't cancel.
 
-Queue a task from render when the work depends on props. The task receives an `AbortSignal` that is aborted when the component renders again or is removed. A task queued from render is queued again on every render, so guard it with the prop value it depends on. Otherwise the task's own `handle.update()` renders again and queues the work again:
+Queue a task from render when post-commit DOM work depends on props. Guard it with the prop value it depends on so unrelated renders don't re-run it:
 
 ```tsx
-import type { Handle } from 'remix/component'
+import { ref, type Handle } from 'remix/component'
 
-function UserCard(handle: Handle<{ userId: string }>) {
-  let user: { name: string } | undefined
-  let error: string | undefined
-  let loadedId: string | undefined
+function ErrorSummary(handle: Handle<{ error?: string }>) {
+  let banner: HTMLDivElement | undefined
+  let lastError: string | undefined
 
   return () => {
-    let { userId } = handle.props
-    let loading = userId !== loadedId
+    let { error } = handle.props
 
-    if (loading) {
-      handle.queueTask(async (signal) => {
-        try {
-          let response = await fetch(`/api/users/${userId}`, { signal })
-          let data = await response.json()
-          if (signal.aborted) return
-          user = data
-          error = undefined
-        } catch (caught) {
-          if (signal.aborted) return
-          error = caught instanceof Error ? caught.message : 'Failed to load user'
-        }
-        loadedId = userId
-        handle.update()
+    if (error && error !== lastError) {
+      handle.queueTask((signal) => {
+        if (signal.aborted) return
+        banner?.focus()
       })
     }
+    lastError = error
 
-    if (loading) return <p>Loading…</p>
-    if (error) return <p role="alert">{error}</p>
-    return <p>{user?.name}</p>
+    if (!error) return null
+    return (
+      <div mix={ref((node) => (banner = node))} role="alert" tabIndex={-1}>
+        {error}
+      </div>
+    )
   }
 }
 ```
 
-When `userId` changes, the next render aborts the previous request and queues one for the new ID. Any other render while a request is in flight also aborts it, and that render queues it again, so only the latest request for the current `userId` completes. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
+A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
 
 ### Abort Signals
 
@@ -1211,6 +1203,8 @@ Frame content can contain other frames and client entries.
 - **Reload:** `frame.reload()` fetches the frame's `src`, reconciles the new content into the DOM, and passes updated props to the client entries inside it.
 - **Removal:** When a frame is removed, its client entries are cleaned up and nested frames are disposed.
 
+With `renderToStream()`, a non-blocking frame's resolved HTML arrives in a `<template>`. The browser runtime swaps it in, so the fallback stays visible when JavaScript cannot run. Render content that must appear without scripts directly in the page or in a blocking frame.
+
 ### Lazy Loading
 
 Use `loading="lazy"` for content farther down the page. The server renders only the fallback, and the browser resolves the frame when it approaches the viewport:
@@ -1720,7 +1714,6 @@ Remix scans the inert HTML and nested template contents for these declarations:
 
 | Declaration in frame HTML                                                 | Generated hint (same URL)           |
 | ------------------------------------------------------------------------- | ----------------------------------- |
-| `<script src="…">`                                                        | `<link rel="prefetch" as="script">` |
 | `<link rel="modulepreload" href="…">`                                     | `<link rel="prefetch" as="script">` |
 | `<link rel="stylesheet" href="…">`                                        | `<link rel="prefetch" as="style">`  |
 | `<link rel="preload" as="script" href="…">`                               | `<link rel="prefetch" as="script">` |
@@ -1729,11 +1722,13 @@ Remix scans the inert HTML and nested template contents for these declarations:
 | `<link rel="preload" as="font" href="…">`                                 | `<link rel="prefetch" as="font">`   |
 | `<link rel="preload" as="fetch" href="…">`                                | `<link rel="prefetch" as="fetch">`  |
 
-Declarations need a nonblank, valid HTTP(S) `src` or `href`, resolved against the response URL and its first `<base href>`. Cross-origin assets are allowed. Script types must be empty, `module`, `text/javascript`, or `application/javascript`.
+Declarations need a nonblank, valid HTTP(S) `src` or `href`, resolved against the response URL and its first `<base href>`. Cross-origin assets are allowed.
 
 All generated hints set `fetchpriority="low"` and preserve applicable CORS, integrity, and referrer settings. Assets already in the current document or being prefetched are deduplicated when their URL, destination, CORS, integrity, and referrer settings match. Preloads with unmatched `media` are discovered but generate no hint; stylesheet links aren't filtered by media. Hints don't execute scripts, apply styles, or follow module imports. Pending hints survive head reconciliation and are removed on load, error, or cancellation by all owners.
 
-Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports. Declare important nonresponsive images and fonts explicitly:
+Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports.
+
+`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. If the destination loads a script another way, declare it: use `<link rel="modulepreload" href="…">` for a module that client code imports, so the request matches the import, and `<link rel="preload" as="script" href="…">` for a classic script. A preload for a script that only appears as a `<script src>` tag is downloaded on frame navigation but still never runs. Declare important nonresponsive images and fonts the same way:
 
 ```html
 <link rel="preload" as="image" href="/images/product-hero.jpg" />
@@ -1793,7 +1788,7 @@ prefetchReferences({ frames }) // Discovered assets and selected nested frames
 prefetchReferences({ assets: [], frames }) // Selected nested frames only
 ```
 
-Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
+Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected `<script src>` and nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. Selected scripts need a valid HTTP(S) `src` and a type that is empty, `module`, `text/javascript`, or `application/javascript`. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
 
 Returning without delegation skips native asset and nested-frame work. Call the continuation while the hook is active; after it settles or is cancelled, further calls do nothing. Repeated calls deduplicate references. `defaultPrefetch()` awaits the hook and all delegated work, even when the hook doesn't return that work's promise. Speculative failures don't affect navigation.
 

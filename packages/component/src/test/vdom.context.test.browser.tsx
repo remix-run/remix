@@ -24,7 +24,7 @@ describe('vnode rendering', () => {
           <Child />
         </App>,
       )
-      expect(container.innerHTML).toContain('Child: test')
+      expect(container.innerHTML).toBe('<div><main>Child: test</main></div>')
     })
 
     it('provides context on updates', () => {
@@ -53,11 +53,11 @@ describe('vnode rendering', () => {
           <Child />
         </App>,
       )
-      expect(container.innerHTML).toContain('Child: test')
+      expect(container.innerHTML).toBe('<div><main>Child: test</main></div>')
 
       capturedUpdate()
       root.flush()
-      expect(container.innerHTML).toContain('Child: test2')
+      expect(container.innerHTML).toBe('<div><main>Child: test2</main></div>')
     })
 
     it('renders descendants in order of appearance', () => {
@@ -109,6 +109,32 @@ describe('vnode rendering', () => {
       renderListbox()
       root.flush()
       expect(options).toEqual(['Option 1', 'Option 2', 'Option 3'])
+    })
+
+    it('shadows outer providers of the same type and supports destructured context methods', () => {
+      let container = document.createElement('div')
+      function Theme(handle: Handle<{ value?: string; children?: RemixNode }, string>) {
+        let { set } = handle.context
+        if (handle.props.value !== undefined) set(handle.props.value)
+        return () => handle.props.children
+      }
+
+      function Consumer(handle: Handle) {
+        let { get } = handle.context
+        return () => <span>{String(get(Theme))}</span>
+      }
+
+      let root = createRoot(container)
+      root.render(
+        <Theme value="outer">
+          <Theme>
+            <Consumer />
+          </Theme>
+        </Theme>,
+      )
+      root.flush()
+      expect(container.textContent).toBe('undefined')
+      root.dispose()
     })
   })
 })

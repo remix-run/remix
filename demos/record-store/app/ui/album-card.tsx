@@ -4,6 +4,7 @@ import { Frame, attrs, css } from 'remix/component'
 import type { AlbumWithCover } from '../utils/album-images.ts'
 import { routes } from '../routes.ts'
 import { albumCoverTransition } from './album-transitions.ts'
+import { PlayPreviewButton } from './public/play-controls.tsx'
 
 // Match the shared grid's 250px minimum, 24px gaps, and 1200px container.
 export const albumCardImageSizes =
@@ -37,7 +38,6 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
     return (
       <div
         data-test-slug={album.slug}
-        data-album-id={album.id}
         mix={css({
           display: 'flex',
           flexDirection: 'column',
@@ -59,7 +59,7 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
             alt={album.title}
             loading={imageLoading}
             mix={[
-              albumCoverTransition(album.id),
+              albumCoverTransition(album.slug),
               css({
                 display: 'block',
                 width: '100%',
@@ -70,6 +70,12 @@ export function AlbumCard(handle: Handle<AlbumCardProps>) {
             ]}
           />
         </a>
+        {album.preview ? (
+          // Zero height, so the button overlays the cover's corner without nesting inside its link.
+          <div mix={css({ position: 'relative', height: 0 })}>
+            <PlayPreviewButton album={album.preview} overlay />
+          </div>
+        ) : null}
         <div mix={css({ display: 'flex', flex: 1, flexDirection: 'column', padding: '1rem' })}>
           <h3 mix={css({ fontSize: '1.1rem', marginBottom: '0.5rem' })}>{album.title}</h3>
           <p mix={css({ color: '#7f8c8d', fontSize: '0.9rem', marginBottom: '0.5rem' })}>

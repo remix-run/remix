@@ -25,6 +25,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./assets": "./src/assets.ts",
+    "./bun-hmr": "./src/bun-hmr.ts",
     "./node": "./src/node.ts",
     "./runtime/browser": "./src/runtime/browser.ts",
     "./runtime/server": "./src/runtime/server.ts",
@@ -39,6 +40,10 @@
       "./assets": {
         "types": "./dist/assets.d.ts",
         "default": "./dist/assets.js"
+      },
+      "./bun-hmr": {
+        "types": "./dist/bun-hmr.d.ts",
+        "default": "./dist/bun-hmr.js"
       },
       "./node": {
         "types": "./dist/node.d.ts",

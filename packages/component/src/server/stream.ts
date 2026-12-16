@@ -369,10 +369,6 @@ function emptyReadableStream(): ReadableStream<Uint8Array> {
   })
 }
 
-function getStyleLayerName(selector: string, layer: string = REMIX_UI_STYLE_LAYER): string {
-  return `${layer}.${selector}`
-}
-
 const SSR_OMITTED_PROPS = new Set(['children', 'mix', 'key', 'animate', 'innerHTML', 'on'])
 
 // true = self-closing (void) tag, false = non-void tag needing special SSR handling.
@@ -2073,14 +2069,10 @@ function collectStyleTags(context: RenderContext): string {
   return tags.join('')
 }
 
-function wrapStyleForLayer(
-  selector: string,
-  css: string,
-  layer: string = REMIX_UI_STYLE_LAYER,
-): string {
+function wrapStyleForLayer(css: string, layer: string = REMIX_UI_STYLE_LAYER): string {
   let trimmed = css.trim()
   if (!trimmed) return ''
-  return `@layer ${getStyleLayerName(selector, layer)} { ${trimmed} }`
+  return `@layer ${layer} { ${trimmed} }`
 }
 
 function renderStyleTag(
@@ -2089,7 +2081,7 @@ function renderStyleTag(
   nonce?: string,
   layer: string = REMIX_UI_STYLE_LAYER,
 ): string {
-  let wrappedCss = wrapStyleForLayer(selector, css, layer)
+  let wrappedCss = wrapStyleForLayer(css, layer)
   if (!wrappedCss) return ''
   return `<style data-rmx-style="${escapeHtml(selector)}"${renderNonceAttribute(nonce)}>${escapeStyleText(
     wrappedCss,

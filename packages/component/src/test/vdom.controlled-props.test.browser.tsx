@@ -256,8 +256,7 @@ describe('vdom controlled props', () => {
     expect([...select.selectedOptions].map((option) => option.index)).toEqual([1])
     select.value = 'b'
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await Promise.resolve()
-    await Promise.resolve()
+    await controlledRestore()
     expect([...select.selectedOptions].map((option) => option.index)).toEqual([1])
     root.render(markup(['a', 'b']))
     root.flush()
@@ -321,7 +320,7 @@ describe('vdom controlled props', () => {
     expect(selected(select)).toEqual(['a', 'c'])
     select.options[2].selected = true
     select.dispatchEvent(new Event('change', { bubbles: true }))
-    await Promise.resolve()
+    await controlledRestore()
     expect(selected(select)).toEqual(['a', 'c'])
     root.render(markup([]))
     root.flush()

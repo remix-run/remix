@@ -3,7 +3,6 @@ import { createServer } from 'node:http'
 
 import * as assert from '@remix-run/assert'
 import { createRequestListener } from '@remix-run/node-fetch-server'
-import { compressResponse } from '@remix-run/response/compress'
 import { describe, it } from '@remix-run/test'
 import { fetch as undiciFetch } from 'undici'
 
@@ -12,22 +11,23 @@ import { type FetchProxyOptions, createFetchProxy } from './fetch-proxy.ts'
 const isBun = 'Bun' in globalThis
 
 async function testProxy(
-  request: Request,
+  request: URL | RequestInfo,
   target: string | URL,
   options?: FetchProxyOptions,
+  init?: RequestInit,
 ): Promise<{ request: Request; response: Response }> {
-  let capturedRequest: Request
+  let capturedRequest: Request | undefined
   let proxy = createFetchProxy(target, {
     ...options,
-    fetch(input, init) {
-      capturedRequest = new Request(input, init)
-      return options?.fetch?.(input, init) ?? Promise.resolve(new Response())
+    fetch(input, proxyInit) {
+      capturedRequest = new Request(input, proxyInit)
+      return options?.fetch?.(input, proxyInit) ?? Promise.resolve(new Response())
     },
   })
 
-  let response = await proxy(request)
+  let response = await proxy(request, init)
 
-  assert.ok(capturedRequest!)
+  assert.ok(capturedRequest)
 
   return { request: capturedRequest, response }
 }
@@ -54,6 +54,8 @@ async function closeServer(server: ReturnType<typeof createServer>): Promise<voi
       if (error) reject(error)
       else resolve()
     })
+    // Bun's closeAllConnections() also stops the server, so call close() first.
+    server.closeAllConnections()
   })
 }
 
@@ -121,6 +123,20 @@ describe('fetch proxy', () => {
     )
 
     assert.equal(request4.url, 'https://remix.run:3000/dest/search?q=remix')
+
+    let { request: request5 } = await testProxy(
+      new Request('http://shopify.com/search?q=remix'),
+      new URL('https://remix.run:3000/dest///'),
+    )
+
+    assert.equal(request5.url, 'https://remix.run:3000/dest/search?q=remix')
+
+    let { request: request6 } = await testProxy(
+      new Request('http://shopify.com/'),
+      new URL('https://remix.run:3000/dest/'),
+    )
+
+    assert.equal(request6.url, 'https://remix.run:3000/dest')
   })
 
   it('forwards request method, headers, and body', async () => {
@@ -323,18 +339,18 @@ describe('fetch proxy', () => {
       receivedHeaders = request.headers
       response.end(body)
     })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    t.after(async () => {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()))
-        // Bun's closeAllConnections() also stops the server, so call close() first.
-        server.closeAllConnections()
-      })
-    })
-    let address = server.address()
-    assert.ok(address && typeof address !== 'string')
+    let port = await listenOnLoopback(server)
+    t.after(() => closeServer(server))
 
-    let proxy = createFetchProxy(`http://127.0.0.1:${address.port}`)
+    let proxy = createFetchProxy(`http://127.0.0.1:${port}`)
+    let encoder = new TextEncoder()
+    let requestBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('hel'))
+        controller.enqueue(encoder.encode('lo'))
+        controller.close()
+      },
+    })
     let response = await proxy('http://shopify.com/', {
       method: 'POST',
       headers: {
@@ -347,8 +363,9 @@ describe('fetch proxy', () => {
         'Content-Type': 'text/plain',
         Authorization: 'Bearer example',
       },
-      body: 'hello',
-    })
+      body: requestBody,
+      duplex: 'half',
+    } as RequestInit)
     assert.equal(await response.text(), 'hello')
     assert.ok(receivedHeaders)
     assert.equal(receivedHeaders['x-first-hop'], undefined)
@@ -419,24 +436,159 @@ describe('fetch proxy', () => {
     assert.deepEqual(Object.fromEntries(request.headers), Object.fromEntries(new Headers(headers)))
   })
 
-  it('forwards additional request init options', async () => {
-    let { request } = await testProxy(
-      new Request('http://shopify.com/search?q=remix', {
-        method: 'DELETE',
-        cache: 'no-cache',
-        credentials: 'include',
-        redirect: 'manual',
-      }),
+  it('applies redirect mode precedence across init, proxy options, and request', async () => {
+    let { request: defaultRedirect } = await testProxy(
+      new Request('http://shopify.com/login'),
       'https://remix.run:3000/dest',
     )
+    assert.equal(defaultRedirect.redirect, 'manual')
 
-    assert.equal(request.method, 'DELETE')
-    // Bun uses its own default Request values for several fields instead of preserving these inputs.
-    if (!isBun) {
-      assert.equal(request.cache, 'no-cache')
-    }
-    assert.equal(request.credentials, 'include')
-    assert.equal(request.redirect, 'manual')
+    let { request: retainedManual } = await testProxy(
+      new Request('http://shopify.com/login', { redirect: 'manual' }),
+      'https://remix.run:3000/dest',
+    )
+    assert.equal(retainedManual.redirect, 'manual')
+
+    let { request: retainedError } = await testProxy(
+      new Request('http://shopify.com/login', { redirect: 'error' }),
+      'https://remix.run:3000/dest',
+    )
+    assert.equal(retainedError.redirect, 'error')
+
+    let { request: optionOverridesRequest } = await testProxy(
+      new Request('http://shopify.com/login', { redirect: 'manual' }),
+      'https://remix.run:3000/dest',
+      { redirect: 'error' },
+    )
+    assert.equal(optionOverridesRequest.redirect, 'error')
+
+    let { request: initOverridesOption } = await testProxy(
+      new Request('http://shopify.com/login', { redirect: 'manual' }),
+      'https://remix.run:3000/dest',
+      { redirect: 'error' },
+      { redirect: 'follow' },
+    )
+    assert.equal(initOverridesOption.redirect, 'follow')
+  })
+
+  it('forwards abort signals and propagates upstream errors', async () => {
+    let controller = new AbortController()
+    let seenSignal: AbortSignal | null | undefined
+    let proxy = createFetchProxy('https://remix.run:3000/dest', {
+      async fetch(_input, init) {
+        seenSignal = init?.signal
+        if (init?.signal?.aborted) {
+          throw init.signal.reason
+        }
+        return new Response('ok')
+      },
+    })
+
+    let abortReason = new DOMException('Request aborted', 'AbortError')
+    controller.abort(abortReason)
+
+    await assert.rejects(
+      () => proxy(new Request('http://shopify.com/slow', { signal: controller.signal })),
+      (error: unknown) => error === abortReason,
+    )
+    assert.ok(seenSignal?.aborted)
+
+    let overrideController = new AbortController()
+    let response = await proxy(
+      new Request('http://shopify.com/slow', { signal: controller.signal }),
+      { signal: overrideController.signal },
+    )
+    assert.equal(await response.text(), 'ok')
+    assert.equal(seenSignal?.aborted, false)
+
+    let upstreamError = new TypeError('connect ECONNREFUSED')
+    let failingProxy = createFetchProxy('https://remix.run:3000/dest', {
+      async fetch() {
+        throw upstreamError
+      },
+    })
+
+    await assert.rejects(
+      () => failingProxy(new Request('http://shopify.com/fail')),
+      (error: unknown) => error === upstreamError,
+    )
+  })
+
+  it('streams response bodies without buffering', async () => {
+    let releaseSecondChunk!: () => void
+    let secondChunkGate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve
+    })
+    let encoder = new TextEncoder()
+    let decoder = new TextDecoder()
+
+    let proxy = createFetchProxy('https://remix.run:3000/dest', {
+      async fetch() {
+        let stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode('first-'))
+            await secondChunkGate
+            controller.enqueue(encoder.encode('second'))
+            controller.close()
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        })
+      },
+    })
+
+    let response = await proxy('http://shopify.com/stream')
+    assert.ok(response.body)
+
+    let reader = response.body.getReader()
+    let first = await reader.read()
+    assert.equal(first.done, false)
+    assert.equal(decoder.decode(first.value), 'first-')
+
+    releaseSecondChunk()
+    let second = await reader.read()
+    assert.equal(second.done, false)
+    assert.equal(decoder.decode(second.value), 'second')
+
+    let end = await reader.read()
+    assert.equal(end.done, true)
+  })
+
+  it('preserves upstream response status, statusText, and bodyless 204 responses', async () => {
+    let { response: errorResponse } = await testProxy(
+      new Request('http://shopify.com/missing'),
+      'https://remix.run:3000/dest',
+      {
+        async fetch() {
+          return new Response('upstream unavailable', {
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: { 'X-Upstream': 'api-1' },
+          })
+        },
+      },
+    )
+
+    assert.equal(errorResponse.status, 502)
+    assert.equal(errorResponse.statusText, 'Bad Gateway')
+    assert.equal(errorResponse.headers.get('X-Upstream'), 'api-1')
+    assert.equal(await errorResponse.text(), 'upstream unavailable')
+
+    let { response: emptyResponse } = await testProxy(
+      new Request('http://shopify.com/resource', { method: 'DELETE' }),
+      'https://remix.run:3000/dest',
+      {
+        async fetch() {
+          return new Response(null, { status: 204, statusText: 'No Content' })
+        },
+      },
+    )
+
+    assert.equal(emptyResponse.status, 204)
+    assert.equal(emptyResponse.statusText, 'No Content')
+    assert.equal(emptyResponse.body, null)
   })
 
   it('returns redirects to the client by default and follows them when configured', async () => {
@@ -564,62 +716,67 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 2)
-    assert.equal(setCookie[0], 'name=value; Domain=shopify.com; Path=/search')
-    assert.equal(setCookie[1], 'name2=value2; Domain=shopify.com; Path=/')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=shopify.com; Path=/search',
+      'name2=value2; Domain=shopify.com; Path=/',
+    ])
+  })
+
+  it('does not rewrite unrelated or prefix-colliding cookie paths', async () => {
+    let { response } = await testProxy(
+      new Request('http://shopify.com/search'),
+      'https://remix.run:3000/dest',
+      {
+        async fetch() {
+          return new Response(null, {
+            headers: [
+              ['Set-Cookie', 'prefix=1; Path=/destination'],
+              ['Set-Cookie', 'other=2; Path=/other'],
+            ],
+          })
+        },
+      },
+    )
+
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'prefix=1; Path=/destination',
+      'other=2; Path=/other',
+    ])
+
+    let { response: rootTargetResponse } = await testProxy(
+      new Request('http://shopify.com/search'),
+      'https://remix.run:3000/',
+      {
+        async fetch() {
+          return new Response(null, {
+            headers: [
+              ['Set-Cookie', 'app=1; Path=/app'],
+              ['Set-Cookie', 'root=2; Path=/'],
+            ],
+          })
+        },
+      },
+    )
+
+    assert.deepEqual(rootTargetResponse.headers.getSetCookie(), [
+      'app=1; Path=/app',
+      'root=2; Path=/',
+    ])
   })
 
   it('strips gzip response headers when fetch returns a decoded body', async () => {
     let decodedBody = 'decoded response body'
-    let compressedResponse = await compressResponse(
-      new Response(decodedBody),
-      new Request('https://remix.run', {
-        headers: { 'Accept-Encoding': 'gzip' },
-      }),
-      { encodings: ['gzip'] },
-    )
-    let contentEncoding = compressedResponse.headers.get('Content-Encoding')
-    let compressedBody = await compressedResponse.arrayBuffer()
-    let decodedBodyLength = new TextEncoder().encode(decodedBody).byteLength
-
-    assert.equal(contentEncoding, 'gzip')
-    if (contentEncoding == null) {
-      throw new Error('Expected compressed response to include Content-Encoding')
-    }
-    assert.notEqual(compressedBody.byteLength, decodedBodyLength)
-    assert.equal(
-      await readBodyWithUndici(
-        new Response(compressedBody, {
-          headers: {
-            'Content-Encoding': contentEncoding,
-          },
-        }),
-      ),
-      decodedBody,
-    )
-
-    let staleEncodedBodyHeaders = {
-      'Content-Encoding': contentEncoding,
-      'Content-Length': String(compressedBody.byteLength),
-      'Content-Type': 'text/plain',
-    }
-    await assert.rejects(async () => {
-      await readBodyWithUndici(
-        new Response(decodedBody, {
-          headers: staleEncodedBodyHeaders,
-        }),
-      )
-    })
-
     let { response } = await testProxy(
       new Request('http://shopify.com/search?q=remix'),
       'https://remix.run:3000/dest',
       {
         async fetch() {
           return new Response(decodedBody, {
-            headers: staleEncodedBodyHeaders,
+            headers: {
+              'Content-Encoding': 'gzip',
+              'Content-Length': '999',
+              'Content-Type': 'text/plain',
+            },
           })
         },
       },
@@ -658,22 +815,6 @@ describe('fetch proxy', () => {
   })
 
   it('preserves content encoding metadata for HEAD responses', async () => {
-    let decodedBody = 'head response body'
-    let compressedResponse = await compressResponse(
-      new Response(decodedBody),
-      new Request('https://remix.run', {
-        headers: { 'Accept-Encoding': 'gzip' },
-      }),
-      { encodings: ['gzip'] },
-    )
-    let contentEncoding = compressedResponse.headers.get('Content-Encoding')
-    let contentLength = String((await compressedResponse.arrayBuffer()).byteLength)
-
-    assert.equal(contentEncoding, 'gzip')
-    if (contentEncoding == null) {
-      throw new Error('Expected compressed response to include Content-Encoding')
-    }
-
     let { response } = await testProxy(
       new Request('http://shopify.com/search?q=remix', {
         method: 'HEAD',
@@ -683,8 +824,8 @@ describe('fetch proxy', () => {
         async fetch() {
           return new Response(null, {
             headers: {
-              'Content-Encoding': contentEncoding,
-              'Content-Length': contentLength,
+              'Content-Encoding': 'gzip',
+              'Content-Length': '42',
               'Content-Type': 'text/plain',
             },
           })
@@ -693,32 +834,16 @@ describe('fetch proxy', () => {
     )
     let clientResponse = await readResponseWithUndici(response, 'HEAD')
 
-    assert.equal(response.headers.get('Content-Encoding'), contentEncoding)
-    assert.equal(response.headers.get('Content-Length'), contentLength)
+    assert.equal(response.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(response.headers.get('Content-Length'), '42')
     assert.equal(response.headers.get('Transfer-Encoding'), null)
     assert.equal(clientResponse.status, 200)
-    assert.equal(clientResponse.headers.get('Content-Encoding'), contentEncoding)
-    assert.equal(clientResponse.headers.get('Content-Length'), contentLength)
+    assert.equal(clientResponse.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(clientResponse.headers.get('Content-Length'), '42')
     assert.equal(clientResponse.body, '')
   })
 
   it('preserves content encoding metadata for 304 responses', async () => {
-    let decodedBody = 'not modified response body'
-    let compressedResponse = await compressResponse(
-      new Response(decodedBody),
-      new Request('https://remix.run', {
-        headers: { 'Accept-Encoding': 'gzip' },
-      }),
-      { encodings: ['gzip'] },
-    )
-    let contentEncoding = compressedResponse.headers.get('Content-Encoding')
-    let contentLength = String((await compressedResponse.arrayBuffer()).byteLength)
-
-    assert.equal(contentEncoding, 'gzip')
-    if (contentEncoding == null) {
-      throw new Error('Expected compressed response to include Content-Encoding')
-    }
-
     let { response } = await testProxy(
       new Request('http://shopify.com/search?q=remix'),
       'https://remix.run:3000/dest',
@@ -727,8 +852,8 @@ describe('fetch proxy', () => {
           return new Response(null, {
             status: 304,
             headers: {
-              'Content-Encoding': contentEncoding,
-              'Content-Length': contentLength,
+              'Content-Encoding': 'gzip',
+              'Content-Length': '42',
               ETag: '"compressed-response"',
             },
           })
@@ -737,32 +862,18 @@ describe('fetch proxy', () => {
     )
     let clientResponse = await readResponseWithUndici(response)
 
-    assert.equal(response.headers.get('Content-Encoding'), contentEncoding)
-    assert.equal(response.headers.get('Content-Length'), contentLength)
+    assert.equal(response.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(response.headers.get('Content-Length'), '42')
     assert.equal(response.headers.get('Transfer-Encoding'), null)
     assert.equal(clientResponse.status, 304)
-    assert.equal(clientResponse.headers.get('Content-Encoding'), contentEncoding)
-    assert.equal(clientResponse.headers.get('Content-Length'), contentLength)
+    assert.equal(clientResponse.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(clientResponse.headers.get('Content-Length'), '42')
     assert.equal(clientResponse.body, '')
   })
 
   it('strips ambiguous content encoding headers for unsupported content encodings', async () => {
     let body = 'unsupported encoded response body'
     let contentLength = String(new TextEncoder().encode(body).byteLength)
-    let unsupportedContentEncoding = 'foobar'
-
-    assert.equal(
-      await readBodyWithUndici(
-        new Response(body, {
-          headers: {
-            'Content-Encoding': unsupportedContentEncoding,
-            'Content-Length': contentLength,
-          },
-        }),
-      ),
-      body,
-    )
-
     let { response } = await testProxy(
       new Request('http://shopify.com/search?q=remix'),
       'https://remix.run:3000/dest',
@@ -770,7 +881,7 @@ describe('fetch proxy', () => {
         async fetch() {
           return new Response(body, {
             headers: {
-              'Content-Encoding': unsupportedContentEncoding,
+              'Content-Encoding': 'foobar',
               'Content-Length': contentLength,
               'Content-Type': 'text/plain',
             },
@@ -788,27 +899,17 @@ describe('fetch proxy', () => {
 
   it('strips transfer framing headers from unencoded responses', async () => {
     let body = 'chunked response body'
-    let staleTransferHeaders = {
-      'Content-Length': '999',
-      'Content-Type': 'text/plain',
-      'Transfer-Encoding': 'chunked',
-    }
-
-    await assert.rejects(async () => {
-      await readBodyWithUndici(
-        new Response(body, {
-          headers: staleTransferHeaders,
-        }),
-      )
-    })
-
     let { response } = await testProxy(
       new Request('http://shopify.com/search?q=remix'),
       'https://remix.run:3000/dest',
       {
         async fetch() {
           return new Response(body, {
-            headers: staleTransferHeaders,
+            headers: {
+              'Content-Length': '999',
+              'Content-Type': 'text/plain',
+              'Transfer-Encoding': 'chunked',
+            },
           })
         },
       },
@@ -834,10 +935,7 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), ['name=value; Path=/search'])
   })
 
   it('rewrites cookie domain to hostname for DNS requests with a port and rewrites path', async () => {
@@ -853,10 +951,9 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; Domain=preview.example.com; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=preview.example.com; Path=/search',
+    ])
   })
 
   it('omits cookie domains for IPv4 request hosts with ports', async () => {
@@ -875,11 +972,10 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 2)
-    assert.equal(setCookie[0], 'name=value; Path=/search')
-    assert.equal(setCookie[1], 'name2=value2; Path=/')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Path=/search',
+      'name2=value2; Path=/',
+    ])
   })
 
   it('omits cookie domains for IPv6 request hosts with ports', async () => {
@@ -895,10 +991,7 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), ['name=value; Path=/search'])
   })
 
   it('rewrites cookie domains to punycode hostnames without ports', async () => {
@@ -914,10 +1007,9 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; Domain=xn--mnich-kva.example; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=xn--mnich-kva.example; Path=/search',
+    ])
   })
 
   it('preserves host-only upstream cookies while rewriting paths', async () => {
@@ -933,10 +1025,7 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; HttpOnly; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), ['name=value; HttpOnly; Path=/search'])
   })
 
   it('preserves cookie domains when only domain rewriting is disabled', async () => {
@@ -953,10 +1042,28 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 1)
-    assert.equal(setCookie[0], 'name=value; Domain=remix.run:3000; Path=/search')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=remix.run:3000; Path=/search',
+    ])
+  })
+
+  it('preserves cookie paths when only path rewriting is disabled', async () => {
+    let { response } = await testProxy(
+      new Request('https://preview.example.com:8443/search?q=remix'),
+      'https://remix.run:3000/dest',
+      {
+        rewriteCookiePath: false,
+        async fetch() {
+          return new Response(null, {
+            headers: [['Set-Cookie', 'name=value; Domain=remix.run:3000; Path=/dest/search']],
+          })
+        },
+      },
+    )
+
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=preview.example.com; Path=/dest/search',
+    ])
   })
 
   it('does not rewrite cookie domain and path when opting-out', async () => {
@@ -977,37 +1084,28 @@ describe('fetch proxy', () => {
       },
     )
 
-    let setCookie = response.headers.getSetCookie()
-    assert.ok(setCookie)
-    assert.equal(setCookie.length, 2)
-    assert.equal(setCookie[0], 'name=value; Domain=remix.run:3000; Path=/dest/search')
-    assert.equal(setCookie[1], 'name2=value2; Domain=remix.run:3000; Path=/dest')
+    assert.deepEqual(response.headers.getSetCookie(), [
+      'name=value; Domain=remix.run:3000; Path=/dest/search',
+      'name2=value2; Domain=remix.run:3000; Path=/dest',
+    ])
   })
 
   it('preserves all request properties when using proxy(request)', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
-      },
-    })
+    let { request: capturedRequest } = await testProxy(
+      new Request('http://shopify.com/api/resource', {
+        method: 'PUT',
+        cache: 'no-store',
+        credentials: 'omit',
+        integrity: 'sha256-BpfBw7ivV8q2jLiT13fxDYAe2tJllusRSZ273h2nFSE=',
+        keepalive: true,
+        mode: 'cors',
+        redirect: 'error',
+        referrer: 'http://example.com',
+        referrerPolicy: 'no-referrer',
+      }),
+      'https://remix.run:3000/dest',
+    )
 
-    let originalRequest = new Request('http://shopify.com/api/resource', {
-      method: 'PUT',
-      cache: 'no-store',
-      credentials: 'omit',
-      integrity: 'sha256-BpfBw7ivV8q2jLiT13fxDYAe2tJllusRSZ273h2nFSE=',
-      keepalive: true,
-      mode: 'cors',
-      redirect: 'error',
-      referrer: 'http://example.com',
-      referrerPolicy: 'no-referrer',
-    })
-
-    await proxy(originalRequest)
-
-    assert.ok(capturedRequest!)
     assert.equal(capturedRequest.method, 'PUT')
     // Bun uses its own default Request values for several fields instead of preserving these inputs.
     if (!isBun) {
@@ -1018,23 +1116,9 @@ describe('fetch proxy', () => {
       assert.equal(capturedRequest.mode, 'cors')
     }
     assert.equal(capturedRequest.redirect, 'error')
-    // Note: The actual referrer value depends on platform-specific behavior in the Request API.
-    // On some platforms, cross-origin referrers may be rejected and fall back to "about:client",
-    // so we can't reliably test these values.
-    // assert.equal(capturedRequest.referrer, 'http://example.com/')
-    // assert.equal(capturedRequest.referrerPolicy, 'no-referrer')
   })
 
   it('allows init to override request properties', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      redirect: 'error',
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
-      },
-    })
-
     let originalRequest = new Request('http://shopify.com/api/resource', {
       method: 'PUT',
       cache: 'no-store',
@@ -1042,14 +1126,18 @@ describe('fetch proxy', () => {
       redirect: 'manual',
     })
 
-    await proxy(originalRequest, {
-      method: 'POST',
-      cache: 'default',
-      credentials: 'include',
-      redirect: 'follow',
-    })
+    let { request: capturedRequest } = await testProxy(
+      originalRequest,
+      'https://remix.run:3000/dest',
+      { redirect: 'error' },
+      {
+        method: 'POST',
+        cache: 'default',
+        credentials: 'include',
+        redirect: 'follow',
+      },
+    )
 
-    assert.ok(capturedRequest!)
     assert.equal(capturedRequest.method, 'POST')
     assert.equal(capturedRequest.cache, 'default')
     assert.equal(capturedRequest.credentials, 'include')
@@ -1059,24 +1147,20 @@ describe('fetch proxy', () => {
 
 describe('fetch proxy (double-arg style)', () => {
   it('works with proxy(url, init) style', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
+    let { request: capturedRequest } = await testProxy(
+      'http://shopify.com/api/resource',
+      'https://remix.run:3000/dest',
+      undefined,
+      {
+        method: 'PATCH',
+        cache: 'reload',
+        credentials: 'same-origin',
+        headers: {
+          'X-Custom': 'value',
+        },
       },
-    })
+    )
 
-    await proxy('http://shopify.com/api/resource', {
-      method: 'PATCH',
-      cache: 'reload',
-      credentials: 'same-origin',
-      headers: {
-        'X-Custom': 'value',
-      },
-    })
-
-    assert.ok(capturedRequest!)
     assert.equal(capturedRequest.method, 'PATCH')
     // Bun uses its own default Request values for several fields instead of preserving these inputs.
     if (!isBun) {
@@ -1088,27 +1172,22 @@ describe('fetch proxy (double-arg style)', () => {
   })
 
   it('keeps X-Forwarded headers when proxy(url, init) provides custom headers', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://upstream.example/base', {
-      xForwardedHeaders: true,
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
+    let { request: capturedRequest } = await testProxy(
+      'http://shop.example:8080/orders',
+      'https://upstream.example/base',
+      { xForwardedHeaders: true },
+      {
+        method: 'PATCH',
+        cache: 'reload',
+        credentials: 'same-origin',
+        headers: {
+          'X-Custom': 'present',
+          Forwarded: 'for=198.51.100.7',
+          'X-Forwarded-For': '203.0.113.43, 198.51.100.7',
+        },
       },
-    })
+    )
 
-    await proxy('http://shop.example:8080/orders', {
-      method: 'PATCH',
-      cache: 'reload',
-      credentials: 'same-origin',
-      headers: {
-        'X-Custom': 'present',
-        Forwarded: 'for=198.51.100.7',
-        'X-Forwarded-For': '203.0.113.43, 198.51.100.7',
-      },
-    })
-
-    assert.ok(capturedRequest!)
     assert.equal(capturedRequest.method, 'PATCH')
     // Bun uses its own default Request values for several fields instead of preserving these inputs.
     if (!isBun) {
@@ -1123,63 +1202,41 @@ describe('fetch proxy (double-arg style)', () => {
     assert.equal(capturedRequest.headers.get('X-Forwarded-Port'), '8080')
   })
 
-  it('handles proxy(url) with defaults', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
-      },
-    })
+  it('handles string and URL inputs with defaults', async () => {
+    let { request: fromString } = await testProxy(
+      'http://shopify.com/api/resource',
+      'https://remix.run:3000/dest',
+    )
 
-    await proxy('http://shopify.com/api/resource')
+    assert.equal(fromString.method, 'GET')
+    assert.equal(fromString.url, 'https://remix.run:3000/dest/api/resource')
 
-    assert.ok(capturedRequest!)
-    assert.equal(capturedRequest.method, 'GET')
-    assert.equal(capturedRequest.url, 'https://remix.run:3000/dest/api/resource')
-  })
+    let { request: fromUrl } = await testProxy(
+      new URL('http://shopify.com/api/resource?page=2'),
+      'https://remix.run:3000/dest',
+    )
 
-  it('forwards headers correctly with proxy(url, init)', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
-      },
-    })
-
-    await proxy('http://shopify.com/api/resource', {
-      headers: {
-        Authorization: 'Bearer token123',
-        'Content-Type': 'application/json',
-      },
-    })
-
-    assert.ok(capturedRequest!)
-    assert.equal(capturedRequest.headers.get('Authorization'), 'Bearer token123')
-    assert.equal(capturedRequest.headers.get('Content-Type'), 'application/json')
+    assert.equal(fromUrl.method, 'GET')
+    assert.equal(fromUrl.url, 'https://remix.run:3000/dest/api/resource?page=2')
   })
 
   it('handles body with proxy(url, init)', async () => {
-    let capturedRequest: Request
-    let proxy = createFetchProxy('https://remix.run:3000/dest', {
-      fetch(input, init) {
-        capturedRequest = new Request(input, init)
-        return Promise.resolve(new Response())
-      },
-    })
-
     let body = JSON.stringify({ name: 'test', value: 123 })
-    await proxy('http://shopify.com/api/resource', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+    let { request: capturedRequest } = await testProxy(
+      'http://shopify.com/api/resource',
+      'https://remix.run:3000/dest',
+      undefined,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body,
       },
-      body,
-    })
+    )
 
-    assert.ok(capturedRequest!)
     assert.equal(capturedRequest.method, 'POST')
+    assert.equal(capturedRequest.headers.get('Content-Type'), 'application/json')
     assert.equal(await capturedRequest.text(), body)
   })
 })

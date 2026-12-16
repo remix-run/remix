@@ -6,12 +6,18 @@ import { createMemorySessionStorage } from 'remix/session-storage/memory'
 import type { Page } from 'playwright'
 
 import { db, loadAppMigrations, loadAppSeed } from '../app/db.ts'
-import { albums } from '../app/data/schema.ts'
+import { albums, orderItems } from '../app/data/schema.ts'
 import { createRecordStoreRouter } from '../app/router.ts'
 
+const migrationsPromise = loadAppMigrations()
+const seedPromise = loadAppSeed()
+
+type TestRouter = ReturnType<typeof createRecordStoreRouter>
+
 export async function createTestRouter(options: { albumIds?: number[] } = {}) {
-  await db.reset({ migrations: await loadAppMigrations(), seed: await loadAppSeed() })
+  await db.reset({ migrations: await migrationsPromise, seed: await seedPromise })
   if (options.albumIds) {
+    await db.deleteMany(orderItems, { where: notInList('album_id', options.albumIds) })
     await db.deleteMany(albums, { where: notInList('id', options.albumIds) })
   }
 
@@ -31,26 +37,17 @@ export async function createTestRouter(options: { albumIds?: number[] } = {}) {
 }
 
 /**
- * Extract a specific cookie value from Set-Cookie headers
+ * Extract session cookie from Set-Cookie headers
  */
-export function getCookie(response: Response, name: string): string | null {
-  let setCookieHeaders = response.headers.getSetCookie()
-
-  for (let header of setCookieHeaders) {
+export function getSessionCookie(response: Response): string | null {
+  for (let header of response.headers.getSetCookie()) {
     let setCookie = new SetCookie(header)
-    if (setCookie.name === name) {
+    if (setCookie.name === 'session') {
       return setCookie.value ?? null
     }
   }
 
   return null
-}
-
-/**
- * Extract session cookie from Set-Cookie headers
- */
-export function getSessionCookie(response: Response): string | null {
-  return getCookie(response, 'session')
 }
 
 /**
@@ -82,18 +79,9 @@ export function assertContains(html: string, text: string): void {
 }
 
 /**
- * Assert that HTML does not contain a substring
- */
-export function assertNotContains(html: string, text: string): void {
-  if (html.includes(text)) {
-    throw new Error(`Expected HTML to not contain "${text}"`)
-  }
-}
-
-/**
  * Login and return the session cookie
  */
-export async function login(router: any, email: string, password: string): Promise<string> {
+export async function login(router: TestRouter, email: string, password: string): Promise<string> {
   let loginResponse = await router.fetch('https://remix.run/login', {
     method: 'POST',
     body: new URLSearchParams({ email, password }),
@@ -111,15 +99,24 @@ export async function login(router: any, email: string, password: string): Promi
 /**
  * Login as admin and return the session cookie
  */
-export function loginAsAdmin(router: any): Promise<string> {
+export function loginAsAdmin(router: TestRouter): Promise<string> {
   return login(router, 'admin@recordstore.com', 'admin123')
 }
 
 /**
  * Login as customer and return the session cookie
  */
-export function loginAsCustomer(router: any): Promise<string> {
+export function loginAsCustomer(router: TestRouter): Promise<string> {
   return login(router, 'customer@example.com', 'password123')
+}
+
+export async function waitForAppReady(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
+    if (!script) throw new Error('Missing app entry')
+    let { app } = await import(script.src)
+    await app.ready()
+  })
 }
 
 export async function expectSelectedImage(page: Page, imageNumber: number): Promise<void> {
