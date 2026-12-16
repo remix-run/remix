@@ -2,15 +2,18 @@ import { plugin } from 'bun'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 import * as assert from '@remix-run/assert'
-import { describe, it } from '@remix-run/test'
+import { describe, it, type TestContext } from '@remix-run/test'
 
 import { createBunModuleLoader } from './bun-loader.ts'
 
 describe('createBunModuleLoader', () => {
-  it('skips transforms for CommonJS modules and transforms ES modules regardless of extension', async () => {
+  it('skips transforms for CommonJS modules and transforms ES modules regardless of extension', async (t) => {
+    mockProcessSend(t)
+
     let cjsCases: Array<[string, string, boolean?]> = [
       ['module.exports = { answer: 42 }', 'js'],
       ['module.exports = { answer: 42 }', 'mjs'],
@@ -33,89 +36,91 @@ describe('createBunModuleLoader', () => {
     })
   })
 
-  it('preserves cached module formats until those files are invalidated', async () => {
-    let directory = await realpath(await mkdtemp(join(tmpdir(), 'bun-hmr-loader-test-')))
-    let originalLoader = Reflect.get(globalThis, '__remixBunHmrLoader')
-    let originalSend = process.send
-    process.send = undefined
-    try {
-      let entry = join(directory, 'entry.mjs')
-      let positive = join(directory, 'positive.js')
-      let negative = join(directory, 'negative.js')
-      await writeFile(join(directory, 'package.json'), JSON.stringify({ type: 'commonjs' }))
-      await writeFile(positive, `export const value = 'esm-one'`)
-      await writeFile(negative, `module.exports = { value: 'commonjs-one' }`)
-      await writeFile(
-        entry,
-        `export async function loadPositive() {
-          let module = await import('./positive.js')
-          return module.value
-        }
-        export async function loadNegative() {
-          let module = await import('./negative.js')
-          return module.value
-        }`,
-      )
-      let loader = createBunModuleLoader({ entry })
-      await plugin(loader.plugin)
-      let module = await loader.importModule(pathToFileURL(entry).href)
-      let { loadPositive, loadNegative } = module
-      assert.ok(typeof loadPositive === 'function')
-      assert.ok(typeof loadNegative === 'function')
-      assert.equal(await loadPositive(), 'esm-one')
-      assert.equal(await loadNegative(), 'commonjs-one')
+  it('preserves cached module formats until those files are invalidated', async (t) => {
+    mockProcessSend(t)
+    await using fixture = await createLoaderFixture()
 
-      await writeFile(positive, `module.exports = { value: 'commonjs-two' }`)
-      await writeFile(negative, `export const value = 'esm-two'`)
-      await loader.invalidate({ [pathToFileURL(entry).href]: 1 })
+    let entry = join(fixture.directory, 'entry.mjs')
+    let positive = join(fixture.directory, 'positive.js')
+    let negative = join(fixture.directory, 'negative.js')
+    await writeFile(join(fixture.directory, 'package.json'), JSON.stringify({ type: 'commonjs' }))
+    await writeFile(positive, `export const value = 'esm-one'`)
+    await writeFile(negative, `module.exports = { value: 'commonjs-one' }`)
+    await writeFile(
+      entry,
+      `export async function loadPositive() {
+        let module = await import('./positive.js')
+        return module.value
+      }
+      export async function loadNegative() {
+        let module = await import('./negative.js')
+        return module.value
+      }`,
+    )
+    let loader = createBunModuleLoader({ entry })
+    await plugin(loader.plugin)
+    let module = await loader.importModule(pathToFileURL(entry).href)
+    let { loadPositive, loadNegative } = module
+    assert.ok(typeof loadPositive === 'function')
+    assert.ok(typeof loadNegative === 'function')
+    assert.equal(await loadPositive(), 'esm-one')
+    assert.equal(await loadNegative(), 'commonjs-one')
 
-      assert.equal(await loadPositive(), 'esm-one')
-      assert.equal(await loadNegative(), 'commonjs-one')
+    await writeFile(positive, `module.exports = { value: 'commonjs-two' }`)
+    await writeFile(negative, `export const value = 'esm-two'`)
+    await loader.invalidate({ [pathToFileURL(entry).href]: 1 })
 
-      await loader.invalidate({
-        [pathToFileURL(positive).href]: 2,
-        [pathToFileURL(negative).href]: 2,
-      })
+    assert.equal(await loadPositive(), 'esm-one')
+    assert.equal(await loadNegative(), 'commonjs-one')
 
-      assert.equal(await loadPositive(), 'commonjs-two')
-      assert.equal(await loadNegative(), 'esm-two')
-    } finally {
-      process.send = originalSend
-      plugin.clearAll()
-      if (originalLoader === undefined) Reflect.deleteProperty(globalThis, '__remixBunHmrLoader')
-      else Reflect.set(globalThis, '__remixBunHmrLoader', originalLoader)
-      await rm(directory, { recursive: true, force: true })
-    }
+    await loader.invalidate({
+      [pathToFileURL(positive).href]: 2,
+      [pathToFileURL(negative).href]: 2,
+    })
+
+    assert.equal(await loadPositive(), 'commonjs-two')
+    assert.equal(await loadNegative(), 'esm-two')
   })
 })
 
 async function loadFixture(source: string, extension: string, isEntry = false) {
+  await using fixture = await createLoaderFixture()
+
+  let file = join(fixture.directory, `dependency.${extension}`)
+  let entry = isEntry ? file : join(fixture.directory, 'entry.mjs')
+  await writeFile(join(fixture.directory, 'package.json'), JSON.stringify({ type: 'module' }))
+  await writeFile(file, source)
+  if (!isEntry) await writeFile(entry, `export { answer } from './dependency.${extension}'`)
+  let transformed = false
+  let loader = createBunModuleLoader({
+    entry,
+    transform(code, context) {
+      if (context.moduleUrl === pathToFileURL(file).href) transformed = true
+      return { code }
+    },
+  })
+  await plugin(loader.plugin)
+  let module = await loader.importModule(pathToFileURL(entry).href)
+  return { answer: module.answer, transformed }
+}
+
+async function createLoaderFixture(): Promise<AsyncDisposable & { directory: string }> {
   let directory = await realpath(await mkdtemp(join(tmpdir(), 'bun-hmr-loader-test-')))
   let originalLoader = Reflect.get(globalThis, '__remixBunHmrLoader')
-  let originalSend = process.send
-  process.send = undefined
-  try {
-    let file = join(directory, `dependency.${extension}`)
-    let entry = isEntry ? file : join(directory, 'entry.mjs')
-    await writeFile(join(directory, 'package.json'), JSON.stringify({ type: 'module' }))
-    await writeFile(file, source)
-    if (!isEntry) await writeFile(entry, `export { answer } from './dependency.${extension}'`)
-    let transformed = false
-    let loader = createBunModuleLoader({
-      entry,
-      transform(code, context) {
-        if (context.moduleUrl === pathToFileURL(file).href) transformed = true
-        return { code }
-      },
-    })
-    await plugin(loader.plugin)
-    let module = await loader.importModule(pathToFileURL(entry).href)
-    return { answer: module.answer, transformed }
-  } finally {
-    process.send = originalSend
-    plugin.clearAll()
-    if (originalLoader === undefined) Reflect.deleteProperty(globalThis, '__remixBunHmrLoader')
-    else Reflect.set(globalThis, '__remixBunHmrLoader', originalLoader)
-    await rm(directory, { recursive: true, force: true })
+
+  return {
+    directory,
+    async [Symbol.asyncDispose]() {
+      plugin.clearAll()
+      if (originalLoader === undefined) Reflect.deleteProperty(globalThis, '__remixBunHmrLoader')
+      else Reflect.set(globalThis, '__remixBunHmrLoader', originalLoader)
+      await rm(directory, { recursive: true, force: true })
+    },
+  }
+}
+
+function mockProcessSend(t: TestContext): void {
+  if (typeof process.send === 'function') {
+    t.mock.method(process, 'send', () => true)
   }
 }
