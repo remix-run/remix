@@ -1,1 +1,0 @@
-Improve `remix/component-hmr` support for modules that export non-component PascalCase functions such as `async` or generator functions, helpers returning non-render values, and `clientEntry()` functions without a top-level return.

@@ -1,1 +1,0 @@
-Improve HMR support for modules with non-component PascalCase exports, leaving `async` and generator functions, helpers that do not return a synchronous render function, and `clientEntry()` functions without a top-level return untouched while continuing to track them for module boundary invalidation.

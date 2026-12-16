@@ -1,1 +1,0 @@
-Updated `hmr.ts` in apps created with `remix new` to use `browserHmrChannel: { mode: 'fetch' }` from `remix/node-hmr`, hosting the browser HMR event stream on its own `hmrEventServer` and reporting `HMR_PORT` conflicts before starting the app server.
