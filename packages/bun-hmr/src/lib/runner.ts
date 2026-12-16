@@ -70,6 +70,10 @@ type ChildMessage =
       url: string
     }
   | {
+      type: 'bun-hmr:child:module-load-failed'
+      filePath: string
+    }
+  | {
       acceptedUrl?: string
       filePath: string
       timestamp: number
@@ -159,9 +163,17 @@ export function createFileChangeEventDeduper(): (
 }
 
 const watchEventsBySupervisor = new WeakMap<object, EventEmitter>()
+const watchedDirectoriesBySupervisor = new WeakMap<object, ReadonlyMap<string, FSWatcher>>()
 
 export function getSupervisorWatchEvents(supervisor: object): EventEmitter | undefined {
   return watchEventsBySupervisor.get(supervisor)
+}
+
+export function getSupervisorWatchedDirectories(
+  supervisor: object,
+): ReadonlySet<string> | undefined {
+  let directoryWatchers = watchedDirectoriesBySupervisor.get(supervisor)
+  return directoryWatchers ? new Set(directoryWatchers.keys()) : undefined
 }
 
 type BrowserHmrChannelOptions =
@@ -247,7 +259,10 @@ export function createHmrSupervisor(options: {
   let moduleStore = createModuleStore()
   let moduleWatchSync: ReturnType<typeof setImmediate> | undefined
   let watchedFilePaths = new Set<string>()
-  let watchedDirectoryRefCounts = new Map<string, number>()
+  // Keep previously watched and failed-to-load directories open across restarts and crashes until
+  // a replacement child reports ready, so fixes in subdirectories can trigger recovery.
+  let retainedWatchedDirectories = new Set<string>()
+  let failedLoadDirectories = new Set<string>()
   let browserWatchedFileRefCountsByRuntime = new Map<number, Map<string, number>>()
   let browserWatchedFilePaths = new Set<string>()
   let directoryWatchers = new Map<string, FSWatcher>()
@@ -295,11 +310,15 @@ export function createHmrSupervisor(options: {
   }
 
   function spawnChild() {
+    for (let directory of directoryWatchers.keys()) {
+      retainedWatchedDirectories.add(directory)
+    }
+
     moduleStore.reset()
+    failedLoadDirectories.clear()
     browserWatchedFileRefCountsByRuntime = new Map()
     browserWatchedFilePaths = new Set()
-    unwatchKnownModuleFiles()
-    watchKnownModuleFile(getEntryPath())
+    syncWatchedModuleFiles()
 
     let entry = getEntryPath()
     let nextChild = spawn(
@@ -326,16 +345,25 @@ export function createHmrSupervisor(options: {
       handleChildMessage(message)
     })
 
-    nextChild.once('exit', () => {
+    // Wait for `'close'` rather than `'exit'` so buffered IPC messages (such as
+    // `module-load-failed`) are delivered before transitioning to `'crashed'`.
+    nextChild.once('close', () => {
       if (getChild() !== nextChild) return
 
       if (state.status === 'starting' || state.status === 'running') {
         resolvePendingBrowserHmrRequests([])
         pendingServerUpdateEvent = true
+        if (failedLoadDirectories.size > 0) {
+          for (let directory of failedLoadDirectories) {
+            retainedWatchedDirectories.add(directory)
+          }
+          failedLoadDirectories.clear()
+          syncWatchedDirectories()
+        }
         state = { status: 'crashed' }
-        console.log(
-          `Failed running ${options.entry}. Waiting for file changes before restarting...`,
-        )
+        if (startingDirectoryWatchers.size === 0) {
+          logCrash()
+        }
       } else if (state.status === 'restart-scheduled') {
         // The scheduled restart will spawn a replacement, so there is nothing to wait for.
         resolvePendingBrowserHmrRequests([])
@@ -435,6 +463,10 @@ export function createHmrSupervisor(options: {
     if (message.type === 'bun-hmr:child:server-ready') {
       if (state.status !== 'starting' && state.status !== 'running') return
       state = { status: 'running', child: state.child }
+      if (retainedWatchedDirectories.size > 0) {
+        retainedWatchedDirectories.clear()
+        syncWatchedModuleFiles()
+      }
       flushPendingServerUpdateEvent()
       flushAcceptedHotUpdateBrowserEvent()
       resolveReadyWaiters()
@@ -464,6 +496,11 @@ export function createHmrSupervisor(options: {
       return
     }
 
+    if (message.type === 'bun-hmr:child:module-load-failed') {
+      failedLoadDirectories.add(dirname(message.filePath))
+      return
+    }
+
     let previousModule = moduleStore.getModule(message.url)
     if (
       message.preserveDependencies &&
@@ -482,10 +519,6 @@ export function createHmrSupervisor(options: {
     if (pendingHotUpdateCount === acceptedHotUpdateCount) scheduleModuleWatchSync()
   }
 
-  function watchKnownModuleFile(filePath: string): void {
-    syncWatchedModuleFiles(new Set([resolve(filePath)]))
-  }
-
   function scheduleModuleWatchSync(): void {
     if (moduleWatchSync !== undefined || state.status === 'stopping') return
     moduleWatchSync = setImmediate(() => {
@@ -495,35 +528,18 @@ export function createHmrSupervisor(options: {
     })
   }
 
-  function syncWatchedModuleFiles(requiredFilePaths: Set<string> = new Set()): void {
+  function syncWatchedModuleFiles(): void {
     clearImmediate(moduleWatchSync)
     moduleWatchSync = undefined
-    let nextWatchedFilePaths = new Set(requiredFilePaths)
+    let entryPath = getEntryPath()
+    let nextWatchedFilePaths = new Set([entryPath])
 
-    let entryUrl = pathToFileURL(getEntryPath()).href
+    let entryUrl = pathToFileURL(entryPath).href
     for (let filePath of moduleStore.getReachableFilePaths(entryUrl)) {
       nextWatchedFilePaths.add(filePath)
     }
 
-    let nextWatchedDirectoryRefCounts = new Map<string, number>()
-    for (let filePath of nextWatchedFilePaths) {
-      let directory = dirname(filePath)
-      nextWatchedDirectoryRefCounts.set(
-        directory,
-        (nextWatchedDirectoryRefCounts.get(directory) ?? 0) + 1,
-      )
-    }
-
     watchedFilePaths = nextWatchedFilePaths
-    watchedDirectoryRefCounts = nextWatchedDirectoryRefCounts
-    syncWatchedDirectories()
-  }
-
-  function unwatchKnownModuleFiles(): void {
-    clearImmediate(moduleWatchSync)
-    moduleWatchSync = undefined
-    watchedFilePaths = new Set()
-    watchedDirectoryRefCounts = new Map()
     syncWatchedDirectories()
   }
 
@@ -567,8 +583,9 @@ export function createHmrSupervisor(options: {
       }
     }
     let nextWatchedDirectories = new Set([
-      ...watchedDirectoryRefCounts.keys(),
+      ...getWatchedDirectoriesForFiles(watchedFilePaths),
       ...getWatchedDirectoriesForFiles(nextBrowserWatchedFilePaths),
+      ...retainedWatchedDirectories,
     ])
 
     for (let [directory, directoryWatcher] of directoryWatchers) {
@@ -585,6 +602,9 @@ export function createHmrSupervisor(options: {
       directoryWatcher.on('error', (error) => console.error(error))
       directoryWatcher.once('ready', () => {
         startingDirectoryWatchers.delete(directoryWatcher)
+        if (state.status === 'crashed' && startingDirectoryWatchers.size === 0) {
+          logCrash()
+        }
         resolveReadyWaiters()
       })
       startingDirectoryWatchers.add(directoryWatcher)
@@ -593,6 +613,10 @@ export function createHmrSupervisor(options: {
     browserWatchedFilePaths = nextBrowserWatchedFilePaths
     // Closing a watcher that was still starting can be what makes the runner ready.
     resolveReadyWaiters()
+  }
+
+  function logCrash(): void {
+    console.log(`Failed running ${options.entry}. Waiting for file changes before restarting...`)
   }
 
   function handleWatchEvent(event: string, changedPath: string, stats?: Stats) {
@@ -1039,6 +1063,8 @@ export function createHmrSupervisor(options: {
       clearTimeout(browserHmrEventFlushTimer)
     }
     clearPendingHotUpdates()
+    failedLoadDirectories.clear()
+    retainedWatchedDirectories.clear()
     resolveReadyWaiters({ force: true })
     resolvePendingBrowserHmrRequests([])
 
@@ -1093,6 +1119,7 @@ export function createHmrSupervisor(options: {
     stop,
   }
   watchEventsBySupervisor.set(supervisor, watchEvents)
+  watchedDirectoriesBySupervisor.set(supervisor, directoryWatchers)
   return supervisor
 }
 
@@ -1558,6 +1585,10 @@ function isChildMessage(message: unknown): message is ChildMessage {
       Array.isArray(message.acceptedDeps) &&
       message.acceptedDeps.every((dep) => typeof dep === 'string')
     )
+  }
+
+  if (message.type === 'bun-hmr:child:module-load-failed') {
+    return 'filePath' in message && typeof message.filePath === 'string'
   }
 
   if (message.type !== 'bun-hmr:child:module-analyzed') return false

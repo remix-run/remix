@@ -50,10 +50,15 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
     if (!isAbsolute(file) || !/\.[cm]?[jt]sx?$/.test(file)) return false
     let cached = managedFiles.get(file)
     if (cached !== undefined) return cached
-    let isManaged =
-      getModuleFormat(file, readFileSync(file, 'utf8'), getPackageType(dirname(file))) === 'esm'
-    managedFiles.set(file, isManaged)
-    return isManaged
+    try {
+      let isManaged =
+        getModuleFormat(file, readFileSync(file, 'utf8'), getPackageType(dirname(file))) === 'esm'
+      managedFiles.set(file, isManaged)
+      return isManaged
+    } catch (error) {
+      reportModuleLoadFailed(file)
+      throw error
+    }
   }
 
   function getPackageType(directory: string): 'module' | 'commonjs' | undefined {
@@ -218,9 +223,14 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
       builder.onLoad({ filter: /.*/, namespace }, async (args) => {
         let file = modules.get(args.path)
         if (file === undefined) throw new Error(`Unknown HMR module: ${args.path}`)
-        return {
-          contents: await transform(file, `${namespace}:${args.path}`),
-          loader: extname(file).endsWith('x') ? 'tsx' : 'ts',
+        try {
+          return {
+            contents: await transform(file, `${namespace}:${args.path}`),
+            loader: extname(file).endsWith('x') ? 'tsx' : 'ts',
+          }
+        } catch (error) {
+          reportModuleLoadFailed(file)
+          throw error
         }
       })
     },
@@ -229,11 +239,16 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
     plugin,
     async importModule(url) {
       let file = fileURLToPath(url)
-      if (!managed(file)) {
-        reportNativeModule(file)
-        return await import(url)
+      try {
+        if (!managed(file)) {
+          reportNativeModule(file)
+          return await import(url)
+        }
+        return await import(moduleId(file))
+      } catch (error) {
+        reportModuleLoadFailed(file)
+        throw error
       }
-      return await import(moduleId(file))
     },
     async invalidate(urls) {
       for (let [url, version] of Object.entries(urls)) {
@@ -242,6 +257,17 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
         managedFiles.delete(file)
       }
     },
+  }
+}
+
+function reportModuleLoadFailed(file: string): void {
+  try {
+    process.send?.({
+      type: 'bun-hmr:child:module-load-failed',
+      filePath: file,
+    })
+  } catch {
+    // Never mask the original module load error.
   }
 }
 

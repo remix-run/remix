@@ -11,7 +11,11 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { run } from './run.ts'
-import { createHmrSupervisor, getSupervisorWatchEvents } from './runner.ts'
+import {
+  createHmrSupervisor,
+  getSupervisorWatchedDirectories,
+  getSupervisorWatchEvents,
+} from './runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../../', import.meta.url))
 const isBun = Boolean(process.versions.bun)
@@ -2272,6 +2276,28 @@ describe('bun-hmr', () => {
     }
   })
 
+  it('waits for file changes after a syntax error in a subdirectory module during startup', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': `export function getMessage( {\n`,
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'fixed'`, `}`].join('\n'),
+      )
+
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'fixed')
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('waits for file changes after a syntax error during restart', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
@@ -2300,6 +2326,114 @@ describe('bun-hmr', () => {
       assert.equal(await fetchText(restarted.port), 'two')
     } finally {
       await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a subdirectory module during restart', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': [`export function getMessage() {`, `  return 'one'`, `}`].join('\n'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'two'`, `}`].join('\n'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a self-accepting subdirectory module', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': getSelfAcceptingMessageSource('one'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        getSelfAcceptingMessageSource('two'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('unwatches retained subdirectory watchers after recovery and ignores caught dynamic load failures', async () => {
+    await using fixture = await createFixture({
+      'server.ts': [`import './sub/message.tsx'`, getIdleHmrServerSource()].join('\n'),
+      'sub/message.tsx': `export const message = 'one'`,
+      'other/message.tsx': `export const message = 'two'`,
+      'optional/broken.tsx': `export function broken( {\n`,
+    })
+    let supervisor = createFixtureSupervisor(fixture.path)
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      let watcher = getSupervisorWatchEvents(supervisor)
+      assert.ok(watcher)
+      let subDir = path.join(fixture.path, 'sub')
+      let otherDir = path.join(fixture.path, 'other')
+      let optionalDir = path.join(fixture.path, 'optional')
+      assert.equal(getSupervisorWatchedDirectories(supervisor)?.has(subDir), true)
+
+      // Replace the entry with one that drops `sub/` and catches a failing dynamic import.
+      await writeFileAtomically(
+        fixture.entryPath,
+        [
+          `import './other/message.tsx'`,
+          `try {`,
+          `  await import('./optional/broken.tsx')`,
+          `} catch {}`,
+          getIdleHmrServerSource(),
+        ].join('\n'),
+      )
+      watcher.emit('all', 'change', 'server.ts', await fs.stat(fixture.entryPath))
+
+      await withFailureBound(supervisor.ready(), () => 'Timed out waiting for replacement child')
+      assert.equal(supervisor.generation, 1)
+      let watchedDirectories = getSupervisorWatchedDirectories(supervisor)
+      assert.equal(watchedDirectories?.has(otherDir), true)
+      assert.equal(watchedDirectories?.has(subDir), false)
+      assert.equal(watchedDirectories?.has(optionalDir), false)
+    } finally {
+      await supervisor.stop()
+      await closed
     }
   })
 
