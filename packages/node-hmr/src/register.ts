@@ -203,17 +203,13 @@ function reportModuleUpdate(url: string, hmr: ResolvedNodeHmrAnalysis): void {
 }
 
 function reportModuleLoadFailed(url: string): void {
-  if (!url.startsWith('file:')) return
+  if (!process.connected || !url.startsWith('file:')) return
 
-  try {
-    let canonicalUrl = getCanonicalUrl(url)
-    process.send?.({
-      type: 'node-hmr:child:module-load-failed',
-      filePath: fileURLToPath(canonicalUrl),
-    })
-  } catch {
-    // Never mask the original module load error.
-  }
+  let canonicalUrl = getCanonicalUrl(url)
+  process.send?.({
+    type: 'node-hmr:child:module-load-failed',
+    filePath: fileURLToPath(canonicalUrl),
+  })
 }
 
 function reportModuleImport(parentUrl: string | undefined, url: string): void {
