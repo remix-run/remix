@@ -114,7 +114,7 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
 
   async function transform(file: string, id: string): Promise<string> {
     let original = await readFile(file, 'utf8')
-    let result = await options.transform?.(original, { url: pathToFileURL(file).href })
+    let result = await options.transform?.(original, { moduleUrl: pathToFileURL(file).href })
     let source = (result?.code ?? original).replace(/^#![^\n]*/, '')
     if (result?.map) {
       source += `\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(result.map).toString('base64')}`

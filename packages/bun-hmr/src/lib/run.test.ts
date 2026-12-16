@@ -640,9 +640,9 @@ describe('bun-hmr', () => {
         'message.ts': getSelfAcceptingMessageSource('original-one'),
         'prefix.txt': 'intermediate-',
         'first-transform.ts': `import { readFile } from 'node:fs/promises'
-          export default async function transform(source, { url }) {
-            if (!url.endsWith('/message.ts')) return
-            if (url.includes('?')) throw new Error('Expected original file URL')
+          export default async function transform(source, { moduleUrl }) {
+            if (!moduleUrl.endsWith('/message.ts')) return
+            if (moduleUrl.includes('?')) throw new Error('Expected original file URL')
             if (!process.send) throw new Error('Expected transform to run in the child process')
             let prefix = await readFile(new URL('./prefix.txt', import.meta.url), 'utf8')
             return { code: source.replaceAll('original-', prefix) }
@@ -692,8 +692,8 @@ describe('bun-hmr', () => {
         'value.cjs': `module.exports = { message: 'local-one' }`,
         'node_modules/fixture-commonjs/package.json': JSON.stringify({ main: 'index.js' }),
         'node_modules/fixture-commonjs/index.js': `module.exports = { message: 'dependency' }`,
-        'transform.ts': `export default function transform(source, { url }) {
-          if (url.endsWith('.cjs') || url.endsWith('/fixture-commonjs/index.js')) {
+        'transform.ts': `export default function transform(source, { moduleUrl }) {
+          if (moduleUrl.endsWith('.cjs') || moduleUrl.endsWith('/fixture-commonjs/index.js')) {
             throw new Error('CommonJS source must stay with Bun')
           }
           return { code: source.replaceAll('esm-original', 'esm-transformed') }
@@ -792,8 +792,8 @@ describe('bun-hmr', () => {
           exports: './index.js',
         }),
         'node_modules/fixture-message/index.js': getSelfAcceptingMessageSource('original-one'),
-        'transform.ts': `export default function transform(source, { url }) {
-          if (!url.endsWith('/node_modules/fixture-message/index.js')) return
+        'transform.ts': `export default function transform(source, { moduleUrl }) {
+          if (!moduleUrl.endsWith('/node_modules/fixture-message/index.js')) return
           return { code: source.replaceAll('original-', 'transformed-') }
         }`,
       },
@@ -821,8 +821,8 @@ describe('bun-hmr', () => {
       {
         'app/server.ts': getServerSource('../shared/message.ts', 'getMessage()'),
         'shared/message.ts': getSelfAcceptingMessageSource('original-one'),
-        'transform.ts': `export default function transform(source, { url }) {
-          if (!url.endsWith('/shared/message.ts')) return
+        'transform.ts': `export default function transform(source, { moduleUrl }) {
+          if (!moduleUrl.endsWith('/shared/message.ts')) return
           return { code: source.replaceAll('original-', 'transformed-') }
         }`,
       },
@@ -1031,18 +1031,18 @@ describe('bun-hmr', () => {
             text: frames[0].toString(),
           },
         })
-        export default function transform(source, { url }) {
-          if (!url.endsWith('/message.ts')) return
+        export default function transform(source, { moduleUrl }) {
+          if (!moduleUrl.endsWith('/message.ts')) return
           let edited = new MagicString(source)
           edited.prepend('/* generated header */\\n\\n\\n')
-          let map = edited.generateMap({ source: url, includeContent: true, hires: true })
+          let map = edited.generateMap({ source: moduleUrl, includeContent: true, hires: true })
           return { code: edited.toString(), map: map.toString() }
         }`,
           'second-transform.ts': `import MagicString from ${JSON.stringify(magicStringUrl)}
-          export default function transform(source, { url }) {
+          export default function transform(source, { moduleUrl }) {
             let edited = new MagicString(source)
             edited.replace('  return JSON', '      return JSON')
-            return { code: edited.toString(), map: edited.generateMap({ source: url, includeContent: true, hires: true }).toString() }
+            return { code: edited.toString(), map: edited.generateMap({ source: moduleUrl, includeContent: true, hires: true }).toString() }
           }`,
           'skip-transform.ts': 'export default function transform() {}',
         },

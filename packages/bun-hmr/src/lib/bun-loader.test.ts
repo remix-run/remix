@@ -126,7 +126,7 @@ async function loadFixture(source: string, extension: string, isEntry = false) {
     let loader = createBunModuleLoader({
       entry,
       transform(code, context) {
-        if (context.url === pathToFileURL(file).href) transformed = true
+        if (context.moduleUrl === pathToFileURL(file).href) transformed = true
         return { code }
       },
     })

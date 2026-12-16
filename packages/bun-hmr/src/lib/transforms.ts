@@ -3,7 +3,7 @@ import { SourceMapConsumer, SourceMapGenerator } from 'source-map-js/source-map.
 /** Identifies the original module being transformed, without HMR version identifiers. */
 export interface HmrTransformContext {
   /** Absolute file URL of the module, unchanged throughout the transform chain. */
-  readonly url: string
+  readonly moduleUrl: string
 }
 
 /** Source to pass to the next transform, followed by HMR analysis and Bun's compiler. */
@@ -63,7 +63,7 @@ export async function transformSource(
     let result = await transform(code, context)
     if (result === undefined) continue
     if (result.map) {
-      map = map === null ? result.map : composeSourceMaps(result.map, map, context.url)
+      map = map === null ? result.map : composeSourceMaps(result.map, map, context.moduleUrl)
     } else if (result.code !== code) {
       // A changed source without a map breaks the connection to earlier source locations.
       map = null
