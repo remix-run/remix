@@ -7,8 +7,6 @@ Remix includes [`remix/test`](/api/test/), whose three runner types (`server`, `
 
 A Remix app already exposes its main test boundary in `app/router.ts`. The router accepts a Web `Request` and returns a Web `Response`, so most request behavior can be tested without starting a server or opening a browser.
 
-This chapter starts at that boundary, then moves outward to browser component tests and full end-to-end flows.
-
 ## Choose the narrowest useful test
 
 Choose the smallest boundary that includes the behavior you want to prove:

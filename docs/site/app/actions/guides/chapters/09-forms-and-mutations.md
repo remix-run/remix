@@ -3,7 +3,7 @@ title: Forms and Mutations
 description: How native forms, action responses, validation failures, redirects, and enhanced mutations fit together.
 ---
 
-A mutation in Remix starts as a native HTML form that posts to a route action. This guide uses an album edit form at `/albums/:albumId/edit` to cover parsing a submission, rendering field errors with a `400` response, saving valid input and redirecting with `303`, showing pending feedback once the browser runtime starts, and submitting methods other than GET and POST.
+A mutation in Remix starts as a native HTML form that posts to a route action. Invalid submissions re-render the form with a `400` status and preserved input values, valid submissions save and redirect with `303 See Other`, and once the browser runtime starts, the same form submits without a full page reload.
 
 ## Start with a native form
 
@@ -109,31 +109,7 @@ Native attributes such as `required`, `type="email"`, `min`, and `pattern` let t
 
 ## Parse and save the submitted form
 
-Describe the fields the form may submit with a form-data schema from [`remix/data-schema/form-data`](/api/data-schema/form-data/). This one trims the title and artist, rejects blank values, and converts the year to a positive whole number:
-
-```ts filename=app/actions/albums/edit/schema.ts
-import * as s from "remix/data-schema";
-import * as checks from "remix/data-schema/checks";
-import * as coerce from "remix/data-schema/coerce";
-import * as f from "remix/data-schema/form-data";
-
-const albumText = s
-  .string()
-  .transform((value) => value.trim())
-  .pipe(checks.minLength(1));
-
-const albumYear = coerce
-  .number()
-  .refine((value) => Number.isInteger(value) && value > 0, "Enter a positive whole year");
-
-export const albumForm = f.object({
-  title: f.field(albumText),
-  artist: f.field(albumText),
-  year: f.field(albumYear),
-});
-```
-
-[Defining input schemas](/data-and-validation/#define-the-input-schema) explains each of these helpers.
+Validate the submitted fields with a form-data schema from [`remix/data-schema/form-data`](/api/data-schema/form-data/). The example below imports `albumForm` from `app/actions/albums/edit/schema.ts`, which trims `title` and `artist`, rejects blank values, and coerces `year` to a positive whole number as shown in [defining input schemas](/data-and-validation/#define-the-input-schema).
 
 In the POST action, pass `context.formData` to `s.parseSafe(albumForm, context.formData)`. When `parsed.success` is false, validation errors are available in `parsed.issues`. On success, `parsed.value` contains the validated fields, with trimmed text and a numeric year.
 

@@ -106,7 +106,8 @@ The same server is passed to `render({ assets })` from [`remix/middleware/render
 
 ## Control what the browser can reach
 
-`allowFiles`, `allowPackages`, and `denyFiles` decide which files on your server the browser can download. Treat them as a security boundary, not as build configuration. Anything they allow can be requested by anyone who knows the URL.
+> [!WARNING]
+> `allowFiles`, `allowPackages`, and `denyFiles` are a security boundary, not build configuration. Anything they allow can be downloaded by anyone who knows the URL.
 
 The configuration above allows two things from your app:
 
@@ -504,10 +505,11 @@ export const assets = createAssetServer({
 - `scripts.define` replaces global identifiers with constant expressions. Values are inserted as code, so strings need their own quotes.
 - `onError` receives unexpected compilation failures. Report them to your error tracker and return a response, or return nothing for the default `500`.
 
-Call `assets.close()` during shutdown, after the HTTP server closes, so a watching asset server doesn't keep the process alive:
+Call `assets.close()` during shutdown, after the HTTP server stops, so a watching asset server doesn't keep the process alive:
 
 ```ts filename=server.ts
-server.close(() => assets.close().finally(() => process.exit(0)));
+await server.stop();
+await assets.close();
 ```
 
 There is no build step to run before starting the server. Each asset is compiled the first time it's requested and kept in memory. The rest of your responses need their own [cache policy](/production/#caching) and [compression](/production/#compression-and-streams) settings.
@@ -811,7 +813,8 @@ export default createController(routes.albums, {
 
 The cover URL, `/albums/thriller/cover`, stays the same when a new cover is uploaded, so `no-cache` makes browsers revalidate with the ETag. If the URL included the storage key instead, the response could be cached as immutable. Use `private` for files only the signed-in user should see, so shared caches don't store them.
 
-Uploaded files are served with the type you stored them with, plus `X-Content-Type-Options: nosniff`. That doesn't stop a browser from rendering a file declared as HTML or SVG, and both can run scripts on your origin. Either validate contents and allow only safe types, as the cover handler does, or send uploads as downloads with `Content-Disposition: attachment`.
+> [!WARNING]
+> Uploaded files are served with their stored media type plus `X-Content-Type-Options: nosniff`, which does not stop a browser from executing scripts inside an HTML or SVG file on your origin. Either validate file contents and allow only safe types, or serve uploads as downloads with `Content-Disposition: attachment`.
 
 ### Send files from disk
 

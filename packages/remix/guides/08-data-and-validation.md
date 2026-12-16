@@ -3,7 +3,7 @@ title: Data and Validation
 description: How Remix validates inputs, defines relational data, queries databases, and runs SQL migrations.
 ---
 
-Remix handles persistent data with [`remix/data-table`](../src/data-table/README.md) and untrusted input with [`remix/data-schema`](../src/data-schema/README.md). This guide covers table definitions, SQL migrations, putting the database on request context, reading rows in actions, and parsing form and query-string values. Later sections cover relations, table-level validation hooks, transactions, and PostgreSQL or MySQL. The examples use SQLite and a record store's albums and tracks.
+Remix handles persistent data with [`remix/data-table`](../src/data-table/README.md) and untrusted input with [`remix/data-schema`](../src/data-schema/README.md). The examples below use SQLite and a record store's albums and tracks, and the same query APIs work with PostgreSQL and MySQL.
 
 ## Describe the stored rows
 
@@ -247,8 +247,6 @@ To use a schema like `albumForm` in an action, [parse and save the submitted for
 
 ## Advanced data and validation
 
-These sections cover query-string and repeated-field parsing, composed queries and relations, rules enforced on every table write, transactions, and PostgreSQL or MySQL adapters.
-
 ### Parse query strings and repeated fields
 
 The schema helpers in [`remix/data-schema/form-data`](../src/data-schema/README.md) also accept [`URLSearchParams`](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams), the parsed query string you get from `context.url.searchParams`. For example, a catalog search can read a query, a page number, and several selected genres:
@@ -411,7 +409,10 @@ await db.transaction(async (tx) => {
 });
 ```
 
-Use the callback's `tx` for every operation that belongs to the transaction. The callback resolving commits the writes. Throwing or returning a rejected promise rolls them back. Returning an error `Response` is still a successful callback return, so it does not request a rollback.
+Use the callback's `tx` for every operation that belongs to the transaction. The callback resolving commits the writes, and throwing or returning a rejected promise rolls them back.
+
+> [!WARNING]
+> Returning an error `Response` from a transaction callback is still a normal return, so it commits instead of rolling back. Throw an error if the database writes should be undone.
 
 Transactions do not undo work outside the database, such as sending email or calling another service. Keep that work outside the callback, or record work to perform later in the same transaction.
 
