@@ -7,4 +7,4 @@ export {
   type BunHmrRunner,
   type HmrReadyFetchOptions,
 } from './lib/run.ts'
-export type { HmrTransform, HmrTransformContext, HmrTransformResult } from './lib/transforms.ts'
+export type { HmrTransform } from './lib/transforms.ts'
