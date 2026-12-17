@@ -55,7 +55,9 @@ describe('createHmrReadyFetch', () => {
     assert.match(html, /Check your terminal for error details\./)
     assert.match(html, /new EventSource\("http:\/\/127\.0\.0\.1:1234\/events\?recovery="\)/)
 
-    let cause = new SyntaxError('Unexpected <script>')
+    let rootCause = new Error('ENOENT: missing sqlite.db')
+    rootCause.stack = 'Error: ENOENT: missing sqlite.db\n    at openDb (db.ts:1:1)'
+    let cause = new SyntaxError('Unexpected <script>', { cause: rootCause })
     cause.stack = '\u001b[31mSyntaxError: Unexpected <script>\u001b[0m\n    at server.ts:1:1'
     let crashRunner = createMockRunner({
       ready: async () => {
@@ -77,6 +79,10 @@ describe('createHmrReadyFetch', () => {
     assert.match(
       detailsHtml,
       /<span class="stack-frame stack-frame-dim"> {4}at server\.ts:1:1<\/span>/,
+    )
+    assert.match(
+      detailsHtml,
+      /<span class="stack-frame">Caused by: Error: ENOENT: missing sqlite\.db<\/span>/,
     )
     assert.doesNotMatch(detailsHtml, /\u001b\[/)
     assert.doesNotMatch(detailsHtml, /Check your terminal for error details\./)

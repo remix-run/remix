@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url'
+import { inspect } from 'node:util'
 import { plugin, resolveSync } from 'bun'
 import { createBunModuleLoader } from './lib/bun-loader.ts'
 import { loadTransforms, transformSource } from './lib/transforms.ts'
@@ -78,7 +79,13 @@ process.channel?.unref()
 process.once('SIGINT', () => dispose('SIGINT'))
 process.once('SIGTERM', () => dispose('SIGTERM'))
 process.on('uncaughtExceptionMonitor', (error: unknown) => {
+  if (process.listenerCount('uncaughtException') > 0) return
   reportFatalError(error)
+})
+process.on('unhandledRejection', (reason: unknown) => {
+  if (process.listenerCount('unhandledRejection') > 1) return
+  console.error(reason)
+  reportFatalError(reason, () => process.exit(1))
 })
 try {
   await loader.importModule(pathToFileURL(entry).href)
@@ -113,21 +120,36 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-function reportFatalError(error: unknown): void {
-  if (reportedFatalError || !process.connected) return
-  reportedFatalError = true
-
-  process.send?.({
-    type: 'bun-hmr:child:fatal-error',
-    error: serializeFatalError(error),
-  })
-}
-
-function serializeFatalError(error: unknown): {
+interface SerializedFatalError {
+  cause?: SerializedFatalError
   message: string
   name: string
   stack?: string
-} {
+}
+
+function reportFatalError(error: unknown, onSent?: () => void): void {
+  if (reportedFatalError || !process.connected || !process.send) {
+    onSent?.()
+    return
+  }
+  reportedFatalError = true
+
+  let payload = {
+    type: 'bun-hmr:child:fatal-error',
+    error: serializeFatalError(error),
+  }
+  if (onSent) {
+    process.send(payload, undefined, undefined, () => onSent())
+  } else {
+    process.send(payload)
+  }
+}
+
+function serializeFatalError(
+  error: unknown,
+  depth = 0,
+  seen = new WeakSet<object>(),
+): SerializedFatalError {
   if (error instanceof AggregateError && error.errors.length > 0) {
     let formatted = error.errors.map(formatBuildMessage).filter((item) => item !== undefined)
     if (formatted.length > 0) {
@@ -156,16 +178,51 @@ function serializeFatalError(error: unknown): {
   }
 
   if (error instanceof Error) {
+    seen.add(error)
+    let serializedCause: SerializedFatalError | undefined
+    if (error.cause !== undefined && depth < 4) {
+      if (typeof error.cause !== 'object' || error.cause === null || !seen.has(error.cause)) {
+        serializedCause = serializeFatalError(error.cause, depth + 1, seen)
+      }
+    }
     return {
       name: error.name || 'Error',
       message: error.message,
       ...(typeof error.stack === 'string' ? { stack: error.stack } : undefined),
+      ...(serializedCause ? { cause: serializedCause } : undefined),
+    }
+  }
+
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
+    let name =
+      'name' in error && typeof error.name === 'string' && error.name ? error.name : 'Error'
+    let stack = 'stack' in error && typeof error.stack === 'string' ? error.stack : undefined
+    return {
+      name,
+      message: error.message,
+      ...(stack ? { stack } : undefined),
+    }
+  }
+
+  let message: string
+  if (typeof error === 'string') {
+    message = error
+  } else {
+    try {
+      message = inspect(error, { depth: 2, maxStringLength: 1000 })
+    } catch {
+      message = 'Unknown error'
     }
   }
 
   return {
     name: 'Error',
-    message: typeof error === 'string' ? error : String(error),
+    message,
   }
 }
 

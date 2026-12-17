@@ -1,6 +1,7 @@
 import { registerHooks } from 'node:module'
 import { isAbsolute, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inspect } from 'node:util'
 import { SourceMapConsumer, SourceMapGenerator } from 'source-map-js/source-map.js'
 
 import {
@@ -106,6 +107,7 @@ process.channel?.unref()
 process.once('SIGINT', () => disposeOnSignal('SIGINT'))
 process.once('SIGTERM', () => disposeOnSignal('SIGTERM'))
 process.on('uncaughtExceptionMonitor', (error: unknown) => {
+  if (process.listenerCount('uncaughtException') > 0) return
   reportFatalError(error)
 })
 
@@ -215,6 +217,13 @@ function reportModuleLoadFailed(url: string): void {
   })
 }
 
+interface SerializedFatalError {
+  cause?: SerializedFatalError
+  message: string
+  name: string
+  stack?: string
+}
+
 function reportFatalError(error: unknown): void {
   if (!process.connected) return
 
@@ -224,22 +233,57 @@ function reportFatalError(error: unknown): void {
   })
 }
 
-function serializeFatalError(error: unknown): {
-  message: string
-  name: string
-  stack?: string
-} {
+function serializeFatalError(
+  error: unknown,
+  depth = 0,
+  seen = new WeakSet<object>(),
+): SerializedFatalError {
   if (error instanceof Error) {
+    seen.add(error)
+    let serializedCause: SerializedFatalError | undefined
+    if (error.cause !== undefined && depth < 4) {
+      if (typeof error.cause !== 'object' || error.cause === null || !seen.has(error.cause)) {
+        serializedCause = serializeFatalError(error.cause, depth + 1, seen)
+      }
+    }
     return {
       name: error.name || 'Error',
       message: error.message,
       ...(typeof error.stack === 'string' ? { stack: error.stack } : undefined),
+      ...(serializedCause ? { cause: serializedCause } : undefined),
+    }
+  }
+
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
+    let name =
+      'name' in error && typeof error.name === 'string' && error.name ? error.name : 'Error'
+    let stack = 'stack' in error && typeof error.stack === 'string' ? error.stack : undefined
+    return {
+      name,
+      message: error.message,
+      ...(stack ? { stack } : undefined),
+    }
+  }
+
+  let message: string
+  if (typeof error === 'string') {
+    message = error
+  } else {
+    try {
+      message = inspect(error, { depth: 2, maxStringLength: 1000 })
+    } catch {
+      message = 'Unknown error'
     }
   }
 
   return {
     name: 'Error',
-    message: typeof error === 'string' ? error : String(error),
+    message,
   }
 }
 

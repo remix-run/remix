@@ -1977,6 +1977,67 @@ describe('node-hmr', () => {
       await closed
     }
   })
+
+  it('captures cause chains, null-prototype throws, and unhandled rejections on crash', async () => {
+    await using fixture = await createFixture({
+      'server.ts': `throw new Error('outer failure', { cause: new Error('inner cause') })\n`,
+    })
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+    })
+    let closed = supervisor.start()
+    try {
+      let waitForNextCrash = async () => {
+        try {
+          await withFailureBound(
+            supervisor.ready({ rejectOnCrash: true }),
+            () => 'Timed out waiting for crash',
+          )
+          assert.fail('Expected supervisor.ready({ rejectOnCrash: true }) to reject')
+        } catch (error) {
+          assert.ok(error instanceof HmrServerExitedError)
+          return error
+        }
+      }
+
+      let causeCrash = await waitForNextCrash()
+      assert.ok(causeCrash.cause instanceof Error)
+      assert.equal(causeCrash.cause.message, 'outer failure')
+      assert.ok(causeCrash.cause.cause instanceof Error)
+      assert.equal(causeCrash.cause.cause.message, 'inner cause')
+
+      let url = supervisor.getBrowserHmrUrl()
+      let response = supervisor.fetch!(new Request(`http://127.0.0.1${url}?recovery=`))
+      assert.ok(response)
+      let reader = readHmrResponseEvents(response)
+      try {
+        await writeFileAtomically(
+          fixture.entryPath,
+          `let value = Object.create(null); value.reason = 'null-proto'; throw value\n`,
+        )
+        let event = await reader.read()
+        while (event.type !== 'server:error') event = await reader.read()
+        let nullProtoCrash = await waitForNextCrash()
+        assert.ok(nullProtoCrash.cause instanceof Error)
+        assert.match(nullProtoCrash.cause.message, /null-proto/)
+
+        await writeFileAtomically(
+          fixture.entryPath,
+          `void Promise.reject(new Error('unhandled async crash'))\n`,
+        )
+        event = await reader.read()
+        while (event.type !== 'server:error') event = await reader.read()
+        let rejectionCrash = await waitForNextCrash()
+        assert.ok(rejectionCrash.cause instanceof Error)
+        assert.equal(rejectionCrash.cause.message, 'unhandled async crash')
+      } finally {
+        await reader.close()
+      }
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
 })
 
 function getServerSource(importSpecifier: string, responseExpression: string): string {

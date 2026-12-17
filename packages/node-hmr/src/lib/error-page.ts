@@ -460,6 +460,7 @@ function formatServerError(
   let location = extractSourceLocation(rawStack)
   let codeFrame = location ? buildCodeFrame(location) : undefined
   let stackFrames = extractStackFrames(rawStack, cwd)
+  appendCauseFrames(cause.cause, cwd, stackFrames)
 
   let displayLocation = location ? formatDisplayLocation(location, cwd) : undefined
 
@@ -478,6 +479,42 @@ function formatServerError(
     codeFrame,
     stackFrames,
     fallbackDetails,
+  }
+}
+
+function appendCauseFrames(
+  cause: unknown,
+  cwd: string,
+  stackFrames: ParsedStackFrame[],
+  seen = new Set<unknown>(),
+  depth = 0,
+): void {
+  if (cause === undefined || cause === null || depth >= 4 || seen.has(cause)) return
+  seen.add(cause)
+
+  if (cause instanceof Error) {
+    let causeSummary = stripAnsi(
+      cause.message ? `${cause.name}: ${cause.message}` : cause.name,
+    ).trim()
+    if (causeSummary) {
+      stackFrames.push({ dim: false, text: `Caused by: ${causeSummary}` })
+    }
+    if (cause.stack) {
+      let causeStack = stripAnsi(cause.stack).replace(/^\n+|\s+$/g, '')
+      stackFrames.push(...extractStackFrames(causeStack, cwd))
+    }
+    appendCauseFrames(cause.cause, cwd, stackFrames, seen, depth + 1)
+    return
+  }
+
+  let text: string
+  try {
+    text = stripAnsi(String(cause)).trim()
+  } catch {
+    return
+  }
+  if (text) {
+    stackFrames.push({ dim: false, text: `Caused by: ${text}` })
   }
 }
 

@@ -28,6 +28,7 @@ interface BunHmrUpdate {
 }
 
 interface SerializedChildError {
+  cause?: SerializedChildError
   message: string
   name: string
   stack?: string
@@ -1881,20 +1882,23 @@ function isHmrEventPayload(value: unknown): value is HmrEventPayload {
   )
 }
 
-function isSerializedChildError(value: unknown): value is SerializedChildError {
+function isSerializedChildError(value: unknown, depth = 0): value is SerializedChildError {
+  if (depth > 4 || typeof value !== 'object' || value === null) return false
   return (
-    typeof value === 'object' &&
-    value !== null &&
     'name' in value &&
     typeof value.name === 'string' &&
     'message' in value &&
     typeof value.message === 'string' &&
-    (!('stack' in value) || value.stack === undefined || typeof value.stack === 'string')
+    (!('stack' in value) || value.stack === undefined || typeof value.stack === 'string') &&
+    (!('cause' in value) ||
+      value.cause === undefined ||
+      isSerializedChildError(value.cause, depth + 1))
   )
 }
 
 function deserializeChildError(serialized: SerializedChildError): Error {
-  let error = new Error(serialized.message)
+  let cause = serialized.cause ? deserializeChildError(serialized.cause) : undefined
+  let error = new Error(serialized.message, cause ? { cause } : undefined)
   error.name = serialized.name
   error.stack = serialized.stack ?? `${serialized.name}: ${serialized.message}`
   return error
