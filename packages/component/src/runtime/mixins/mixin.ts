@@ -1,3 +1,4 @@
+import type { TrustedTypesPolicy } from '../trusted-types.ts'
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
@@ -799,6 +800,7 @@ class HostMixinRuntime implements MixinRuntime {
   #boundNode: Element | undefined
   #boundParent: ParentNode | undefined
   #boundTarget: CommittedHostNode | undefined
+  #trustedTypesPolicy: TrustedTypesPolicy | undefined
   #controller: AbortController | undefined
   #pendingUpdate: Promise<AbortSignal> | undefined
   #removal: 'active' | 'removing' | 'removed' | PersistedMixinRemoval = 'active'
@@ -1035,7 +1037,17 @@ class HostMixinRuntime implements MixinRuntime {
               | undefined
           )?.nonceManager
           next = target._mp = nm ? nm.resolveResourceNonce(target.type, next, target._parent) : next
-          patchHostProps(prev, next, node)
+          patchHostProps(
+            prev,
+            next,
+            node,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            this.#trustedTypesPolicy,
+          )
           syncHostControls(target, this.#scheduler)
           if (node.parentNode) restoreAncestorSelect(node.parentNode)
           this.dispatchUpdate('commit')
@@ -1105,10 +1117,11 @@ class HostMixinRuntime implements MixinRuntime {
 
   bind(
     target: CommittedHostNode,
-    _context: ReconcileContext,
+    context: ReconcileContext,
     reclaimed = false,
     parent?: ParentNode,
   ): void {
+    this.#trustedTypesPolicy = context.trustedTypesPolicy
     let domParent = parent ?? target._dom.parentNode
     invariant(domParent, 'Expected mounted host node to have a DOM parent')
     let prevNode = this.#boundNode

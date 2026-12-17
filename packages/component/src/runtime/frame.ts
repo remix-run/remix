@@ -1,7 +1,10 @@
+import type { TrustedTypesPolicy } from './trusted-types.ts'
+import { setInnerHTML, setScriptText, setTrustedAttribute, writeHTML } from './trusted-types.ts'
 import { getNonceManager, type ResourceNonces } from './nonce.ts'
 import {
   Fragment,
   FRAME_NODE,
+  getTrustedTypesFactory,
   invariant,
   jsx,
   type ElementFunction,
@@ -411,7 +414,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     responseNonce?: string,
   ): Promise<boolean> {
     nonceManager.prepareResponse(source, responseNonce)
-    let importMapStatus = importMapManager.consumeImportMaps(source)
+    let importMapStatus = importMapManager.consumeImportMaps(source, init.trustedTypesPolicy)
     if (importMapStatus !== 'ready') {
       lifecycleController.abort()
       if (importMapStatus === 'conflict') reloadDocument(container.doc, documentHref)
@@ -511,6 +514,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
         options.nonce,
         signal,
         options.clientStreamSignal,
+        init.trustedTypesPolicy,
       )
       return
     }
@@ -564,8 +568,8 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       }
       source =
         container.root instanceof Document && (flushKind ?? inferFlushKind(content)) === 'document'
-          ? parseDocument(container.doc, content)
-          : createFragmentFromString(container.doc, content)
+          ? parseDocument(container.doc, content, init.trustedTypesPolicy)
+          : createFragmentFromString(container.doc, content, init.trustedTypesPolicy)
     } else {
       source = content
     }
@@ -583,7 +587,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       let head = source.querySelector('head')
       let body = source.querySelector('body')
       invariant(head && body, 'Missing document head or body')
-      diffElementAttributes(container.doc.documentElement, source)
+      diffElementAttributes(container.doc.documentElement, source, init.trustedTypesPolicy)
 
       let documentContext = {
         ...responseContext,
@@ -1519,6 +1523,7 @@ function ensureFrameRuntime(frame: FrameHandle): FrameRuntime | undefined {
         scheduler?: SharedFrameRuntime['scheduler']
         styleManager?: StyleManager
         styleRoot?: ParentNode
+        trustedTypesPolicy?: TrustedTypesPolicy
       }
     | undefined
   let init = stub?.frameInit
@@ -1536,6 +1541,7 @@ function ensureFrameRuntime(frame: FrameHandle): FrameRuntime | undefined {
     scheduler: stub.scheduler,
     styleManager,
     registry: new FrameRegistry(),
+    trustedTypesPolicy: stub.trustedTypesPolicy,
     topFrame: frame,
   })
   frame.$runtime = runtime
@@ -1566,7 +1572,14 @@ function insertFrame(
     if (end) {
       let instance = runtime.registry.instances.get(start)
       if (!instance) {
-        instance = createFrameInstance(node, start, end, runtime, getContext)
+        instance = createFrameInstance(
+          node,
+          start,
+          end,
+          runtime,
+          getContext,
+          context.trustedTypesPolicy,
+        )
       } else {
         let instanceRuntime = getFrameRuntime(instance.handle)
         if (instanceRuntime) instanceRuntime.getContext = getContext
@@ -1588,17 +1601,26 @@ function insertFrame(
     frame,
     getContext,
     styleManager: styles,
+    trustedTypesPolicy: context.trustedTypesPolicy,
   })
   getNonceManager().inheritRootResourceNonces(fallbackRoot, vParent)
   fallbackRoot.render(node.props.fallback ?? null)
 
-  let instance = createFrameInstance(node, start, end, runtime, getContext, () => {
-    let state = committed._state
-    if (state.fallbackRoot) {
-      state.fallbackRoot.dispose()
-      state.fallbackRoot = undefined
-    }
-  })
+  let instance = createFrameInstance(
+    node,
+    start,
+    end,
+    runtime,
+    getContext,
+    context.trustedTypesPolicy,
+    () => {
+      let state = committed._state
+      if (state.fallbackRoot) {
+        state.fallbackRoot.dispose()
+        state.fallbackRoot = undefined
+      }
+    },
+  )
   let committed = commitFrameNode(node, vParent, svg, start, end, {
     instance,
     fallbackRoot,
@@ -1646,6 +1668,7 @@ function createFrameInstance(
   end: Comment,
   runtime: FrameRuntime,
   getContext: (type: ElementFunction) => unknown,
+  trustedTypesPolicy: TrustedTypesPolicy | undefined,
   disposeFallback?: () => void,
 ): FrameInstance {
   let instance = createFrame([start, end], {
@@ -1654,6 +1677,7 @@ function createFrameInstance(
     src: node.props.src,
     getContext,
     ...getSharedFrameRuntime(runtime),
+    trustedTypesPolicy,
     data: {},
     disposeFallback,
   })
@@ -2227,6 +2251,7 @@ function createFrameRoot(
     frame: context.frame,
     getContext: context.getContext,
     styleManager: context.styleManager,
+    trustedTypesPolicy: context.trustedTypesPolicy,
   }
   let root = Array.isArray(target) ? createRangeRoot(target, options) : createRoot(target, options)
   let { errorTarget } = context
@@ -2361,7 +2386,7 @@ function setupTemplateObserver(id: string): () => void {
 export function publishFrameTemplate(
   id: string,
   fragment: DocumentFragment,
-  options?: { inertScripts?: boolean },
+  options?: { inertScripts?: boolean; trustedTypesPolicy?: TrustedTypesPolicy },
 ): void {
   let listeners = frameTemplateListeners.get(id)
   if (!listeners) {
@@ -2374,12 +2399,12 @@ export function publishFrameTemplate(
   for (let listener of listeners) {
     let clone = fragment.cloneNode(true)
     invariant(isDocumentFragmentNode(clone), 'Expected cloned frame template fragment')
-    if (options?.inertScripts) makeSvgScriptsInert(clone)
+    if (options?.inertScripts) makeSvgScriptsInert(clone, options.trustedTypesPolicy)
     listener(clone)
   }
 }
 
-function makeSvgScriptsInert(source: ParentNode): void {
+function makeSvgScriptsInert(source: ParentNode, trustedTypesPolicy?: TrustedTypesPolicy): void {
   // Work around browser bugs that make fragment-parsed SVG scripts executable after cloning.
   // Recreate the script shell with the fragment parser after cloning to keep it inert.
   // https://crbug.com/538197148
@@ -2387,18 +2412,37 @@ function makeSvgScriptsInert(source: ParentNode): void {
     if (!(script instanceof SVGScriptElement)) continue
     let doc = script.ownerDocument
     let svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.innerHTML = '<script></script>'
+    setInnerHTML(svg, '<script></script>', 'frame', trustedTypesPolicy)
     let replacement = svg.firstElementChild
     invariant(replacement, 'Missing SVG script')
+    let factory = getTrustedTypesFactory()
     for (let attribute of script.attributes) {
-      replacement.setAttributeNodeNS(doc.importNode(attribute, true))
+      let attrNs = attribute.namespaceURI ?? undefined
+      if (
+        factory?.getAttributeType(
+          replacement.localName,
+          attribute.localName,
+          replacement.namespaceURI ?? undefined,
+          attrNs,
+        )
+      ) {
+        setTrustedAttribute(
+          replacement,
+          attribute.name,
+          attribute.value,
+          attrNs,
+          trustedTypesPolicy,
+        )
+      } else {
+        replacement.setAttributeNodeNS(doc.importNode(attribute, true))
+      }
     }
     if (script.hasAttribute('nonce')) replacement.setAttribute('nonce', script.nonce)
     replacement.replaceChildren(...script.childNodes)
     script.replaceWith(replacement)
   }
   for (let template of source.querySelectorAll('template')) {
-    makeSvgScriptsInert(template.content)
+    makeSvgScriptsInert(template.content, trustedTypesPolicy)
   }
 }
 
@@ -2436,6 +2480,7 @@ async function renderFrameStream(
   responseNonce: string | undefined,
   signal: AbortSignal,
   clientStreamSignal?: AbortSignal,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): Promise<void> {
   let reader = stream.getReader()
   let decoder = new TextDecoder()
@@ -2467,11 +2512,13 @@ async function renderFrameStream(
           html += buffer.slice(cursor, match.index)
           cursor = match.index + match[0].length
 
-          let template = createFragmentFromString(doc, match[0]).querySelector('template')
+          let template = createFragmentFromString(doc, match[0], trustedTypesPolicy).querySelector(
+            'template',
+          )
           if (template instanceof HTMLTemplateElement && template.id) {
             let fragment = takeFrameTemplateContent(template)
             getNonceManager().prepareResponse(fragment, responseNonce)
-            publishFrameTemplate(template.id, fragment, { inertScripts: true })
+            publishFrameTemplate(template.id, fragment, { inertScripts: true, trustedTypesPolicy })
           }
         }
 
@@ -2559,9 +2606,13 @@ function createCommentContainer([start, end]: [Comment, Comment]): FrameContaine
   }
 }
 
-function createFragmentFromString(doc: Document, content: string): DocumentFragment {
+function createFragmentFromString(
+  doc: Document,
+  content: string,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): DocumentFragment {
   let template = doc.createElement('template')
-  template.innerHTML = content.trim()
+  setInnerHTML(template, content.trim(), 'frame', trustedTypesPolicy)
   removeNoscriptContents(template.content)
   return template.content
 }
@@ -2638,7 +2689,11 @@ export function reloadCurrentDocument(doc: Document): void {
   }
 }
 
-function parseDocument(doc: Document, content: string): HTMLElement {
+function parseDocument(
+  doc: Document,
+  content: string,
+  trustedTypesPolicy?: TrustedTypesPolicy,
+): HTMLElement {
   let parsed = doc.implementation.createHTMLDocument()
   parsed.open()
 
@@ -2648,7 +2703,7 @@ function parseDocument(doc: Document, content: string): HTMLElement {
   while (!parsed.documentElement && offset < content.length) {
     let end = content.indexOf('>', offset)
     let next = end === -1 ? content.length : end + 1
-    parsed.write(content.slice(offset, next))
+    writeHTML(parsed, content.slice(offset, next), trustedTypesPolicy)
     offset = next
   }
 
@@ -2661,7 +2716,7 @@ function parseDocument(doc: Document, content: string): HTMLElement {
 
   // Fragment parsing keeps scripts inert. Keep the root disconnected so styles
   // cannot enforce CSP before their response nonces have been rewritten.
-  root.innerHTML = content
+  setInnerHTML(root, content, 'frame', trustedTypesPolicy)
   removeNoscriptContents(root)
   return root
 }
@@ -3064,7 +3119,10 @@ type InstalledImportMapEntry = { href: ImportMapAddress; normalizedHref: ImportM
 type InstalledImportMap = Map<string | boolean, Map<string, InstalledImportMapEntry>>
 
 interface ImportMapManager {
-  consumeImportMaps(source: ParentNode): 'ready' | 'conflict' | 'blocked'
+  consumeImportMaps(
+    source: ParentNode,
+    trustedTypesPolicy?: TrustedTypesPolicy,
+  ): 'ready' | 'conflict' | 'blocked'
   disconnect(): void
   shouldPreserveHeadNode(node: Node): boolean
 }
@@ -3126,7 +3184,7 @@ function createImportMapManager(doc: Document): ImportMapManager {
   processImportMaps()
 
   return {
-    consumeImportMaps(source) {
+    consumeImportMaps(source, trustedTypesPolicy) {
       if (conflicted) return 'blocked'
       processMutations(observer.takeRecords())
       processImportMaps()
@@ -3152,7 +3210,7 @@ function createImportMapManager(doc: Document): ImportMapManager {
       }
 
       for (let delta of deltas) {
-        let installedScript = appendImportMapScript(doc, delta, nonce)
+        let installedScript = appendImportMapScript(doc, delta, nonce, trustedTypesPolicy)
         processedScripts.add(installedScript)
         installImportMap(installed, delta, baseUrl)
       }
@@ -3241,12 +3299,13 @@ function appendImportMapScript(
   doc: Document,
   importMap: ImportMap,
   nonce: string | undefined,
+  trustedTypesPolicy?: TrustedTypesPolicy,
 ): HTMLScriptElement {
   let script = doc.createElement('script')
   script.setAttribute('data-rmx-import-map', '')
   script.type = 'importmap'
   if (nonce) script.nonce = nonce
-  script.textContent = JSON.stringify(importMap)
+  setScriptText(script, JSON.stringify(importMap), 'import-map', trustedTypesPolicy)
   doc.head.appendChild(script)
   return script
 }

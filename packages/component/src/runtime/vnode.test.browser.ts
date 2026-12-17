@@ -1,3 +1,11 @@
+import type {
+  RunInit,
+  VirtualRootOptions,
+  DefaultPrefetchOverrides,
+  TrustedTypesPolicy,
+} from '../index.ts'
+import type * as component from '../index.ts'
+import type { Props } from './vnode.ts'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
@@ -37,7 +45,7 @@ describe('VNode lifecycle types', () => {
     >()
     expectType<Equal<HostNode['props']['children'], RemixNode | undefined>>()
     expectType<Equal<PortalProps['container'], HTMLElement | undefined>>()
-    expectType<Equal<HostNode['props']['innerHTML'], string | undefined>>()
+    expectType<Equal<HostNode['props']['innerHTML'], string | TrustedHTML | undefined>>()
     expectType<Equal<HasKey<HostNode, '_dom'>, false>>()
     expectType<Equal<HasKey<ComponentNode, '_handle'>, false>>()
     expectType<Equal<HasKey<FrameNode, '_state'>, false>>()
@@ -51,6 +59,18 @@ describe('VNode lifecycle types', () => {
     expectType<Equal<CommittedHostNode extends HostNode ? true : false, false>>()
     expectType<Equal<CommittedComponentNode extends ComponentNode ? true : false, false>>()
     expectType<Equal<CommittedFrameNode extends FrameNode ? true : false, false>>()
+  })
+
+  it('accepts native policies and trusted host values in the public types', () => {
+    expectType<TrustedTypePolicy extends TrustedTypesPolicy ? true : false>()
+    expectType<Equal<RunInit['trustedTypesPolicy'], TrustedTypesPolicy | undefined>>()
+    expectType<Equal<VirtualRootOptions['trustedTypesPolicy'], TrustedTypesPolicy | undefined>>()
+    expectType<Equal<HasKey<DefaultPrefetchOverrides, 'trustedTypesPolicy'>, false>>()
+    expectType<Equal<HasKey<typeof component, 'configureTrustedTypes'>, false>>()
+    expectType<TrustedHTML extends NonNullable<Props<'div'>['innerHTML']> ? true : false>()
+    expectType<TrustedHTML extends NonNullable<Props<'iframe'>['srcDoc']> ? true : false>()
+    expectType<TrustedHTML extends NonNullable<Props<'iframe'>['srcdoc']> ? true : false>()
+    expectType<TrustedScriptURL extends NonNullable<Props<'script'>['src']> ? true : false>()
   })
 
   it('converts elements into complete unmounted variants', () => {

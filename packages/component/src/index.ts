@@ -1,4 +1,5 @@
 /// <reference types="dom-navigation" preserve="true" />
+/// <reference types="trusted-types" preserve="true" />
 
 // -- Roots --
 export { defaultResolveFrame, run } from './runtime/run.ts'
@@ -93,3 +94,5 @@ export type {
   PrefetchOptions,
   PrefetchReferences,
 } from './runtime/prefetch.ts'
+
+export type { TrustedTypesPolicy, TrustedTypesPurpose } from './runtime/trusted-types.ts'
