@@ -40,6 +40,7 @@ import {
   REMIX_ELEMENT,
   roots,
   setActiveSchedulerUpdateParents,
+  sharedAbortError,
   TypedEventTarget,
   type ElementFunction,
   type ElementProps,
@@ -178,7 +179,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 
   #doUpdate(): Promise<AbortSignal> {
-    if (this.#removed) return Promise.resolve(sharedAbortedSignal)
+    if (this.#removed) return Promise.resolve(getSharedAbortedSignal())
     let name = this.#type.name || 'Anonymous'
     if (this.#phase === 1) {
       console.warn(
@@ -236,7 +237,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
         }
       }
     }
-    let resolved = signal ?? this.#renderController?.signal ?? sharedAbortedSignal
+    let resolved = signal ?? this.#renderController?.signal ?? getSharedAbortedSignal()
     let out = new Array<() => void>(tasks.length)
     for (let i = 0; i < tasks.length; i++) {
       let task = tasks[i]
@@ -304,7 +305,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
     this.#updateDomParent = undefined
     this.#renderFn = undefined
     this.#contextValue = undefined
-    return this.#dequeueTasks(sharedAbortedSignal)
+    return this.#dequeueTasks(getSharedAbortedSignal())
   }
 
   clearPendingUpdate(): void {
@@ -327,8 +328,14 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
 }
 
 const EMPTY_TASKS: Array<() => void> = []
-// Create the signal here so its AbortError stack cannot retain a removed component.
-const sharedAbortedSignal = AbortSignal.abort()
+let sharedAbortedSignal: AbortSignal | undefined
+
+// Lazily create the signal so runtimes like Cloudflare Workers (workerd) that disallow
+// AbortSignal.abort() in module global scope can import this module. Passing
+// sharedAbortError keeps teardown frames out of the AbortError stack.
+function getSharedAbortedSignal(): AbortSignal {
+  return (sharedAbortedSignal ??= AbortSignal.abort(sharedAbortError))
+}
 
 function syncProps(target: ElementProps, next: ElementProps, isInitial = false): void {
   if (!isInitial) {
