@@ -202,7 +202,7 @@ including Enter when it is the form's default button. Links and other forms don'
 state. Following the event's `finished` promise allows validation responses that keep the same
 component mounted.
 
-Put the button in the edit action's `public/` directory so the [asset server can serve it to the browser](/files-and-assets/#control-what-the-browser-can-reach):
+Put the button in the edit action's `public/` directory so the [asset server can serve it to the browser](/assets/#control-what-the-browser-can-reach):
 
 ```tsx filename=app/actions/albums/edit/public/save-button.tsx
 import { clientEntry, on } from "remix/component";
@@ -259,7 +259,7 @@ The button stays enabled so the visitor can submit again. The next submission, o
 button, aborts the earlier handler's signal and prevents it from overwriting newer state.
 
 `rmx:navigation` reports a navigation Remix has accepted. Cancel a submission in native `submit`.
-For submitted values and optimistic rendering, see [pending and optimistic UI](/interactivity/#optimistic-ui).
+For submitted values and optimistic rendering, see [pending and optimistic UI](/navigation/#optimistic-ui).
 
 ## Use other HTTP methods when the route calls for them
 

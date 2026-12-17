@@ -115,7 +115,7 @@ describe('docs responses', () => {
 
     assert.equal(response.status, 200)
     assert.doesNotMatch(markdown, /^::frame/m)
-    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/basic-counter\//)
+    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/controlled-uncontrolled-inputs\//)
   })
 })
 

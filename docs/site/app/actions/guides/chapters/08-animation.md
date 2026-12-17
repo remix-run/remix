@@ -58,7 +58,7 @@ export function PressableCard(handle: Handle<{ children: RemixNode }>) {
 
 Use the animation helpers from [`@remix-run/ui/animation`](/api/ui/animation/) when the motion depends on rendering state, such as a node entering, a node exiting, a keyed item moving, or an event that needs an interruptible animation.
 
-::frame{src="/examples/07-animation/press-state/"}
+::frame{src="/examples/08-animation/press-state/"}
 
 ## Entrance and exit animations {#entrance-and-exit-animations}
 
@@ -119,7 +119,7 @@ Keep keys stable when toggling between related elements. A stable key tells Remi
 
 Pass `true` for the default opacity animation or `false` to disable a mixin without changing the surrounding `mix` array. `animateEntrance({ initial: false })` skips the first insertion for a key but still animates later insertions. If the same keyed element returns before its exit finishes, Remix reclaims that DOM node and animates it back toward its rendered styles.
 
-::frame{src="/examples/07-animation/notice-presence/"}
+::frame{src="/examples/08-animation/notice-presence/"}
 
 ## Layout animations {#layout-animations}
 
@@ -181,7 +181,7 @@ export const ReorderList = clientEntry(import.meta.url, function ReorderList(han
 
 Layout animation includes size projection by default, which animates a change in size by scaling the element with a transform. Pass `size: false` when only position should animate and scaling the element's contents would look wrong.
 
-::frame{src="/examples/07-animation/reordering/"}
+::frame{src="/examples/08-animation/reordering/"}
 
 ## Springs, tweens, and easing {#springs-tweens-and-easing}
 
@@ -232,7 +232,7 @@ export const BouncySwitch = clientEntry(import.meta.url, function BouncySwitch(h
 });
 ```
 
-::frame{src="/examples/07-animation/bouncy-switch/"}
+::frame{src="/examples/08-animation/bouncy-switch/"}
 
 Use `tween(...)` when you need a time-based value loop rather than CSS or WAAPI timing.
 
@@ -269,7 +269,7 @@ card.style.transform = "translateX(0)";
 
 The demo below releases a dragged dot with the velocity of the drag.
 
-::frame{src="/examples/07-animation/spring-drag-release/"}
+::frame{src="/examples/08-animation/spring-drag-release/"}
 
 ## Interruptible interactions {#interruptible-interactions}
 

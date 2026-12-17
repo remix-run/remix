@@ -32,10 +32,10 @@ describe('Docs search', () => {
       let { index, errors } = await pagefind.createIndex()
       try {
         assert.ok(index, errors.join('\n'))
-        let guide = await router.fetch(new Request('http://localhost/interactivity/'))
+        let guide = await router.fetch(new Request('http://localhost/navigation/'))
         assert.equal(guide.status, 200)
         assert.deepEqual(
-          (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
+          (await index.addHTMLFile({ url: '/navigation/', content: await guide.text() })).errors,
           [],
         )
         assert.deepEqual(
@@ -114,7 +114,7 @@ describe('Docs search', () => {
     let input = modal.getByRole('searchbox')
     await input.fill('prefetch')
 
-    let guideResult = modal.getByRole('link', { name: 'Interactivity', exact: true })
+    let guideResult = modal.getByRole('link', { name: 'Navigation', exact: true })
     let readmeResult = modal.getByRole('link', { name: 'remix/component', exact: true })
     let apiResult = modal.getByRole('link', { name: 'prefetch', exact: true })
     await waitFor(guideResult)
@@ -140,8 +140,8 @@ describe('Docs search', () => {
     await input.fill('prefetch')
     await waitFor(section)
     await section.click()
-    await page.waitForURL('**/interactivity/#prefetch-links-before-navigation')
-    await waitFor(page.getByRole('heading', { name: 'Interactivity', level: 1 }))
+    await page.waitForURL('**/navigation/#prefetch-links-before-navigation')
+    await waitFor(page.getByRole('heading', { name: 'Navigation', level: 1 }))
     await trigger.click()
     await input.fill('prefetch')
     await waitFor(readmeResult)

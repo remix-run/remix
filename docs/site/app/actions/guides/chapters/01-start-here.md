@@ -167,17 +167,33 @@ export default createController(routes.albums, {
 
 Finally, we need to map the albums route map to our router in `app/router.ts`:
 
-```ts filename=app/router.ts lines=[6,13]
+```ts filename=app/router.ts lines=[7,29]
 import { createRouter, type RouterContext } from "remix/router";
+import { asyncContext } from "remix/middleware/async-context";
 import { render } from "remix/middleware/render";
 import { staticFiles } from "remix/middleware/static";
 
 import controller from "./actions/controller.tsx";
 import albumsController from "./actions/albums/controller.tsx";
-import { assets } from "./assets.ts";
+import { assets, loadScriptEntry } from "./assets.ts";
 import { routes } from "./routes.ts";
 
-// ...
+export const router = createRouter({
+  middleware: [
+    staticFiles("./public", { index: false }),
+    asyncContext(),
+    loadScriptEntry(),
+    render({ assets }),
+  ],
+});
+
+export type AppContext = RouterContext<typeof router>;
+
+declare module "remix" {
+  interface RouterTypes {
+    context: AppContext;
+  }
+}
 
 router.map(routes, controller);
 router.map(routes.albums, albumsController);
@@ -411,53 +427,14 @@ In this case `form('/albums/:albumId/edit')` creates:
 - `routes.albums.edit.index` for `GET /albums/:albumId/edit`.
 - `routes.albums.edit.action` for `POST /albums/:albumId/edit`.
 
-Since `albums.edit` is a nested route map, let's set up an `edit/` directory with a controller and module for our form.
+Since `albums.edit` is a nested route map, let's set up an `edit/` directory with a controller and page for our form.
 
 ```sh
 mkdir app/actions/albums/edit
 touch app/actions/albums/edit/controller.tsx app/actions/albums/edit/page.tsx
 ```
 
-We'll scaffold out the controller:
-
-```tsx filename=app/actions/albums/edit/controller.tsx
-import { createController } from "remix/router";
-
-import { routes } from "../../../routes.ts";
-
-export default createController(routes.albums.edit, {
-  actions: {
-    async index() {
-      return new Response();
-    },
-    async action() {
-      return new Response();
-    },
-  },
-});
-```
-
-And map it to the router as well:
-
-```ts filename=app/router.ts lines=[7,15]
-import { createRouter, type RouterContext } from "remix/router";
-import { render } from "remix/middleware/render";
-import { staticFiles } from "remix/middleware/static";
-
-import controller from "./actions/controller.tsx";
-import albumsController from "./actions/albums/controller.tsx";
-import albumsEditController from "./actions/albums/edit/controller.tsx";
-import { assets } from "./assets.ts";
-import { routes } from "./routes.ts";
-
-// ...
-
-router.map(routes, controller);
-router.map(routes.albums, albumsController);
-router.map(routes.albums.edit, albumsEditController);
-```
-
-Now we can create the form page. It's a very simple form that displays the existing data and submits a POST request to our edit action.
+First create the form page. It displays the existing album data and submits a `POST` request to our edit action:
 
 ```tsx filename=app/actions/albums/edit/page.tsx
 import { css } from "remix/component";
@@ -508,9 +485,9 @@ export function AlbumEditPage(handle: Handle<{ album: Album }>) {
 }
 ```
 
-Let's see our new form in action by hooking up the component to the `index` action in the controller:
+Next create the controller with `index` loading the album and rendering `AlbumEditPage` (we'll implement `action` in a moment):
 
-```tsx filename=app/actions/albums/edit/controller.tsx lines=[4-5,10-16]
+```tsx filename=app/actions/albums/edit/controller.tsx
 import { createController } from "remix/router";
 
 import { routes } from "../../../routes.ts";
@@ -535,22 +512,27 @@ export default createController(routes.albums.edit, {
 });
 ```
 
-Open [http://localhost:44100/albums/thriller/edit](http://localhost:44100/albums/thriller/edit). The route returns an HTML form with the album data filled in.
+And map it to the router in `app/router.ts`:
 
-![Album edit page with information for Thriller by Michael Jackson](/images/app/actions/docs/chapters/01-start-here/album-edit-page.png)
-
-Before handling the `POST` request, add the `formData()` middleware from [`remix/middleware/form-data`](/api/middleware/form-data/) in `app/router.ts`. It parses browser form bodies once and makes the `FormData` available to route actions.
-
-```ts filename=app/router.ts lines=[2,9]
+```ts filename=app/router.ts lines=[8,31]
 import { createRouter, type RouterContext } from "remix/router";
-import { formData } from "remix/middleware/form-data";
+import { asyncContext } from "remix/middleware/async-context";
 import { render } from "remix/middleware/render";
 import { staticFiles } from "remix/middleware/static";
 
-// ...
+import controller from "./actions/controller.tsx";
+import albumsController from "./actions/albums/controller.tsx";
+import albumsEditController from "./actions/albums/edit/controller.tsx";
+import { assets, loadScriptEntry } from "./assets.ts";
+import { routes } from "./routes.ts";
 
 export const router = createRouter({
-  middleware: [staticFiles("./public", { index: false }), formData(), render({ assets })],
+  middleware: [
+    staticFiles("./public", { index: false }),
+    asyncContext(),
+    loadScriptEntry(),
+    render({ assets }),
+  ],
 });
 
 export type AppContext = RouterContext<typeof router>;
@@ -561,7 +543,51 @@ declare module "remix" {
   }
 }
 
-// ...
+router.map(routes, controller);
+router.map(routes.albums, albumsController);
+router.map(routes.albums.edit, albumsEditController);
+```
+
+Open [http://localhost:44100/albums/thriller/edit](http://localhost:44100/albums/thriller/edit). The route returns an HTML form with the album data filled in.
+
+![Album edit page with information for Thriller by Michael Jackson](/images/app/actions/docs/chapters/01-start-here/album-edit-page.png)
+
+Before handling the `POST` request, add the `formData()` middleware from [`remix/middleware/form-data`](/api/middleware/form-data/) in `app/router.ts`. It parses browser form bodies once and makes the `FormData` available to route actions.
+
+```ts filename=app/router.ts lines=[3,18]
+import { createRouter, type RouterContext } from "remix/router";
+import { asyncContext } from "remix/middleware/async-context";
+import { formData } from "remix/middleware/form-data";
+import { render } from "remix/middleware/render";
+import { staticFiles } from "remix/middleware/static";
+
+import controller from "./actions/controller.tsx";
+import albumsController from "./actions/albums/controller.tsx";
+import albumsEditController from "./actions/albums/edit/controller.tsx";
+import { assets, loadScriptEntry } from "./assets.ts";
+import { routes } from "./routes.ts";
+
+export const router = createRouter({
+  middleware: [
+    staticFiles("./public", { index: false }),
+    asyncContext(),
+    loadScriptEntry(),
+    formData(),
+    render({ assets }),
+  ],
+});
+
+export type AppContext = RouterContext<typeof router>;
+
+declare module "remix" {
+  interface RouterTypes {
+    context: AppContext;
+  }
+}
+
+router.map(routes, controller);
+router.map(routes.albums, albumsController);
+router.map(routes.albums.edit, albumsEditController);
 ```
 
 We'll also use [`remix/data-schema/form-data`](/api/data-schema/form-data/) to turn the raw `FormData` into typed values before updating the album. [`remix/data-schema`](/api/data-schema/) is a built-in Remix library for validating and parsing all sorts of data, from form fields to [query strings](/data-and-validation/#parse-query-strings-and-repeated-fields).
@@ -634,7 +660,7 @@ mkdir -p app/actions/albums/edit/public
 touch app/actions/albums/edit/public/album-edit-form.tsx
 ```
 
-The colocated `public/` directory is the explicit browser-source boundary. The template's asset server allows source beneath `app/**/public/**`, so Remix can turn this component and its local dependencies into browser modules. Keep those local dependencies inside the same `public/` directory. `app/routes.ts` is allowed separately for type-safe links. The template also loads `app/actions/public/entry.ts`, which [starts the Remix component client runtime](/interactivity/#browser-entry-with-run). You can [configure the asset server boundary](/files-and-assets/#control-what-the-browser-can-reach) if your app needs different rules.
+The colocated `public/` directory is the explicit browser-source boundary. The template's asset server allows source beneath `app/**/public/**`, so Remix can turn this component and its local dependencies into browser modules. Keep those local dependencies inside the same `public/` directory. `app/routes.ts` is allowed separately for type-safe links. The template also loads `app/actions/public/entry.ts`, which [starts the Remix component client runtime](/interactivity/#browser-entry-with-run). You can [configure the asset server boundary](/assets/#control-what-the-browser-can-reach) if your app needs different rules.
 
 Now that we have a place for the form to live, let's pull it into its own component.
 
@@ -715,51 +741,13 @@ export function AlbumEditPage(handle: Handle<{ album: Album }>) {
 
 Everything should look like it did before.
 
-Next mark the form as a client entry. [`import.meta.url`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import.meta) tells our asset server which source file should be turned into a browser-loadable module:
+Next, mark the form as a `clientEntry(...)` and add pending state:
 
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,13-15,18]
-import { clientEntry, css } from "remix/component";
-import type { Handle } from "remix/component";
+- [`import.meta.url`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import.meta) tells the asset server which source file to serve to the browser. `clientEntry(...)` renders the component on the server, serializes its props, and hydrates it in the browser when `entry.ts` [boots the browser runtime with `run()`](/interactivity/#browser-entry-with-run).
+- State in Remix is just a variable in setup scope (`let pending = false`). Mutating it and calling `handle.update()` tells Remix to re-render the component with the new state.
+- Because `run()` already submits the form without a full page reload, listen for `rmx:navigation` with the [`on` helper](/interactivity/#events-with-on). Awaiting `event.finished` keeps the button in its pending state until the redirect or response renders, then resets it cleanly (skipping the update if `signal.aborted` because a newer submission started or the component unmounted).
 
-import { routes } from "../../../../routes.ts";
-
-interface Album {
-  artist: string;
-  id: string;
-  title: string;
-  year: number;
-}
-
-export const AlbumEditForm = clientEntry(
-  import.meta.url,
-  function AlbumEditForm(handle: Handle<{ album: Album }>) {
-    // ...
-  },
-);
-```
-
-The page should still look and behave the same. `clientEntry(...)` tells Remix to render the form on the server, serialize its props, and hydrate this component in the browser when the client runtime starts.
-
-Now that the form can run in the browser, we can add pending state. State in Remix is just a variable. Create your "state" as a variable in the setup scope (in this case, `let pending`):
-
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[6]
-// ...
-
-export const AlbumEditForm = clientEntry(
-  import.meta.url,
-  function AlbumEditForm(handle: Handle<{ album: Album }>) {
-    let pending = false;
-
-    return () => {
-      // ...
-    };
-  },
-);
-```
-
-When the form submits, we flip the `pending` variable from `false` to `true` and call `handle.update()`. `handle.update()` tells the component runtime to render this component again with the new local state. To listen for the submit, we add an event listener with the [`on` helper](/interactivity/#events-with-on) and pass an array into the `mix` prop.
-
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,25-29,38,41-43]
+```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx lines=[1,13-16,25-33,42,56-58,63]
 import { clientEntry, css, on } from "remix/component";
 import type { Handle } from "remix/component";
 
@@ -785,8 +773,12 @@ export const AlbumEditForm = clientEntry(
           action={routes.albums.edit.action.href({ albumId: album.id })}
           method="post"
           mix={[
-            on("submit", () => {
+            on("rmx:navigation", async (event, signal) => {
               pending = true;
+              handle.update();
+              await event.finished.catch(() => {});
+              if (signal.aborted) return;
+              pending = false;
               handle.update();
             }),
             css({
@@ -799,7 +791,18 @@ export const AlbumEditForm = clientEntry(
             }),
           ]}
         >
-          {/* ... */}
+          <label>
+            Title
+            <input name="title" defaultValue={album.title} required />
+          </label>
+          <label>
+            Artist
+            <input name="artist" defaultValue={album.artist} required />
+          </label>
+          <label>
+            Year
+            <input name="year" defaultValue={album.year} required type="number" />
+          </label>
           <button disabled={pending} type="submit">
             {pending ? "Saving…" : "Save album"}
           </button>
@@ -810,10 +813,8 @@ export const AlbumEditForm = clientEntry(
 );
 ```
 
-Now when you submit the form, the button is disabled and the button text changes to “Saving…”.
+Now when you submit the form, the button is disabled and the button text changes to “Saving…” until the save finishes and the album page renders.
 
 ![Submit button saying "Saving..." while being disabled](/images/app/actions/docs/chapters/01-start-here/pending-submit.png)
-
-Because `entry.ts` [boots the browser runtime with `run()`](/interactivity/#browser-entry-with-run), Remix already submits this form without a full page reload. It posts the form, follows the redirect, and updates the page in place, with no submit handler of your own. If you later render validation errors back into the form, [follow the submission's `rmx:navigation` event](/forms-and-mutations/#add-pending-feedback) instead so the pending state resets when the response renders.
 
 Next, take a closer look at the [route maps](/routing-and-controllers/#routes-as-the-url-contract) and [controllers](/routing-and-controllers/#controllers-and-actions) we started using here.

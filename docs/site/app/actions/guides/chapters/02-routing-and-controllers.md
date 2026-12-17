@@ -110,7 +110,7 @@ export const routes = route({
 // routes.albums.show  -> GET /albums/:albumId
 ```
 
-The default asset allowlist permits `app/routes.ts` and `app/**/public/**`, so if browser modules import `app/routes.ts`, add composed route files such as `"app/actions/**/routes.ts"` to [`allowFiles`](/files-and-assets/#decide-what-browsers-can-load) too.
+The default asset allowlist permits `app/routes.ts` and `app/**/public/**`, so if browser modules import `app/routes.ts`, add composed route files such as `"app/actions/**/routes.ts"` to [`allowFiles`](/assets/#control-what-the-browser-can-reach) too.
 
 `form(...)` creates the common page-plus-submit shape where a page and its action live at the same URL:
 
