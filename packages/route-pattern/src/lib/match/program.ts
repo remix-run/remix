@@ -131,19 +131,20 @@ export function decodePercentChunk(chunk: string, strict: boolean): string | nul
   }
 }
 
-// Canonicalizes segment text without wrapper allocation; returns null if it contains a non-structural separator.
-export function canonicalizeSimpleSegmentText(
+function canonicalizeSegmentText(
   text: string,
   type: PartPattern['type'],
   ignoreCase: boolean,
-): string | null {
+  allowNonStructuralSep: boolean,
+): { text: string; hasNonStructuralSep: boolean } | null {
   let hasPercent = text.indexOf('%') !== -1
   let hasEscapedSlash = type === 'pathname' && text.indexOf('/') !== -1
   if (!hasPercent && !hasEscapedSlash) {
-    return ignoreCase ? text.toLowerCase() : text
+    return { text: ignoreCase ? text.toLowerCase() : text, hasNonStructuralSep: false }
   }
 
   let result = ''
+  let hasNonStructuralSep = false
   let start = 0
   for (let i = 0; i <= text.length; i++) {
     if (i < text.length && text.charCodeAt(i) !== 46) continue
@@ -151,14 +152,25 @@ export function canonicalizeSimpleSegmentText(
       let decoded = decodePercentChunk(text.slice(start, i), false)!
       if (ignoreCase) decoded = decoded.toLowerCase()
       if (decoded.indexOf('.') !== -1 || (type === 'pathname' && decoded.indexOf('/') !== -1)) {
-        return null
+        if (!allowNonStructuralSep) return null
+        hasNonStructuralSep = true
       }
       result += decoded
     }
     if (i < text.length) result += '.'
     start = i + 1
   }
-  return result
+  return { text: result, hasNonStructuralSep }
+}
+
+// Canonicalizes segment text without wrapper allocation; returns null if it contains a non-structural separator.
+export function canonicalizeSimpleSegmentText(
+  text: string,
+  type: PartPattern['type'],
+  ignoreCase: boolean,
+): string | null {
+  let canonical = canonicalizeSegmentText(text, type, ignoreCase, false)
+  return canonical === null ? null : canonical.text
 }
 
 function canonicalizePatternSegmentText(
@@ -166,21 +178,7 @@ function canonicalizePatternSegmentText(
   type: PartPattern['type'],
   ignoreCase: boolean,
 ): { text: string; hasNonStructuralSep: boolean } {
-  let simple = canonicalizeSimpleSegmentText(text, type, ignoreCase)
-  if (simple !== null) return { text: simple, hasNonStructuralSep: false }
-
-  let result = ''
-  let start = 0
-  for (let i = 0; i <= text.length; i++) {
-    if (i < text.length && text.charCodeAt(i) !== 46) continue
-    if (i > start) {
-      let decoded = decodePercentChunk(text.slice(start, i), false)!
-      result += ignoreCase ? decoded.toLowerCase() : decoded
-    }
-    if (i < text.length) result += '.'
-    start = i + 1
-  }
-  return { text: result, hasNonStructuralSep: true }
+  return canonicalizeSegmentText(text, type, ignoreCase, true)!
 }
 
 export function compilePart(part: PartPattern, options?: { ignoreCase?: boolean }): PartProgram {
@@ -549,7 +547,12 @@ function matchStateString(
 
   // Guard JS recursion depth for unusually large patterns (e.g. >512 tokens)
   if (n > 512) {
-    return matchStateStringBottomUp(program, input, budget)
+    return matchPartUnits(
+      ensureUnitProgram(program),
+      program.type,
+      stringToCanonicalText(input, isPathname),
+      budget,
+    )
   }
 
   let stride = len + 1
@@ -676,70 +679,26 @@ function matchStateString(
   return solution === null ? null : materializeStringCaptures(input, solution.captures, isPathname)
 }
 
-function matchStateStringBottomUp(
-  program: PartProgram,
-  input: string,
-  budget: MatchWorkBudget,
-): ReadonlyArray<MatchParamMeta> | null {
-  let tokens = program.tokens
-  let n = tokens.length
-  let len = input.length
-  let isPathname = program.type === 'pathname'
-  let minLen = program.minLen!
-  let maxLen = program.maxLen!
-  let stride = len + 1
-  consumeMatchWork(budget, (n + 1) * stride)
-
-  let solutions = new Array<Solution | null>((n + 1) * stride).fill(null)
-  let hostnameOrder = isPathname ? null : buildHostnameOrder(len, (i) => input.charCodeAt(i) === 46)
-
-  for (let pos = len; pos >= 0; pos--) {
-    let rem = len - pos
-    solutions[n * stride + pos] = pos === len ? emptySolution : null
-
-    for (let state = n - 1; state >= 0; state--) {
-      if (rem < minLen[state] || rem > maxLen[state]) continue
-      let token = tokens[state]
-      let cell = state * stride + pos
-
-      if (token.type === ')') {
-        solutions[cell] = solutions[(state + 1) * stride + pos]
-      } else if (token.type === '(') {
-        solutions[cell] = betterSolution(
-          len,
-          hostnameOrder,
-          solutions[(token.end + 1) * stride + pos],
-          solutions[(state + 1) * stride + pos],
-          budget,
-          pos,
-        )
-      } else if (token.type === 'text') {
-        solutions[cell] = input.startsWith(token.text, pos)
-          ? solutions[(state + 1) * stride + pos + token.text.length]
-          : null
-      } else if (token.type === ':') {
-        let end = scanNonStructuralEnd(input, pos, isPathname)
-        consumeMatchWork(budget, end - pos)
-        let suffix = end === pos ? null : solutions[(state + 1) * stride + end]
-        solutions[cell] = prependCapture(suffix, { type: ':', name: token.name, begin: pos, end })
-      } else {
-        solutions[cell] = solveWildcardCell(
-          solutions,
-          cell,
-          state,
-          pos,
-          len,
-          stride,
-          token.name,
-          hostnameOrder,
-          budget,
-        )
-      }
-    }
+function stringToCanonicalText(input: string, isPathname: boolean): CanonicalText {
+  let units: Array<Unit> = []
+  let offset = 0
+  for (let i = 0; i < input.length; i++) {
+    let code = input.charCodeAt(i)
+    let isSurrogate = code >= 0xd800 && code <= 0xdbff && i + 1 < input.length
+    let value = isSurrogate ? input.slice(i, i + 2) : input[i]
+    if (isSurrogate) i += 1
+    let structural = !isSurrogate && (code === 46 || (isPathname && code === 47))
+    let encLen = isPathname
+      ? structural
+        ? 1
+        : encodedCharLength(code, isSurrogate, dataEncodedLenTable)
+      : isSurrogate
+        ? 2
+        : 1
+    units.push({ value, structural, begin: offset, end: offset + encLen })
+    offset += encLen
   }
-
-  let solution = solutions[0]
-  return solution === null ? null : materializeStringCaptures(input, solution.captures, isPathname)
+  return { units, length: offset }
 }
 
 function materializeStringCaptures(

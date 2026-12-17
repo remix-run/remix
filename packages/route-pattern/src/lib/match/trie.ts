@@ -1,6 +1,6 @@
 import type { PartPattern, RoutePattern, RoutePatternParts } from '../route-pattern.ts'
 import { parsePattern } from '../route-pattern/parse.ts'
-import { serializeSearch } from '../route-pattern/serialize.ts'
+import { serializePattern } from '../route-pattern/serialize.ts'
 import { compare, compareHostnameRanges, comparePathnameRanges } from '../specificity.ts'
 import { decodeHostname } from './punycode.ts'
 import {
@@ -46,12 +46,13 @@ type PathLeaf<data> = {
   readonly missingParamNames: ReadonlyArray<string>
 }
 
-type PathTrieNode<data> = {
+interface StaticChildNode<node> {
   staticKey: string | null
-  staticChild: PathTrieNode<data> | null
-  staticKeys: Array<string> | null
-  staticChildren: Array<PathTrieNode<data>> | null
-  static: Map<string, PathTrieNode<data>> | null
+  staticChild: node | null
+  static: Map<string, node> | null
+}
+
+interface PathTrieNode<data> extends StaticChildNode<PathTrieNode<data>> {
   param: PathTrieNode<data> | null
   optParam: PathTrieNode<data> | null
   trailingWildcards: Array<PathLeaf<data>> | null
@@ -59,23 +60,23 @@ type PathTrieNode<data> = {
   entries: Array<PathLeaf<data>> | null
 }
 
+const FLAG_OPT_PARAM = 1
+const FLAG_PARAM_OPT_OVERLAP = 2
+const FLAG_ENCODED_STATIC = 4
+const FLAG_COMPLEX = 8
+const FLAG_MIXED_ORIGIN = 16
+const FAST_BLOCK_FLAGS =
+  FLAG_COMPLEX | FLAG_MIXED_ORIGIN | FLAG_PARAM_OPT_OVERLAP | FLAG_ENCODED_STATIC
+
 type PathTrie<data> = {
   staticMap: Map<string, Array<Entry<data>>> | null
   root: PathTrieNode<data> | null
-  suffixRoot: PathTrieNode<data> | null
-  hasOptParam: boolean
-  hasParamOptOverlap: boolean
-  hasEncodedStaticChars: boolean
-  hasComplex: boolean
-  hasMixedOriginRank: boolean
+  flags: number
   firstProtocolRank: -1 | 0 | 1
   firstPortRank: -1 | 0 | 1
 }
 
-type HostTrieNode<data> = {
-  staticKey: string | null
-  staticChild: HostTrieNode<data> | null
-  static: Map<string, HostTrieNode<data>> | null
+interface HostTrieNode<data> extends StaticChildNode<HostTrieNode<data>> {
   param: HostTrieNode<data> | null
   leadingWildcards: PathTrie<data> | null
   pathTrie: PathTrie<data> | null
@@ -147,7 +148,6 @@ type PathClassification =
   | {
       readonly kind: 'complex'
       readonly leadingPrefix: ReadonlyArray<PathSegmentSpec>
-      readonly trailingSuffix: ReadonlyArray<PathSegmentSpec>
     }
 
 type HostClassification =
@@ -243,23 +243,23 @@ function setHostCapFrame(depth: number, begin: number, end: number): void {
 
 export class Trie<data = unknown> {
   readonly ignoreCase: boolean
-  readonly #limits: MatcherLimits
-  readonly #budget: MatchWorkBudget
-  #insertion = 0
-  #size = 0
+  readonly _limits: MatcherLimits
+  readonly _budget: MatchWorkBudget
+  _insertion = 0
+  _size = 0
 
-  #pathnameOnlyTrie: PathTrie<data> = createPathTrie<data>()
-  #hasOriginPatterns = false
-  #hasFullWildcardHostname = false
-  #maxDynamicHostOriginRank = -1
-  #staticHostTries: Map<string, PathTrie<data>> | null = null
-  #dynamicHostRoot: HostTrieNode<data> | null = null
-  #complexHostEntries: Array<Entry<data>> | null = null
+  _pathnameOnlyTrie: PathTrie<data> = createPathTrie<data>()
+  _hasOriginPatterns = false
+  _hasFullWildcardHostname = false
+  _maxDynamicHostOriginRank = -1
+  _staticHostTries: Map<string, PathTrie<data>> | null = null
+  _dynamicHostRoot: HostTrieNode<data> | null = null
+  _complexHostEntries: Array<Entry<data>> | null = null
 
   constructor(options?: { ignoreCase?: boolean; limits?: Partial<MatcherLimits> }) {
     this.ignoreCase = options?.ignoreCase ?? false
-    this.#limits = resolveMatcherLimits(options?.limits)
-    this.#budget = { maximum: this.#limits.maxMatchWork, actual: 0 }
+    this._limits = resolveMatcherLimits(options?.limits)
+    this._budget = { maximum: this._limits.maxMatchWork, actual: 0 }
   }
 
   insert(pattern: string | RoutePattern, data: data): void {
@@ -267,8 +267,8 @@ export class Trie<data = unknown> {
     let canonicalSize = -1
     if (typeof pattern === 'string') {
       rawSize = utf8Size(pattern)
-      checkMatcherLimit('maxPatternSize', this.#limits.maxPatternSize, rawSize)
-      checkMatcherLimit('maxMatcherSize', this.#limits.maxMatcherSize, this.#size + rawSize)
+      checkMatcherLimit('maxPatternSize', this._limits.maxPatternSize, rawSize)
+      checkMatcherLimit('maxMatcherSize', this._limits.maxMatcherSize, this._size + rawSize)
       if (
         pattern.indexOf('?') === -1 &&
         pattern.indexOf('://') === -1 &&
@@ -282,11 +282,11 @@ export class Trie<data = unknown> {
 
     let parts = pattern._parts
     if (canonicalSize === -1) {
-      canonicalSize = serializedPatternUtf8Size(parts)
+      canonicalSize = utf8Size(serializePattern(parts))
     }
     if (canonicalSize !== rawSize) {
-      checkMatcherLimit('maxPatternSize', this.#limits.maxPatternSize, canonicalSize)
-      checkMatcherLimit('maxMatcherSize', this.#limits.maxMatcherSize, this.#size + canonicalSize)
+      checkMatcherLimit('maxPatternSize', this._limits.maxPatternSize, canonicalSize)
+      checkMatcherLimit('maxMatcherSize', this._limits.maxMatcherSize, this._size + canonicalSize)
     }
 
     let hostClass = classifyHostname(parts.hostname)
@@ -315,15 +315,15 @@ export class Trie<data = unknown> {
       hostnameParamNames = names.length > 0 ? names : emptyStrings
       hostnameWildcardName = hostClass.leadingWildcard
       if (hostClass.labels.length === 0 && hostClass.leadingWildcard !== null) {
-        this.#hasFullWildcardHostname = true
+        this._hasFullWildcardHostname = true
       }
       let originRank = (protocolRank << 1) | portRank
-      if (originRank > this.#maxDynamicHostOriginRank) {
-        this.#maxDynamicHostOriginRank = originRank
+      if (originRank > this._maxDynamicHostOriginRank) {
+        this._maxDynamicHostOriginRank = originRank
       }
     } else if (hostClass.kind === 'complex') {
       hostnameProgram = compilePart(parts.hostname!, { ignoreCase: true })
-      this.#hasFullWildcardHostname = true
+      this._hasFullWildcardHostname = true
     }
 
     let pathnameProgram: PartProgram | null =
@@ -340,7 +340,7 @@ export class Trie<data = unknown> {
       pattern,
       patternParts: parts,
       data,
-      insertion: this.#insertion++,
+      insertion: this._insertion++,
       protocolRank,
       portRank,
       searchKeyValue,
@@ -353,23 +353,23 @@ export class Trie<data = unknown> {
     }
 
     if (hostClass.kind === 'none') {
-      insertIntoPathTrie(this.#pathnameOnlyTrie, pathClass, entry)
+      insertIntoPathTrie(this._pathnameOnlyTrie, pathClass, entry)
     } else {
-      this.#hasOriginPatterns = true
+      this._hasOriginPatterns = true
       if (hostClass.kind === 'static') {
-        this.#staticHostTries ??= new Map()
-        let pathTrie = this.#staticHostTries.get(hostClass.host)
+        this._staticHostTries ??= new Map()
+        let pathTrie = this._staticHostTries.get(hostClass.host)
         if (pathTrie === undefined) {
           pathTrie = createPathTrie<data>()
-          this.#staticHostTries.set(hostClass.host, pathTrie)
+          this._staticHostTries.set(hostClass.host, pathTrie)
         }
         insertIntoPathTrie(pathTrie, pathClass, entry)
       } else if (hostClass.kind === 'trie') {
-        let node = (this.#dynamicHostRoot ??= createHostTrieNode<data>())
+        let node = (this._dynamicHostRoot ??= createHostTrieNode<data>())
         for (let label of hostClass.labels) {
           node =
             label.kind === 'static'
-              ? getOrCreateHostStaticChild(node, label.text)
+              ? getOrCreateStaticChild(node, label.text, createHostTrieNode)
               : (node.param ??= createHostTrieNode<data>())
         }
         let targetTrie =
@@ -378,20 +378,20 @@ export class Trie<data = unknown> {
             : (node.pathTrie ??= createPathTrie<data>())
         insertIntoPathTrie(targetTrie, pathClass, entry)
       } else {
-        this.#complexHostEntries ??= []
-        this.#complexHostEntries.push(entry)
+        this._complexHostEntries ??= []
+        this._complexHostEntries.push(entry)
       }
     }
 
-    this.#size += canonicalSize
+    this._size += canonicalSize
   }
 
   matchBest(url: URL): Match<string, data> | null {
     let proto = url.protocol
     if (proto !== 'https:' && proto !== 'http:') return null
-    if (this.#insertion === 0) return null
+    if (this._insertion === 0) return null
 
-    let budget = this.#budget
+    let budget = this._budget
     budget.actual = 0
 
     let rawPathname = url.pathname
@@ -408,9 +408,9 @@ export class Trie<data = unknown> {
       rawPath = this.ignoreCase ? rawPathname.toLowerCase() : rawPathname
     }
 
-    if (!this.#hasOriginPatterns) {
+    if (!this._hasOriginPatterns) {
       return matchPathnameOnlyTrieBest(
-        this.#pathnameOnlyTrie,
+        this._pathnameOnlyTrie,
         url,
         proto,
         rawPath,
@@ -432,26 +432,26 @@ export class Trie<data = unknown> {
     ctx.lowerHostname = decodedHostname.toLowerCase()
     let best: CandidateMatch<data> | null = null
 
-    if (this.#staticHostTries !== null) {
-      let staticHostTrie = this.#staticHostTries.get(ctx.lowerHostname)
+    if (this._staticHostTries !== null) {
+      let staticHostTrie = this._staticHostTries.get(ctx.lowerHostname)
       if (staticHostTrie !== undefined) {
         best = searchPathTrieBest(staticHostTrie, ctx, emptyMeta, best, null)
       }
     }
 
     if (
-      this.#dynamicHostRoot !== null &&
+      this._dynamicHostRoot !== null &&
       (best === null ||
         best.hostnameMeta.length > 0 ||
-        this.#maxDynamicHostOriginRank > ((best.entry.protocolRank << 1) | best.entry.portRank))
+        this._maxDynamicHostOriginRank > ((best.entry.protocolRank << 1) | best.entry.portRank))
     ) {
-      walkDynamicHostTrie(this.#dynamicHostRoot, ctx, (pathTrie, filter) => {
+      walkDynamicHostTrie(this._dynamicHostRoot, ctx, (pathTrie, filter) => {
         best = searchPathTrieBest(pathTrie, ctx, emptyMeta, best, filter)
       })
     }
 
-    if (this.#complexHostEntries !== null) {
-      forEachComplexHostMatch(this.#complexHostEntries, ctx, (entry, hMeta, pMeta) => {
+    if (this._complexHostEntries !== null) {
+      forEachComplexHostMatch(this._complexHostEntries, ctx, (entry, hMeta, pMeta) => {
         best = pickBetterCandidate(
           best,
           { entry, hostnameMeta: hMeta, pathnameMeta: pMeta, deferred: null },
@@ -462,7 +462,7 @@ export class Trie<data = unknown> {
 
     if (best === null) {
       return matchPathnameOnlyTrieBest(
-        this.#pathnameOnlyTrie,
+        this._pathnameOnlyTrie,
         url,
         ctx.proto,
         ctx.rawPath,
@@ -474,10 +474,11 @@ export class Trie<data = unknown> {
 
     // Only check origin-less routes if they could still beat an explicit-hostname match
     let pathnameTrieHasProtocol =
-      this.#pathnameOnlyTrie.firstProtocolRank === 1 || this.#pathnameOnlyTrie.hasMixedOriginRank
+      this._pathnameOnlyTrie.firstProtocolRank === 1 ||
+      (this._pathnameOnlyTrie.flags & FLAG_MIXED_ORIGIN) !== 0
     if (
       (best.entry.protocolRank === 0 && pathnameTrieHasProtocol) ||
-      (this.#hasFullWildcardHostname &&
+      (this._hasFullWildcardHostname &&
         best.entry.portRank === 0 &&
         best.hostnameMeta.length === 1 &&
         best.hostnameMeta[0].type === '*' &&
@@ -486,7 +487,7 @@ export class Trie<data = unknown> {
     ) {
       best =
         searchPathTrieBest(
-          this.#pathnameOnlyTrie,
+          this._pathnameOnlyTrie,
           ctx,
           wildcardHostMetaFromDecoded(decodedHostname),
           best,
@@ -496,91 +497,93 @@ export class Trie<data = unknown> {
 
     return buildMatch(url, best.entry, best.hostnameMeta, resolveCandidatePathMeta(best, ctx))
   }
+}
 
-  searchAll(url: URL): Array<Match<string, data>> {
-    let proto = url.protocol
-    if (proto !== 'https:' && proto !== 'http:') return []
-    if (this.#insertion === 0) return []
+// Standalone so `createMatcher()` (which never exposes `matchAll()`) tree-shakes `searchAll` and
+// `specificity.compare`.
+export function searchTrieAll<data>(trie: Trie<data>, url: URL): Array<Match<string, data>> {
+  let proto = url.protocol
+  if (proto !== 'https:' && proto !== 'http:') return []
+  if (trie._insertion === 0) return []
 
-    let budget = this.#budget
-    budget.actual = 0
+  let budget = trie._budget
+  budget.actual = 0
 
-    let rawPathname = url.pathname
-    consumeMatchWork(budget, rawPathname.length - 1)
+  let rawPathname = url.pathname
+  consumeMatchWork(budget, rawPathname.length - 1)
 
-    let hasPercent = rawPathname.indexOf('%') !== -1
-    let decodedPath: DecodedPathname | null = null
-    let rawPath: string
-    if (hasPercent) {
-      decodedPath = decodeUrlPathname(rawPathname, this.ignoreCase, budget)
-      if (decodedPath === null) return []
-      rawPath = '/' + decodedPath.fullDecoded
-    } else {
-      rawPath = this.ignoreCase ? rawPathname.toLowerCase() : rawPathname
-    }
-
-    let ctx = createMatchContext(url, proto, rawPath, decodedPath, budget, this.ignoreCase)
-    let decodedHostname = decodeHostname(url.hostname)
-    let wildcardHost = wildcardHostMetaFromDecoded(decodedHostname)
-
-    let matches: Array<Match<string, data>> = []
-    let insertions: Array<number> = []
-    let leafBatchCount = 0
-    let singleBatchAlreadySorted = true
-
-    let onLeafBatch = (sorted: boolean) => {
-      leafBatchCount += 1
-      if (!sorted || leafBatchCount > 1) singleBatchAlreadySorted = false
-    }
-
-    searchPathTrieAll(
-      this.#pathnameOnlyTrie,
-      ctx,
-      wildcardHost,
-      matches,
-      insertions,
-      onLeafBatch,
-      null,
-    )
-
-    if (this.#hasOriginPatterns) {
-      consumeMatchWork(ctx.budget, url.hostname.length)
-      ctx.lowerHostname = decodedHostname.toLowerCase()
-
-      if (this.#staticHostTries !== null) {
-        let staticHostTrie = this.#staticHostTries.get(ctx.lowerHostname)
-        if (staticHostTrie !== undefined) {
-          searchPathTrieAll(staticHostTrie, ctx, emptyMeta, matches, insertions, onLeafBatch, null)
-        }
-      }
-
-      if (this.#dynamicHostRoot !== null) {
-        walkDynamicHostTrie(this.#dynamicHostRoot, ctx, (pathTrie, filter) => {
-          searchPathTrieAll(pathTrie, ctx, emptyMeta, matches, insertions, onLeafBatch, filter)
-        })
-      }
-
-      if (this.#complexHostEntries !== null) {
-        forEachComplexHostMatch(this.#complexHostEntries, ctx, (entry, hMeta, pMeta) => {
-          matches.push(buildMatch(url, entry, hMeta, pMeta))
-          insertions.push(entry.insertion)
-          onLeafBatch(false)
-        })
-      }
-    }
-
-    if (matches.length <= 1 || singleBatchAlreadySorted) {
-      return matches
-    }
-
-    let order = new Array<number>(matches.length)
-    for (let i = 0; i < matches.length; i++) order[i] = i
-    order.sort((a, b) => compare(matches[b], matches[a]) || insertions[a] - insertions[b])
-
-    let out = new Array<Match<string, data>>(matches.length)
-    for (let i = 0; i < order.length; i++) out[i] = matches[order[i]]
-    return out
+  let hasPercent = rawPathname.indexOf('%') !== -1
+  let decodedPath: DecodedPathname | null = null
+  let rawPath: string
+  if (hasPercent) {
+    decodedPath = decodeUrlPathname(rawPathname, trie.ignoreCase, budget)
+    if (decodedPath === null) return []
+    rawPath = '/' + decodedPath.fullDecoded
+  } else {
+    rawPath = trie.ignoreCase ? rawPathname.toLowerCase() : rawPathname
   }
+
+  let ctx = createMatchContext(url, proto, rawPath, decodedPath, budget, trie.ignoreCase)
+  let decodedHostname = decodeHostname(url.hostname)
+  let wildcardHost = wildcardHostMetaFromDecoded(decodedHostname)
+
+  let matches: Array<Match<string, data>> = []
+  let insertions: Array<number> = []
+  let leafBatchCount = 0
+  let singleBatchAlreadySorted = true
+
+  let onLeafBatch = (sorted: boolean) => {
+    leafBatchCount += 1
+    if (!sorted || leafBatchCount > 1) singleBatchAlreadySorted = false
+  }
+
+  searchPathTrieAll(
+    trie._pathnameOnlyTrie,
+    ctx,
+    wildcardHost,
+    matches,
+    insertions,
+    onLeafBatch,
+    null,
+  )
+
+  if (trie._hasOriginPatterns) {
+    consumeMatchWork(ctx.budget, url.hostname.length)
+    ctx.lowerHostname = decodedHostname.toLowerCase()
+
+    if (trie._staticHostTries !== null) {
+      let staticHostTrie = trie._staticHostTries.get(ctx.lowerHostname)
+      if (staticHostTrie !== undefined) {
+        searchPathTrieAll(staticHostTrie, ctx, emptyMeta, matches, insertions, onLeafBatch, null)
+      }
+    }
+
+    if (trie._dynamicHostRoot !== null) {
+      walkDynamicHostTrie(trie._dynamicHostRoot, ctx, (pathTrie, filter) => {
+        searchPathTrieAll(pathTrie, ctx, emptyMeta, matches, insertions, onLeafBatch, filter)
+      })
+    }
+
+    if (trie._complexHostEntries !== null) {
+      forEachComplexHostMatch(trie._complexHostEntries, ctx, (entry, hMeta, pMeta) => {
+        matches.push(buildMatch(url, entry, hMeta, pMeta))
+        insertions.push(entry.insertion)
+        onLeafBatch(false)
+      })
+    }
+  }
+
+  if (matches.length <= 1 || singleBatchAlreadySorted) {
+    return matches
+  }
+
+  let order = new Array<number>(matches.length)
+  for (let i = 0; i < matches.length; i++) order[i] = i
+  order.sort((a, b) => compare(matches[b], matches[a]) || insertions[a] - insertions[b])
+
+  let out = new Array<Match<string, data>>(matches.length)
+  for (let i = 0; i < order.length; i++) out[i] = matches[order[i]]
+  return out
 }
 
 // ============================================================================
@@ -670,7 +673,7 @@ function classifyPathname(part: PartPattern, ignoreCase: boolean): PathClassific
       } else if (tok.type === 'text') {
         let text = canonicalizeSimpleSegmentText(tok.text, 'pathname', ignoreCase)
         if (text === null) {
-          return { kind: 'complex', leadingPrefix: [], trailingSuffix: [] }
+          return { kind: 'complex', leadingPrefix: [] }
         }
         key += text
       } else {
@@ -781,10 +784,7 @@ function classifyPathname(part: PartPattern, ignoreCase: boolean): PathClassific
     return { kind: 'trie', segments, terminalIndices, trailingWildcard }
   }
 
-  let leadingPrefix = extractComplexLeadingPrefix(part, ignoreCase)
-  let trailingSuffix =
-    leadingPrefix.length === 0 ? extractComplexTrailingSuffix(part, ignoreCase) : []
-  return { kind: 'complex', leadingPrefix, trailingSuffix }
+  return { kind: 'complex', leadingPrefix: extractComplexLeadingPrefix(part, ignoreCase) }
 }
 
 function extractComplexLeadingPrefix(
@@ -850,37 +850,11 @@ function allNextAreSeparatorOrEnd(
   return true
 }
 
-function extractComplexTrailingSuffix(
-  part: PartPattern,
-  ignoreCase: boolean,
-): Array<PathSegmentSpec> {
-  let tokens = part.tokens
-  let suffix: Array<PathSegmentSpec> = []
-  let i = tokens.length - 1
-
-  while (i >= 0) {
-    let segEnd = i + 1
-    while (i >= 0 && tokens[i].type !== 'separator') {
-      let t = tokens[i].type
-      if (t === '(' || t === ')' || t === '*') return suffix
-      i -= 1
-    }
-    if (i < 0 || tokens[i].type !== 'separator') break
-
-    let seg = parseSegmentSpec(tokens, i + 1, segEnd - (i + 1), 'pathname', ignoreCase)
-    if (seg === null) break
-    suffix.push(seg)
-    i -= 1
-  }
-
-  return suffix
-}
-
 function addStaticEntry<data>(pathTrie: PathTrie<data>, key: string, entry: Entry<data>): void {
   pathTrie.staticMap ??= new Map()
   let list = pathTrie.staticMap.get(key)
   if (list === undefined) pathTrie.staticMap.set(key, [entry])
-  else insertSortedEntry(list, entry)
+  else insertSorted(list, entry, (e) => e)
 }
 
 function computeMissingParamNames(
@@ -932,7 +906,7 @@ function descendSpecs<data>(
   for (let seg of specs) {
     node =
       seg.kind === 'static'
-        ? getOrCreatePathStaticChild(node, seg.text)
+        ? getOrCreateStaticChild(node, seg.text, createPathTrieNode)
         : (node.param ??= createPathTrieNode<data>())
   }
   return node
@@ -950,7 +924,7 @@ function insertIntoPathTrie<data>(
     pathTrie.firstProtocolRank !== entry.protocolRank ||
     pathTrie.firstPortRank !== entry.portRank
   ) {
-    pathTrie.hasMixedOriginRank = true
+    pathTrie.flags |= FLAG_MIXED_ORIGIN
   }
 
   if (pathClass.kind === 'static') {
@@ -971,23 +945,25 @@ function insertIntoPathTrie<data>(
       let seg = pathClass.segments[s]
       if (seg.kind === 'static') {
         if (allStaticSoFar) staticPrefixSoFar += '/' + seg.text
-        node = getOrCreatePathStaticChild(
-          node,
-          seg.text,
-          pathTrie.hasEncodedStaticChars ? null : pathTrie,
-        )
+        node = getOrCreateStaticChild(node, seg.text, createPathTrieNode)
+        if (
+          (pathTrie.flags & FLAG_ENCODED_STATIC) === 0 &&
+          encodedPathnameLength(seg.text, 0, seg.text.length) !== seg.text.length
+        ) {
+          pathTrie.flags |= FLAG_ENCODED_STATIC
+        }
       } else if (seg.kind === 'param') {
         allStaticSoFar = false
         paramNames.push(seg.name)
         let next = (node.param ??= createPathTrieNode<data>())
-        if (node.optParam !== null) pathTrie.hasParamOptOverlap = true
+        if (node.optParam !== null) pathTrie.flags |= FLAG_PARAM_OPT_OVERLAP
         node = next
       } else {
         allStaticSoFar = false
-        pathTrie.hasOptParam = true
+        pathTrie.flags |= FLAG_OPT_PARAM
         paramNames.push(seg.name)
         let next = (node.optParam ??= createPathTrieNode<data>())
-        if (node.param !== null) pathTrie.hasParamOptOverlap = true
+        if (node.param !== null) pathTrie.flags |= FLAG_PARAM_OPT_OVERLAP
         node = next
       }
 
@@ -1005,7 +981,7 @@ function insertIntoPathTrie<data>(
             null,
           )
           if (node.entries === null) node.entries = [leaf]
-          else insertSortedLeaf(node.entries, leaf)
+          else insertSorted(node.entries, leaf, (l) => l.entry)
         }
       }
     }
@@ -1017,45 +993,31 @@ function insertIntoPathTrie<data>(
         pathClass.trailingWildcard,
       )
       if (node.trailingWildcards === null) node.trailingWildcards = [leaf]
-      else insertSortedLeaf(node.trailingWildcards, leaf)
+      else insertSorted(node.trailingWildcards, leaf, (l) => l.entry)
     }
     return
   }
 
-  pathTrie.hasComplex = true
+  pathTrie.flags |= FLAG_COMPLEX
   let target =
-    pathClass.leadingPrefix.length > 0
-      ? descendSpecs(root, pathClass.leadingPrefix)
-      : pathClass.trailingSuffix.length > 0
-        ? descendSpecs(
-            (pathTrie.suffixRoot ??= createPathTrieNode<data>()),
-            pathClass.trailingSuffix,
-          )
-        : root
+    pathClass.leadingPrefix.length > 0 ? descendSpecs(root, pathClass.leadingPrefix) : root
   if (target.complex === null) target.complex = [entry]
   else target.complex.push(entry)
 }
 
-function insertSortedEntry<data>(list: Array<Entry<data>>, entry: Entry<data>): void {
+function insertSorted<item, data>(
+  list: Array<item>,
+  item: item,
+  getEntry: (item: item) => Entry<data>,
+): void {
+  let entry = getEntry(item)
   let idx = list.length
   while (idx > 0) {
-    if (compareStaticEntryPriority(list[idx - 1], entry) <= 0) break
+    if (compareStaticEntryPriority(getEntry(list[idx - 1]), entry) <= 0) break
     idx -= 1
   }
-  if (idx === list.length) list.push(entry)
-  else list.splice(idx, 0, entry)
-}
-
-function insertSortedLeaf<data>(list: Array<PathLeaf<data>>, leaf: PathLeaf<data>): void {
-  let e = leaf.entry
-  let idx = list.length
-  while (idx > 0) {
-    let prev = list[idx - 1].entry
-    if (compareStaticEntryPriority(prev, e) <= 0) break
-    idx -= 1
-  }
-  if (idx === list.length) list.push(leaf)
-  else list.splice(idx, 0, leaf)
+  if (idx === list.length) list.push(item)
+  else list.splice(idx, 0, item)
 }
 
 function compareStaticEntryPriority<data>(a: Entry<data>, b: Entry<data>): number {
@@ -1196,11 +1158,8 @@ function matchPathnameOnlyTrieBest<data>(
 ): Match<string, data> | null {
   let fastEligible =
     decodedPath === null &&
-    !pathTrie.hasComplex &&
-    !pathTrie.hasMixedOriginRank &&
-    !pathTrie.hasParamOptOverlap &&
-    !pathTrie.hasEncodedStaticChars &&
-    !(pathTrie.hasOptParam && hasEmptyPathSegment(rawPath))
+    (pathTrie.flags & FAST_BLOCK_FLAGS) === 0 &&
+    !((pathTrie.flags & FLAG_OPT_PARAM) !== 0 && hasEmptyPathSegment(rawPath))
 
   if (fastEligible && pathTrie.staticMap !== null) {
     let entries = pathTrie.staticMap.get(rawPath)
@@ -1262,7 +1221,7 @@ function matchRawOriginlessFast<data>(
 
     // fastEligible guarantees no node has both param and optParam, and segLen === 0 never occurs with optParam
     let paramNode = node.param ?? node.optParam
-    let staticChild = lookupPathStaticRaw(node, rawPath, pos, segEnd, segLen)
+    let staticChild = lookupStaticRaw(node, rawPath, pos, segEnd, segLen)
 
     if (staticChild !== undefined) {
       if (paramNode === null && node.trailingWildcards === null) {
@@ -1391,6 +1350,125 @@ function matchFastLeaf<data>(
 // General PathTrie Search (`matchBest()` and `searchAll()`)
 // ============================================================================
 
+function walkPathTrie<data>(
+  root: PathTrieNode<data>,
+  ctx: MatchContext,
+  allowEarlyExit: boolean,
+  visitLeaves: (
+    leaves: ReadonlyArray<PathLeaf<data>> | null,
+    capDepth: number,
+    wildcardStart: number,
+    wildcardDecodedSeg: number,
+  ) => boolean,
+  visitComplex: (entries: ReadonlyArray<Entry<data>> | null) => boolean,
+): void {
+  let decodedPath = ctx.decodedPath
+  let rawPath = ctx.rawPath
+  let rawLen = rawPath.length
+  let segs = decodedPath?.segments
+
+  let walk = (node: PathTrieNode<data>, posOrIdx: number, capDepth: number): boolean => {
+    consumeMatchWork(ctx.budget, 1)
+    let found = visitComplex(node.complex)
+
+    let isLastSeg: boolean
+    let nextPosOrIdx: number
+    let segEmpty: boolean
+    let canParam: boolean
+    let capBegin: number
+    let capEnd: number
+    let capSegIdx: number
+    let staticChild: PathTrieNode<data> | undefined
+    let wildcardStart: number
+    let wildcardDecodedSeg: number
+
+    if (segs === undefined) {
+      let slash = rawPath.indexOf('/', posOrIdx)
+      let segEnd = slash === -1 ? rawLen : slash
+      let segLen = segEnd - posOrIdx
+      isLastSeg = slash === -1
+      nextPosOrIdx = isLastSeg ? rawLen + 1 : slash + 1
+      segEmpty = segLen === 0
+      canParam =
+        !segEmpty &&
+        (node.param !== null || node.optParam !== null) &&
+        !hasDotInRange(rawPath, posOrIdx, segEnd)
+      capBegin = posOrIdx
+      capEnd = segEnd
+      capSegIdx = -1
+      staticChild = lookupStaticRaw(node, rawPath, posOrIdx, segEnd, segLen)
+      wildcardStart = posOrIdx
+      wildcardDecodedSeg = -1
+    } else {
+      let seg = segs[posOrIdx]
+      isLastSeg = posOrIdx + 1 === segs.length
+      nextPosOrIdx = posOrIdx + 1
+      segEmpty = seg.decoded.length === 0
+      canParam =
+        !segEmpty && !seg.hasStructuralDot && (node.param !== null || node.optParam !== null)
+      capBegin = seg.encBegin
+      capEnd = seg.encEnd
+      capSegIdx = posOrIdx
+      staticChild = seg.hasNonStructuralSep ? undefined : lookupStaticKey(node, seg.decoded)
+      wildcardStart = -1
+      wildcardDecodedSeg = posOrIdx
+    }
+
+    let foundHigher = false
+    if (staticChild !== undefined) {
+      let hit = isLastSeg
+        ? visitLeaves(staticChild.entries, capDepth, -1, -1) || visitComplex(staticChild.complex)
+        : walk(staticChild, nextPosOrIdx, capDepth)
+      if (hit) foundHigher = true
+    }
+
+    if (segEmpty && node.optParam !== null) {
+      setCapFrame(capDepth, CAP_OMITTED, capBegin, capBegin, capSegIdx)
+      let hit = isLastSeg
+        ? visitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
+        : walk(node.optParam, nextPosOrIdx, capDepth + 1)
+      if (hit) foundHigher = true
+    }
+
+    if (foundHigher) {
+      found = true
+      if (allowEarlyExit) return true
+    }
+
+    if (canParam) {
+      setCapFrame(capDepth, CAP_PARAM, capBegin, capEnd, capSegIdx)
+      let foundParam = false
+      if (node.param !== null) {
+        let hit = isLastSeg
+          ? visitLeaves(node.param.entries, capDepth + 1, -1, -1) ||
+            visitComplex(node.param.complex)
+          : walk(node.param, nextPosOrIdx, capDepth + 1)
+        if (hit) foundParam = true
+      }
+      if (node.optParam !== null) {
+        let hit = isLastSeg
+          ? visitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
+          : walk(node.optParam, nextPosOrIdx, capDepth + 1)
+        if (hit) foundParam = true
+      }
+      if (foundParam) {
+        found = true
+        if (allowEarlyExit) return true
+      }
+    }
+
+    if (node.trailingWildcards !== null) {
+      if (visitLeaves(node.trailingWildcards, capDepth, wildcardStart, wildcardDecodedSeg)) {
+        found = true
+      }
+    }
+
+    return found
+  }
+
+  walk(root, segs === undefined ? 1 : 0, 0)
+}
+
 function searchPathTrieBest<data>(
   pathTrie: PathTrie<data>,
   ctx: MatchContext,
@@ -1418,9 +1496,8 @@ function searchPathTrieBest<data>(
       if (
         best.pathnameMeta.length === 0 &&
         best.deferred === null &&
-        !pathTrie.hasComplex &&
-        !pathTrie.hasMixedOriginRank &&
-        !(pathTrie.hasOptParam && hasEmptyPathSegment(ctx.rawPath))
+        (pathTrie.flags & (FLAG_COMPLEX | FLAG_MIXED_ORIGIN)) === 0 &&
+        !((pathTrie.flags & FLAG_OPT_PARAM) !== 0 && hasEmptyPathSegment(ctx.rawPath))
       ) {
         return best
       }
@@ -1430,15 +1507,16 @@ function searchPathTrieBest<data>(
   if (pathTrie.root === null) return best
 
   let allowEarlyExit =
-    !pathTrie.hasComplex && !pathTrie.hasMixedOriginRank && hostEntryFilter === null
+    (pathTrie.flags & (FLAG_COMPLEX | FLAG_MIXED_ORIGIN)) === 0 && hostEntryFilter === null
 
   let checkLeaves = (
     leaves: ReadonlyArray<PathLeaf<data>> | null,
     capDepth: number,
     wildcardStart: number,
     wildcardDecodedSeg: number,
-  ) => {
-    if (leaves === null) return
+  ): boolean => {
+    if (leaves === null) return false
+    let prevBest = best
     let caps: Array<PendingCapture> | null | undefined = undefined
     for (let i = 0; i < leaves.length; i++) {
       let leaf = leaves[i]
@@ -1459,10 +1537,12 @@ function searchPathTrieBest<data>(
       )
       if (hostEntryFilter === null) break
     }
+    return best !== prevBest
   }
 
-  let evalComplex = (entries: ReadonlyArray<Entry<data>> | null) => {
-    if (entries === null) return
+  let evalComplex = (entries: ReadonlyArray<Entry<data>> | null): boolean => {
+    if (entries === null) return false
+    let prevBest = best
     for (let i = 0; i < entries.length; i++) {
       let entry = entries[i]
       if (!entryMatchesUrl(entry, ctx)) continue
@@ -1475,148 +1555,10 @@ function searchPathTrieBest<data>(
         ctx,
       )
     }
+    return best !== prevBest
   }
 
-  if (ctx.decodedPath === null) {
-    let rawPath = ctx.rawPath
-    let len = rawPath.length
-    let walkRaw = (node: PathTrieNode<data>, pos: number, capDepth: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      evalComplex(node.complex)
-
-      let slash = rawPath.indexOf('/', pos)
-      let segEnd = slash === -1 ? len : slash
-      let isLastSeg = slash === -1
-      let nextPos = isLastSeg ? len + 1 : slash + 1
-      let segLen = segEnd - pos
-      let foundHigher = false
-
-      let staticChild = lookupPathStaticRaw(node, rawPath, pos, segEnd, segLen)
-      if (staticChild !== undefined) {
-        let prevBest = best
-        if (isLastSeg) {
-          checkLeaves(staticChild.entries, capDepth, -1, -1)
-          evalComplex(staticChild.complex)
-        } else {
-          walkRaw(staticChild, nextPos, capDepth)
-        }
-        if (best !== prevBest) foundHigher = true
-      }
-
-      if (segLen === 0 && node.optParam !== null) {
-        setCapFrame(capDepth, CAP_OMITTED, pos, pos, -1)
-        let prevBest = best
-        if (isLastSeg) checkLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-        else walkRaw(node.optParam, nextPos, capDepth + 1)
-        if (best !== prevBest) foundHigher = true
-      }
-
-      if (allowEarlyExit && foundHigher) return
-
-      if (
-        segLen > 0 &&
-        (node.param !== null || node.optParam !== null) &&
-        !hasDotInRange(rawPath, pos, segEnd)
-      ) {
-        setCapFrame(capDepth, CAP_PARAM, pos, segEnd, -1)
-        let foundParam = false
-
-        if (node.param !== null) {
-          let prevBest = best
-          if (isLastSeg) {
-            checkLeaves(node.param.entries, capDepth + 1, -1, -1)
-            evalComplex(node.param.complex)
-          } else {
-            walkRaw(node.param, nextPos, capDepth + 1)
-          }
-          if (best !== prevBest) foundParam = true
-        }
-        if (node.optParam !== null) {
-          let prevBest = best
-          if (isLastSeg) checkLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-          else walkRaw(node.optParam, nextPos, capDepth + 1)
-          if (best !== prevBest) foundParam = true
-        }
-        if (allowEarlyExit && foundParam) return
-      }
-
-      if (node.trailingWildcards !== null) {
-        checkLeaves(node.trailingWildcards, capDepth, pos, -1)
-      }
-    }
-    walkRaw(pathTrie.root, 1, 0)
-  } else {
-    let segs = ctx.decodedPath.segments
-    let walkDecoded = (node: PathTrieNode<data>, segIdx: number, capDepth: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      evalComplex(node.complex)
-
-      let seg = segs[segIdx]
-      let isLastSeg = segIdx + 1 === segs.length
-      let foundHigher = false
-
-      if (!seg.hasNonStructuralSep) {
-        let staticChild = lookupPathStaticKey(node, seg.decoded)
-        if (staticChild !== undefined) {
-          let prevBest = best
-          if (isLastSeg) {
-            checkLeaves(staticChild.entries, capDepth, -1, -1)
-            evalComplex(staticChild.complex)
-          } else {
-            walkDecoded(staticChild, segIdx + 1, capDepth)
-          }
-          if (best !== prevBest) foundHigher = true
-        }
-      }
-
-      if (seg.decoded.length === 0 && node.optParam !== null) {
-        setCapFrame(capDepth, CAP_OMITTED, seg.encBegin, seg.encEnd, segIdx)
-        let prevBest = best
-        if (isLastSeg) checkLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-        else walkDecoded(node.optParam, segIdx + 1, capDepth + 1)
-        if (best !== prevBest) foundHigher = true
-      }
-
-      if (allowEarlyExit && foundHigher) return
-
-      if (
-        seg.decoded.length > 0 &&
-        !seg.hasStructuralDot &&
-        (node.param !== null || node.optParam !== null)
-      ) {
-        setCapFrame(capDepth, CAP_PARAM, seg.encBegin, seg.encEnd, segIdx)
-        let foundParam = false
-
-        if (node.param !== null) {
-          let prevBest = best
-          if (isLastSeg) {
-            checkLeaves(node.param.entries, capDepth + 1, -1, -1)
-            evalComplex(node.param.complex)
-          } else {
-            walkDecoded(node.param, segIdx + 1, capDepth + 1)
-          }
-          if (best !== prevBest) foundParam = true
-        }
-        if (node.optParam !== null) {
-          let prevBest = best
-          if (isLastSeg) checkLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-          else walkDecoded(node.optParam, segIdx + 1, capDepth + 1)
-          if (best !== prevBest) foundParam = true
-        }
-        if (allowEarlyExit && foundParam) return
-      }
-
-      if (node.trailingWildcards !== null) {
-        checkLeaves(node.trailingWildcards, capDepth, -1, segIdx)
-      }
-    }
-    walkDecoded(pathTrie.root, 0, 0)
-  }
-
-  if (pathTrie.suffixRoot !== null) {
-    walkSuffixTrie(pathTrie.suffixRoot, ctx, evalComplex)
-  }
-
+  walkPathTrie(pathTrie.root, ctx, allowEarlyExit, checkLeaves, evalComplex)
   return best
 }
 
@@ -1654,8 +1596,8 @@ function searchPathTrieAll<data>(
     capDepth: number,
     wildcardStart: number,
     wildcardDecodedSeg: number,
-  ) => {
-    if (leaves === null) return
+  ): boolean => {
+    if (leaves === null) return false
     let resolved: ResolvedPendingSpans | null = null
     let emitted = 0
     for (let i = 0; i < leaves.length; i++) {
@@ -1677,10 +1619,11 @@ function searchPathTrieAll<data>(
       emitted += 1
     }
     if (emitted > 0) onLeafBatch(hostEntryFilter === null)
+    return false
   }
 
-  let evalComplex = (entries: ReadonlyArray<Entry<data>> | null) => {
-    if (entries === null) return
+  let evalComplex = (entries: ReadonlyArray<Entry<data>> | null): boolean => {
+    if (entries === null) return false
     for (let i = 0; i < entries.length; i++) {
       let entry = entries[i]
       if (!entryMatchesUrl(entry, ctx)) continue
@@ -1691,149 +1634,10 @@ function searchPathTrieAll<data>(
       insertions.push(entry.insertion)
       onLeafBatch(false)
     }
+    return false
   }
 
-  if (ctx.decodedPath === null) {
-    let rawPath = ctx.rawPath
-    let len = rawPath.length
-    let walk = (node: PathTrieNode<data>, pos: number, capDepth: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      evalComplex(node.complex)
-      if (node.trailingWildcards !== null) emitLeaves(node.trailingWildcards, capDepth, pos, -1)
-
-      let slash = rawPath.indexOf('/', pos)
-      let segEnd = slash === -1 ? len : slash
-      let isLastSeg = slash === -1
-      let nextPos = isLastSeg ? len + 1 : slash + 1
-      let segLen = segEnd - pos
-
-      let child = lookupPathStaticRaw(node, rawPath, pos, segEnd, segLen)
-      if (child !== undefined) {
-        if (isLastSeg) {
-          emitLeaves(child.entries, capDepth, -1, -1)
-          evalComplex(child.complex)
-        } else {
-          walk(child, nextPos, capDepth)
-        }
-      }
-
-      if (segLen === 0 && node.optParam !== null) {
-        setCapFrame(capDepth, CAP_OMITTED, pos, pos, -1)
-        if (isLastSeg) emitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-        else walk(node.optParam, nextPos, capDepth + 1)
-      } else if (
-        segLen > 0 &&
-        (node.param !== null || node.optParam !== null) &&
-        !hasDotInRange(rawPath, pos, segEnd)
-      ) {
-        setCapFrame(capDepth, CAP_PARAM, pos, segEnd, -1)
-        if (node.param !== null) {
-          if (isLastSeg) {
-            emitLeaves(node.param.entries, capDepth + 1, -1, -1)
-            evalComplex(node.param.complex)
-          } else {
-            walk(node.param, nextPos, capDepth + 1)
-          }
-        }
-        if (node.optParam !== null) {
-          if (isLastSeg) emitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-          else walk(node.optParam, nextPos, capDepth + 1)
-        }
-      }
-    }
-    walk(pathTrie.root, 1, 0)
-  } else {
-    let segs = ctx.decodedPath.segments
-    let walk = (node: PathTrieNode<data>, segIdx: number, capDepth: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      evalComplex(node.complex)
-      if (node.trailingWildcards !== null) emitLeaves(node.trailingWildcards, capDepth, -1, segIdx)
-
-      let seg = segs[segIdx]
-      let isLastSeg = segIdx + 1 === segs.length
-
-      if (!seg.hasNonStructuralSep) {
-        let child = lookupPathStaticKey(node, seg.decoded)
-        if (child !== undefined) {
-          if (isLastSeg) {
-            emitLeaves(child.entries, capDepth, -1, -1)
-            evalComplex(child.complex)
-          } else {
-            walk(child, segIdx + 1, capDepth)
-          }
-        }
-      }
-
-      if (seg.decoded.length === 0 && node.optParam !== null) {
-        setCapFrame(capDepth, CAP_OMITTED, seg.encBegin, seg.encEnd, segIdx)
-        if (isLastSeg) emitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-        else walk(node.optParam, segIdx + 1, capDepth + 1)
-      } else if (
-        seg.decoded.length > 0 &&
-        !seg.hasStructuralDot &&
-        (node.param !== null || node.optParam !== null)
-      ) {
-        setCapFrame(capDepth, CAP_PARAM, seg.encBegin, seg.encEnd, segIdx)
-        if (node.param !== null) {
-          if (isLastSeg) {
-            emitLeaves(node.param.entries, capDepth + 1, -1, -1)
-            evalComplex(node.param.complex)
-          } else {
-            walk(node.param, segIdx + 1, capDepth + 1)
-          }
-        }
-        if (node.optParam !== null) {
-          if (isLastSeg) emitLeaves(node.optParam.entries, capDepth + 1, -1, -1)
-          else walk(node.optParam, segIdx + 1, capDepth + 1)
-        }
-      }
-    }
-    walk(pathTrie.root, 0, 0)
-  }
-
-  if (pathTrie.suffixRoot !== null) {
-    walkSuffixTrie(pathTrie.suffixRoot, ctx, evalComplex)
-  }
-}
-
-function walkSuffixTrie<data>(
-  suffixRoot: PathTrieNode<data>,
-  ctx: MatchContext,
-  visitComplex: (entries: ReadonlyArray<Entry<data>> | null) => void,
-): void {
-  if (ctx.decodedPath === null) {
-    let rawPath = ctx.rawPath
-    let walk = (node: PathTrieNode<data>, endPos: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      visitComplex(node.complex)
-      if (endPos < 1) return
-      let slash = rawPath.lastIndexOf('/', endPos - 1)
-      if (slash < 0) return
-      let segStart = slash + 1
-      let child = lookupPathStaticRaw(node, rawPath, segStart, endPos, endPos - segStart)
-      if (child !== undefined) walk(child, slash)
-      if (node.param !== null && endPos > segStart && !hasDotInRange(rawPath, segStart, endPos)) {
-        walk(node.param, slash)
-      }
-    }
-    walk(suffixRoot, rawPath.length)
-  } else {
-    let segs = ctx.decodedPath.segments
-    let walk = (node: PathTrieNode<data>, segIdx: number) => {
-      consumeMatchWork(ctx.budget, 1)
-      visitComplex(node.complex)
-      if (segIdx < 0) return
-      let seg = segs[segIdx]
-      if (!seg.hasNonStructuralSep) {
-        let child = lookupPathStaticKey(node, seg.decoded)
-        if (child !== undefined) walk(child, segIdx - 1)
-      }
-      if (node.param !== null && seg.decoded.length > 0 && !seg.hasStructuralDot) {
-        walk(node.param, segIdx - 1)
-      }
-    }
-    walk(suffixRoot, segs.length - 1)
-  }
+  walkPathTrie(pathTrie.root, ctx, false, emitLeaves, evalComplex)
 }
 
 // ============================================================================
@@ -1869,7 +1673,7 @@ function walkDynamicHostTrie<data>(
     let segBegin = dot + 1
     let isLeftmost = dot === -1
 
-    let staticChild = lookupHostStaticRaw(node, lowerHostname, segBegin, segEnd, segEnd - segBegin)
+    let staticChild = lookupStaticRaw(node, lowerHostname, segBegin, segEnd, segEnd - segBegin)
     if (staticChild !== undefined) {
       if (isLeftmost) {
         if (staticChild.pathTrie !== null) {
@@ -2375,88 +2179,38 @@ function utf8Size(value: string): number {
   return result
 }
 
-function serializedPartUtf8Size(part: PartPattern): number {
-  let size = 0
-  let tokens = part.tokens
-  for (let i = 0; i < tokens.length; i++) {
-    let tok = tokens[i]
-    if (tok.type === '(' || tok.type === ')' || tok.type === 'separator') {
-      size += 1
-    } else if (tok.type === ':' || tok.type === '*') {
-      size += tok.name === '*' ? 1 : 1 + utf8Size(tok.name)
-    } else if (tok.type === 'text') {
-      let text = tok.text
-      for (let j = 0; j < text.length; j++) {
-        let code = text.charCodeAt(j)
-        if (code <= 0x7f) {
-          // Special chars : * ( ) \ are escaped with a leading '\'
-          size += code === 58 || code === 42 || code === 40 || code === 41 || code === 92 ? 2 : 1
-        } else if (code <= 0x7ff) {
-          size += 2
-        } else if (code >= 0xd800 && code <= 0xdbff && j + 1 < text.length) {
-          size += 4
-          j += 1
-        } else {
-          size += 3
-        }
-      }
-    }
-  }
-  return size
-}
-
-function serializedPatternUtf8Size(parts: RoutePatternParts): number {
-  let size = 0
-  if (parts.protocol !== null || parts.hostname !== null || parts.port !== null) {
-    if (parts.protocol !== null) size += parts.protocol.length
-    size += 3 // '://'
-    if (parts.hostname !== null) size += serializedPartUtf8Size(parts.hostname)
-    if (parts.port !== null && parts.port !== '') size += 1 + utf8Size(parts.port)
-  }
-  size += 1 + serializedPartUtf8Size(parts.pathname)
-  if (parts.search.size > 0) {
-    let searchStr = serializeSearch(parts)
-    if (searchStr.length > 0) size += 1 + utf8Size(searchStr)
-  }
-  return size
-}
-
 function createPathTrie<data>(): PathTrie<data> {
   return {
     staticMap: null,
     root: null,
-    suffixRoot: null,
-    hasOptParam: false,
-    hasParamOptOverlap: false,
-    hasEncodedStaticChars: false,
-    hasComplex: false,
-    hasMixedOriginRank: false,
+    flags: 0,
     firstProtocolRank: -1,
     firstPortRank: -1,
   }
 }
 
-function getOrCreateHostStaticChild<data>(
-  node: HostTrieNode<data>,
+function getOrCreateStaticChild<node extends StaticChildNode<node>>(
+  node: node,
   key: string,
-): HostTrieNode<data> {
+  createNode: () => NoInfer<node>,
+): node {
   if (node.static !== null) {
     let existing = node.static.get(key)
     if (existing !== undefined) return existing
-    let created = createHostTrieNode<data>()
+    let created = createNode()
     node.static.set(key, created)
     return created
   }
   if (node.staticKey === null) {
-    let created = createHostTrieNode<data>()
+    let created = createNode()
     node.staticKey = key
     node.staticChild = created
     return created
   }
   if (node.staticKey === key) return node.staticChild!
-  let map = new Map<string, HostTrieNode<data>>()
+  let map = new Map<string, node>()
   map.set(node.staticKey, node.staticChild!)
-  let created = createHostTrieNode<data>()
+  let created = createNode()
   map.set(key, created)
   node.static = map
   node.staticKey = null
@@ -2464,117 +2218,29 @@ function getOrCreateHostStaticChild<data>(
   return created
 }
 
-function lookupHostStaticRaw<data>(
-  node: HostTrieNode<data>,
-  lowerHostname: string,
-  segBegin: number,
-  segEnd: number,
-  segLen: number,
-): HostTrieNode<data> | undefined {
-  let singleKey = node.staticKey
-  if (singleKey !== null) {
-    return segLen === singleKey.length && lowerHostname.startsWith(singleKey, segBegin)
-      ? node.staticChild!
-      : undefined
-  }
-  return node.static?.get(lowerHostname.slice(segBegin, segEnd))
-}
-
-function getOrCreatePathStaticChild<data>(
-  node: PathTrieNode<data>,
-  key: string,
-  trackEncodedTrie: PathTrie<data> | null = null,
-): PathTrieNode<data> {
-  if (node.static !== null) {
-    let existing = node.static.get(key)
-    if (existing !== undefined) return existing
-    let created = createPathTrieNode<data>()
-    node.static.set(key, created)
-    markEncodedStatic(trackEncodedTrie, key)
-    return created
-  }
-  if (node.staticKeys !== null) {
-    let keys = node.staticKeys
-    let children = node.staticChildren!
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i] === key) return children[i]
-    }
-    let created = createPathTrieNode<data>()
-    markEncodedStatic(trackEncodedTrie, key)
-    if (keys.length < 4) {
-      keys.push(key)
-      children.push(created)
-      return created
-    }
-    let map = new Map<string, PathTrieNode<data>>()
-    for (let i = 0; i < keys.length; i++) map.set(keys[i], children[i])
-    map.set(key, created)
-    node.static = map
-    node.staticKeys = null
-    node.staticChildren = null
-    return created
-  }
-  if (node.staticKey === null) {
-    let created = createPathTrieNode<data>()
-    node.staticKey = key
-    node.staticChild = created
-    markEncodedStatic(trackEncodedTrie, key)
-    return created
-  }
-  if (node.staticKey === key) return node.staticChild!
-  let created = createPathTrieNode<data>()
-  markEncodedStatic(trackEncodedTrie, key)
-  node.staticKeys = [node.staticKey, key]
-  node.staticChildren = [node.staticChild!, created]
-  node.staticKey = null
-  node.staticChild = null
-  return created
-}
-
-function markEncodedStatic<data>(trie: PathTrie<data> | null, key: string): void {
-  if (trie !== null && encodedPathnameLength(key, 0, key.length) !== key.length) {
-    trie.hasEncodedStaticChars = true
-  }
-}
-
-function lookupPathStaticRaw<data>(
-  node: PathTrieNode<data>,
-  rawPath: string,
+function lookupStaticRaw<node extends StaticChildNode<node>>(
+  node: node,
+  text: string,
   pos: number,
   segEnd: number,
   segLen: number,
-): PathTrieNode<data> | undefined {
+): node | undefined {
   let singleKey = node.staticKey
   if (singleKey !== null) {
-    return segLen === singleKey.length && rawPath.startsWith(singleKey, pos)
+    return segLen === singleKey.length && text.startsWith(singleKey, pos)
       ? node.staticChild!
       : undefined
   }
-  let keys = node.staticKeys
-  if (keys !== null) {
-    for (let i = 0; i < keys.length; i++) {
-      let k = keys[i]
-      if (segLen === k.length && rawPath.startsWith(k, pos)) return node.staticChildren![i]
-    }
-    return undefined
-  }
-  return node.static?.get(rawPath.slice(pos, segEnd))
+  return node.static?.get(text.slice(pos, segEnd))
 }
 
-function lookupPathStaticKey<data>(
-  node: PathTrieNode<data>,
+function lookupStaticKey<node extends StaticChildNode<node>>(
+  node: node,
   key: string,
-): PathTrieNode<data> | undefined {
+): node | undefined {
   let singleKey = node.staticKey
   if (singleKey !== null) {
     return key === singleKey ? node.staticChild! : undefined
-  }
-  let keys = node.staticKeys
-  if (keys !== null) {
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i] === key) return node.staticChildren![i]
-    }
-    return undefined
   }
   return node.static?.get(key)
 }
@@ -2583,8 +2249,6 @@ function createPathTrieNode<data>(): PathTrieNode<data> {
   return {
     staticKey: null,
     staticChild: null,
-    staticKeys: null,
-    staticChildren: null,
     static: null,
     param: null,
     optParam: null,
