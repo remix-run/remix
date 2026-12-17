@@ -166,6 +166,10 @@ export class SpecReporter implements Reporter {
         console.log(`\n  ${colors.red(`${i + 1})`)} ${fullName}`)
         if (error) {
           console.log(`     ${colors.red(error.message)}`)
+          if (error.assertion) {
+            console.log(`     Actual: ${error.assertion.actual}`)
+            console.log(`     Expected: ${error.assertion.expected}`)
+          }
           if (error.stack) {
             let frames = formatStack(error.stack, 3)
               .map((line) => `     ${line.trim()}`)

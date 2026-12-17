@@ -9,6 +9,7 @@ export interface TestResult {
   error?: {
     message: string
     stack?: string
+    assertion?: { actual: string; expected: string }
   }
   duration: number
 }
