@@ -5,28 +5,32 @@ import { fileURLToPath } from 'node:url'
 
 import { isAssetServerCompilationError } from './compilation-error.ts'
 
-/** Structured error payload displayed in the live browser HMR error overlay. */
-export interface HmrOverlayError {
-  /** Optional source code lines surrounding the error location. */
-  codeFrame?: Array<{
-    caret?: string
-    code: string
-    highlighted: boolean
-    lineNumber: number
-  }>
-  /** Fallback diagnostic text when neither a code frame nor stack frames are available. */
-  details?: string
-  /** Optional error code label such as `HTTP ERROR 503 · EXIT CODE 1`. */
-  errorCode?: string
-  /** Optional workspace-relative file location (`file:line:column`). */
-  location?: string
-  /** Optional cleaned stack frames. */
-  stackFrames?: Array<{
-    dim: boolean
-    text: string
-  }>
-  /** Short error headline, such as `SyntaxError: Expected '}' but found 'EOF'`. */
-  summary: string
+/** Structured error payload sent over the HMR event stream. */
+export interface HmrError {
+  /** Optional source code excerpt surrounding the error location. */
+  frame?: {
+    /** 1-based column within the displayed error line text. */
+    column?: number
+    /** 1-based line number of the error line. */
+    line: number
+    /** Displayed source lines surrounding the error. */
+    lines: Array<{
+      number: number
+      text: string
+    }>
+  }
+  /** Optional workspace-relative source location. */
+  loc?: {
+    column?: number
+    file: string
+    line?: number
+  }
+  /** Error message. */
+  message: string
+  /** Optional error name, such as `SyntaxError` or `CSSSyntaxError`. */
+  name?: string
+  /** Optional cleaned stack trace or fallback diagnostic details. */
+  stack?: string
 }
 
 /**
@@ -43,14 +47,18 @@ export type HmrPayload =
       type: 'server:update'
     }
   | {
-      /** Structured error details from a crashed server child process. */
-      error: HmrOverlayError
+      /** Structured error details from a crashed server child process, when captured. */
+      error?: HmrError
+      /** Exit code reported by the child process, or `null` if terminated by a signal. */
+      exitCode: number | null
+      /** Signal that terminated the child process, or `null` if it exited with a code. */
+      signal: string | null
       /** Indicates that the supervised server exited unexpectedly. */
       type: 'server:error'
     }
   | {
       /** Structured compilation error details from the asset pipeline. */
-      error: HmrOverlayError
+      error: HmrError
       /** Public URL of the asset whose compilation failed, when known. */
       path?: string
       /** Indicates that a browser asset failed to compile during HMR. */
@@ -104,7 +112,7 @@ export function formatAssetErrorPayload(
   error: unknown,
   rootDir: string,
   fallbackFilePath?: string,
-): HmrOverlayError {
+): HmrError {
   let displayRoot = getDisplayRoot(rootDir, fallbackFilePath)
   let isCompilationError = isAssetServerCompilationError(error)
   let cause =
@@ -121,66 +129,70 @@ export function formatAssetErrorPayload(
       file && typeof line === 'number' && line > 0
         ? { file, line, column: typeof column === 'number' && column > 0 ? column : undefined }
         : undefined
-    let summary = stripAnsi(`CSSSyntaxError: ${cause.message}`).trim()
-    let codeFrame = location ? buildCodeFrame(location) : undefined
+    let message = stripAnsi(cause.message).trim()
+    let frame = location ? buildCodeFrame(location) : undefined
+    let loc = location ? toErrorLocation(location, displayRoot) : undefined
     return {
-      summary,
-      ...(location ? { location: formatDisplayLocation(location, displayRoot) } : undefined),
-      ...(codeFrame ? { codeFrame } : undefined),
+      name: 'CSSSyntaxError',
+      message,
+      ...(loc ? { loc } : undefined),
+      ...(frame ? { frame } : undefined),
     }
   }
 
   // Handle structured compilation errors (unresolved imports, disallowed files, etc.) without
   // leaking internal asset-server stack frames or showing compilation-error.ts as user code.
   if (isAssetServerCompilationError(error) && (!error.cause || !(error.cause instanceof Error))) {
-    let summary = shortenPathsInMessage(stripAnsi(error.message).trim(), displayRoot, rootDir)
+    let message = shortenPathsInMessage(stripAnsi(error.message).trim(), displayRoot, rootDir)
     let file = extractFileFromCompilationMessage(error.message) ?? fallbackFilePath
     let location = file ? findSpecifierLocationInFile(file, error.message) : undefined
-    let codeFrame = location ? buildCodeFrame(location) : undefined
-    let displayLocation = location
-      ? formatDisplayLocation(location, displayRoot)
+    let frame = location ? buildCodeFrame(location) : undefined
+    let loc = location
+      ? toErrorLocation(location, displayRoot)
       : file
-        ? formatDisplayPath(file, displayRoot)
+        ? { file: formatDisplayPath(file, displayRoot) }
         : undefined
     return {
-      summary,
-      ...(displayLocation ? { location: displayLocation } : undefined),
-      ...(codeFrame ? { codeFrame } : undefined),
+      message,
+      ...(loc ? { loc } : undefined),
+      ...(frame ? { frame } : undefined),
     }
   }
 
   let primaryError = cause instanceof Error ? cause : error instanceof Error ? error : undefined
-  let summary = primaryError
-    ? stripAnsi(
-        primaryError.message ? `${primaryError.name}: ${primaryError.message}` : primaryError.name,
-      ).trim()
+  let name = primaryError ? stripAnsi(primaryError.name || 'Error').trim() || 'Error' : undefined
+  let message = primaryError
+    ? stripAnsi(primaryError.message ?? '').trim()
     : stripAnsi(String(error)).trim() || 'Build error'
+  let summary = name && message ? `${name}: ${message}` : message || name || 'Build error'
 
   let rawStack = primaryError?.stack ? stripAnsi(primaryError.stack).replace(/^\n+|\s+$/g, '') : ''
   let location = extractSourceLocation(rawStack)
-  let codeFrame = location ? buildCodeFrame(location) : undefined
-  let stackFrames = isCompilationError ? [] : extractStackFrames(rawStack, displayRoot)
-  let displayLocation = location
-    ? formatDisplayLocation(location, displayRoot)
+  let frame = location ? buildCodeFrame(location) : undefined
+  let stackLines = isCompilationError ? [] : extractStackLines(rawStack, displayRoot)
+  let loc = location
+    ? toErrorLocation(location, displayRoot)
     : fallbackFilePath
-      ? formatDisplayPath(fallbackFilePath, displayRoot)
+      ? { file: formatDisplayPath(fallbackFilePath, displayRoot) }
       : undefined
 
-  let details: string | undefined
-  if (!codeFrame && stackFrames.length === 0 && rawStack && rawStack !== summary) {
+  let stack: string | undefined
+  if (stackLines.length > 0) {
+    stack = stackLines.join('\n')
+  } else if (!frame && rawStack && rawStack !== summary) {
     let lines = rawStack.split('\n')
     if (lines[0]?.trim() === summary) lines.shift()
     else if (lines.at(-1)?.trim() === summary) lines.pop()
     let cleaned = lines.join('\n').replace(/^\n+|\s+$/g, '')
-    if (cleaned) details = cleaned
+    if (cleaned) stack = cleaned
   }
 
   return {
-    summary,
-    ...(displayLocation ? { location: displayLocation } : undefined),
-    ...(codeFrame ? { codeFrame } : undefined),
-    ...(stackFrames.length > 0 ? { stackFrames } : undefined),
-    ...(details ? { details } : undefined),
+    ...(name ? { name } : undefined),
+    message,
+    ...(loc ? { loc } : undefined),
+    ...(frame ? { frame } : undefined),
+    ...(stack ? { stack } : undefined),
   }
 }
 
@@ -291,46 +303,37 @@ function extractSourceLocation(stack: string):
   return undefined
 }
 
-function extractStackFrames(stack: string, rootDir: string): Array<{ dim: boolean; text: string }> {
+function extractStackLines(stack: string, rootDir: string): string[] {
   if (!stack) return []
-  let frames: Array<{ dim: boolean; text: string }> = []
+  let lines: string[] = []
   for (let rawLine of stack.split('\n')) {
     if (!/^\s*at\s+/.test(rawLine)) continue
     let match = stackFrameWithParensRE.exec(rawLine)
     if (match) {
       let [, prefix, rawFile, line, column, suffix] = match
       let normalized = normalizeSourceFilePath(rawFile!)
-      let dim = !normalized || normalized.replaceAll('\\', '/').includes('/node_modules/')
       let displayFile = normalized ? formatDisplayPath(normalized, rootDir) : rawFile!
-      frames.push({ dim, text: `${prefix}${displayFile}:${line}:${column}${suffix}` })
+      lines.push(`${prefix}${displayFile}:${line}:${column}${suffix}`)
       continue
     }
     let bareMatch = stackFrameBareRE.exec(rawLine)
     if (bareMatch) {
       let [, prefix, rawFile, line, column] = bareMatch
       let normalized = normalizeSourceFilePath(rawFile!)
-      let dim = !normalized || normalized.replaceAll('\\', '/').includes('/node_modules/')
       let displayFile = normalized ? formatDisplayPath(normalized, rootDir) : rawFile!
-      frames.push({ dim, text: `${prefix}${displayFile}:${line}:${column}` })
+      lines.push(`${prefix}${displayFile}:${line}:${column}`)
       continue
     }
-    frames.push({
-      dim:
-        rawLine.includes('node:') ||
-        rawLine.includes('bun:') ||
-        rawLine.includes('/node_modules/') ||
-        rawLine.includes('\\node_modules\\'),
-      text: rawLine,
-    })
+    lines.push(rawLine)
   }
-  return frames
+  return lines
 }
 
 function buildCodeFrame(location: {
   column?: number
   file: string
   line: number
-}): HmrOverlayError['codeFrame'] {
+}): HmrError['frame'] {
   let source: string
   try {
     let stats = statSync(location.file)
@@ -349,20 +352,22 @@ function buildCodeFrame(location: {
     Math.max(sourceLines.length, targetLine),
     targetLine + codeFrameContextLines,
   )
-  let frameLines: NonNullable<HmrOverlayError['codeFrame']> = []
+  let lines: NonNullable<HmrError['frame']>['lines'] = []
+  let frameColumn: number | undefined
 
   for (let lineNumber = startLine; lineNumber <= endLine; lineNumber++) {
     let rawLine = sourceLines[lineNumber - 1] ?? ''
-    let highlighted = lineNumber === targetLine
-    let { code, caretColumn } = formatCodeLine(rawLine, highlighted ? location.column : undefined)
-    let caret =
-      highlighted && caretColumn !== undefined
-        ? `${' '.repeat(Math.max(0, caretColumn - 1))}^`
-        : undefined
-    frameLines.push({ lineNumber, code, highlighted, ...(caret ? { caret } : undefined) })
+    let isTarget = lineNumber === targetLine
+    let { code, caretColumn } = formatCodeLine(rawLine, isTarget ? location.column : undefined)
+    if (isTarget) frameColumn = caretColumn
+    lines.push({ number: lineNumber, text: code })
   }
 
-  return frameLines
+  return {
+    line: targetLine,
+    ...(frameColumn !== undefined ? { column: frameColumn } : undefined),
+    lines,
+  }
 }
 
 function formatCodeLine(
@@ -438,14 +443,15 @@ function formatDisplayPath(filePath: string, rootDir: string): string {
   return filePath.replaceAll('\\', '/')
 }
 
-function formatDisplayLocation(
+function toErrorLocation(
   location: { column?: number; file: string; line: number },
   rootDir: string,
-): string {
-  let displayFile = formatDisplayPath(location.file, rootDir)
-  return location.column !== undefined
-    ? `${displayFile}:${location.line}:${location.column}`
-    : `${displayFile}:${location.line}`
+): NonNullable<HmrError['loc']> {
+  return {
+    file: formatDisplayPath(location.file, rootDir),
+    line: location.line,
+    ...(location.column !== undefined ? { column: location.column } : undefined),
+  }
 }
 
 function stripAnsi(value: string): string {
@@ -580,7 +586,7 @@ events.onmessage = (event) => {
         ? `if (update.type === 'browser:error') {
       browserUpdatePromise = browserUpdatePromise.then(() => {
         if (pageReloadTimer !== undefined) return
-        showErrorOverlay('browser', update.error, update.path)
+        showErrorOverlay('browser', { error: update.error }, update.path)
       })
       return
     }`
@@ -619,7 +625,11 @@ async function handlePayload(payload) {
   ${
     options.errorOverlay
       ? `if (payload.type === 'server:error') {
-    showErrorOverlay('server', payload.error)
+    showErrorOverlay('server', {
+      error: payload.error,
+      exitCode: payload.exitCode ?? null,
+      signal: payload.signal ?? null,
+    })
     return
   }
 
@@ -1065,23 +1075,67 @@ let activeBrowserErrors = new Map()
 function formatRuntimeHmrError(error) {
   if (error instanceof Error) {
     let summary = error.message ? error.name + ': ' + error.message : error.name
-    let stackFrames = typeof error.stack === 'string'
-      ? error.stack
-          .split('\\n')
-          .filter((line) => /^\\s*at\\s+/.test(line))
-          .map((text) => ({ dim: text.includes('/node_modules/'), text }))
-      : []
+    let stack = ''
+    if (typeof error.stack === 'string') {
+      let lines = error.stack.replace(/^\\n+|\\s+$/g, '').split('\\n')
+      if (lines[0] && lines[0].trim() === summary) lines.shift()
+      stack = lines.join('\\n').replace(/^\\n+|\\s+$/g, '')
+    }
     return {
       title: 'Failed to apply HMR update',
-      summary,
-      ...(stackFrames.length > 0 ? { stackFrames } : {}),
+      error: {
+        name: error.name || 'Error',
+        message: error.message || '',
+        ...(stack ? { stack } : {}),
+      },
     }
   }
-  return { title: 'Failed to apply HMR update', summary: String(error || 'HMR update failed') }
+  return {
+    title: 'Failed to apply HMR update',
+    error: { message: String(error || 'HMR update failed') },
+  }
 }
 
-function renderOverlay(source, error, key) {
-  if (typeof document === 'undefined' || !error) return
+function isDimStackLine(line) {
+  if (!/^\\s*at\\s+/.test(line)) return false
+  if (
+    line.includes('node:') ||
+    line.includes('bun:') ||
+    line.includes('native:') ||
+    line.includes('(native)') ||
+    line.includes('(<anonymous>)') ||
+    line.includes('/node_modules/') ||
+    line.includes('\\\\node_modules\\\\')
+  ) {
+    return true
+  }
+  return /(?:\\s|\\()(?:file:\\/\\/|\\/|[a-zA-Z]:\\\\)/.test(line)
+}
+
+function formatOverlaySummary(error, source) {
+  if (!error) return source === 'server' ? 'The development server stopped' : 'An error occurred'
+  if (error.name && error.message) return error.name + ': ' + error.message
+  return error.message || error.name || 'An error occurred'
+}
+
+function formatOverlayLocation(loc) {
+  if (!loc || !loc.file) return null
+  if (typeof loc.line === 'number') {
+    return typeof loc.column === 'number'
+      ? loc.file + ':' + loc.line + ':' + loc.column
+      : loc.file + ':' + loc.line
+  }
+  return loc.file
+}
+
+function formatServerExitFooter(entry) {
+  if (entry.signal) return 'SIGNAL ' + entry.signal
+  if (typeof entry.exitCode === 'number') return 'EXIT CODE ' + entry.exitCode
+  return null
+}
+
+function renderOverlay(source, entry, key) {
+  if (typeof document === 'undefined' || !entry) return
   if (activeOverlay) {
     activeOverlay.remove()
     activeOverlay = null
@@ -1090,7 +1144,7 @@ function renderOverlay(source, error, key) {
   }
   activeOverlaySource = source
   activeOverlayKey = key ?? null
-  let overlay = createErrorOverlayElement(source, error)
+  let overlay = createErrorOverlayElement(source, entry)
   activeOverlay = overlay
   ;(document.documentElement || document.body).appendChild(overlay)
   let modal = overlay.shadowRoot && overlay.shadowRoot.querySelector('dialog')
@@ -1103,17 +1157,17 @@ function renderOverlay(source, error, key) {
   }
 }
 
-function showErrorOverlay(source, error, key) {
-  if (!error) return
+function showErrorOverlay(source, entry, key) {
+  if (!entry) return
   if (source === 'server') {
-    activeServerError = error
-    renderOverlay('server', error, null)
+    activeServerError = entry
+    renderOverlay('server', entry, null)
     return
   }
   let errorKey = key || '__default__'
   activeBrowserErrors.delete(errorKey)
-  activeBrowserErrors.set(errorKey, error)
-  renderOverlay('browser', error, errorKey)
+  activeBrowserErrors.set(errorKey, entry)
+  renderOverlay('browser', entry, errorKey)
 }
 
 function clearErrorOverlay(source, key) {
@@ -1147,15 +1201,17 @@ function clearErrorOverlay(source, key) {
   }
 }
 
-function createErrorOverlayElement(source, error) {
+function createErrorOverlayElement(source, entry) {
+  let error = entry.error
   let host = document.createElement(overlayTag)
   host.setAttribute('data-remix-hmr-overlay', source)
   let shadow = host.attachShadow({ mode: 'open' })
 
+  let frameLines = error && error.frame && Array.isArray(error.frame.lines) ? error.frame.lines : []
   let codeGutterWidth =
-    Array.isArray(error.codeFrame) && error.codeFrame.length > 0
+    frameLines.length > 0
       ? 'calc(' +
-        Math.max(3, ...error.codeFrame.map((line) => String(line.lineNumber).length)) +
+        Math.max(3, ...frameLines.map((line) => String(line.number).length)) +
         'ch + 26px)'
       : '52px'
   let style = document.createElement('style')
@@ -1411,7 +1467,7 @@ function createErrorOverlayElement(source, error) {
     }
   \`
   let titleText =
-    error.title ||
+    entry.title ||
     (source === 'server' ? 'The development server stopped' : 'Failed to compile browser module')
   shadow.appendChild(style)
 
@@ -1473,38 +1529,44 @@ function createErrorOverlayElement(source, error) {
   header.className = 'details-header'
   let summary = document.createElement('div')
   summary.className = 'details-summary'
-  summary.textContent = error.summary || 'An error occurred'
+  summary.textContent = formatOverlaySummary(error, source)
   header.appendChild(summary)
-  if (error.location) {
+  let locationText = error ? formatOverlayLocation(error.loc) : null
+  if (locationText) {
     let loc = document.createElement('div')
     loc.className = 'details-location'
-    loc.textContent = error.location
+    loc.textContent = locationText
     header.appendChild(loc)
   }
   details.appendChild(header)
 
-  if (Array.isArray(error.codeFrame) && error.codeFrame.length > 0) {
+  if (frameLines.length > 0) {
     let frame = document.createElement('div')
     frame.className = 'code-frame'
-    for (let line of error.codeFrame) {
+    let caret =
+      typeof error.frame.column === 'number' && error.frame.column > 0
+        ? ' '.repeat(error.frame.column - 1) + '^'
+        : null
+    for (let line of frameLines) {
+      let highlighted = line.number === error.frame.line
       let row = document.createElement('div')
-      row.className = line.highlighted ? 'code-line code-line-error' : 'code-line'
+      row.className = highlighted ? 'code-line code-line-error' : 'code-line'
       let gutter = document.createElement('span')
       gutter.className = 'code-gutter'
-      gutter.textContent = String(line.lineNumber)
+      gutter.textContent = String(line.number)
       let text = document.createElement('span')
       text.className = 'code-text'
-      text.textContent = line.code
+      text.textContent = line.text
       row.append(gutter, text)
       frame.appendChild(row)
-      if (line.caret) {
+      if (highlighted && caret) {
         let caretRow = document.createElement('div')
         caretRow.className = 'code-line code-line-error'
         let caretGutter = document.createElement('span')
         caretGutter.className = 'code-gutter'
         let caretText = document.createElement('span')
         caretText.className = 'code-caret'
-        caretText.textContent = line.caret
+        caretText.textContent = caret
         caretRow.append(caretGutter, caretText)
         frame.appendChild(caretRow)
       }
@@ -1512,21 +1574,22 @@ function createErrorOverlayElement(source, error) {
     details.appendChild(frame)
   }
 
-  if (Array.isArray(error.stackFrames) && error.stackFrames.length > 0) {
+  let stackText =
+    error && error.stack
+      ? error.stack
+      : !error && source === 'server'
+        ? 'Check your terminal for error details.'
+        : null
+  if (stackText) {
     let stack = document.createElement('pre')
     stack.className = 'stack'
-    error.stackFrames.forEach((frame, index) => {
+    stackText.split('\\n').forEach((line, index) => {
       if (index > 0) stack.appendChild(document.createTextNode('\\n'))
       let span = document.createElement('span')
-      span.className = frame.dim ? 'stack-frame stack-frame-dim' : 'stack-frame'
-      span.textContent = frame.text
+      span.className = isDimStackLine(line) ? 'stack-frame stack-frame-dim' : 'stack-frame'
+      span.textContent = line
       stack.appendChild(span)
     })
-    details.appendChild(stack)
-  } else if (error.details) {
-    let stack = document.createElement('pre')
-    stack.className = 'stack'
-    stack.textContent = error.details
     details.appendChild(stack)
   }
 
@@ -1537,9 +1600,10 @@ function createErrorOverlayElement(source, error) {
   let hint = document.createElement('span')
   hint.append('Click outside or press ', Object.assign(document.createElement('kbd'), { textContent: 'Esc' }), ' to dismiss.')
   footer.appendChild(hint)
-  if (error.errorCode) {
+  let footerMeta = source === 'server' ? formatServerExitFooter(entry) : null
+  if (footerMeta) {
     let code = document.createElement('span')
-    code.textContent = error.errorCode
+    code.textContent = footerMeta
     footer.appendChild(code)
   }
 

@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-import type { BrowserHmrData } from './browser-events.ts'
+import type { BrowserHmrData, HmrEventPayload } from './browser-events.ts'
 import type { HmrServerExitedError } from './runner.ts'
 
 const maxCodeFrameFileBytes = 2 * 1024 * 1024
@@ -24,60 +24,66 @@ interface SourceLocation {
   line: number
 }
 
-interface CodeFrameLine {
-  caret?: string
-  code: string
-  highlighted: boolean
-  lineNumber: number
+interface HmrErrorFrame {
+  column?: number
+  line: number
+  lines: Array<{
+    number: number
+    text: string
+  }>
 }
 
-interface ParsedStackFrame {
-  dim: boolean
-  text: string
+interface HmrErrorLocation {
+  column?: number
+  file: string
+  line?: number
 }
 
-interface FormattedServerError {
-  codeFrame?: CodeFrameLine[]
-  fallbackDetails?: string
-  location?: string
-  stackFrames: ParsedStackFrame[]
-  summary: string
+export interface HmrError {
+  frame?: HmrErrorFrame
+  loc?: HmrErrorLocation
+  message: string
+  name?: string
+  stack?: string
 }
 
-export function formatServerErrorPayload(
+export function formatServerErrorEvent(
   error: HmrServerExitedError,
   cwd: string = process.cwd(),
-): { [key: string]: BrowserHmrData } {
+): HmrEventPayload {
   let formatted = formatServerError(error, cwd)
-  let errorCode = formatServerExitCode(error)
-  if (!formatted) {
-    return {
-      summary: 'The development server stopped',
-      details: 'Check your terminal for error details.',
-      errorCode,
+  let payload: HmrEventPayload = {
+    type: 'server:error',
+    exitCode: error.exitCode,
+    signal: error.signal,
+  }
+  if (formatted) payload.error = serializeHmrError(formatted)
+  return payload
+}
+
+function serializeHmrError(error: HmrError): { [key: string]: BrowserHmrData } {
+  let payload: { [key: string]: BrowserHmrData } = {
+    message: error.message,
+  }
+  if (error.name !== undefined) payload.name = error.name
+  if (error.loc !== undefined) {
+    payload.loc = {
+      file: error.loc.file,
+      ...(error.loc.line !== undefined ? { line: error.loc.line } : undefined),
+      ...(error.loc.column !== undefined ? { column: error.loc.column } : undefined),
     }
   }
-
-  let payload: { [key: string]: BrowserHmrData } = {
-    summary: formatted.summary,
-    errorCode,
+  if (error.frame !== undefined) {
+    payload.frame = {
+      line: error.frame.line,
+      ...(error.frame.column !== undefined ? { column: error.frame.column } : undefined),
+      lines: error.frame.lines.map((line) => ({
+        number: line.number,
+        text: line.text,
+      })),
+    }
   }
-  if (formatted.location) payload.location = formatted.location
-  if (formatted.codeFrame) {
-    payload.codeFrame = formatted.codeFrame.map((line) => ({
-      code: line.code,
-      highlighted: line.highlighted,
-      lineNumber: line.lineNumber,
-      ...(line.caret !== undefined ? { caret: line.caret } : undefined),
-    }))
-  }
-  if (formatted.stackFrames.length > 0) {
-    payload.stackFrames = formatted.stackFrames.map((frame) => ({
-      dim: frame.dim,
-      text: frame.text,
-    }))
-  }
-  if (formatted.fallbackDetails) payload.details = formatted.fallbackDetails
+  if (error.stack !== undefined) payload.stack = error.stack
   return payload
 }
 
@@ -400,93 +406,123 @@ export function createServerExitedResponse(
   )
 }
 
-function renderErrorCard(error: FormattedServerError): string {
+function renderErrorCard(error: HmrError): string {
+  let summary = formatErrorSummary(error)
+  let location = error.loc ? formatLocationText(error.loc) : undefined
   let parts: string[] = [
     `<section class="details" aria-label="Server error details">`,
     `  <div class="details-header">`,
-    `    <div class="details-summary">${escapeHtml(error.summary)}</div>`,
+    `    <div class="details-summary">${escapeHtml(summary)}</div>`,
   ]
-  if (error.location) {
-    parts.push(`    <div class="details-location">${escapeHtml(error.location)}</div>`)
+  if (location) {
+    parts.push(`    <div class="details-location">${escapeHtml(location)}</div>`)
   }
   parts.push(`  </div>`)
 
-  if (error.codeFrame && error.codeFrame.length > 0) {
-    let maxDigits = Math.max(...error.codeFrame.map((line) => String(line.lineNumber).length))
+  if (error.frame && error.frame.lines.length > 0) {
+    let maxDigits = Math.max(...error.frame.lines.map((line) => String(line.number).length))
     let gutterStyle = ` style="min-width: calc(${Math.max(3, maxDigits)}ch + 26px)"`
+    let caret =
+      typeof error.frame.column === 'number' && error.frame.column > 0
+        ? `${' '.repeat(error.frame.column - 1)}^`
+        : undefined
     parts.push(`  <div class="code-frame" role="region" aria-label="Source code frame">`)
-    for (let line of error.codeFrame) {
-      let lineClass = line.highlighted ? 'code-line code-line-error' : 'code-line'
+    for (let line of error.frame.lines) {
+      let highlighted = line.number === error.frame.line
+      let lineClass = highlighted ? 'code-line code-line-error' : 'code-line'
       parts.push(
-        `    <div class="${lineClass}"><span class="code-gutter"${gutterStyle}>${line.lineNumber}</span><span class="code-text">${escapeHtml(line.code)}</span></div>`,
+        `    <div class="${lineClass}"><span class="code-gutter"${gutterStyle}>${line.number}</span><span class="code-text">${escapeHtml(line.text)}</span></div>`,
       )
-      if (line.caret) {
+      if (highlighted && caret) {
         parts.push(
-          `    <div class="code-line code-line-error"><span class="code-gutter"${gutterStyle}></span><span class="code-caret">${escapeHtml(line.caret)}</span></div>`,
+          `    <div class="code-line code-line-error"><span class="code-gutter"${gutterStyle}></span><span class="code-caret">${escapeHtml(caret)}</span></div>`,
         )
       }
     }
     parts.push(`  </div>`)
   }
 
-  if (error.stackFrames.length > 0) {
+  if (error.stack) {
     parts.push(
-      `  <pre class="stack">${error.stackFrames
-        .map((frame) => {
-          let cls = frame.dim ? 'stack-frame stack-frame-dim' : 'stack-frame'
-          return `<span class="${cls}">${escapeHtml(frame.text)}</span>`
+      `  <pre class="stack">${error.stack
+        .split('\n')
+        .map((line) => {
+          let cls = isDimStackLine(line) ? 'stack-frame stack-frame-dim' : 'stack-frame'
+          return `<span class="${cls}">${escapeHtml(line)}</span>`
         })
         .join('\n')}</pre>`,
     )
-  } else if (error.fallbackDetails) {
-    parts.push(`  <pre class="stack">${escapeHtml(error.fallbackDetails)}</pre>`)
   }
 
   parts.push(`</section>`)
   return parts.join('\n')
 }
 
+function formatErrorSummary(error: HmrError): string {
+  if (error.name && error.message) return `${error.name}: ${error.message}`
+  return error.message || error.name || 'An error occurred'
+}
+
+function formatLocationText(loc: HmrErrorLocation): string {
+  if (loc.line !== undefined) {
+    return loc.column !== undefined
+      ? `${loc.file}:${loc.line}:${loc.column}`
+      : `${loc.file}:${loc.line}`
+  }
+  return loc.file
+}
+
 function formatServerError(
   error: HmrServerExitedError,
   cwd: string = process.cwd(),
-): FormattedServerError | undefined {
+): HmrError | undefined {
   let cause = error.cause
   if (!(cause instanceof Error)) return undefined
 
-  let summary = stripAnsi(cause.message ? `${cause.name}: ${cause.message}` : cause.name).trim()
+  let name = stripAnsi(cause.name || 'Error').trim() || 'Error'
+  let message = stripAnsi(cause.message ?? '').trim()
+  let summary = message ? `${name}: ${message}` : name
   if (!summary) return undefined
 
   let rawStack = cause.stack ? stripAnsi(cause.stack).replace(/^\n+|\s+$/g, '') : ''
 
   let location = extractSourceLocation(rawStack)
-  let codeFrame = location ? buildCodeFrame(location) : undefined
-  let stackFrames = extractStackFrames(rawStack, cwd)
-  appendCauseFrames(cause.cause, cwd, stackFrames)
+  let frame = location ? buildCodeFrame(location) : undefined
+  let stackLines = extractStackLines(rawStack, cwd)
+  appendCauseLines(cause.cause, cwd, stackLines)
 
-  let displayLocation = location ? formatDisplayLocation(location, cwd) : undefined
+  let loc: HmrErrorLocation | undefined = location
+    ? {
+        file: formatDisplayPath(location.file, cwd),
+        line: location.line,
+        ...(location.column !== undefined ? { column: location.column } : undefined),
+      }
+    : undefined
 
-  let fallbackDetails: string | undefined
-  if (!codeFrame && stackFrames.length === 0 && rawStack && rawStack !== summary) {
+  let stack: string | undefined
+  if (stackLines.length > 0) {
+    stack = stackLines.join('\n')
+  } else if (!frame && rawStack && rawStack !== summary) {
     let lines = rawStack.split('\n')
     if (lines[0]?.trim() === summary) lines.shift()
     else if (lines.at(-1)?.trim() === summary) lines.pop()
     let cleaned = lines.join('\n').replace(/^\n+|\s+$/g, '')
-    if (cleaned) fallbackDetails = cleaned
+    if (cleaned) stack = cleaned
   }
 
   return {
-    summary,
-    location: displayLocation,
-    codeFrame,
-    stackFrames,
-    fallbackDetails,
+    name,
+    message,
+    ...(loc ? { loc } : undefined),
+    ...(frame ? { frame } : undefined),
+    ...(stack ? { stack } : undefined),
   }
 }
 
-function appendCauseFrames(
+function appendCauseLines(
   cause: unknown,
   cwd: string,
-  stackFrames: ParsedStackFrame[],
+  stackLines: string[],
   seen = new Set<unknown>(),
   depth = 0,
 ): void {
@@ -498,13 +534,13 @@ function appendCauseFrames(
       cause.message ? `${cause.name}: ${cause.message}` : cause.name,
     ).trim()
     if (causeSummary) {
-      stackFrames.push({ dim: false, text: `Caused by: ${causeSummary}` })
+      stackLines.push(`Caused by: ${causeSummary}`)
     }
     if (cause.stack) {
       let causeStack = stripAnsi(cause.stack).replace(/^\n+|\s+$/g, '')
-      stackFrames.push(...extractStackFrames(causeStack, cwd))
+      stackLines.push(...extractStackLines(causeStack, cwd))
     }
-    appendCauseFrames(cause.cause, cwd, stackFrames, seen, depth + 1)
+    appendCauseLines(cause.cause, cwd, stackLines, seen, depth + 1)
     return
   }
 
@@ -515,7 +551,7 @@ function appendCauseFrames(
     return
   }
   if (text) {
-    stackFrames.push({ dim: false, text: `Caused by: ${text}` })
+    stackLines.push(`Caused by: ${text}`)
   }
 }
 
@@ -560,22 +596,18 @@ function extractSourceLocation(stack: string): SourceLocation | undefined {
   return undefined
 }
 
-function extractStackFrames(stack: string, cwd: string): ParsedStackFrame[] {
+function extractStackLines(stack: string, cwd: string): string[] {
   if (!stack) return []
 
-  let frames: ParsedStackFrame[] = []
+  let lines: string[] = []
   for (let rawLine of stack.split('\n')) {
     if (!/^\s*at\s+/.test(rawLine)) continue
     let match = stackFrameWithParensRE.exec(rawLine)
     if (match) {
       let [, prefix, rawFile, line, column, suffix] = match
       let normalized = normalizeSourceFilePath(rawFile!)
-      let dim = !normalized || isInternalOrExternalFile(normalized)
       let displayFile = normalized ? formatDisplayPath(normalized, cwd) : rawFile!
-      frames.push({
-        dim,
-        text: `${prefix}${displayFile}:${line}:${column}${suffix}`,
-      })
+      lines.push(`${prefix}${displayFile}:${line}:${column}${suffix}`)
       continue
     }
 
@@ -583,24 +615,17 @@ function extractStackFrames(stack: string, cwd: string): ParsedStackFrame[] {
     if (bareMatch) {
       let [, prefix, rawFile, line, column] = bareMatch
       let normalized = normalizeSourceFilePath(rawFile!)
-      let dim = !normalized || isInternalOrExternalFile(normalized)
       let displayFile = normalized ? formatDisplayPath(normalized, cwd) : rawFile!
-      frames.push({
-        dim,
-        text: `${prefix}${displayFile}:${line}:${column}`,
-      })
+      lines.push(`${prefix}${displayFile}:${line}:${column}`)
       continue
     }
 
-    frames.push({
-      dim: isInternalStackText(rawLine),
-      text: rawLine,
-    })
+    lines.push(rawLine)
   }
-  return frames
+  return lines
 }
 
-function buildCodeFrame(location: SourceLocation): CodeFrameLine[] | undefined {
+function buildCodeFrame(location: SourceLocation): HmrErrorFrame | undefined {
   let source: string
   try {
     let stats = statSync(location.file)
@@ -619,25 +644,25 @@ function buildCodeFrame(location: SourceLocation): CodeFrameLine[] | undefined {
     Math.max(sourceLines.length, targetLine),
     targetLine + codeFrameContextLines,
   )
-  let frameLines: CodeFrameLine[] = []
+  let lines: HmrErrorFrame['lines'] = []
+  let frameColumn: number | undefined
 
   for (let lineNumber = startLine; lineNumber <= endLine; lineNumber++) {
     let rawLine = sourceLines[lineNumber - 1] ?? ''
-    let highlighted = lineNumber === targetLine
-    let { code, caretColumn } = formatCodeLine(rawLine, highlighted ? location.column : undefined)
-    let caret =
-      highlighted && caretColumn !== undefined
-        ? `${' '.repeat(Math.max(0, caretColumn - 1))}^`
-        : undefined
-    frameLines.push({
-      lineNumber,
-      code,
-      highlighted,
-      caret,
+    let isTarget = lineNumber === targetLine
+    let { code, caretColumn } = formatCodeLine(rawLine, isTarget ? location.column : undefined)
+    if (isTarget) frameColumn = caretColumn
+    lines.push({
+      number: lineNumber,
+      text: code,
     })
   }
 
-  return frameLines
+  return {
+    line: targetLine,
+    ...(frameColumn !== undefined ? { column: frameColumn } : undefined),
+    lines,
+  }
 }
 
 function formatCodeLine(
@@ -718,14 +743,20 @@ function isInternalOrExternalFile(filePath: string): boolean {
   return normalized.includes('/node_modules/')
 }
 
-function isInternalStackText(line: string): boolean {
-  return (
+function isDimStackLine(line: string): boolean {
+  if (!/^\s*at\s+/.test(line)) return false
+  if (
     line.includes('node:') ||
     line.includes('bun:') ||
     line.includes('native:') ||
+    line.includes('(native)') ||
+    line.includes('(<anonymous>)') ||
     line.includes('/node_modules/') ||
     line.includes('\\node_modules\\')
-  )
+  ) {
+    return true
+  }
+  return /(?:\s|\()(?:file:\/\/|\/|[a-zA-Z]:\\)/.test(line)
 }
 
 function formatDisplayPath(filePath: string, cwd: string): string {
@@ -734,14 +765,6 @@ function formatDisplayPath(filePath: string, cwd: string): string {
     return rel.replaceAll('\\', '/')
   }
   return filePath.replaceAll('\\', '/')
-}
-
-function formatDisplayLocation(location: SourceLocation, cwd: string): string {
-  let displayFile = formatDisplayPath(location.file, cwd)
-  if (location.column !== undefined) {
-    return `${displayFile}:${location.line}:${location.column}`
-  }
-  return `${displayFile}:${location.line}`
 }
 
 function formatServerExitCode(error: HmrServerExitedError): string {

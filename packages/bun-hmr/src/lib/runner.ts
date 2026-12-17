@@ -18,7 +18,7 @@ import {
   type HmrEventPayload,
 } from './browser-events.ts'
 import { createModuleStore, type ModuleRecord } from './module-store.ts'
-import { formatServerErrorPayload } from './error-page.ts'
+import { formatServerErrorEvent } from './error-page.ts'
 
 interface BunHmrUpdate {
   acceptedUrl: string
@@ -442,10 +442,7 @@ export function createHmrSupervisor(options: {
         }
         state = crashedState
         let exitedError = createServerExitedError(crashedState)
-        browserHmrEventChannel?.send({
-          type: 'server:error',
-          error: formatServerErrorPayload(exitedError, options.cwd),
-        })
+        browserHmrEventChannel?.send(formatServerErrorEvent(exitedError, options.cwd))
         for (let waiter of [...readyWaiters]) {
           if (waiter.rejectOnCrash) waiter.reject(exitedError)
         }

@@ -6622,7 +6622,13 @@ describe('asset-server', () => {
           data?: Record<
             string,
             {
-              error?: { codeFrame?: unknown[]; location?: string; summary?: string }
+              error?: {
+                frame?: { column?: number; line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+                name?: string
+              }
+              path?: string
               type?: string
             }
           >
@@ -6630,9 +6636,9 @@ describe('asset-server', () => {
         }>
         let syntaxPayload = Object.values(syntaxEvents[0]?.data ?? {})[0]
         assert.equal(syntaxPayload?.type, 'browser:error')
-        assert.match(syntaxPayload?.error?.summary ?? '', /SyntaxError/)
-        assert.match(syntaxPayload?.error?.location ?? '', /app\/entry\.ts:/)
-        assert.ok((syntaxPayload?.error?.codeFrame?.length ?? 0) > 0)
+        assert.equal(syntaxPayload?.error?.name, 'SyntaxError')
+        assert.match(syntaxPayload?.error?.loc?.file ?? '', /app\/entry\.ts$/)
+        assert.ok((syntaxPayload?.error?.frame?.lines.length ?? 0) > 0)
 
         await write(
           caseDir,
@@ -6646,10 +6652,10 @@ describe('asset-server', () => {
             string,
             {
               error?: {
-                codeFrame?: unknown[]
-                location?: string
-                stackFrames?: unknown[]
-                summary?: string
+                frame?: { line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+                stack?: string
               }
               type?: string
             }
@@ -6658,17 +6664,22 @@ describe('asset-server', () => {
         }>
         let missingPayload = Object.values(missingEvents[0]?.data ?? {})[0]
         assert.equal(missingPayload?.type, 'browser:error')
-        assert.match(missingPayload?.error?.summary ?? '', /missing-module\.ts/)
-        assert.match(missingPayload?.error?.location ?? '', /app\/entry\.ts:1:/)
-        assert.ok((missingPayload?.error?.codeFrame?.length ?? 0) > 0)
-        assert.equal(missingPayload?.error?.stackFrames, undefined)
+        assert.match(missingPayload?.error?.message ?? '', /missing-module\.ts/)
+        assert.match(missingPayload?.error?.loc?.file ?? '', /app\/entry\.ts$/)
+        assert.equal(missingPayload?.error?.loc?.line, 1)
+        assert.ok((missingPayload?.error?.frame?.lines.length ?? 0) > 0)
+        assert.equal(missingPayload?.error?.stack, undefined)
 
         await write(caseDir, 'app/styles.css', "@import './missing.css';\n")
         let cssEvents = (await fileHandler([{ event: 'change', filePath: stylePath }])) as Array<{
           data?: Record<
             string,
             {
-              error?: { codeFrame?: unknown[]; location?: string; summary?: string }
+              error?: {
+                frame?: { line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+              }
               type?: string
             }
           >
@@ -6676,9 +6687,10 @@ describe('asset-server', () => {
         }>
         let cssPayload = Object.values(cssEvents[0]?.data ?? {})[0]
         assert.equal(cssPayload?.type, 'browser:error')
-        assert.match(cssPayload?.error?.summary ?? '', /missing\.css/)
-        assert.match(cssPayload?.error?.location ?? '', /app\/styles\.css:1:/)
-        assert.ok((cssPayload?.error?.codeFrame?.length ?? 0) > 0)
+        assert.match(cssPayload?.error?.message ?? '', /missing\.css/)
+        assert.match(cssPayload?.error?.loc?.file ?? '', /app\/styles\.css$/)
+        assert.equal(cssPayload?.error?.loc?.line, 1)
+        assert.ok((cssPayload?.error?.frame?.lines.length ?? 0) > 0)
 
         let tsconfigAppPath = path.join(caseDir, 'tsconfig.app.json')
         await write(caseDir, 'tsconfig.app.json', '{}\n')

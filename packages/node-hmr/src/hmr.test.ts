@@ -1490,14 +1490,17 @@ describe('node-hmr', () => {
         await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
         let crashPayload = await events.read()
         assert.equal(crashPayload.type, 'server:error')
+        assert.equal(crashPayload.exitCode, 1)
+        assert.equal(crashPayload.signal, null)
         let crashError = crashPayload.error as {
-          codeFrame?: Array<{ highlighted: boolean }>
-          location?: string
-          summary?: string
+          frame?: { column?: number; line: number; lines: Array<{ number: number; text: string }> }
+          loc?: { column?: number; file: string; line?: number }
+          message?: string
+          name?: string
         }
-        assert.match(crashError.summary ?? '', /SyntaxError/)
-        assert.match(crashError.location ?? '', /^server\.ts:/)
-        assert.ok(crashError.codeFrame?.some((line) => line.highlighted))
+        assert.equal(crashError.name, 'SyntaxError')
+        assert.equal(crashError.loc?.file, 'server.ts')
+        assert.ok(crashError.frame?.lines.some((line) => line.number === crashError.frame?.line))
 
         await writeFileAtomically(fixture.entryPath, getEventChannelServerSource('two'))
 

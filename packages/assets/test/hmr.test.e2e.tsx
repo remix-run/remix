@@ -1442,9 +1442,12 @@ describe('asset server HMR', () => {
     // 2. Clearing a server:error while a browser:error is still active restores the browser overlay.
     server.sendHmrEvent({
       type: 'server:error',
+      exitCode: 1,
+      signal: null,
       error: {
-        summary: 'SyntaxError: Server boom',
-        location: 'server.ts:1:1',
+        name: 'SyntaxError',
+        message: 'Server boom',
+        loc: { file: 'server.ts', line: 1, column: 1 },
       },
     })
     await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
@@ -1462,8 +1465,11 @@ describe('asset server HMR', () => {
     //    until server:update clears the server error too.
     server.sendHmrEvent({
       type: 'server:error',
+      exitCode: 1,
+      signal: null,
       error: {
-        summary: 'SyntaxError: Server boom again',
+        name: 'SyntaxError',
+        message: 'Server boom again',
       },
     })
     await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
@@ -1483,7 +1489,9 @@ describe('asset server HMR', () => {
     // 4. Reconnecting the HMR event stream clears a stale server:error overlay.
     server.sendHmrEvent({
       type: 'server:error',
-      error: { summary: 'Error: EADDRINUSE' },
+      exitCode: 1,
+      signal: null,
+      error: { name: 'Error', message: 'EADDRINUSE' },
     })
     await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
 

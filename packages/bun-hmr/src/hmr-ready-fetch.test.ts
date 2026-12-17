@@ -59,7 +59,8 @@ describe('createHmrReadyFetch', () => {
     let rootCause = new Error('ENOENT: missing sqlite.db')
     rootCause.stack = 'Error: ENOENT: missing sqlite.db\n    at openDb (db.ts:1:1)'
     let cause = new SyntaxError('Unexpected <script>', { cause: rootCause })
-    cause.stack = '\u001b[31mSyntaxError: Unexpected <script>\u001b[0m\n    at server.ts:1:1'
+    cause.stack =
+      '\u001b[31mSyntaxError: Unexpected <script>\u001b[0m\n    at server.ts:1:1\n    at ModuleJob.run (node:internal/modules/esm/module_job:439:25)'
     let crashRunner = createMockRunner({
       ready: async () => {
         throw new HmrServerExitedError({ cause, exitCode: 1, signal: null })
@@ -77,9 +78,10 @@ describe('createHmrReadyFetch', () => {
       detailsHtml,
       /<div class="details-summary">SyntaxError: Unexpected &lt;script&gt;<\/div>/,
     )
+    assert.match(detailsHtml, /<span class="stack-frame"> {4}at server\.ts:1:1<\/span>/)
     assert.match(
       detailsHtml,
-      /<span class="stack-frame stack-frame-dim"> {4}at server\.ts:1:1<\/span>/,
+      /<span class="stack-frame stack-frame-dim"> {4}at ModuleJob\.run \(node:internal\/modules\/esm\/module_job:439:25\)<\/span>/,
     )
     assert.match(
       detailsHtml,

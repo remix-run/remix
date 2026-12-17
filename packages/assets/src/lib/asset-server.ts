@@ -1194,25 +1194,31 @@ function createBrowserHmrEvent(
 
   if (payload.type === 'browser:error') {
     let serializedError: Record<string, BrowserHmrData> = {
-      summary: payload.error.summary,
+      message: payload.error.message,
     }
-    if (payload.error.errorCode !== undefined) serializedError.errorCode = payload.error.errorCode
-    if (payload.error.location !== undefined) serializedError.location = payload.error.location
-    if (payload.error.details !== undefined) serializedError.details = payload.error.details
-    if (payload.error.codeFrame !== undefined) {
-      serializedError.codeFrame = payload.error.codeFrame.map((line) => ({
-        code: line.code,
-        highlighted: line.highlighted,
-        lineNumber: line.lineNumber,
-        ...(line.caret !== undefined ? { caret: line.caret } : undefined),
-      }))
+    if (payload.error.name !== undefined) serializedError.name = payload.error.name
+    if (payload.error.loc !== undefined) {
+      serializedError.loc = {
+        file: payload.error.loc.file,
+        ...(payload.error.loc.line !== undefined ? { line: payload.error.loc.line } : undefined),
+        ...(payload.error.loc.column !== undefined
+          ? { column: payload.error.loc.column }
+          : undefined),
+      }
     }
-    if (payload.error.stackFrames !== undefined) {
-      serializedError.stackFrames = payload.error.stackFrames.map((frame) => ({
-        dim: frame.dim,
-        text: frame.text,
-      }))
+    if (payload.error.frame !== undefined) {
+      serializedError.frame = {
+        line: payload.error.frame.line,
+        ...(payload.error.frame.column !== undefined
+          ? { column: payload.error.frame.column }
+          : undefined),
+        lines: payload.error.frame.lines.map((line) => ({
+          number: line.number,
+          text: line.text,
+        })),
+      }
     }
+    if (payload.error.stack !== undefined) serializedError.stack = payload.error.stack
     return {
       data: {
         [dataKey]: {
