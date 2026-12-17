@@ -138,19 +138,15 @@ export function cors(options: CorsOptions = {}): Middleware {
   let preflightContinue = options.preflightContinue ?? false
   let preflightStatusCode = options.preflightStatusCode ?? 204
 
-  return async (context, next) => {
-    let requestOrigin = context.headers.get('Origin')
-    let preflightRequest = isPreflightRequest(context)
+  let configuredOrigin = options.origin
 
-    if (requestOrigin == null) {
-      if (preflightRequest && !preflightContinue) {
-        return new Response(null, { status: preflightStatusCode })
-      }
-
-      return next()
-    }
-
-    let allowedOrigin = await resolveAllowedOrigin(requestOrigin, context, options.origin)
+  function handleAllowedOrigin(
+    context: RequestContext,
+    next: () => Promise<Response>,
+    requestOrigin: string,
+    preflightRequest: boolean,
+    allowedOrigin: string | '*' | null,
+  ): Response | Promise<Response> {
     if (allowedOrigin == null) {
       if (preflightRequest && !preflightContinue) {
         return new Response(null, { status: 403 })
@@ -159,13 +155,27 @@ export function cors(options: CorsOptions = {}): Middleware {
       return next()
     }
 
-    let corsHeaders = new Headers()
-    let vary = new Vary()
-
     let allowOriginHeader = allowedOrigin
-    if (allowCredentials && allowedOrigin === '*' && options.origin !== undefined) {
+    if (allowCredentials && allowedOrigin === '*' && configuredOrigin !== undefined) {
       allowOriginHeader = requestOrigin
     }
+
+    if (!preflightRequest) {
+      return next().then((response) =>
+        applySimpleCorsHeaders(response, allowOriginHeader, allowCredentials, exposedHeaders),
+      )
+    }
+
+    return handlePreflight(context, next, allowOriginHeader)
+  }
+
+  async function handlePreflight(
+    context: RequestContext,
+    next: () => Promise<Response>,
+    allowOriginHeader: string,
+  ): Promise<Response> {
+    let corsHeaders = new Headers()
+    let vary = new Vary()
 
     corsHeaders.set('Access-Control-Allow-Origin', allowOriginHeader)
 
@@ -177,51 +187,75 @@ export function cors(options: CorsOptions = {}): Middleware {
       corsHeaders.set('Access-Control-Allow-Credentials', 'true')
     }
 
-    if (preflightRequest) {
-      corsHeaders.set('Access-Control-Allow-Methods', methods)
-      vary.add('Access-Control-Request-Method')
+    corsHeaders.set('Access-Control-Allow-Methods', methods)
+    vary.add('Access-Control-Request-Method')
 
-      let allowedHeaders = await resolveAllowedHeaders(context, options.allowedHeaders)
-      if (allowedHeaders.headerValue != null) {
-        corsHeaders.set('Access-Control-Allow-Headers', allowedHeaders.headerValue)
+    let allowedHeaders = await resolveAllowedHeaders(context, options.allowedHeaders)
+    if (allowedHeaders.headerValue != null) {
+      corsHeaders.set('Access-Control-Allow-Headers', allowedHeaders.headerValue)
+    }
+
+    if (allowedHeaders.varyOnRequestHeaders) {
+      vary.add('Access-Control-Request-Headers')
+    }
+
+    if (options.maxAge != null) {
+      let maxAge = Math.max(0, Math.floor(options.maxAge))
+      corsHeaders.set('Access-Control-Max-Age', String(maxAge))
+    }
+
+    if (options.allowPrivateNetwork) {
+      vary.add('Access-Control-Request-Private-Network')
+
+      if (context.headers.get('Access-Control-Request-Private-Network')?.toLowerCase() === 'true') {
+        corsHeaders.set('Access-Control-Allow-Private-Network', 'true')
+      }
+    }
+
+    if (!preflightContinue) {
+      if (vary.size > 0) {
+        corsHeaders.set('Vary', vary.toString())
       }
 
-      if (allowedHeaders.varyOnRequestHeaders) {
-        vary.add('Access-Control-Request-Headers')
-      }
-
-      if (options.maxAge != null) {
-        let maxAge = Math.max(0, Math.floor(options.maxAge))
-        corsHeaders.set('Access-Control-Max-Age', String(maxAge))
-      }
-
-      if (options.allowPrivateNetwork) {
-        vary.add('Access-Control-Request-Private-Network')
-
-        if (
-          context.headers.get('Access-Control-Request-Private-Network')?.toLowerCase() === 'true'
-        ) {
-          corsHeaders.set('Access-Control-Allow-Private-Network', 'true')
-        }
-      }
-
-      if (!preflightContinue) {
-        if (vary.size > 0) {
-          corsHeaders.set('Vary', vary.toString())
-        }
-
-        return new Response(null, {
-          status: preflightStatusCode,
-          headers: corsHeaders,
-        })
-      }
-    } else if (exposedHeaders !== '') {
-      corsHeaders.set('Access-Control-Expose-Headers', exposedHeaders)
+      return new Response(null, {
+        status: preflightStatusCode,
+        headers: corsHeaders,
+      })
     }
 
     let response = await next()
 
     return withCorsHeaders(response, corsHeaders, vary)
+  }
+
+  return (context, next) => {
+    let requestOrigin = context.headers.get('Origin')
+    let preflightRequest = isPreflightRequest(context)
+
+    if (requestOrigin == null) {
+      if (preflightRequest && !preflightContinue) {
+        return new Response(null, { status: preflightStatusCode })
+      }
+
+      return next()
+    }
+
+    if (typeof configuredOrigin !== 'function') {
+      let allowedOrigin = resolveStaticAllowedOrigin(requestOrigin, configuredOrigin)
+      return handleAllowedOrigin(context, next, requestOrigin, preflightRequest, allowedOrigin)
+    }
+
+    return Promise.resolve()
+      .then(() => configuredOrigin(requestOrigin, context))
+      .then((result) =>
+        handleAllowedOrigin(
+          context,
+          next,
+          requestOrigin,
+          preflightRequest,
+          normalizeResolvedOrigin(result, requestOrigin),
+        ),
+      )
   }
 }
 
@@ -268,17 +302,11 @@ function normalizeHeaderList(headerNames: readonly string[]): string {
   return normalized.join(', ')
 }
 
-async function resolveAllowedOrigin(
+function resolveStaticAllowedOrigin(
   requestOrigin: string,
-  context: RequestContext,
-  configuredOrigin: CorsOrigin | undefined,
-): Promise<string | '*' | null> {
+  configuredOrigin: Exclude<CorsOrigin, CorsOriginResolver> | undefined,
+): string | '*' | null {
   let origin = configuredOrigin ?? '*'
-
-  if (typeof origin === 'function') {
-    let result = await origin(requestOrigin, context)
-    return normalizeResolvedOrigin(result, requestOrigin)
-  }
 
   if (origin === true) {
     return requestOrigin
@@ -318,8 +346,12 @@ async function resolveAllowedOrigin(
 }
 
 function matchesOriginPattern(pattern: RegExp, requestOrigin: string): boolean {
-  let normalizedPattern = new RegExp(pattern.source, pattern.flags)
-  return normalizedPattern.test(requestOrigin)
+  if (pattern.global || pattern.sticky) {
+    let normalizedPattern = new RegExp(pattern.source, pattern.flags)
+    return normalizedPattern.test(requestOrigin)
+  }
+
+  return pattern.test(requestOrigin)
 }
 
 function normalizeResolvedOrigin(
@@ -391,6 +423,36 @@ async function resolveAllowedHeaders(
     headerValue: requestedHeaders,
     varyOnRequestHeaders: true,
   }
+}
+
+function applySimpleCorsHeaders(
+  response: Response,
+  allowOriginHeader: string,
+  allowCredentials: boolean,
+  exposedHeaders: string,
+): Response {
+  let responseHeaders = new Headers(response.headers)
+  responseHeaders.set('Access-Control-Allow-Origin', allowOriginHeader)
+
+  if (allowCredentials) {
+    responseHeaders.set('Access-Control-Allow-Credentials', 'true')
+  }
+
+  if (exposedHeaders !== '') {
+    responseHeaders.set('Access-Control-Expose-Headers', exposedHeaders)
+  }
+
+  if (allowOriginHeader !== '*') {
+    let responseVary = Vary.from(responseHeaders.get('Vary'))
+    responseVary.add('Origin')
+    responseHeaders.set('Vary', responseVary.toString())
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: responseHeaders,
+  })
 }
 
 function withCorsHeaders(response: Response, corsHeaders: Headers, vary: Vary): Response {

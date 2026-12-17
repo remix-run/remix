@@ -207,6 +207,9 @@ describe('new RequestContext()', () => {
     context.set(key, 'again', { property: 'message' })
 
     assert.equal(aliasedContext.message, 'again')
+    assert.throws(() => {
+      ;(aliasedContext as unknown as { message: string }).message = 'mutated'
+    }, TypeError)
   })
 
   it('does not install direct properties for unset default values', () => {

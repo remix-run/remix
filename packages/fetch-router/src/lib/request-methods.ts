@@ -26,3 +26,5 @@ const requestMethods = new Set<string>(RequestMethods)
 export function isRequestMethod(method: string): method is RequestMethod {
   return requestMethods.has(method)
 }
+
+export const routeBrand = Symbol('Route')

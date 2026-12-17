@@ -1,0 +1,1 @@
+`cors()` reduces per-request overhead and allocations: same-origin requests pass through synchronously, static origin rules resolve synchronously without recompiling non-global, non-sticky `RegExp` patterns, and non-preflight responses skip allocating intermediate `Headers` and `Vary` objects before building the response.
