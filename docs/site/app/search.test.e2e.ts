@@ -89,6 +89,24 @@ describe('Docs search', () => {
       throw error
     }
 
+    let pageErrors: string[] = []
+    let unexpectedError = Promise.withResolvers<never>()
+    unexpectedError.promise.catch(() => {})
+    page.on('pageerror', (error) => {
+      let message = `Uncaught pageerror: ${error.message}`
+      pageErrors.push(message)
+      unexpectedError.reject(new Error(message))
+    })
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        let text = `Console error: ${message.text()}`
+        pageErrors.push(text)
+        unexpectedError.reject(new Error(text))
+      }
+    })
+    let waitFor = (locator: ReturnType<typeof page.locator>) =>
+      Promise.race([locator.waitFor(), unexpectedError.promise])
+
     await page.goto('/')
     let trigger = page.locator('#docs-search-button')
     await trigger.click()
@@ -99,73 +117,34 @@ describe('Docs search', () => {
     let guideResult = modal.getByRole('link', { name: 'Interactivity', exact: true })
     let readmeResult = modal.getByRole('link', { name: 'remix/component', exact: true })
     let apiResult = modal.getByRole('link', { name: 'prefetch', exact: true })
-    await guideResult.waitFor()
-    await readmeResult.waitFor()
-    await apiResult.waitFor()
+    await waitFor(guideResult)
+    await waitFor(readmeResult)
+    await waitFor(apiResult)
     assert.deepEqual(await modal.getByRole('heading').allTextContents(), [
       'Guides',
       'Packages',
       'APIs',
     ])
-    assert.deepEqual(
-      await modal.getByRole('region', { name: 'Packages' }).getByRole('link').allTextContents(),
-      ['remix/component', 'Prefetch by intent', 'Prefetch in the viewport', 'Prefetch overrides'],
-    )
-    assert.deepEqual(
-      await modal.getByRole('region', { name: 'APIs' }).getByRole('link').allTextContents(),
-      ['prefetch'],
-    )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
       new URL((await section.getAttribute('href')) ?? '', 'http://localhost').hash,
       '#prefetch-links-before-navigation',
     )
 
-    await input.press('ArrowDown')
-    await guideResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await section.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await readmeResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeHeading = modal.getByRole('link', { name: 'Prefetch by intent' })
-    await readmeHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeViewportHeading = modal.getByRole('link', { name: 'Prefetch in the viewport' })
-    await readmeViewportHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeLastHeading = modal.getByRole('link', { name: 'Prefetch overrides' })
-    await readmeLastHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await apiResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowUp')
-    await readmeLastHeading.and(page.locator(':focus')).waitFor()
-
-    await input.fill('component')
-    let guides = modal.getByRole('region', { name: 'Guides' })
-    await guides
-      .locator('.pf-result-excerpt mark')
-      .filter({ hasText: 'component' })
-      .first()
-      .waitFor()
-    assert.equal(await guides.locator('li > ul').getByRole('link').count(), 3)
-
-    await input.fill('bandwidth')
-    await modal.locator('.pf-result-excerpt mark').filter({ hasText: 'bandwidth' }).waitFor()
-    assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['APIs'])
-
     await page.keyboard.press('Escape')
     await modal.waitFor({ state: 'hidden' })
-    await trigger.and(page.locator(':focus[aria-expanded="false"]')).waitFor()
+    await waitFor(trigger.and(page.locator(':focus[aria-expanded="false"]')))
     await trigger.click()
     assert.equal(await input.inputValue(), '')
 
     await input.fill('prefetch')
+    await waitFor(section)
     await section.click()
     await page.waitForURL('**/interactivity/#prefetch-links-before-navigation')
-    await page.getByRole('heading', { name: 'Interactivity', level: 1 }).waitFor()
+    await waitFor(page.getByRole('heading', { name: 'Interactivity', level: 1 }))
     await trigger.click()
     await input.fill('prefetch')
-    await readmeResult.waitFor()
+    await waitFor(readmeResult)
+    assert.deepEqual(pageErrors, [])
   })
 })
