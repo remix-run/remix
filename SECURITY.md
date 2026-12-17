@@ -17,8 +17,6 @@ We publish security advisories and request CVEs when Remix fails to uphold a sec
 
 If you aren't sure whether an issue is in scope, report it privately as described below and we'll help determine that.
 
-This scope is published as of December 2026.
-
 ### What Remix Trusts
 
 - **Application code and configuration.** Route definitions and patterns, controllers, actions, middleware, components, database tables and migrations, asset server rules (`mounts`, `allowFiles`, `allowPackages`, `denyFiles`), and CLI or server configuration (`remix.json`) are written by the application's developers and are trusted.
