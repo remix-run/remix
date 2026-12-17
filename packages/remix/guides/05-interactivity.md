@@ -185,7 +185,43 @@ not need to hydrate just because a button below them does. Keep the database, au
 and request context on the server. Pass the client entry plain initial data, route URLs, and other
 browser-safe values it needs to handle its part of the page.
 
-## State, updates, and post-render tasks {#state-updates-and-post-render-tasks}
+## Events with on {#events-with-on}
+
+`on(type, handler, capture?)` attaches a typed DOM event to a host element. The event's
+`currentTarget` is inferred from that host:
+
+```tsx
+import { on } from "remix/component";
+import type { Handle } from "remix/component";
+
+function AlbumForm(_handle: Handle) {
+  return () => (
+    <form
+      mix={on("submit", (event) => {
+        event.preventDefault();
+        let formData = new FormData(event.currentTarget);
+        console.log(formData.get("title"));
+      })}
+    >
+      {/* fields */}
+    </form>
+  );
+}
+```
+
+Prefer native elements and their native events. A button's `click` event already covers pointer,
+touch, Enter, and Space activation. A form's `submit` event covers its submit button and Enter from a
+field. Use lower-level pointer or keyboard events when the interaction itself requires them, not to
+rebuild behavior the platform already supplies.
+
+If an event starts temporary listeners on `window` or `document`, give those listeners their own cleanup signal and
+stop them when the interaction finishes or the component disconnects.
+
+Only call `preventDefault()` when the enhanced path will finish the browser's job. If an event
+handler merely adds pending state before an ordinary form submission, allow the submission to
+continue.
+
+## State and updates {#state-updates-and-post-render-tasks}
 
 Component-local UI state lives in [setup scope](/rendering-ui/#handle-props-setup-render-and-updates),
 the body of the component function that runs once before it returns its render function. Change it in an event handler, then call
@@ -225,78 +261,12 @@ runs after the component commits, meaning its rendered output has been applied t
 it during setup warns and skips the extra render because
 the initial render follows setup. Calling it during rendering, or before the initial commit from
 outside setup, throws an error. If rendering discovers work that should run after the commit,
-schedule that work with `handle.queueTask()`.
+schedule that work with [`handle.queueTask()`](#refs-attrs-and-dom-lifecycle).
 
 Components rendered on the server run their setup and render functions there too. On the server,
 `handle.update()` throws and queued tasks never run. Start timers, read the DOM, and use browser
 globals such as `window` in event handlers or queued tasks, which only run in the browser. The
 Rendering UI guide shows [what each part of the handle does on the server and in the browser](/rendering-ui/#server-and-browser-work).
-
-`handle.update()` schedules work and returns a promise. Await it when the next step needs the updated
-DOM:
-
-```tsx
-import { on, ref } from "remix/component";
-import type { Handle } from "remix/component";
-
-function RenameButton(handle: Handle) {
-  let editing = false;
-  let input: HTMLInputElement;
-
-  return () => (
-    <div>
-      <button
-        mix={on("click", async () => {
-          editing = true;
-          await handle.update();
-          input.focus();
-        })}
-        type="button"
-      >
-        Rename
-      </button>
-      {editing && <input aria-label="Album title" mix={ref((node) => (input = node))} />}
-    </div>
-  );
-}
-```
-
-When an update removes the element that has focus, such as a dialog's close button, move focus back
-to the control that opened it the same way, so keyboard and screen reader users don't lose their
-place.
-
-The promise resolves to an
-[`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal), an object that
-reports when work should stop and that APIs such as `fetch()` accept for cancellation. Capture it only if work continues across another async
-boundary after the update. The runtime cannot abort the signal between `await handle.update()` and
-the next synchronous statement, so `input.focus()` does not need a signal check. When more async
-work follows, pass the signal to that work when possible and check it after the later `await` before
-continuing:
-
-```tsx
-// Inside an async event handler:
-let signal = await handle.update();
-let response = await fetch(href, { signal });
-if (signal.aborted) return;
-
-status = response.ok ? "saved" : "error";
-handle.update();
-```
-
-`handle.queueTask(task)` runs a task during the commit after the next update. Use it when DOM
-measurement or another update must happen as part of that flush:
-
-```tsx
-// Inside an event handler after `detailsSection` has been assigned:
-showDetails = true;
-handle.update();
-handle.queueTask(() => {
-  detailsSection.scrollIntoView({ block: "nearest" });
-});
-```
-
-Do not create extra state only to make a queued task notice it later. Start work in the event handler
-that owns it, or key a queued task directly to the prop value it observes.
 
 Keys matter whenever an update changes a list. Use a stable ID, not an array index that changes when
 the list is sorted or a random value created during render. Matching keys let Remix move existing DOM
@@ -393,42 +363,6 @@ Setup-scope variables are a good home for UI state such as whether a menu is ope
 focus, or whether a request is pending. Put business rules and shared application state in ordinary
 TypeScript outside the component, then call that code from event handlers and
 [update the component when the model changes](#saving-a-client-owned-document).
-
-## Events with on {#events-with-on}
-
-`on(type, handler, capture?)` attaches a typed DOM event to a host element. The event's
-`currentTarget` is inferred from that host:
-
-```tsx
-import { on } from "remix/component";
-import type { Handle } from "remix/component";
-
-function AlbumForm(_handle: Handle) {
-  return () => (
-    <form
-      mix={on("submit", (event) => {
-        event.preventDefault();
-        let formData = new FormData(event.currentTarget);
-        console.log(formData.get("title"));
-      })}
-    >
-      {/* fields */}
-    </form>
-  );
-}
-```
-
-Prefer native elements and their native events. A button's `click` event already covers pointer,
-touch, Enter, and Space activation. A form's `submit` event covers its submit button and Enter from a
-field. Use lower-level pointer or keyboard events when the interaction itself requires them, not to
-rebuild behavior the platform already supplies.
-
-If an event starts temporary listeners on `window` or `document`, give those listeners their own cleanup signal and
-stop them when the interaction finishes or the component disconnects.
-
-Only call `preventDefault()` when the enhanced path will finish the browser's job. If an event
-handler merely adds pending state before an ordinary form submission, allow the submission to
-continue.
 
 ## Controlled and uncontrolled inputs {#controlled-and-uncontrolled-inputs}
 
@@ -542,7 +476,7 @@ handler stops the handlers after it.
 changing values in normal props such as `style`, `value`, `checked`, and ARIA attributes rather than
 recreating static mixins for every state change. When several components share the same multi-event gesture, you can also [build a custom event mixin](#creating-custom-mixins).
 
-## DOM references, global events, and cleanup {#refs-attrs-and-dom-lifecycle}
+## DOM work with ref and queueTask {#refs-attrs-and-dom-lifecycle}
 
 `ref(...)` receives the inserted DOM node and a signal that aborts when that node is removed. Tie
 observers and element-owned listeners to that signal:
@@ -578,8 +512,56 @@ The ref callback runs when the element is inserted, not on every component updat
 conditional, its ref signal has the right lifetime for work that should stop when just that element
 disappears.
 
+`handle.update()` returns a promise that resolves after the DOM commits. Await it when the next step
+needs a newly rendered node, such as moving focus to an input:
+
+```tsx
+import { on, ref } from "remix/component";
+import type { Handle } from "remix/component";
+
+function RenameButton(handle: Handle) {
+  let editing = false;
+  let input: HTMLInputElement;
+
+  return () => (
+    <div>
+      <button
+        mix={on("click", async () => {
+          editing = true;
+          await handle.update();
+          input.focus();
+        })}
+        type="button"
+      >
+        Rename
+      </button>
+      {editing && <input aria-label="Album title" mix={ref((node) => (input = node))} />}
+    </div>
+  );
+}
+```
+
+When an update removes the element that has focus, such as a dialog's close button, move focus back
+to the control that opened it the same way, so keyboard and screen reader users don't lose their
+place.
+
+`handle.queueTask(task)` runs a task during the commit after the next update. Use it when DOM
+measurement or another update must happen as part of that flush:
+
+```tsx
+// Inside an event handler after `detailsSection` has been assigned:
+showDetails = true;
+handle.update();
+handle.queueTask(() => {
+  detailsSection.scrollIntoView({ block: "nearest" });
+});
+```
+
+Do not create extra state only to make a queued task notice it later. Start work in the event handler
+that owns it, or key a queued task directly to the prop value it observes.
+
 For event targets outside the rendered tree, such as `window`, `document`, or a media query, use
-native `addEventListener()`. Schedule browser-only setup after the client commit, and pass
+native `addEventListener()`. Schedule browser-only setup after the client commit with `handle.queueTask()`, and pass
 `handle.signal` so the listener is removed when the component disconnects:
 
 ```tsx
@@ -615,16 +597,29 @@ abort it from `handle.signal` so navigation cannot leave temporary listeners beh
 
 ## Async work and cancellation {#optimistic-updates-and-cancellation-with-handle-signal}
 
-Remix gives async work an abort signal scoped to the work that created it:
+Remix gives async work an [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) scoped to the work that created it:
 
-| Signal                                      | Aborts when                                           | Good for                                                     |
-| ------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------ |
-| The second argument to an `on(...)` handler | The same handler runs again or its element is removed | Requests where the latest event should replace earlier work. |
-| The argument to a queued task               | The component renders again or disconnects            | Prop-keyed loading and post-render DOM work.                 |
-| `handle.signal`                             | The component disconnects                             | Component-lifetime timers and global listeners.              |
+| Signal                                      | Aborts when                                           | Good for                                                           |
+| ------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------ |
+| The second argument to an `on(...)` handler | The same handler runs again or its element is removed | Requests where the latest event should replace earlier work.       |
+| The signal resolved by `handle.update()`    | The component renders again or disconnects            | Continuing async work right after a committed update.              |
+| The argument to a queued task               | The component renders again or disconnects            | Post-render DOM work and short tasks superseded by a newer render. |
+| `handle.signal`                             | The component disconnects                             | Component-lifetime timers and global listeners.                    |
 
 Pass the narrowest signal into `fetch()` and check it after any awaited operation that cannot accept
-the signal. In this example, the server passes `routes.albums.search.href()` as `searchHref`, and the
+the signal. When continuing async work after `await handle.update()`, capture the signal it resolves to:
+
+```tsx
+// Inside an async event handler:
+let signal = await handle.update();
+let response = await fetch(href, { signal });
+if (signal.aborted) return;
+
+status = response.ok ? "saved" : "error";
+handle.update();
+```
+
+In this search example, the server passes `routes.albums.search.href()` as `searchHref`, and the
 route returns a short text result. The browser component does not hard-code the endpoint:
 
 ```tsx filename=app/ui/public/album-search.tsx lines=[15,23,29,35]
