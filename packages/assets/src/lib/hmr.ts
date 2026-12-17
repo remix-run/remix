@@ -721,7 +721,7 @@ async function updateJavaScriptModule(path, acceptedPath, timestamp) {
   }
 
   if (isSelfUpdate) {
-    for (let callback of previousContext.disposeCallbacks) {
+    for (let callback of previousContext.disposeCallbacks.splice(0)) {
       await callback(previousContext.data)
     }
 
@@ -750,7 +750,7 @@ async function updateJavaScriptModule(path, acceptedPath, timestamp) {
 
   let acceptedContext = contexts.get(acceptedPath)
   if (acceptedContext) {
-    for (let callback of acceptedContext.disposeCallbacks) {
+    for (let callback of acceptedContext.disposeCallbacks.splice(0)) {
       await callback(acceptedContext.data)
     }
   }
