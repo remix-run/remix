@@ -1,29 +1,29 @@
 import { createRoot, css, ref } from 'remix/component'
 import type { Handle } from 'remix/component'
 
-interface PagefindSectionResult {
+export interface PagefindSectionResult {
   url: string
   title: string
   excerpt: string
 }
 
-interface PagefindResultData {
+export interface PagefindResultData {
   url: string
   meta: { title?: string; url?: string }
   excerpt: string
 }
 
-interface PagefindResult {
+export interface PagefindResult {
   id: string
   data(): Promise<PagefindResultData>
 }
 
-interface SearchResultIds {
+export interface SearchResultIds {
   guides: ReadonlySet<string>
   packageOverviews: ReadonlySet<string>
 }
 
-interface PagefindInstance {
+export interface PagefindInstance {
   on(
     event: 'results',
     callback: (search: { results: PagefindResult[] }) => void,
@@ -87,11 +87,11 @@ export async function startGroupedSearch(): Promise<void> {
   })
 }
 
-function connectGroupedResults(
+export function connectGroupedResults(
   root: HTMLElement,
   instance: PagefindInstance,
   getResultIds: () => Promise<SearchResultIds>,
-): void {
+): () => void {
   let resultsView = createRoot(root)
   let generation = 0
   let resultIds: Promise<SearchResultIds | undefined> | undefined
@@ -105,6 +105,14 @@ function connectGroupedResults(
     { rootMargin: '160px' },
   )
 
+  function loadResultIds() {
+    return (resultIds ??= getResultIds().catch((error) => {
+      console.error('Failed to load docs search result groups:', error)
+      resultIds = undefined
+      return undefined
+    }))
+  }
+
   function clear() {
     generation++
     resultsView.render(null)
@@ -114,7 +122,14 @@ function connectGroupedResults(
   }
 
   instance.registerResults(root, { keyboardNavigation: true })
-  instance.on('loading', clear, root)
+  instance.on(
+    'loading',
+    () => {
+      clear()
+      void loadResultIds()
+    },
+    root,
+  )
   instance.on('error', clear, root)
   instance.on(
     'results',
@@ -123,11 +138,7 @@ function connectGroupedResults(
       if (!results.length) return
 
       let current = generation
-      resultIds ??= getResultIds().catch(() => {
-        resultIds = undefined
-        return undefined
-      })
-      let ids = await resultIds
+      let ids = await loadResultIds()
       if (current !== generation || !root.isConnected) return
 
       if (ids?.guides.size) {
@@ -264,6 +275,11 @@ function connectGroupedResults(
       instance.deregisterAllShortcuts(root)
     }
   })
+
+  return () => {
+    clear()
+    resultsView.dispose()
+  }
 }
 
 const searchResultLink = css({
@@ -298,7 +314,8 @@ function SearchResult(
       if (handle.signal.aborted) return
       subheadings = handle.props.getSubheadings(result)
       data = result
-    } catch {
+    } catch (error) {
+      console.error('Failed to load docs search result:', error)
       failed = true
     }
     if (!handle.signal.aborted) await handle.update()
