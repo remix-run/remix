@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as url from 'node:url'
 import type { RemixNode } from 'remix/component'
+import { shikiThemeOptions } from 'remix-docs-shared/markdown/code-blocks'
 import { codeToHtml } from 'shiki'
 import ts from 'typescript'
 import { getDocsUrlPath } from '../routes.ts'
@@ -71,10 +72,7 @@ export async function loadDemoComponent(
 export async function renderDemoSource(source: string): Promise<string> {
   return await codeToHtml(source, {
     lang: 'tsx',
-    themes: {
-      light: 'github-light',
-      dark: 'github-dark',
-    },
+    ...shikiThemeOptions,
   })
 }
 
