@@ -51,6 +51,8 @@ export type HmrPayload =
   | {
       /** Structured compilation error details from the asset pipeline. */
       error: HmrOverlayError
+      /** Public URL of the asset whose compilation failed, when known. */
+      path?: string
       /** Indicates that a browser asset failed to compile during HMR. */
       type: 'browser:error'
     }
@@ -578,7 +580,7 @@ events.onmessage = (event) => {
         ? `if (update.type === 'browser:error') {
       browserUpdatePromise = browserUpdatePromise.then(() => {
         if (pageReloadTimer !== undefined) return
-        showErrorOverlay('browser', update.error)
+        showErrorOverlay('browser', update.error, update.path)
       })
       return
     }`
@@ -591,7 +593,12 @@ events.onmessage = (event) => {
       })
       .catch((error) => {
         console.error('[remix] HMR update failed', error)
-        ${options.errorOverlay ? `showErrorOverlay('browser', formatRuntimeHmrError(error))` : ''}
+        ${
+          options.errorOverlay
+            ? `let failedPath = update.updates.find((entry) => entry.type === 'js' && failedJavaScriptUpdates.has(entry.path))?.path
+        showErrorOverlay('browser', formatRuntimeHmrError(error), failedPath)`
+            : ''
+        }
         if (update.updates.some((entry) => entry.type !== 'js')) reloadPage()
       })
     return
@@ -623,13 +630,7 @@ async function handlePayload(payload) {
     // A browser update can require a full reload instead of a server-frame refresh.
     await browserUpdatePromise
     if (pageReloadTimer !== undefined) return
-    ${options.errorOverlay ? `let hadFailedJsUpdates = failedJavaScriptUpdates.size > 0` : ''}
     await retryFailedJavaScriptUpdates(payload)
-    ${
-      options.errorOverlay
-        ? `if (hadFailedJsUpdates && failedJavaScriptUpdates.size === 0) clearErrorOverlay('browser')`
-        : ''
-    }
     if (pageReloadTimer !== undefined) return
     await dispatchCustomEvent(payload.type, payload)
     return
@@ -641,6 +642,7 @@ async function handleBrowserUpdate(payload) {
     if (update.type === 'css') {
       let updated = await queueStylesheetUpdate(update.path, payload.timestamp)
       if (updated) console.debug('[remix] HMR updated stylesheet', update.path)
+      ${options.errorOverlay ? `clearErrorOverlay('browser', update.path)` : ''}
       continue
     }
 
@@ -652,17 +654,18 @@ async function handleBrowserUpdate(payload) {
         payload.timestamp,
       )
       failedJavaScriptUpdates.delete(update.path)
+      ${options.errorOverlay ? `clearErrorOverlay('browser', update.path)` : ''}
       if (updated) console.debug('[remix] HMR accepted update', update.path)
     } catch (error) {
       failedJavaScriptUpdates.set(update.path, update.acceptedPath ?? update.path)
       throw error
     }
   }
-  ${options.errorOverlay ? `if (failedJavaScriptUpdates.size === 0) clearErrorOverlay('browser')` : ''}
 }
 
 async function handleReconnect() {
   let data = { timestamp: Date.now() }
+  ${options.errorOverlay ? `clearErrorOverlay('server')` : ''}
   await reloadCurrentStylesheets(data)
   await retryFailedJavaScriptUpdates(data)
 }
@@ -675,6 +678,7 @@ async function retryFailedJavaScriptUpdates(data) {
     try {
       let updated = await updateJavaScriptModule(path, acceptedPath, timestamp)
       failedJavaScriptUpdates.delete(path)
+      ${options.errorOverlay ? `clearErrorOverlay('browser', path)` : ''}
       if (updated) console.debug('[remix] HMR recovered update', path)
     } catch (error) {
       console.error('[remix] HMR recovery update failed', error)
@@ -693,7 +697,8 @@ async function reloadCurrentStylesheets(data) {
   }
 
   for (let path of paths) {
-    await queueStylesheetUpdate(path, timestamp)
+    let loaded = await queueStylesheetUpdate(path, timestamp)
+    ${options.errorOverlay ? `if (loaded) clearErrorOverlay('browser', path)` : 'void loaded'}
   }
 }
 
@@ -1053,7 +1058,9 @@ function getErrorOverlayClientSource(): string {
 const overlayTag = 'remix-hmr-error-overlay'
 let activeOverlay = null
 let activeOverlaySource = null
-let activeOverlayErrors = { browser: null, server: null }
+let activeOverlayKey = null
+let activeServerError = null
+let activeBrowserErrors = new Map()
 
 function formatRuntimeHmrError(error) {
   if (error instanceof Error) {
@@ -1073,14 +1080,16 @@ function formatRuntimeHmrError(error) {
   return { title: 'Failed to apply HMR update', summary: String(error || 'HMR update failed') }
 }
 
-function renderOverlay(source, error) {
+function renderOverlay(source, error, key) {
   if (typeof document === 'undefined' || !error) return
   if (activeOverlay) {
     activeOverlay.remove()
     activeOverlay = null
     activeOverlaySource = null
+    activeOverlayKey = null
   }
   activeOverlaySource = source
+  activeOverlayKey = key ?? null
   let overlay = createErrorOverlayElement(source, error)
   activeOverlay = overlay
   ;(document.documentElement || document.body).appendChild(overlay)
@@ -1094,31 +1103,47 @@ function renderOverlay(source, error) {
   }
 }
 
-function showErrorOverlay(source, error) {
+function showErrorOverlay(source, error, key) {
   if (!error) return
-  activeOverlayErrors[source] = error
-  renderOverlay(source, error)
+  if (source === 'server') {
+    activeServerError = error
+    renderOverlay('server', error, null)
+    return
+  }
+  let errorKey = key || '__default__'
+  activeBrowserErrors.delete(errorKey)
+  activeBrowserErrors.set(errorKey, error)
+  renderOverlay('browser', error, errorKey)
 }
 
-function clearErrorOverlay(source) {
-  if (source) {
-    activeOverlayErrors[source] = null
+function clearErrorOverlay(source, key) {
+  if (source === 'server') {
+    activeServerError = null
+  } else if (source === 'browser') {
+    if (key) {
+      activeBrowserErrors.delete(key)
+    } else {
+      activeBrowserErrors.clear()
+    }
   } else {
-    activeOverlayErrors.browser = null
-    activeOverlayErrors.server = null
+    activeServerError = null
+    activeBrowserErrors.clear()
   }
   if (!activeOverlay) return
   if (source && activeOverlaySource !== source) return
+  if (source === 'browser' && key && activeOverlayKey !== key) return
   activeOverlay.remove()
   activeOverlay = null
   activeOverlaySource = null
-  let remainingSource = activeOverlayErrors.server
-    ? 'server'
-    : activeOverlayErrors.browser
-      ? 'browser'
-      : null
-  if (remainingSource) {
-    renderOverlay(remainingSource, activeOverlayErrors[remainingSource])
+  activeOverlayKey = null
+  if (activeServerError) {
+    renderOverlay('server', activeServerError, null)
+    return
+  }
+  let latestBrowserEntry = null
+  for (let entry of activeBrowserErrors) latestBrowserEntry = entry
+  if (latestBrowserEntry) {
+    renderOverlay('browser', latestBrowserEntry[1], latestBrowserEntry[0])
   }
 }
 
@@ -1127,6 +1152,12 @@ function createErrorOverlayElement(source, error) {
   host.setAttribute('data-remix-hmr-overlay', source)
   let shadow = host.attachShadow({ mode: 'open' })
 
+  let codeGutterWidth =
+    Array.isArray(error.codeFrame) && error.codeFrame.length > 0
+      ? 'calc(' +
+        Math.max(3, ...error.codeFrame.map((line) => String(line.lineNumber).length)) +
+        'ch + 26px)'
+      : '52px'
   let style = document.createElement('style')
   if (importMapNonce) style.nonce = importMapNonce
   style.textContent = \`
@@ -1136,6 +1167,7 @@ function createErrorOverlayElement(source, error) {
       inset: 0;
       z-index: 2147483647;
       color-scheme: light dark;
+      --code-gutter-width: \${codeGutterWidth};
       --bg: #ffffff;
       --heading: #202124;
       --fg: #202124;
@@ -1185,6 +1217,7 @@ function createErrorOverlayElement(source, error) {
       justify-content: center;
       padding: 6vh 24px 32px;
       background: var(--scrim);
+      -webkit-backdrop-filter: blur(2px);
       backdrop-filter: blur(2px);
       overflow-y: auto;
     }
@@ -1313,7 +1346,7 @@ function createErrorOverlayElement(source, error) {
     }
     .code-gutter {
       flex: none;
-      min-width: 52px;
+      min-width: var(--code-gutter-width, 52px);
       padding: 0 12px 0 14px;
       text-align: right;
       color: var(--dim);
@@ -1453,14 +1486,11 @@ function createErrorOverlayElement(source, error) {
   if (Array.isArray(error.codeFrame) && error.codeFrame.length > 0) {
     let frame = document.createElement('div')
     frame.className = 'code-frame'
-    let maxDigits = Math.max(...error.codeFrame.map((line) => String(line.lineNumber).length))
-    let gutterWidth = 'calc(' + Math.max(3, maxDigits) + 'ch + 26px)'
     for (let line of error.codeFrame) {
       let row = document.createElement('div')
       row.className = line.highlighted ? 'code-line code-line-error' : 'code-line'
       let gutter = document.createElement('span')
       gutter.className = 'code-gutter'
-      gutter.style.minWidth = gutterWidth
       gutter.textContent = String(line.lineNumber)
       let text = document.createElement('span')
       text.className = 'code-text'
@@ -1472,7 +1502,6 @@ function createErrorOverlayElement(source, error) {
         caretRow.className = 'code-line code-line-error'
         let caretGutter = document.createElement('span')
         caretGutter.className = 'code-gutter'
-        caretGutter.style.minWidth = gutterWidth
         let caretText = document.createElement('span')
         caretText.className = 'code-caret'
         caretText.textContent = line.caret
@@ -1519,13 +1548,17 @@ function createErrorOverlayElement(source, error) {
   shadow.appendChild(backdrop)
 
   function onKeyDown(event) {
-    if (event.key === 'Escape') dismiss()
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    dismiss()
   }
   function dismiss() {
-    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keydown', onKeyDown, true)
     if (activeOverlay === host) {
       activeOverlay = null
       activeOverlaySource = null
+      activeOverlayKey = null
     }
     host.remove()
   }
@@ -1543,11 +1576,11 @@ function createErrorOverlayElement(source, error) {
     dismiss()
   })
   closeButton.addEventListener('click', dismiss)
-  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keydown', onKeyDown, true)
 
   let originalRemove = host.remove.bind(host)
   host.remove = () => {
-    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keydown', onKeyDown, true)
     if (backdrop.open) backdrop.close()
     originalRemove()
   }

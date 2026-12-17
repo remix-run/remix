@@ -1295,15 +1295,18 @@ describe('asset server HMR', () => {
     assert.match(overlayInfo.location, /counter\.ts:/)
     assert.equal(overlayInfo.hasCodeFrame, true)
 
+    // Pressing Escape dismisses the overlay without closing the underlying app modal or losing state.
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+    let appDialogStillOpen = await page.evaluate(
+      () => (document.getElementById('app-top-layer-dialog') as HTMLDialogElement | null)?.open,
+    )
+    assert.equal(appDialogStillOpen, true)
     await page.evaluate(() => {
       let dialog = document.getElementById('app-top-layer-dialog') as HTMLDialogElement | null
       dialog?.close()
       dialog?.remove()
     })
-
-    // Pressing Escape dismisses the overlay without discarding client state.
-    await page.keyboard.press('Escape')
-    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
     await waitForText(page, '[data-testid="count"]', 'Count: 3')
 
     // 2. Runtime throw during accepted HMR update keeps accept boundary and clears on fix.
@@ -1410,7 +1413,7 @@ describe('asset server HMR', () => {
           : null
       })
 
-    // 1. An unrelated server:update must not dismiss an active browser compile error overlay.
+    // 1. An unrelated server:update or valid JS edit must not dismiss an active CSS error overlay.
     await write(fixture.rootDir, 'app/styles.css', '@import "./missing.css";\n')
     await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
 
@@ -1418,6 +1421,21 @@ describe('asset server HMR', () => {
     server.sendHmrEvent({ type: 'server:update' })
     await serverUpdateHandled
     let overlay = await readOverlay()
+    assert.equal(overlay?.source, 'browser')
+    assert.match(overlay?.summary ?? '', /missing\.css/)
+
+    let counterAccepted = waitForConsoleMessage(
+      page,
+      '[remix] HMR accepted update /assets/app/counter.ts',
+    )
+    await write(
+      fixture.rootDir,
+      'app/counter.ts',
+      `${getCounterModuleSource({ buttonText: 'Still broken CSS' })}\nif (import.meta.hot) { import.meta.hot.on('server:update', () => console.log('test:server-update-handled')) }\n`,
+    )
+    await counterAccepted
+    await waitForText(page, '[data-testid="increment"]', 'Still broken CSS')
+    overlay = await readOverlay()
     assert.equal(overlay?.source, 'browser')
     assert.match(overlay?.summary ?? '', /missing\.css/)
 
@@ -1460,6 +1478,21 @@ describe('asset server HMR', () => {
     serverUpdateHandled = waitForConsoleMessage(page, 'test:server-update-handled')
     server.sendHmrEvent({ type: 'server:update' })
     await serverUpdateHandled
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+
+    // 4. Reconnecting the HMR event stream clears a stale server:error overlay.
+    server.sendHmrEvent({
+      type: 'server:error',
+      error: { summary: 'Error: EADDRINUSE' },
+    })
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
+
+    let lostConnection = waitForConsoleMessage(page, '[remix] HMR connection lost')
+    let reconnected = waitForConsoleMessage(page, '[remix] HMR connected')
+    await server.stopAssets()
+    await lostConnection
+    await server.startAssets()
+    await reconnected
     await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
   })
 })

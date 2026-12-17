@@ -642,6 +642,7 @@ export function createAssetServer<const transforms extends AssetRequestTransform
                       resolvedOptions.rootDir,
                       styleUpdate.filePath,
                     ),
+                    path: styleUpdate.path,
                     type: 'browser:error',
                   },
                   [styleUpdate.filePath],
@@ -693,6 +694,7 @@ export function createAssetServer<const transforms extends AssetRequestTransform
               resolvedOptions.rootDir,
               failedUpdate.filePath,
             ),
+            path: failedUpdate.path,
             type: 'browser:error',
           }
         }
@@ -701,14 +703,14 @@ export function createAssetServer<const transforms extends AssetRequestTransform
       if (payload.type === 'browser:reload') return payload
 
       let acceptedUpdates = updates.filter((update) => update.accepted)
-      let compilationError: { error: unknown; filePath: string } | undefined
+      let compilationError: { error: unknown; filePath: string; path: string } | undefined
       let importMaps = await Promise.all(
         acceptedUpdates.map(async (update) => {
           try {
             return await scriptCompiler.getImportMap(update.acceptedFilePath)
           } catch (error) {
             if (!isAssetServerCompilationError(error)) throw error
-            compilationError ??= { error, filePath: update.filePath }
+            compilationError ??= { error, filePath: update.filePath, path: update.path }
             return undefined
           }
         }),
@@ -720,6 +722,7 @@ export function createAssetServer<const transforms extends AssetRequestTransform
             resolvedOptions.rootDir,
             compilationError.filePath,
           ),
+          path: compilationError.path,
           type: 'browser:error',
         }
       }
@@ -1214,6 +1217,7 @@ function createBrowserHmrEvent(
       data: {
         [dataKey]: {
           error: serializedError,
+          ...(payload.path !== undefined ? { path: payload.path } : undefined),
           type: 'browser:error',
         },
       },
