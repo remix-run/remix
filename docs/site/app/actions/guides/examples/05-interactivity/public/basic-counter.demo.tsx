@@ -2,14 +2,14 @@ import { on, type Handle } from "remix/component";
 
 export function BasicCounter(handle: Handle) {
   let count = 0;
+
   return () => (
     <button
-      mix={[
-        on("click", () => {
-          count++;
-          handle.update();
-        }),
-      ]}
+      mix={on("click", () => {
+        count++;
+        handle.update();
+      })}
+      type="button"
     >
       Ye ol' counter: {count}
     </button>

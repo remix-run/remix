@@ -13,7 +13,7 @@ A frame works like an [`<iframe>`](https://developer.mozilla.org/en-US/docs/Web/
 
 Components render synchronously, and Remix has no async components. Data loading happens in route actions, which pass the results to components as props. A frame is how one region of a page gets its own action, and with it, its own data loading. A component does not need a frame merely because it is slow or interactive. Start with normal
 component composition, a single [rendered page](/rendering-ui/#rendering-pages-through-request-context),
-and [forms that navigate](/interactivity/#enhancing-forms-with-fetch-and-navigation). Reach for a
+and [forms that navigate](/navigation/#enhancing-forms-with-fetch-and-navigation). Reach for a
 frame when a region should have its own route and at least one of these behaviors:
 
 - It can arrive after the surrounding page.
@@ -119,7 +119,7 @@ returns its HTML, decides what happens when the request fails, along with your a
 ## Render the response as a stream {#server-rendering-with-rendertostream-and-rendertostring}
 
 Frames resolve on the server through the `render()` middleware from
-[`remix/middleware/render`](../src/render-middleware/README.md). Add it to your router. It
+[`remix/middleware/render`](/api/middleware/render/). Add it to your router. It
 gives actions `context.render(...)`, streams their component trees, and sends frame requests back
 through the same router:
 
@@ -146,7 +146,7 @@ transport headers from its internal `GET` requests, follows redirects, and cance
 work when the outer request is canceled. It also uses the asset server to resolve hydrated
 [client entries](/interactivity/#cliententry) and their module preloads.
 
-Use `renderWith(...)` from [`remix/middleware/render`](../src/render-middleware/README.md)
+Use `renderWith(...)` from [`remix/middleware/render`](/api/middleware/render/)
 when an app needs a different renderer or response type. Normal HTML actions should use the standard
 `render()` middleware. For non-streaming HTML strings such as email previews or small fragments, use
 [`renderToString()`](/rendering-ui/#rendering-a-component-to-a-string).
@@ -166,7 +166,7 @@ Pass your own `resolveFrame` function in the `run()` options when your app needs
 or response handling, such as another body encoding or a header that keeps frame requests on the same
 deployment during a rolling deploy. The default resolver is a short `fetch()` call, so a custom one
 can start from a copy of it. The
-[`remix/component`](../src/component/README.md) API overview documents the callback's
+[`remix/component`](/api/component/) API overview documents the callback's
 arguments and return values.
 
 > [!WARNING]
@@ -220,7 +220,7 @@ This GET form reloads the recommendations frame without a client entry or submit
 The form remains a normal document navigation before the runtime starts. Native
 [constraint validation](https://developer.mozilla.org/en-US/docs/Web/HTML/Guides/Constraint_validation),
 such as `required` and `pattern` checks, and the form's `submit` event run before Remix intercepts it. A submit button's values
-take precedence over its form's values. Forms accept the same [`data-rmx-*` navigation attributes](/interactivity/#client-navigation) as links (`data-rmx-target`, `data-rmx-src`, `data-rmx-history`, `data-rmx-reset-scroll`, `data-rmx-reset-focus`, and `data-rmx-document`).
+take precedence over its form's values. Forms accept the same [`data-rmx-*` navigation attributes](/navigation/#client-navigation) as links (`data-rmx-target`, `data-rmx-src`, `data-rmx-history`, `data-rmx-reset-scroll`, `data-rmx-reset-focus`, and `data-rmx-document`).
 
 GET controls are already encoded in the destination URL. For non-GET forms, the default resolver
 sends the form's body with its method and encoding. The action should return HTML for the targeted
@@ -301,7 +301,7 @@ the browser performs a document navigation. A supplied `data-rmx-src` must still
 URL regardless of the target. Invalid or cross-origin values also disable interception.
 
 Add `data-rmx-prefetch="intent"` or `data-rmx-prefetch="viewport"` to
-[prefetch](/interactivity/#prefetch-links-before-navigation) that same source and target before
+[prefetch](/navigation/#prefetch-links-before-navigation) that same source and target before
 navigation. When a link attribute doesn't fit, call `prefetch(src, { target })` instead.
 
 Add `data-rmx-history="replace"` when it should replace the current history entry. Use
@@ -321,7 +321,7 @@ Start with whole-page navigation and move a region into its own frame when it ne
 
 ## Resolve frames without a server
 
-The router doesn't have to run on a server. Routes, controllers, and middleware are built on `Request` and `Response`, so the same router can run in the browser for a client-rendered app. [`remix/spa`](../src/spa/README.md) connects it to the browser runtime:
+The router doesn't have to run on a server. Routes, controllers, and middleware are built on `Request` and `Response`, so the same router can run in the browser for a client-rendered app. [`remix/spa`](/api/spa/) connects it to the browser runtime:
 
 ```tsx filename=app/main.tsx
 import { createRouter } from "remix/router";
@@ -342,8 +342,8 @@ await app.ready();
 
 Two pieces change compared to a server-rendered app:
 
-- `render()` from [`remix/spa`](../src/spa/README.md) replaces the render middleware. Actions still call `context.render(...)` and return a `Response`, so redirects, status codes, and middleware work as before, but the rendered component tree goes straight to the browser runtime instead of being serialized to HTML. Pass `render()` a function to wrap every route in a shared layout.
-- `run(router)` from [`remix/spa`](../src/spa/README.md) resolves the current URL and every later frame navigation by calling `router.fetch(...)` in the page. No request reaches the network unless an action makes one.
+- `render()` from [`remix/spa`](/api/spa/) replaces the render middleware. Actions still call `context.render(...)` and return a `Response`, so redirects, status codes, and middleware work as before, but the rendered component tree goes straight to the browser runtime instead of being serialized to HTML. Pass `render()` a function to wrap every route in a shared layout.
+- `run(router)` from [`remix/spa`](/api/spa/) resolves the current URL and every later frame navigation by calling `router.fetch(...)` in the page. No request reaches the network unless an action makes one.
 
 Controllers and routes can be shared unchanged between the two setups. What changes is the infrastructure around them. A browser can't open a database, so actions read from a browser-side store or call an API instead.
 

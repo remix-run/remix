@@ -259,7 +259,7 @@ The button stays enabled so the visitor can submit again. The next submission, o
 button, aborts the earlier handler's signal and prevents it from overwriting newer state.
 
 `rmx:navigation` reports a navigation Remix has accepted. Cancel a submission in native `submit`.
-For submitted values and optimistic rendering, see [pending and optimistic UI](/interactivity/#optimistic-ui).
+For submitted values and optimistic rendering, see [pending and optimistic UI](/navigation/#optimistic-ui).
 
 ## Use other HTTP methods when the route calls for them
 

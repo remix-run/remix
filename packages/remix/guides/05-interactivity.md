@@ -59,6 +59,74 @@ Some interactions only make sense with JavaScript. The server can still render t
 navigation, and forms around them. Give each hydrated component the serializable data and route URLs
 it needs rather than moving the whole page into browser code.
 
+## Booting the browser runtime with run {#browser-entry-with-run}
+
+`run()` from [`remix/component`](../src/component/README.md) boots the browser runtime for a server-rendered page. Calling it once from your browser entry module (such as `app/actions/public/entry.ts`) discovers and hydrates every `clientEntry(...)` in the document, enhances same-origin links and forms, and installs the [default browser resolver for frames](/streaming-ui-with-frames/#resolve-frames-in-the-browser). It is not a second application router, so browser requests still go to your server's route actions. See the [navigation guide](/navigation/) for how Remix intercepts and reconciles those requests.
+
+`loadModule` tells `run()` how to import each discovered client entry's module and return its named component:
+
+```ts filename=app/actions/public/entry.ts
+import { run } from "remix/component";
+
+let app = run({
+  async loadModule(moduleUrl, exportName) {
+    let module = await import(moduleUrl);
+    let Component = module[exportName];
+    if (typeof Component !== "function") {
+      throw new Error(`Unknown component: ${moduleUrl}#${exportName}`);
+    }
+    return Component;
+  },
+});
+
+app.addEventListener("error", (event) => {
+  console.error("Component error:", event.error);
+});
+
+await app.ready();
+```
+
+The returned app runtime has three lifecycle methods:
+
+- `app.ready()` resolves after the initial client entries hydrate.
+- `app.flush()` synchronously applies pending component updates, which is mainly useful in tests and integrations that must observe the DOM immediately.
+- `app.dispose()` removes the runtime's components and listeners.
+
+> [!NOTE]
+> **Supporting browsers without multiple import maps:** Remix adds additional [import maps](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script/type/importmap) as [client entries and frames load](/files-and-assets/#load-browser-scripts). To support browsers that only allow one import map per page, swap `import(moduleUrl)` for [`remix/multiple-import-maps-polyfill`](../src/multiple-import-maps-polyfill/README.md) and pass `processClientEntryPreloads`.
+
+```ts filename=app/actions/public/entry.ts lines=[1-5,10,17-22]
+import {
+  detectMultipleImportMapSupport,
+  importModule,
+  preloadShim,
+} from "remix/multiple-import-maps-polyfill";
+import { run } from "remix/component";
+
+let app = run({
+  async loadModule(moduleUrl, exportName) {
+    let module = await importModule(moduleUrl);
+    let Component = module[exportName];
+    if (typeof Component !== "function") {
+      throw new Error(`Unknown component: ${moduleUrl}#${exportName}`);
+    }
+    return Component;
+  },
+  async processClientEntryPreloads(preloads) {
+    if (await detectMultipleImportMapSupport()) return preloads;
+
+    preloadShim(preloads);
+    return [];
+  },
+});
+
+app.addEventListener("error", (event) => {
+  console.error("Component error:", event.error);
+});
+
+await app.ready();
+```
+
 ## Hydration boundaries with clientEntry {#cliententry}
 
 `clientEntry(...)` marks the smallest component that needs to run in the browser. An album edit page
@@ -96,11 +164,10 @@ export const AlbumEditForm = clientEntry(
 The first argument identifies the component's module. With `import.meta.url`, Remix uses the
 function's name as the export name, so name the function the same as its export.
 
-On the server, this still renders like an ordinary component. The server wraps its output in a pair
-of HTML comments, `<!-- rmx:h:... -->` and `<!-- /rmx:h -->`, and serializes its props into the page.
-The comments mark a range of the document rather than adding a wrapper element, so the hydrated output
-can be any markup. In the browser, `run()` finds each range, loads the component's module with a
-normal `import()`, and hydrates the existing DOM in place with the serialized props.
+On the server, this still renders like an ordinary component without adding an extra wrapper element
+around its markup, and Remix serializes its props into the page. In the browser, `run()` locates the
+rendered boundary, loads the component's module, and hydrates the existing DOM in place with those
+props.
 
 Each client entry hydrates on its own. A client entry rendered inside another one can read its
 ancestor's context, but sibling client entries don't share component context. Pass each sibling the
@@ -118,94 +185,6 @@ not need to hydrate just because a button below them does. Keep the database, au
 and request context on the server. Pass the client entry plain initial data, route URLs, and other
 browser-safe values it needs to handle its part of the page.
 
-## Booting the browser runtime with run {#browser-entry-with-run}
-
-Client entries hydrate once a browser entry module calls `run()`. Load that module, such as
-`app/actions/public/entry.ts`, from the document shell and call `run()` once:
-
-```ts filename=app/actions/public/entry.ts
-import {
-  detectMultipleImportMapSupport,
-  importModule,
-  preloadShim,
-} from "remix/multiple-import-maps-polyfill";
-import { run } from "remix/component";
-
-let app = run({
-  async loadModule(moduleUrl, exportName) {
-    let module = await importModule(moduleUrl);
-    let Component = module[exportName];
-    if (typeof Component !== "function") {
-      throw new Error(`Unknown component: ${moduleUrl}#${exportName}`);
-    }
-    return Component;
-  },
-  async processClientEntryPreloads(preloads) {
-    if (await detectMultipleImportMapSupport()) return preloads;
-
-    preloadShim(preloads);
-    return [];
-  },
-});
-
-app.addEventListener("error", (event) => {
-  console.error("Component error:", event.error);
-});
-
-await app.ready();
-```
-
-`loadModule` imports the named component for every client entry discovered in the document. An
-[import map](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script/type/importmap)
-tells the browser which URL each bare module specifier resolves to, and Remix adds more of them as
-[client entries and frames load](/files-and-assets/#load-browser-scripts).
-Browsers that support multiple import maps on one page use native imports and preloads. Browsers without that support use
-the [`remix/multiple-import-maps-polyfill`](../src/multiple-import-maps-polyfill/README.md)
-shim when later frame responses introduce new mappings. If you only target browsers with native
-support, `loadModule` can call `import(moduleUrl)` directly and you can drop
-`processClientEntryPreloads`.
-
-The returned app runtime has three lifecycle methods:
-
-- `app.ready()` resolves after the initial client entries hydrate.
-- `app.flush()` synchronously applies pending component updates. This is mainly useful in tests and
-  integrations that must observe the DOM immediately.
-- `app.dispose()` removes the runtime's components and listeners.
-
-`run()` hydrates the server-rendered page. It is not a second application router. Browser requests
-still go to the route actions that own the corresponding server behavior.
-
-`run()` also provides a [default browser resolver for frames](/streaming-ui-with-frames/#resolve-frames-in-the-browser),
-the route-owned regions that load or reload independently.
-
-## Mount client-only UI with createRoot {#client-only-roots}
-
-Use `createRoot(container)` when there is no server-rendered component to hydrate, such as an
-imperative widget mounted into a container created by another application.
-
-```tsx filename=app/actions/public/support-widget.tsx
-import { createRoot } from "remix/component";
-import type { Handle } from "remix/component";
-
-function SupportWidget(_handle: Handle) {
-  return () => <a href="/support">Contact support</a>;
-}
-
-let container = document.getElementById("support-widget");
-
-if (container) {
-  let root = createRoot(container);
-  root.render(<SupportWidget />);
-
-  window.addEventListener("pagehide", () => root.dispose(), { once: true });
-}
-```
-
-The root owns that container. `root.render(node)` schedules a tree, `root.flush()` applies pending
-work synchronously, and `root.dispose()` removes the tree and runs cleanup. Normal page UI should
-start on the server and use `clientEntry(...)`. Otherwise users wait for JavaScript before they see
-content the server could have rendered.
-
 ## State, updates, and post-render tasks {#state-updates-and-post-render-tasks}
 
 Component-local UI state lives in [setup scope](/rendering-ui/#handle-props-setup-render-and-updates),
@@ -213,11 +192,10 @@ the body of the component function that runs once before it returns its render f
 `handle.update()`:
 
 ```tsx
-import { on } from "remix/component";
-import type { Handle } from "remix/component";
+import { on, type Handle } from "remix/component";
 
-function Counter(handle: Handle<{ initialCount: number }>) {
-  let count = handle.props.initialCount;
+export function BasicCounter(handle: Handle) {
+  let count = 0;
 
   return () => (
     <button
@@ -227,7 +205,7 @@ function Counter(handle: Handle<{ initialCount: number }>) {
       })}
       type="button"
     >
-      Count: {count}
+      Ye ol' counter: {count}
     </button>
   );
 }
@@ -562,7 +540,7 @@ handler stops the handlers after it.
 
 [Animation mixins](/animation/#entrance-and-exit-animations) use the same prop. Put frequently
 changing values in normal props such as `style`, `value`, `checked`, and ARIA attributes rather than
-recreating static mixins for every state change.
+recreating static mixins for every state change. When several components share the same multi-event gesture, you can also [build a custom event mixin](#creating-custom-mixins).
 
 ## DOM references, global events, and cleanup {#refs-attrs-and-dom-lifecycle}
 
@@ -797,287 +775,6 @@ With this split, you can test cart rules without a DOM and save
 [component tests](/testing/#test-remix-components-in-the-browser) for the details button and rendered
 item count, which depend on the component and DOM.
 
-## Client navigation {#client-navigation}
-
-Keep using real anchors for links. After `run()` starts, the runtime can enhance same-origin
-navigations through the browser's
-[Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API), which lets
-scripts intercept a navigation and handle it without a full page load. Cross-origin links, downloads, and navigations the
-browser cannot intercept continue as normal document requests.
-
-```tsx filename=app/ui/album-link.tsx
-import type { Handle } from "remix/component";
-
-import { routes } from "../routes.ts";
-
-function AlbumLink(handle: Handle<{ albumId: string; title: string }>) {
-  return () => (
-    <a href={routes.albums.show.href({ albumId: handle.props.albumId })}>{handle.props.title}</a>
-  );
-}
-```
-
-Use `navigate(href, options)` when navigation begins in code. Apply `link(href, options)` to any HTML
-host that should behave like a link, such as a card whose whole surface is interactive:
-
-```tsx filename=app/ui/album-navigation.tsx
-import { link, navigate, on } from "remix/component";
-import type { Handle } from "remix/component";
-
-import { routes } from "../routes.ts";
-
-function AlbumNavigation(handle: Handle<{ albumId: string; title: string }>) {
-  return () => {
-    let href = routes.albums.show.href({ albumId: handle.props.albumId });
-
-    return (
-      <div>
-        <article mix={link(href)}>{handle.props.title}</article>
-        <button mix={on("click", () => navigate(href, { history: "replace" }))} type="button">
-          Replace current album
-        </button>
-      </div>
-    );
-  };
-}
-```
-
-On a non-anchor host, `link(...)` adds `role="link"`, makes the element keyboard-focusable when
-needed, handles Enter and mouse or modifier-key activation, and reflects a disabled host with
-`aria-disabled`. Prefer an anchor when its markup fits. Use the mixin when making another host act as
-a link is an intentional part of the UI.
-
-Native anchors and forms can also control frame-aware navigation with attributes that correspond to
-the `link(...)` and `navigate(...)` options:
-
-- `data-rmx-target` names the frame to reload.
-- `data-rmx-src` provides the URL to fetch for the mounted named frame selected by `data-rmx-target` while `href` remains the browser's destination.
-- `data-rmx-history="push|replace"` controls how the navigation updates history, including overriding a form's default.
-- `data-rmx-reset-scroll="manual"` preserves the current scroll position.
-- `data-rmx-reset-focus="manual"` disables the browser's automatic focus reset after navigation.
-- `data-rmx-document` opts out of interception and lets the browser perform a full-document navigation.
-
-Use `resetScroll: "manual"` or `resetFocus: "manual"` for the same behavior in `link(...)` and
-`navigate(...)`. Both default to `"after-transition"`.
-
-The top frame follows the browser URL. If `data-rmx-target` is omitted, an intercepted navigation
-reloads the top frame from the link or form destination. Remix reconciles the new page into the
-current document, so a client entry that the new page renders in the same place keeps its local
-state while receiving the new server props. If a server
-render shows a section collapsed but the user expanded it in a client entry, it stays expanded. If a specified target does not match a
-mounted frame, the browser performs a document navigation. Native form navigation preserves its
-method, body, files, and submitter overrides. Back and forward traversal reloads the destination
-document instead of reconciling stale frame content.
-
-A supplied `data-rmx-src` must be a valid same-origin URL regardless of the target. Invalid or
-cross-origin values disable interception and leave the navigation to the browser. These rules also
-apply to the `src` and `target` options of `link(...)` and `navigate(...)`.
-
-These attributes are most useful with [named frames](/streaming-ui-with-frames/#frames-and-partial-server-rendered-ui),
-and a form can [navigate a frame](/streaming-ui-with-frames/#navigate-a-frame-with-a-form) directly
-through the frame resolver.
-
-## Prefetch links before navigation
-
-You can opt into link prefetching to speed up client-side navigations with the `data-rmx-prefetch="intent|viewport"` attribute. Remix loads the destination HTML to discover stylesheets, module preloads, and declared script,
-image, and font preloads without running the destination's code. Navigation reuses matching fresh HTML and asset
-responses from the browser HTTP cache.
-
-Use `intent` to prefetch on hover, focus, or pointer press. Or use the more aggressive `viewport`
-value to prefetch links when they enter the viewport, including links already visible
-on initial load.
-
-```tsx
-<a href={routes.albums.show.href({ albumId: handle.props.albumId })} data-rmx-prefetch="intent">
-  {handle.props.title}
-</a>
-```
-
-If you need to prefetch imperatively based on custom logic, you can use the `prefetch` API:
-
-```ts
-import { prefetch } from "remix/component";
-
-import { routes } from "../routes.ts";
-
-prefetch(routes.albums.show.href({ albumId: "thriller" }));
-```
-
-Only prefetch links whose GET requests are safe to make speculatively. See the [prefetching reference](../src/component/README.md#prefetching) for more information.
-
-## Enhancing forms with fetch and navigation
-
-Once [`run()`](#browser-entry-with-run) boots the runtime, Remix already submits forms as
-[frame navigations](/streaming-ui-with-frames/#navigate-a-frame-with-a-form) without a full page
-reload. Write your own submit handler when you need behavior that frame navigation doesn't provide, such as handling
-an error response inside the component.
-
-You can do that without adding a second mutation API. The submit handler sends the form's existing
-action, method, and `FormData`, then follows the action's redirect:
-
-```tsx filename=app/actions/albums/edit/public/album-edit-form.tsx
-import { clientEntry, navigate, on } from "remix/component";
-import type { Handle } from "remix/component";
-
-import { routes } from "../../../../routes.ts";
-
-interface Album {
-  artist: string;
-  id: string;
-  title: string;
-  year: number;
-}
-
-export const AlbumEditForm = clientEntry(
-  import.meta.url,
-  function AlbumEditForm(handle: Handle<{ album: Album }>) {
-    let error: string | undefined;
-    let pending = false;
-
-    return () => {
-      let { album } = handle.props;
-
-      return (
-        <form
-          action={routes.albums.edit.action.href({ albumId: album.id })}
-          method="post"
-          mix={on("submit", async (event, signal) => {
-            let form = event.currentTarget;
-            event.preventDefault();
-            error = undefined;
-            pending = true;
-            handle.update();
-
-            try {
-              let response = await fetch(form.action, {
-                body: new FormData(form),
-                method: form.method,
-                signal,
-              });
-
-              if (signal.aborted) return;
-              if (!response.ok) {
-                error = await response.text();
-                if (signal.aborted) return;
-                pending = false;
-                handle.update();
-                return;
-              }
-
-              await navigate(response.url, { history: "replace" });
-            } catch (caught) {
-              if (signal.aborted) return;
-              error = caught instanceof Error ? caught.message : "Unable to save album";
-              pending = false;
-              handle.update();
-            }
-          })}
-        >
-          <label>
-            Title
-            <input defaultValue={album.title} name="title" required />
-          </label>
-          <label>
-            Artist
-            <input defaultValue={album.artist} name="artist" required />
-          </label>
-          <label>
-            Year
-            <input defaultValue={album.year} name="year" required type="number" />
-          </label>
-          <button disabled={pending} type="submit">
-            {pending ? "Saving…" : "Save album"}
-          </button>
-          {error ? <p role="alert">{error}</p> : null}
-        </form>
-      );
-    };
-  },
-);
-```
-
-The server action is the same one the plain form posts to. A non-enhanced submission still receives its redirect or
-error response. The enhanced path consumes that response, shows an error locally when it is not
-successful, and follows the controller's redirect URL with `navigate(...)`.
-
-Choose the synchronization boundary that matches the UI:
-
-- Submit the existing form normally when a document navigation is the right result.
-- Intercept it with `fetch()` when the page needs pending or inline error UI before navigating.
-- Send JSON when a browser-side model owns the data and no server-rendered region needs to change.
-- Poll a small JSON endpoint when data changes independently of the current page.
-
-A mutation can also
-[reload one route-owned frame](/streaming-ui-with-frames/#coordinating-forms-fetches-frame-reloads-and-navigation)
-without navigating the whole document.
-
-## Pending and optimistic UI {#optimistic-ui}
-
-When a component sends the request itself, keep a `pending` flag in setup scope when the render
-output reads it. Set it in the submit handler before the request and clear it when the request
-settles, as in the [enhanced album form](#enhancing-forms-with-fetch-and-navigation). That is enough
-for disabled controls, pending labels, progress indicators, and duplicate-submission prevention.
-
-For forms Remix handles as [frame navigations](#client-navigation), use
-[`on('rmx:navigation', handler)`](../src/component/README.md#following-a-form-submission) to follow a button's or form's own
-submissions. The event carries the submitted `formData`. Its `finished` promise resolves with an
-`AbortSignal` after rendering and navigation complete, including redirects, and rejects on failure.
-Cancellation resolves with an aborted signal.
-[Add pending feedback](/forms-and-mutations/#add-pending-feedback) shows how to use it for a save button.
-
-Optimistic UI renders the expected result before the request completes. A hydrated form can render
-what it just submitted, and let the response replace it:
-
-```tsx filename=app/actions/albums/public/favorite-form.tsx
-import { clientEntry, on } from "remix/component";
-import type { Handle } from "remix/component";
-
-export const FavoriteForm = clientEntry(
-  import.meta.url,
-  function FavoriteForm(handle: Handle<{ action: string; favorite: boolean }>) {
-    let submitted: boolean | undefined;
-    let failed = false;
-
-    return () => {
-      let favorite = submitted ?? handle.props.favorite;
-      return (
-        <form
-          method="post"
-          action={handle.props.action}
-          mix={on("rmx:navigation", async (event, signal) => {
-            submitted = event.formData?.get("favorite") === "true";
-            failed = false;
-            handle.update();
-            try {
-              await event.finished;
-            } catch {
-              if (!signal.aborted) failed = true;
-            }
-            if (signal.aborted) return;
-            submitted = undefined;
-            handle.update();
-          })}
-        >
-          <input type="hidden" name="favorite" value={String(!favorite)} />
-          <button type="submit" aria-pressed={favorite ? "true" : "false"}>
-            Favorite
-          </button>
-          <span role="status">{failed ? "Couldn’t save. Try again." : ""}</span>
-        </form>
-      );
-    };
-  },
-);
-```
-
-Optimistic state works best for reversible, predictable changes such as toggles, reordering, and
-adding a known item. Wait for the response when the server chooses the final value, performs a
-destructive operation, or can reject the request in ways the user must resolve first. When a
-browser-side model owns the data, put the optimistic operation and its recovery policy in that
-model, and keep UI concerns such as a pending label, open menu, or focused control in the component.
-If an optimistic request fails, restore the previous state or adopt the server response, and render
-the resulting error or retry control.
-
 ## When to create a custom event mixin {#creating-custom-mixins}
 
 Most application code should use `on(...)` with native events. Create an event mixin when several
@@ -1153,3 +850,33 @@ Consume the semantic event with `on(...)` like any other DOM event:
 Namespace custom event names to avoid collisions, and keep one-off behavior in the component that
 uses it. The [`remix/component` mixins reference](../src/component/README.md#mixins) covers the full
 mixin API.
+
+## Mount client-only UI with createRoot {#client-only-roots}
+
+Use `createRoot(container)` when there is no server-rendered component to hydrate, such as an
+imperative widget mounted into a container created by another application.
+
+```tsx filename=app/actions/public/support-widget.tsx
+import { createRoot } from "remix/component";
+import type { Handle } from "remix/component";
+
+function SupportWidget(_handle: Handle) {
+  return () => <a href="/support">Contact support</a>;
+}
+
+let container = document.getElementById("support-widget");
+
+if (container) {
+  let root = createRoot(container);
+  root.render(<SupportWidget />);
+
+  window.addEventListener("pagehide", () => root.dispose(), { once: true });
+}
+```
+
+The root owns that container. `root.render(node)` schedules a tree, `root.flush()` applies pending
+work synchronously, and `root.dispose()` removes the tree and runs cleanup. Normal page UI should
+start on the server and use `clientEntry(...)`. Otherwise users wait for JavaScript before they see
+content the server could have rendered.
+
+For client-side link and form navigation, prefetching, and optimistic UI, continue to [Navigation](/navigation/).
