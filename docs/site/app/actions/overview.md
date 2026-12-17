@@ -54,7 +54,7 @@ Guides: [Auth, Sessions, and Security](/auth-sessions-security/). API: [`auth`](
 
 Serve static files, accept bounded uploads and store files on disk, in memory or in S3. Compile TypeScript, JavaScript and CSS on demand and serve them as native browser modules, with hot reloading in development.
 
-Guides: [Files and Assets](/files-and-assets/). API: [`assets`](/api/assets/), [`file-storage`](/api/file-storage/) and [`form-data-parser`](/api/form-data-parser/).
+Guides: [Assets](/assets/) and [Files and Uploads](/files-and-uploads/). API: [`assets`](/api/assets/), [`file-storage`](/api/file-storage/) and [`form-data-parser`](/api/form-data-parser/).
 
 ### Components
 

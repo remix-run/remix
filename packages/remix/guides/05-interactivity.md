@@ -93,7 +93,7 @@ The returned app runtime has three lifecycle methods:
 - `app.dispose()` removes the runtime's components and listeners.
 
 > [!NOTE]
-> **Supporting browsers without multiple import maps:** Remix adds additional [import maps](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script/type/importmap) as [client entries and frames load](/files-and-assets/#load-browser-scripts). To support browsers that only allow one import map per page, swap `import(moduleUrl)` for [`remix/multiple-import-maps-polyfill`](../src/multiple-import-maps-polyfill/README.md) and pass `processClientEntryPreloads`.
+> **Supporting browsers without multiple import maps:** Remix adds additional [import maps](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script/type/importmap) as [client entries and frames load](../src/assets/README.md#load-browser-scripts). To support browsers that only allow one import map per page, swap `import(moduleUrl)` for [`remix/multiple-import-maps-polyfill`](../src/multiple-import-maps-polyfill/README.md) and pass `processClientEntryPreloads`.
 
 ```ts filename=app/actions/public/entry.ts lines=[1-5,10,17-22]
 import {

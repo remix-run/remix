@@ -169,7 +169,7 @@ prefetch(routes.albums.show.href({ albumId: "thriller" }));
 
 Remix does not ship a proprietary client prefetch cache. Reuse is driven by standard HTTP caching:
 
-- **Assets served through `remix/assets`** use the caching and [fingerprinting settings](/files-and-assets/#production-asset-settings) configured on your asset server.
+- **Assets served through `remix/assets`** use the caching and [fingerprinting settings](/assets/#production-asset-settings) configured on your asset server.
 - **Destination HTML** is only reused on click when the route response sends a `Cache-Control` header that allows the browser to keep it fresh. Without `Cache-Control`, discovered sub-assets still cache, but clicking the link fetches the HTML again.
 
 Leave mutation-heavy or user-specific pages such as carts and checkouts uncached, and use `Vary: Cookie` (or short freshness windows) when shared chrome like a header badge can change after a mutation.
