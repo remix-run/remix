@@ -273,6 +273,7 @@ type SupervisorState =
   | {
       status: 'crashed'
       error?: Error
+      errorEvent: HmrEventPayload
       exitCode: number | null
       signal: NodeJS.Signals | null
     }
@@ -312,7 +313,11 @@ export function createHmrSupervisor(options: {
 } {
   let browserHmrEventChannel: BrowserHmrEventChannel | null =
     options.browserHmrChannel?.mode === 'fetch'
-      ? createBrowserHmrFetchChannel(options.browserHmrChannel, waitForRecoveryReady)
+      ? createBrowserHmrFetchChannel(
+          options.browserHmrChannel,
+          waitForRecoveryReady,
+          getCurrentServerError,
+        )
       : null
   let browserHmrEventChannelPromise: Promise<BrowserHmrEventChannel | null> | undefined =
     browserHmrEventChannel ? Promise.resolve(browserHmrEventChannel) : undefined
@@ -430,15 +435,20 @@ export function createHmrSupervisor(options: {
           failedLoadDirectories.clear()
           syncWatchedDirectories()
         }
-        let crashedState = {
-          status: 'crashed' as const,
+        let exitedError = createServerExitedError({
           error: lastChildError,
           exitCode: code,
           signal,
+        })
+        let errorEvent = formatServerErrorEvent(exitedError, options.cwd)
+        state = {
+          status: 'crashed',
+          error: lastChildError,
+          errorEvent,
+          exitCode: code,
+          signal,
         }
-        state = crashedState
-        let exitedError = createServerExitedError(crashedState)
-        browserHmrEventChannel?.send(formatServerErrorEvent(exitedError, options.cwd))
+        browserHmrEventChannel?.send(errorEvent)
         for (let waiter of [...readyWaiters]) {
           if (waiter.rejectOnCrash) waiter.reject(exitedError)
         }
@@ -1029,12 +1039,17 @@ export function createHmrSupervisor(options: {
     browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(
       serverOptions,
       waitForRecoveryReady,
+      getCurrentServerError,
     ).then((channel) => {
       browserHmrEventChannel = channel
       return channel
     })
 
     return browserHmrEventChannelPromise
+  }
+
+  function getCurrentServerError(): HmrEventPayload | undefined {
+    return state.status === 'crashed' ? state.errorEvent : undefined
   }
 
   async function waitForRecoveryReady(signal: AbortSignal): Promise<boolean> {
@@ -1258,7 +1273,10 @@ const browserHmrEventHeaders = {
   'X-Accel-Buffering': 'no',
 } as const
 
-function createBrowserHmrEventHub(waitForReady?: (signal: AbortSignal) => Promise<boolean>) {
+function createBrowserHmrEventHub(
+  waitForReady?: (signal: AbortSignal) => Promise<boolean>,
+  getCurrentServerError?: () => HmrEventPayload | undefined,
+) {
   let clients = new Set<HmrEventClient>()
   let closed = false
 
@@ -1311,6 +1329,17 @@ function createBrowserHmrEventHub(waitForReady?: (signal: AbortSignal) => Promis
         disconnect()
       }
 
+      if (active && !connectOptions?.recovery) {
+        let currentError = getCurrentServerError?.()
+        if (currentError) {
+          try {
+            client.send(currentError)
+          } catch {
+            disconnect()
+          }
+        }
+      }
+
       if (active && connectOptions?.recovery && waitForReady) {
         recoveryController = new AbortController()
         let { signal } = recoveryController
@@ -1352,10 +1381,11 @@ function createBrowserHmrEventHub(waitForReady?: (signal: AbortSignal) => Promis
 export function createBrowserHmrFetchChannel(
   options: { pathname?: string; publicUrl?: string } = {},
   waitForReady?: (signal: AbortSignal) => Promise<boolean>,
+  getCurrentServerError?: () => HmrEventPayload | undefined,
 ): BrowserHmrEventChannel & { fetch(request: Request): Response | null } {
   let pathname = options.pathname ?? defaultBrowserHmrFetchPathname
   let url = options.publicUrl ?? pathname
-  let hub = createBrowserHmrEventHub(waitForReady)
+  let hub = createBrowserHmrEventHub(waitForReady, getCurrentServerError)
   let encoder = new TextEncoder()
 
   return {
@@ -1442,11 +1472,12 @@ export function createBrowserHmrFetchChannel(
 export async function createBrowserHmrEventChannel(
   options: Extract<BrowserHmrChannelOptions, { mode?: 'server' }>,
   waitForReady?: (signal: AbortSignal) => Promise<boolean>,
+  getCurrentServerError?: () => HmrEventPayload | undefined,
 ): Promise<Omit<BrowserHmrEventChannel, 'close'> & { close(): Promise<void> }> {
   let host = options.host ?? '127.0.0.1'
   let pathname = options.pathname ?? defaultBrowserHmrPathname
   let port = options.port ?? 0
-  let hub = createBrowserHmrEventHub(waitForReady)
+  let hub = createBrowserHmrEventHub(waitForReady, getCurrentServerError)
   let server: Server
 
   server = createServer((request, response) => {

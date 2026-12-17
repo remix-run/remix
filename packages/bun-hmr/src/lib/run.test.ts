@@ -2887,6 +2887,20 @@ describe('bun-hmr', () => {
       let url = supervisor.getBrowserHmrUrl()
       assert.equal(url, '/__hmr')
       assert.ok(supervisor.fetch)
+      let lateOverlayResponse = supervisor.fetch(new Request(`http://127.0.0.1${url}`))
+      assert.ok(lateOverlayResponse)
+      let lateOverlayReader = readHmrResponseEvents(lateOverlayResponse)
+      try {
+        let replayed = await lateOverlayReader.read()
+        assert.equal(replayed.type, 'server:error')
+        assert.equal(replayed.exitCode, 1)
+        assert.equal(
+          (replayed.error as { message?: string } | undefined)?.message,
+          'broken startup',
+        )
+      } finally {
+        await lateOverlayReader.close()
+      }
       let response = supervisor.fetch(new Request(`http://127.0.0.1${url}?recovery=`))
       assert.ok(response)
       let reader = readHmrResponseEvents(response)
