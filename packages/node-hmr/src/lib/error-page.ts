@@ -382,7 +382,8 @@ export function createServerExitedResponse(
       ? `<script>
     let events = new EventSource(${JSON.stringify(recover).replaceAll('<', '\\u003c')})
     events.onmessage = (event) => {
-      if (JSON.parse(event.data).type !== 'server:ready') return
+      let { type } = JSON.parse(event.data)
+      if (type !== 'server:ready' && type !== 'server:error') return
       events.close()
       location.reload()
     }

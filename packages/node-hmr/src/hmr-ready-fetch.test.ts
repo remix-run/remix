@@ -54,6 +54,7 @@ describe('createHmrReadyFetch', () => {
     assert.match(html, /The development server stopped/)
     assert.match(html, /Check your terminal for error details\./)
     assert.match(html, /new EventSource\("http:\/\/127\.0\.0\.1:1234\/events\?recovery="\)/)
+    assert.match(html, /type !== 'server:ready' && type !== 'server:error'/)
 
     let rootCause = new Error('ENOENT: missing sqlite.db')
     rootCause.stack = 'Error: ENOENT: missing sqlite.db\n    at openDb (db.ts:1:1)'
