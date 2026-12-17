@@ -62,6 +62,7 @@ try {
     hmrProxyFetch = createHmrReadyFetch(
       hmrRunner,
       createFetchProxy(`http://127.0.0.1:${appPort}`, { xForwardedHeaders: true }),
+      { errorPage: true },
     )
   }
 } catch (error) {

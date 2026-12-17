@@ -847,10 +847,13 @@ let assetServer = createAssetServer({
   hmr: {
     channel: createBrowserHmrChannel,
     moduleImporter: 'remix/multiple-import-maps-polyfill',
+    errorOverlay: true,
   },
   watch: true,
 })
 ```
+
+Set `errorOverlay: true` in `hmr` to show a dismissible error overlay in the browser when a client script or stylesheet fails to compile, an HMR update throws at runtime, or the dev server crashes. The overlay displays the error message, source code frame, and stack trace without discarding page state, and dismisses automatically once the error is fixed.
 
 ### `import.meta.hot`
 

@@ -56,6 +56,7 @@ export const assets = createAssetServer({
     ? {
         channel: () => browserHmrChannel,
         moduleImporter: 'remix/multiple-import-maps-polyfill',
+        errorOverlay: true,
       }
     : undefined,
   scripts: {

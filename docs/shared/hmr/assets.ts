@@ -6,6 +6,7 @@ export const docsAssetHmrOptions =
         hmr: {
           channel: async () => (await import('remix/node-hmr/runtime')).createBrowserHmrChannel(),
           moduleImporter: 'remix/multiple-import-maps-polyfill',
+          errorOverlay: true,
         },
         scriptLoaders: [componentHmr()],
         watch: true,

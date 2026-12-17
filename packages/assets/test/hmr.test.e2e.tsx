@@ -1255,6 +1255,213 @@ describe('asset server HMR', () => {
       }
     },
   )
+
+  it('shows a top-layer error overlay for browser compile, CSS, and runtime HMR errors and clears on recovery', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+    let page = await t.serve(await createHmrTestServer(fixture, { errorOverlay: true }))
+    await navigateToHmrPage(page)
+
+    await page.click('[data-testid="increment"]')
+    await waitForText(page, '[data-testid="count"]', 'Count: 3')
+
+    // Open an app modal <dialog> in the browser top layer to verify the overlay renders above it.
+    await page.evaluate(() => {
+      let dialog = document.createElement('dialog')
+      dialog.id = 'app-top-layer-dialog'
+      dialog.textContent = 'App modal'
+      document.body.appendChild(dialog)
+      dialog.showModal()
+    })
+
+    // 1. Client syntax error shows code frame above the app's modal dialog and clears on fix.
+    await write(fixture.rootDir, 'app/counter.ts', 'export function broken( {\n')
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    let hitTag = await page.evaluate(() => {
+      let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 3)
+      return el?.tagName.toLowerCase()
+    })
+    assert.equal(hitTag, 'remix-hmr-error-overlay')
+
+    let overlayInfo = await page.evaluate(() => {
+      let root = document.querySelector('remix-hmr-error-overlay')?.shadowRoot
+      return {
+        summary: root?.querySelector('.details-summary')?.textContent ?? '',
+        location: root?.querySelector('.details-location')?.textContent ?? '',
+        hasCodeFrame: Boolean(root?.querySelector('.code-frame')),
+      }
+    })
+    assert.match(overlayInfo.summary, /SyntaxError/)
+    assert.match(overlayInfo.location, /counter\.ts:/)
+    assert.equal(overlayInfo.hasCodeFrame, true)
+
+    await page.evaluate(() => {
+      let dialog = document.getElementById('app-top-layer-dialog') as HTMLDialogElement | null
+      dialog?.close()
+      dialog?.remove()
+    })
+
+    // Pressing Escape dismisses the overlay without discarding client state.
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+    await waitForText(page, '[data-testid="count"]', 'Count: 3')
+
+    // 2. Runtime throw during accepted HMR update keeps accept boundary and clears on fix.
+    await write(
+      fixture.rootDir,
+      'app/counter.ts',
+      `${getCounterModuleSource({ buttonText: 'Broken runtime' })}\nthrow new Error('Client runtime boom')\n`,
+    )
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    let runtimeSummary = await page.evaluate(
+      () =>
+        document
+          .querySelector('remix-hmr-error-overlay')
+          ?.shadowRoot?.querySelector('.details-summary')?.textContent ?? '',
+    )
+    assert.equal(runtimeSummary, 'Error: Client runtime boom')
+
+    await write(
+      fixture.rootDir,
+      'app/counter.ts',
+      getCounterModuleSource({ buttonText: 'Recovered runtime' }),
+    )
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+    await waitForText(page, '[data-testid="increment"]', 'Recovered runtime')
+    await waitForText(page, '[data-testid="count"]', 'Count: 3')
+
+    // 3. CSS @import error shows overlay with code frame and clears on fix.
+    await write(fixture.rootDir, 'app/styles.css', '@import "./missing.css";\n')
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    let cssSummary = await page.evaluate(
+      () =>
+        document
+          .querySelector('remix-hmr-error-overlay')
+          ?.shadowRoot?.querySelector('.details-summary')?.textContent ?? '',
+    )
+    assert.match(cssSummary, /missing\.css/)
+
+    await write(fixture.rootDir, 'app/styles.css', '@import "./theme.css";\n')
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+    await waitForText(page, '[data-testid="count"]', 'Count: 3')
+  })
+
+  it(
+    'shows a live error overlay when node-hmr crashes and clears it on recovery',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture({ devProxy: true, errorOverlay: true })
+      let server: NodeHmrTestServer | undefined
+
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+
+        await write(fixture.rootDir, 'server-message.ts', 'export const serverMessage = (\n')
+        await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
+        let serverOverlay = await page.evaluate(() => {
+          let root = document.querySelector('remix-hmr-error-overlay')?.shadowRoot
+          return {
+            summary: root?.querySelector('.details-summary')?.textContent ?? '',
+            location: root?.querySelector('.details-location')?.textContent ?? '',
+            hasCodeFrame: Boolean(root?.querySelector('.code-frame')),
+          }
+        })
+        assert.match(serverOverlay.summary, /SyntaxError/)
+        assert.match(serverOverlay.location, /server-message\.ts:/)
+        assert.equal(serverOverlay.hasCodeFrame, true)
+
+        await write(
+          fixture.rootDir,
+          'server-message.ts',
+          `export const serverMessage = 'Server: recovered'\n`,
+        )
+        await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+        await waitForText(page, '[data-testid="server-message"]', 'Server: recovered')
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
+
+  it('tracks browser and server error overlays independently across concurrent updates', async (t) => {
+    let fixture = await createHmrFixture()
+    t.after(fixture.close)
+    await write(
+      fixture.rootDir,
+      'app/counter.ts',
+      `${getCounterModuleSource({ buttonText: 'Increment' })}\nif (import.meta.hot) { import.meta.hot.on('server:update', () => console.log('test:server-update-handled')) }\n`,
+    )
+    let server = await createHmrTestServer(fixture, { errorOverlay: true })
+    let page = await t.serve(server)
+    await navigateToHmrPage(page)
+
+    let readOverlay = () =>
+      page.evaluate(() => {
+        let host = document.querySelector('remix-hmr-error-overlay')
+        return host
+          ? {
+              source: host.getAttribute('data-remix-hmr-overlay'),
+              summary: host.shadowRoot?.querySelector('.details-summary')?.textContent ?? '',
+            }
+          : null
+      })
+
+    // 1. An unrelated server:update must not dismiss an active browser compile error overlay.
+    await write(fixture.rootDir, 'app/styles.css', '@import "./missing.css";\n')
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+
+    let serverUpdateHandled = waitForConsoleMessage(page, 'test:server-update-handled')
+    server.sendHmrEvent({ type: 'server:update' })
+    await serverUpdateHandled
+    let overlay = await readOverlay()
+    assert.equal(overlay?.source, 'browser')
+    assert.match(overlay?.summary ?? '', /missing\.css/)
+
+    // 2. Clearing a server:error while a browser:error is still active restores the browser overlay.
+    server.sendHmrEvent({
+      type: 'server:error',
+      error: {
+        summary: 'SyntaxError: Server boom',
+        location: 'server.ts:1:1',
+      },
+    })
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
+    overlay = await readOverlay()
+    assert.equal(overlay?.summary, 'SyntaxError: Server boom')
+
+    serverUpdateHandled = waitForConsoleMessage(page, 'test:server-update-handled')
+    server.sendHmrEvent({ type: 'server:update' })
+    await serverUpdateHandled
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    overlay = await readOverlay()
+    assert.match(overlay?.summary ?? '', /missing\.css/)
+
+    // 3. Fixing the browser error while a server:error is active keeps the server overlay visible
+    //    until server:update clears the server error too.
+    server.sendHmrEvent({
+      type: 'server:error',
+      error: {
+        summary: 'SyntaxError: Server boom again',
+      },
+    })
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="server"]')
+
+    let fixedStyleResponse = waitForStylesheetResponse(page, 200)
+    await write(fixture.rootDir, 'app/styles.css', '@import "./theme.css";\n')
+    await fixedStyleResponse
+    overlay = await readOverlay()
+    assert.equal(overlay?.source, 'server')
+    assert.equal(overlay?.summary, 'SyntaxError: Server boom again')
+
+    serverUpdateHandled = waitForConsoleMessage(page, 'test:server-update-handled')
+    server.sendHmrEvent({ type: 'server:update' })
+    await serverUpdateHandled
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
+  })
 })
 
 async function writeServerMessage(
@@ -1360,6 +1567,7 @@ type HmrTestServer = {
   close(): Promise<void>
   getScriptEntry(filePath: string): ReturnType<AssetServer['getScriptEntry']>
   restartAssets(): Promise<void>
+  sendHmrEvent(payload: HmrPayload): void
   startAssets(): Promise<void>
   stopAssets(): Promise<void>
   waitForBrowserUpdate(pathname: string): Promise<void>
@@ -1935,6 +2143,7 @@ function getBrowserInvalidationMessageSource(
 async function createNodeHmrFixture(
   options: {
     devProxy?: boolean
+    errorOverlay?: boolean
     gateUrl?: string
   } = {},
 ): Promise<NodeHmrFixture> {
@@ -2100,7 +2309,7 @@ function getNodeHmrProxyDevSource(): string {
 
 function getNodeHmrServerSource(
   rootDir: string,
-  options: { gateUrl?: string; title?: string } = {},
+  options: { errorOverlay?: boolean; gateUrl?: string; title?: string } = {},
 ): string {
   let appDir = path.relative(workspaceDir, path.join(rootDir, 'app'))
 
@@ -2121,7 +2330,9 @@ function getNodeHmrServerSource(
     '  mounts: {',
     `    app: ${JSON.stringify(appDir)},`,
     '  },',
-    '  hmr: createBrowserHmrChannel,',
+    options.errorOverlay
+      ? '  hmr: { channel: createBrowserHmrChannel, errorOverlay: true },'
+      : '  hmr: createBrowserHmrChannel,',
     '  onError(error) {',
     '    console.error(error)',
     '  },',
@@ -2277,7 +2488,10 @@ async function writeWorkspacePackageLinks(rootDir: string, packageNames: string[
   )
 }
 
-async function createHmrTestServer(fixture: HmrFixture): Promise<HmrTestServer> {
+async function createHmrTestServer(
+  fixture: HmrFixture,
+  options: { errorOverlay?: boolean } = {},
+): Promise<HmrTestServer> {
   let appDir = path.relative(workspaceDir, path.join(fixture.rootDir, 'app'))
   let hmrEventStream: ReturnType<typeof createTestHmrEventStream> | undefined
   let browserHmrFileEventHandlers = new Set<BrowserHmrFileEventHandler>()
@@ -2310,6 +2524,7 @@ async function createHmrTestServer(fixture: HmrFixture): Promise<HmrTestServer> 
           url: '/hmr/events',
         }),
         moduleImporter: './packages/multiple-import-maps-polyfill/src/index.ts',
+        ...(options.errorOverlay ? { errorOverlay: true } : undefined),
       },
       onError() {},
       rootDir: workspaceDir,
@@ -2369,6 +2584,9 @@ async function createHmrTestServer(fixture: HmrFixture): Promise<HmrTestServer> 
     async restartAssets() {
       await stopAssets()
       await startAssets()
+    },
+    sendHmrEvent(payload) {
+      hmrEventStream?.send(payload)
     },
     startAssets,
     stopAssets,

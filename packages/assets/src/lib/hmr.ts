@@ -1,14 +1,58 @@
+import { readFileSync, statSync } from 'node:fs'
+import * as path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+import { isAssetServerCompilationError } from './compilation-error.ts'
+
+/** Structured error payload displayed in the live browser HMR error overlay. */
+export interface HmrOverlayError {
+  /** Optional source code lines surrounding the error location. */
+  codeFrame?: Array<{
+    caret?: string
+    code: string
+    highlighted: boolean
+    lineNumber: number
+  }>
+  /** Fallback diagnostic text when neither a code frame nor stack frames are available. */
+  details?: string
+  /** Optional error code label such as `HTTP ERROR 503 · EXIT CODE 1`. */
+  errorCode?: string
+  /** Optional workspace-relative file location (`file:line:column`). */
+  location?: string
+  /** Optional cleaned stack frames. */
+  stackFrames?: Array<{
+    dim: boolean
+    text: string
+  }>
+  /** Short error headline, such as `SyntaxError: Expected '}' but found 'EOF'`. */
+  summary: string
+}
+
 /**
  * Messages consumed by the browser HMR client.
  *
  * Server runtimes use `server:update` to request reconciliation with freshly rendered server
- * output. Asset tooling uses `browser:update` for updates accepted by JavaScript or CSS boundaries,
- * and falls back to `browser:reload` when the page must reload.
+ * output and `server:error` when the child server exits unexpectedly. Asset tooling uses
+ * `browser:update` for updates accepted by JavaScript or CSS boundaries, `browser:error` when
+ * client compilation fails, and falls back to `browser:reload` when the page must reload.
  */
 export type HmrPayload =
   | {
       /** Indicates that server-rendered output may have changed. */
       type: 'server:update'
+    }
+  | {
+      /** Structured error details from a crashed server child process. */
+      error: HmrOverlayError
+      /** Indicates that the supervised server exited unexpectedly. */
+      type: 'server:error'
+    }
+  | {
+      /** Structured compilation error details from the asset pipeline. */
+      error: HmrOverlayError
+      /** Indicates that a browser asset failed to compile during HMR. */
+      type: 'browser:error'
     }
   | {
       /** JavaScript and CSS modules that the browser should update. */
@@ -43,8 +87,372 @@ export type HmrPayload =
       type: 'browser:reload'
     }
 
+const maxCodeFrameFileBytes = 2 * 1024 * 1024
+const maxDisplayLineLength = 120
+const codeFrameContextLines = 3
+const ansiEscapeRE = new RegExp(
+  `${String.fromCharCode(27)}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${String.fromCharCode(7)}]*(?:${String.fromCharCode(7)}|${String.fromCharCode(27)}\\\\))`,
+  'g',
+)
+const oxcLocationRE = /,-\[(.+):(\d+):(\d+)\]/
+const stackFrameWithParensRE = /^(\s*at\s+.+?\s+\()(.+):(\d+):(\d+)(\))\s*$/
+const stackFrameBareRE = /^(\s*at\s+)(.+):(\d+):(\d+)\s*$/
+
+export function formatAssetErrorPayload(
+  error: unknown,
+  rootDir: string,
+  fallbackFilePath?: string,
+): HmrOverlayError {
+  let displayRoot = getDisplayRoot(rootDir, fallbackFilePath)
+  let isCompilationError = isAssetServerCompilationError(error)
+  let cause =
+    isAssetServerCompilationError(error) && error.cause !== undefined ? error.cause : error
+
+  if (isLightningCssError(cause)) {
+    let file =
+      typeof cause.fileName === 'string' && path.isAbsolute(cause.fileName)
+        ? cause.fileName
+        : fallbackFilePath
+    let line = cause.loc?.line
+    let column = cause.loc?.column
+    let location =
+      file && typeof line === 'number' && line > 0
+        ? { file, line, column: typeof column === 'number' && column > 0 ? column : undefined }
+        : undefined
+    let summary = stripAnsi(`CSSSyntaxError: ${cause.message}`).trim()
+    let codeFrame = location ? buildCodeFrame(location) : undefined
+    return {
+      summary,
+      ...(location ? { location: formatDisplayLocation(location, displayRoot) } : undefined),
+      ...(codeFrame ? { codeFrame } : undefined),
+    }
+  }
+
+  // Handle structured compilation errors (unresolved imports, disallowed files, etc.) without
+  // leaking internal asset-server stack frames or showing compilation-error.ts as user code.
+  if (isAssetServerCompilationError(error) && (!error.cause || !(error.cause instanceof Error))) {
+    let summary = shortenPathsInMessage(stripAnsi(error.message).trim(), displayRoot, rootDir)
+    let file = extractFileFromCompilationMessage(error.message) ?? fallbackFilePath
+    let location = file ? findSpecifierLocationInFile(file, error.message) : undefined
+    let codeFrame = location ? buildCodeFrame(location) : undefined
+    let displayLocation = location
+      ? formatDisplayLocation(location, displayRoot)
+      : file
+        ? formatDisplayPath(file, displayRoot)
+        : undefined
+    return {
+      summary,
+      ...(displayLocation ? { location: displayLocation } : undefined),
+      ...(codeFrame ? { codeFrame } : undefined),
+    }
+  }
+
+  let primaryError = cause instanceof Error ? cause : error instanceof Error ? error : undefined
+  let summary = primaryError
+    ? stripAnsi(
+        primaryError.message ? `${primaryError.name}: ${primaryError.message}` : primaryError.name,
+      ).trim()
+    : stripAnsi(String(error)).trim() || 'Build error'
+
+  let rawStack = primaryError?.stack ? stripAnsi(primaryError.stack).replace(/^\n+|\s+$/g, '') : ''
+  let location = extractSourceLocation(rawStack)
+  let codeFrame = location ? buildCodeFrame(location) : undefined
+  let stackFrames = isCompilationError ? [] : extractStackFrames(rawStack, displayRoot)
+  let displayLocation = location
+    ? formatDisplayLocation(location, displayRoot)
+    : fallbackFilePath
+      ? formatDisplayPath(fallbackFilePath, displayRoot)
+      : undefined
+
+  let details: string | undefined
+  if (!codeFrame && stackFrames.length === 0 && rawStack && rawStack !== summary) {
+    let lines = rawStack.split('\n')
+    if (lines[0]?.trim() === summary) lines.shift()
+    else if (lines.at(-1)?.trim() === summary) lines.pop()
+    let cleaned = lines.join('\n').replace(/^\n+|\s+$/g, '')
+    if (cleaned) details = cleaned
+  }
+
+  return {
+    summary,
+    ...(displayLocation ? { location: displayLocation } : undefined),
+    ...(codeFrame ? { codeFrame } : undefined),
+    ...(stackFrames.length > 0 ? { stackFrames } : undefined),
+    ...(details ? { details } : undefined),
+  }
+}
+
+function getDisplayRoot(rootDir: string, filePath?: string): string {
+  let cwd = process.cwd()
+  if (filePath) {
+    let relFromCwd = path.relative(cwd, filePath)
+    if (relFromCwd && !relFromCwd.startsWith('..') && !path.isAbsolute(relFromCwd)) {
+      return cwd
+    }
+  }
+  return rootDir
+}
+
+function shortenPathsInMessage(message: string, displayRoot: string, rootDir: string): string {
+  let prefixes = [...new Set([displayRoot, rootDir])]
+    .map((dir) => dir.replaceAll('\\', '/').replace(/\/+$/, '') + '/')
+    .sort((a, b) => b.length - a.length)
+  let result = message.replaceAll('\\', '/')
+  for (let prefix of prefixes) {
+    result = result.replaceAll(prefix, '')
+  }
+  return result
+}
+
+function extractFileFromCompilationMessage(message: string): string | undefined {
+  let inMatch = /\bin\s+((?:[a-zA-Z]:\\|\/)[^\s,;:"']+)/.exec(message)
+  if (inMatch && inMatch[1]) return inMatch[1].replace(/\.+$/, '')
+  return undefined
+}
+
+function findSpecifierLocationInFile(
+  file: string,
+  message: string,
+): { column?: number; file: string; line: number } | undefined {
+  let specifierMatch = /"([^"]+)"/.exec(message)
+  if (!specifierMatch || !specifierMatch[1]) return undefined
+  let specifier = specifierMatch[1]
+
+  let source: string
+  try {
+    let stats = statSync(file)
+    if (!stats.isFile() || stats.size > maxCodeFrameFileBytes) return undefined
+    source = readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+
+  let lines = source.split(/\r?\n/)
+  for (let index = 0; index < lines.length; index++) {
+    let col = lines[index]!.indexOf(specifier)
+    if (col !== -1) {
+      return { file, line: index + 1, column: col + 1 }
+    }
+  }
+  return undefined
+}
+
+function isLightningCssError(value: unknown): value is {
+  fileName?: string
+  loc?: { column?: number; line?: number }
+  message: string
+} {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'loc' in value &&
+    typeof value.loc === 'object' &&
+    value.loc !== null &&
+    'line' in value.loc &&
+    typeof value.loc.line === 'number' &&
+    'message' in value &&
+    typeof value.message === 'string'
+  )
+}
+
+function extractSourceLocation(stack: string):
+  | {
+      column?: number
+      file: string
+      line: number
+    }
+  | undefined {
+  if (!stack) return undefined
+
+  let oxcMatch = oxcLocationRE.exec(stack)
+  if (oxcMatch) {
+    let file = normalizeSourceFilePath(oxcMatch[1]!)
+    let line = Number.parseInt(oxcMatch[2]!, 10)
+    let column = Number.parseInt(oxcMatch[3]!, 10)
+    if (file && Number.isFinite(line) && line > 0) {
+      return { file, line, column: Number.isFinite(column) && column > 0 ? column : undefined }
+    }
+  }
+
+  for (let rawLine of stack.split('\n')) {
+    let match = stackFrameWithParensRE.exec(rawLine) ?? stackFrameBareRE.exec(rawLine)
+    if (!match) continue
+    let file = normalizeSourceFilePath(match[2]!)
+    if (!file || file.replaceAll('\\', '/').includes('/node_modules/')) continue
+    let line = Number.parseInt(match[3]!, 10)
+    let column = Number.parseInt(match[4]!, 10)
+    if (Number.isFinite(line) && line > 0) {
+      return { file, line, column: Number.isFinite(column) && column > 0 ? column : undefined }
+    }
+  }
+
+  return undefined
+}
+
+function extractStackFrames(stack: string, rootDir: string): Array<{ dim: boolean; text: string }> {
+  if (!stack) return []
+  let frames: Array<{ dim: boolean; text: string }> = []
+  for (let rawLine of stack.split('\n')) {
+    if (!/^\s*at\s+/.test(rawLine)) continue
+    let match = stackFrameWithParensRE.exec(rawLine)
+    if (match) {
+      let [, prefix, rawFile, line, column, suffix] = match
+      let normalized = normalizeSourceFilePath(rawFile!)
+      let dim = !normalized || normalized.replaceAll('\\', '/').includes('/node_modules/')
+      let displayFile = normalized ? formatDisplayPath(normalized, rootDir) : rawFile!
+      frames.push({ dim, text: `${prefix}${displayFile}:${line}:${column}${suffix}` })
+      continue
+    }
+    let bareMatch = stackFrameBareRE.exec(rawLine)
+    if (bareMatch) {
+      let [, prefix, rawFile, line, column] = bareMatch
+      let normalized = normalizeSourceFilePath(rawFile!)
+      let dim = !normalized || normalized.replaceAll('\\', '/').includes('/node_modules/')
+      let displayFile = normalized ? formatDisplayPath(normalized, rootDir) : rawFile!
+      frames.push({ dim, text: `${prefix}${displayFile}:${line}:${column}` })
+      continue
+    }
+    frames.push({
+      dim:
+        rawLine.includes('node:') ||
+        rawLine.includes('bun:') ||
+        rawLine.includes('/node_modules/') ||
+        rawLine.includes('\\node_modules\\'),
+      text: rawLine,
+    })
+  }
+  return frames
+}
+
+function buildCodeFrame(location: {
+  column?: number
+  file: string
+  line: number
+}): HmrOverlayError['codeFrame'] {
+  let source: string
+  try {
+    let stats = statSync(location.file)
+    if (!stats.isFile() || stats.size > maxCodeFrameFileBytes) return undefined
+    source = readFileSync(location.file, 'utf8')
+  } catch {
+    return undefined
+  }
+
+  let sourceLines = source.split(/\r?\n/)
+  let targetLine = location.line
+  if (targetLine < 1 || targetLine > sourceLines.length + 1) return undefined
+
+  let startLine = Math.max(1, targetLine - codeFrameContextLines)
+  let endLine = Math.min(
+    Math.max(sourceLines.length, targetLine),
+    targetLine + codeFrameContextLines,
+  )
+  let frameLines: NonNullable<HmrOverlayError['codeFrame']> = []
+
+  for (let lineNumber = startLine; lineNumber <= endLine; lineNumber++) {
+    let rawLine = sourceLines[lineNumber - 1] ?? ''
+    let highlighted = lineNumber === targetLine
+    let { code, caretColumn } = formatCodeLine(rawLine, highlighted ? location.column : undefined)
+    let caret =
+      highlighted && caretColumn !== undefined
+        ? `${' '.repeat(Math.max(0, caretColumn - 1))}^`
+        : undefined
+    frameLines.push({ lineNumber, code, highlighted, ...(caret ? { caret } : undefined) })
+  }
+
+  return frameLines
+}
+
+function formatCodeLine(
+  rawLine: string,
+  column: number | undefined,
+): { caretColumn: number | undefined; code: string } {
+  let expanded = ''
+  let expandedColumn: number | undefined
+  let targetCol = column !== undefined && column > 0 ? column : undefined
+
+  for (let index = 0; index < rawLine.length; index++) {
+    if (targetCol !== undefined && index + 1 === targetCol) {
+      expandedColumn = expanded.length + 1
+    }
+    expanded += rawLine[index] === '\t' ? '  ' : rawLine[index]
+  }
+  if (targetCol !== undefined && expandedColumn === undefined) {
+    expandedColumn = expanded.length + 1
+  }
+
+  if (expanded.length <= maxDisplayLineLength) {
+    return { code: expanded, caretColumn: expandedColumn }
+  }
+
+  let focus = expandedColumn !== undefined ? expandedColumn - 1 : 0
+  let half = Math.floor(maxDisplayLineLength / 2)
+  let sliceStart = Math.max(0, focus - half)
+  if (sliceStart + maxDisplayLineLength > expanded.length) {
+    sliceStart = Math.max(0, expanded.length - maxDisplayLineLength)
+  }
+  let hasPrefix = sliceStart > 0
+  let hasSuffix = sliceStart + maxDisplayLineLength < expanded.length
+  let sliceLen = maxDisplayLineLength - (hasPrefix ? 3 : 0) - (hasSuffix ? 3 : 0)
+  let code =
+    (hasPrefix ? '...' : '') +
+    expanded.slice(sliceStart, sliceStart + sliceLen) +
+    (hasSuffix ? '...' : '')
+  let caretColumn =
+    expandedColumn !== undefined ? expandedColumn - sliceStart + (hasPrefix ? 3 : 0) : undefined
+  return { code, caretColumn }
+}
+
+function normalizeSourceFilePath(rawFile: string): string | undefined {
+  let cleaned = rawFile.trim()
+  if (
+    !cleaned ||
+    cleaned.startsWith('node:') ||
+    cleaned.startsWith('bun:') ||
+    cleaned === 'native'
+  ) {
+    return undefined
+  }
+  if (cleaned.startsWith('file://')) {
+    try {
+      let url = new URL(cleaned)
+      url.search = ''
+      url.hash = ''
+      return fileURLToPath(url)
+    } catch {
+      return undefined
+    }
+  }
+  let queryIndex = cleaned.indexOf('?')
+  if (queryIndex !== -1) cleaned = cleaned.slice(0, queryIndex)
+  return path.isAbsolute(cleaned) ? cleaned : undefined
+}
+
+function formatDisplayPath(filePath: string, rootDir: string): string {
+  let rel = path.relative(rootDir, filePath)
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return rel.replaceAll('\\', '/')
+  }
+  return filePath.replaceAll('\\', '/')
+}
+
+function formatDisplayLocation(
+  location: { column?: number; file: string; line: number },
+  rootDir: string,
+): string {
+  let displayFile = formatDisplayPath(location.file, rootDir)
+  return location.column !== undefined
+    ? `${displayFile}:${location.line}:${location.column}`
+    : `${displayFile}:${location.line}`
+}
+
+function stripAnsi(value: string): string {
+  return value.replace(ansiEscapeRE, '')
+}
+
 export function createHmrClientSource(options: {
   dataKey: string
+  errorOverlay?: boolean
   eventPathname: string
   moduleImporter: string | null
 }): string {
@@ -165,6 +573,17 @@ events.onmessage = (event) => {
   if (payload.type === 'browser:update') {
     let update = payload.data?.[${JSON.stringify(options.dataKey)}]
     if (!update) return
+    ${
+      options.errorOverlay
+        ? `if (update.type === 'browser:error') {
+      browserUpdatePromise = browserUpdatePromise.then(() => {
+        if (pageReloadTimer !== undefined) return
+        showErrorOverlay('browser', update.error)
+      })
+      return
+    }`
+        : `if (update.type === 'browser:error') return`
+    }
     browserUpdatePromise = browserUpdatePromise
       .then(() => {
         if (pageReloadTimer !== undefined) return
@@ -172,6 +591,7 @@ events.onmessage = (event) => {
       })
       .catch((error) => {
         console.error('[remix] HMR update failed', error)
+        ${options.errorOverlay ? `showErrorOverlay('browser', formatRuntimeHmrError(error))` : ''}
         if (update.updates.some((entry) => entry.type !== 'js')) reloadPage()
       })
     return
@@ -184,15 +604,32 @@ events.onmessage = (event) => {
 
 async function handlePayload(payload) {
   if (payload.type === 'browser:reload') {
+    ${options.errorOverlay ? `clearErrorOverlay()` : ''}
     reloadPage()
     return
   }
 
-  if (payload.type === 'server:update') {
+  ${
+    options.errorOverlay
+      ? `if (payload.type === 'server:error') {
+    showErrorOverlay('server', payload.error)
+    return
+  }
+
+  `
+      : ''
+  }if (payload.type === 'server:update') {
+    ${options.errorOverlay ? `clearErrorOverlay('server')` : ''}
     // A browser update can require a full reload instead of a server-frame refresh.
     await browserUpdatePromise
     if (pageReloadTimer !== undefined) return
+    ${options.errorOverlay ? `let hadFailedJsUpdates = failedJavaScriptUpdates.size > 0` : ''}
     await retryFailedJavaScriptUpdates(payload)
+    ${
+      options.errorOverlay
+        ? `if (hadFailedJsUpdates && failedJavaScriptUpdates.size === 0) clearErrorOverlay('browser')`
+        : ''
+    }
     if (pageReloadTimer !== undefined) return
     await dispatchCustomEvent(payload.type, payload)
     return
@@ -221,6 +658,7 @@ async function handleBrowserUpdate(payload) {
       throw error
     }
   }
+  ${options.errorOverlay ? `if (failedJavaScriptUpdates.size === 0) clearErrorOverlay('browser')` : ''}
 }
 
 async function handleReconnect() {
@@ -287,7 +725,14 @@ async function updateJavaScriptModule(path, acceptedPath, timestamp) {
       await callback(previousContext.data)
     }
 
-    let updatedModule = await __remixImport(withTimestamp(path, timestamp), import.meta.url)
+    let updatedModule
+    try {
+      updatedModule = await __remixImport(withTimestamp(path, timestamp), import.meta.url)
+    } catch (error) {
+      // Restore the previous HMR boundary when the replacement throws before registering accept().
+      if (contexts.get(path) !== previousContext) contexts.set(path, previousContext)
+      throw error
+    }
     previousContext.invalidated = false
     previousContext.updating = true
     try {
@@ -310,7 +755,15 @@ async function updateJavaScriptModule(path, acceptedPath, timestamp) {
     }
   }
 
-  let updatedModule = await __remixImport(withTimestamp(acceptedPath, timestamp), import.meta.url)
+  let updatedModule
+  try {
+    updatedModule = await __remixImport(withTimestamp(acceptedPath, timestamp), import.meta.url)
+  } catch (error) {
+    if (acceptedContext && contexts.get(acceptedPath) !== acceptedContext) {
+      contexts.set(acceptedPath, acceptedContext)
+    }
+    throw error
+  }
   previousContext.invalidated = false
   previousContext.updating = true
   try {
@@ -591,5 +1044,515 @@ function reloadPage() {
     window.location.href = window.location.href
   }, 20)
 }
+${options.errorOverlay ? getErrorOverlayClientSource() : ''}
 `.trimStart()
+}
+
+function getErrorOverlayClientSource(): string {
+  return `
+const overlayTag = 'remix-hmr-error-overlay'
+let activeOverlay = null
+let activeOverlaySource = null
+let activeOverlayErrors = { browser: null, server: null }
+
+function formatRuntimeHmrError(error) {
+  if (error instanceof Error) {
+    let summary = error.message ? error.name + ': ' + error.message : error.name
+    let stackFrames = typeof error.stack === 'string'
+      ? error.stack
+          .split('\\n')
+          .filter((line) => /^\\s*at\\s+/.test(line))
+          .map((text) => ({ dim: text.includes('/node_modules/'), text }))
+      : []
+    return {
+      title: 'Failed to apply HMR update',
+      summary,
+      ...(stackFrames.length > 0 ? { stackFrames } : {}),
+    }
+  }
+  return { title: 'Failed to apply HMR update', summary: String(error || 'HMR update failed') }
+}
+
+function renderOverlay(source, error) {
+  if (typeof document === 'undefined' || !error) return
+  if (activeOverlay) {
+    activeOverlay.remove()
+    activeOverlay = null
+    activeOverlaySource = null
+  }
+  activeOverlaySource = source
+  let overlay = createErrorOverlayElement(source, error)
+  activeOverlay = overlay
+  ;(document.documentElement || document.body).appendChild(overlay)
+  let modal = overlay.shadowRoot && overlay.shadowRoot.querySelector('dialog')
+  if (modal && typeof modal.showModal === 'function') {
+    try {
+      modal.showModal()
+    } catch {
+      // Fall back to fixed viewport positioning when top-layer modal promotion is unavailable.
+    }
+  }
+}
+
+function showErrorOverlay(source, error) {
+  if (!error) return
+  activeOverlayErrors[source] = error
+  renderOverlay(source, error)
+}
+
+function clearErrorOverlay(source) {
+  if (source) {
+    activeOverlayErrors[source] = null
+  } else {
+    activeOverlayErrors.browser = null
+    activeOverlayErrors.server = null
+  }
+  if (!activeOverlay) return
+  if (source && activeOverlaySource !== source) return
+  activeOverlay.remove()
+  activeOverlay = null
+  activeOverlaySource = null
+  let remainingSource = activeOverlayErrors.server
+    ? 'server'
+    : activeOverlayErrors.browser
+      ? 'browser'
+      : null
+  if (remainingSource) {
+    renderOverlay(remainingSource, activeOverlayErrors[remainingSource])
+  }
+}
+
+function createErrorOverlayElement(source, error) {
+  let host = document.createElement(overlayTag)
+  host.setAttribute('data-remix-hmr-overlay', source)
+  let shadow = host.attachShadow({ mode: 'open' })
+
+  let style = document.createElement('style')
+  if (importMapNonce) style.nonce = importMapNonce
+  style.textContent = \`
+    :host {
+      all: initial;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --heading: #202124;
+      --fg: #202124;
+      --text: #5f6368;
+      --dim: #80868b;
+      --surface: #f8f9fa;
+      --surface-header: #f1f3f4;
+      --border: #dadce0;
+      --error: #d93025;
+      --error-bg: rgba(217, 48, 37, 0.08);
+      --file: #1a73e8;
+      --scrim: rgba(32, 33, 36, 0.45);
+      --shadow: 0 12px 32px rgba(60, 64, 67, 0.24), 0 2px 6px rgba(60, 64, 67, 0.14);
+      --close-hover: rgba(60, 64, 67, 0.08);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :host {
+        --bg: #202124;
+        --heading: #e8eaed;
+        --fg: #e8eaed;
+        --text: #9aa0a6;
+        --dim: #7c8187;
+        --surface: #292a2d;
+        --surface-header: #303134;
+        --border: #3c4043;
+        --error: #f28b82;
+        --error-bg: rgba(242, 139, 130, 0.12);
+        --file: #8ab4f8;
+        --scrim: rgba(0, 0, 0, 0.6);
+        --shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+        --close-hover: rgba(232, 234, 237, 0.1);
+      }
+    }
+    * { box-sizing: border-box; }
+    dialog.backdrop {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      margin: 0;
+      border: 0;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 6vh 24px 32px;
+      background: var(--scrim);
+      backdrop-filter: blur(2px);
+      overflow-y: auto;
+    }
+    dialog.backdrop::backdrop {
+      background: transparent;
+    }
+    .dialog {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 760px;
+      max-height: calc(100vh - 6vh - 32px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      font-size: 14px;
+      line-height: 22px;
+    }
+    .topbar {
+      flex: none;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 20px 16px;
+    }
+    .topbar-title {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      min-width: 0;
+    }
+    .icon {
+      flex: none;
+      width: 24px;
+      height: 28px;
+      margin-top: 1px;
+      color: var(--text);
+    }
+    .title {
+      margin: 0;
+      color: var(--heading);
+      font-size: 18px;
+      font-weight: 500;
+      line-height: 24px;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--text);
+      font-size: 13px;
+      line-height: 18px;
+    }
+    .close {
+      flex: none;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--text);
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .close:hover { background: var(--close-hover); color: var(--heading); }
+    .close:focus-visible { outline: 2px solid var(--file); outline-offset: 2px; }
+    .body {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 0 20px 18px;
+      overflow-y: auto;
+    }
+    .details {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .details-header {
+      padding: 12px 16px;
+      background: var(--surface-header);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .details-summary {
+      font-weight: 600;
+      color: var(--error);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .details-location {
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--file);
+      overflow-wrap: anywhere;
+    }
+    .code-frame {
+      margin: 0;
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .code-line {
+      display: flex;
+      padding: 0 16px 0 0;
+      min-width: max-content;
+    }
+    .code-line-error {
+      background: var(--error-bg);
+      box-shadow: inset 3px 0 0 var(--error);
+    }
+    .code-gutter {
+      flex: none;
+      min-width: 52px;
+      padding: 0 12px 0 14px;
+      text-align: right;
+      color: var(--dim);
+      user-select: none;
+    }
+    .code-line-error .code-gutter {
+      color: var(--error);
+      font-weight: 600;
+    }
+    .code-text {
+      white-space: pre;
+      color: var(--fg);
+    }
+    .code-caret {
+      white-space: pre;
+      color: var(--error);
+      font-weight: 700;
+    }
+    .stack {
+      margin: 0;
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.6;
+      max-height: 260px;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      white-space: pre;
+    }
+    .stack-frame { color: var(--fg); }
+    .stack-frame-dim { color: var(--dim); }
+    .footer {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px 16px;
+      font-size: 12px;
+      color: var(--text);
+    }
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+    }
+    @media (max-width: 480px) {
+      .backdrop { padding: 16px 12px; }
+      .dialog { max-height: calc(100vh - 32px); }
+      .topbar { padding: 14px 16px 12px; }
+      .body { padding: 0 16px 14px; }
+      .footer { padding: 10px 16px 14px; flex-direction: column; align-items: flex-start; gap: 4px; }
+      .code-frame, .details-header { font-size: 12px; }
+      .code-gutter { min-width: 40px; padding: 0 8px 0 10px; }
+      .stack { font-size: 11.5px; max-height: 200px; }
+    }
+  \`
+  let titleText =
+    error.title ||
+    (source === 'server' ? 'The development server stopped' : 'Failed to compile browser module')
+  shadow.appendChild(style)
+
+  let backdrop = document.createElement('dialog')
+  backdrop.className = 'backdrop'
+  backdrop.setAttribute('aria-label', titleText)
+
+  let dialog = document.createElement('div')
+  dialog.className = 'dialog'
+
+  let topbar = document.createElement('div')
+  topbar.className = 'topbar'
+
+  let topbarTitle = document.createElement('div')
+  topbarTitle.className = 'topbar-title'
+
+  let iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  iconSvg.setAttribute('class', 'icon')
+  iconSvg.setAttribute('viewBox', '0 0 44 52')
+  iconSvg.setAttribute('fill', 'none')
+  iconSvg.setAttribute('aria-hidden', 'true')
+  let iconPage = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  iconPage.setAttribute('d', 'M0 0h30l14 14v38H0V0Zm3 3v46h38V17H27V3H3Zm27 0v11h11L30 3Z')
+  iconPage.setAttribute('fill', 'currentColor')
+  let eyeL = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+  eyeL.setAttribute('x', '12'); eyeL.setAttribute('y', '21'); eyeL.setAttribute('width', '3'); eyeL.setAttribute('height', '5'); eyeL.setAttribute('fill', 'currentColor')
+  let eyeR = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+  eyeR.setAttribute('x', '29'); eyeR.setAttribute('y', '21'); eyeR.setAttribute('width', '3'); eyeR.setAttribute('height', '5'); eyeR.setAttribute('fill', 'currentColor')
+  let frown = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  frown.setAttribute('d', 'M12 37h3v-3h14v3h3v-5h-3v-2H15v2h-3v5Z')
+  frown.setAttribute('fill', 'currentColor')
+  iconSvg.append(iconPage, eyeL, eyeR, frown)
+
+  let headingWrap = document.createElement('div')
+  let title = document.createElement('h1')
+  title.className = 'title'
+  title.textContent = titleText
+  let subtitle = document.createElement('p')
+  subtitle.className = 'subtitle'
+  subtitle.textContent = 'This overlay will dismiss automatically when the error is fixed.'
+  headingWrap.append(title, subtitle)
+  topbarTitle.append(iconSvg, headingWrap)
+
+  let closeButton = document.createElement('button')
+  closeButton.type = 'button'
+  closeButton.className = 'close'
+  closeButton.setAttribute('aria-label', 'Dismiss error overlay')
+  closeButton.textContent = '\\u00d7'
+  topbar.append(topbarTitle, closeButton)
+
+  let body = document.createElement('div')
+  body.className = 'body'
+
+  let details = document.createElement('section')
+  details.className = 'details'
+  details.setAttribute('aria-label', 'Error details')
+
+  let header = document.createElement('div')
+  header.className = 'details-header'
+  let summary = document.createElement('div')
+  summary.className = 'details-summary'
+  summary.textContent = error.summary || 'An error occurred'
+  header.appendChild(summary)
+  if (error.location) {
+    let loc = document.createElement('div')
+    loc.className = 'details-location'
+    loc.textContent = error.location
+    header.appendChild(loc)
+  }
+  details.appendChild(header)
+
+  if (Array.isArray(error.codeFrame) && error.codeFrame.length > 0) {
+    let frame = document.createElement('div')
+    frame.className = 'code-frame'
+    let maxDigits = Math.max(...error.codeFrame.map((line) => String(line.lineNumber).length))
+    let gutterWidth = 'calc(' + Math.max(3, maxDigits) + 'ch + 26px)'
+    for (let line of error.codeFrame) {
+      let row = document.createElement('div')
+      row.className = line.highlighted ? 'code-line code-line-error' : 'code-line'
+      let gutter = document.createElement('span')
+      gutter.className = 'code-gutter'
+      gutter.style.minWidth = gutterWidth
+      gutter.textContent = String(line.lineNumber)
+      let text = document.createElement('span')
+      text.className = 'code-text'
+      text.textContent = line.code
+      row.append(gutter, text)
+      frame.appendChild(row)
+      if (line.caret) {
+        let caretRow = document.createElement('div')
+        caretRow.className = 'code-line code-line-error'
+        let caretGutter = document.createElement('span')
+        caretGutter.className = 'code-gutter'
+        caretGutter.style.minWidth = gutterWidth
+        let caretText = document.createElement('span')
+        caretText.className = 'code-caret'
+        caretText.textContent = line.caret
+        caretRow.append(caretGutter, caretText)
+        frame.appendChild(caretRow)
+      }
+    }
+    details.appendChild(frame)
+  }
+
+  if (Array.isArray(error.stackFrames) && error.stackFrames.length > 0) {
+    let stack = document.createElement('pre')
+    stack.className = 'stack'
+    error.stackFrames.forEach((frame, index) => {
+      if (index > 0) stack.appendChild(document.createTextNode('\\n'))
+      let span = document.createElement('span')
+      span.className = frame.dim ? 'stack-frame stack-frame-dim' : 'stack-frame'
+      span.textContent = frame.text
+      stack.appendChild(span)
+    })
+    details.appendChild(stack)
+  } else if (error.details) {
+    let stack = document.createElement('pre')
+    stack.className = 'stack'
+    stack.textContent = error.details
+    details.appendChild(stack)
+  }
+
+  body.appendChild(details)
+
+  let footer = document.createElement('div')
+  footer.className = 'footer'
+  let hint = document.createElement('span')
+  hint.append('Click outside or press ', Object.assign(document.createElement('kbd'), { textContent: 'Esc' }), ' to dismiss.')
+  footer.appendChild(hint)
+  if (error.errorCode) {
+    let code = document.createElement('span')
+    code.textContent = error.errorCode
+    footer.appendChild(code)
+  }
+
+  dialog.append(topbar, body, footer)
+  backdrop.appendChild(dialog)
+  shadow.appendChild(backdrop)
+
+  function onKeyDown(event) {
+    if (event.key === 'Escape') dismiss()
+  }
+  function dismiss() {
+    window.removeEventListener('keydown', onKeyDown)
+    if (activeOverlay === host) {
+      activeOverlay = null
+      activeOverlaySource = null
+    }
+    host.remove()
+  }
+
+  let pointerDownOnBackdrop = false
+  backdrop.addEventListener('pointerdown', (event) => {
+    pointerDownOnBackdrop = event.target === backdrop
+  })
+  backdrop.addEventListener('click', (event) => {
+    if (pointerDownOnBackdrop && event.target === backdrop) dismiss()
+    pointerDownOnBackdrop = false
+  })
+  backdrop.addEventListener('cancel', (event) => {
+    event.preventDefault()
+    dismiss()
+  })
+  closeButton.addEventListener('click', dismiss)
+  window.addEventListener('keydown', onKeyDown)
+
+  let originalRemove = host.remove.bind(host)
+  host.remove = () => {
+    window.removeEventListener('keydown', onKeyDown)
+    if (backdrop.open) backdrop.close()
+    originalRemove()
+  }
+
+  return host
+}
+`
 }

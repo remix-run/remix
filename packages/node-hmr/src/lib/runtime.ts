@@ -273,6 +273,22 @@ export function installNodeHmrRuntime(
   >()
 
   process.on('message', (message: unknown) => {
+    if (
+      typeof message === 'object' &&
+      message !== null &&
+      'type' in message &&
+      message.type === 'node-hmr:parent:confirm-readiness' &&
+      'requestId' in message &&
+      typeof message.requestId === 'number'
+    ) {
+      if (process.connected) {
+        process.send?.({
+          type: 'node-hmr:child:readiness-confirmed',
+          requestId: message.requestId,
+        })
+      }
+      return
+    }
     if (!isBrowserHmrChannelMessage(message)) return
 
     let request = pendingBrowserHmrChannelRequests.get(message.requestId)

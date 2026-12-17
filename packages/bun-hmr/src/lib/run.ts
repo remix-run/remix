@@ -3,7 +3,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAbsolute, resolve } from 'node:path'
 import process from 'node:process'
 
-import { createHmrSupervisor } from './runner.ts'
+import { createServerExitedResponse } from './error-page.ts'
+import { createHmrSupervisor, HmrServerExitedError } from './runner.ts'
+import type { HmrReadyOptions } from './runner.ts'
+
+export { HmrServerExitedError } from './runner.ts'
+export type { HmrReadyOptions } from './runner.ts'
 
 /**
  * Options for running a Bun entry module with HMR supervision.
@@ -115,13 +120,24 @@ export interface BunHmrRunner {
    */
   readonly generation: number
   /**
+   * Gets or starts the parent-owned browser HMR channel, including before the child is ready.
+   *
+   * Returns a string synchronously in `'fetch'` mode, `undefined` when browser HMR is disabled,
+   * or a promise when starting a standalone `'server'` mode event server on demand.
+   *
+   * @returns The event stream URL, or `undefined` when browser HMR is disabled.
+   */
+  getBrowserHmrUrl?(): string | undefined | Promise<string | undefined>
+  /**
    * Waits until the latest update or restart has settled and the current child process is ready.
    *
    * If the app uses `emitServerReady()`, restart readiness also waits for that signal.
+   * An already-ready child confirms liveness before the wait resolves.
    *
+   * @param options Cancellation and optional rejection when the child exits unexpectedly.
    * @returns A promise that resolves when the latest requested generation is ready.
    */
-  ready(): Promise<void>
+  ready(options?: HmrReadyOptions): Promise<void>
 }
 
 type HmrReadyFetchRetryContext = {
@@ -148,6 +164,14 @@ type HmrReadyFetchRetryContext = {
  * Options for {@link createHmrReadyFetch}.
  */
 export interface HmrReadyFetchOptions {
+  /**
+   * Returns a 503 error page for document navigations when the child exits unexpectedly,
+   * displaying the captured server error when available. Navigations are identified by
+   * `Sec-Fetch-Mode: navigate`. GET navigations reload automatically once a replacement server
+   * is ready when browser HMR is enabled. Asset and fetch requests keep waiting for a healthy
+   * server, including after a crash. Normal starts and restarts still wait for readiness. (`false`)
+   */
+  errorPage?: boolean
   /**
    * Determines whether a response or thrown error should be retried if the
    * runner moves to a new generation while the request is in flight. Defaults
@@ -176,9 +200,12 @@ export function createHmrReadyFetch(
 ): (request: Request) => Promise<Response> {
   let shouldRetry = options.shouldRetry ?? shouldRetrySafeUnavailableRequest
 
-  return async (request) => {
+  async function fetchWhenReady(
+    request: Request,
+    readyOptions: HmrReadyOptions | undefined,
+  ): Promise<Response> {
     while (true) {
-      await runner.ready()
+      await runner.ready(readyOptions)
       let generation = runner.generation
 
       try {
@@ -188,11 +215,11 @@ export function createHmrReadyFetch(
           return response
         }
 
-        await runner.ready()
+        await runner.ready(readyOptions)
         if (runner.generation !== generation) continue
         return response
       } catch (error) {
-        await runner.ready()
+        await runner.ready(readyOptions)
         if (
           runner.generation !== generation &&
           (await shouldRetry({ error, generation, request }))
@@ -201,6 +228,22 @@ export function createHmrReadyFetch(
         }
         throw error
       }
+    }
+  }
+
+  return async (request) => {
+    let readyOptions = options.errorPage
+      ? {
+          rejectOnCrash: request.headers.get('Sec-Fetch-Mode') === 'navigate',
+          signal: request.signal,
+        }
+      : undefined
+    try {
+      return await fetchWhenReady(request, readyOptions)
+    } catch (error) {
+      if (!readyOptions?.rejectOnCrash || !(error instanceof HmrServerExitedError)) throw error
+      let eventUrl = request.method === 'GET' ? await runner.getBrowserHmrUrl?.() : undefined
+      return createServerExitedResponse(request, eventUrl, error)
     }
   }
 }
@@ -221,8 +264,24 @@ export function run(
   options: RunOptions & {
     browserHmrChannel: 'fetch' | Extract<BrowserHmrChannelOptions, { mode: 'fetch' }>
   },
-): BunHmrRunner & { fetch(request: Request): Response | null }
-export function run(entry: string, options?: RunOptions): BunHmrRunner
+): Omit<BunHmrRunner, 'fetch' | 'getBrowserHmrUrl'> & {
+  fetch(request: Request): Response | null
+  getBrowserHmrUrl(): string
+}
+export function run(
+  entry: string,
+  options: RunOptions & {
+    browserHmrChannel: false
+  },
+): Omit<BunHmrRunner, 'getBrowserHmrUrl'> & {
+  getBrowserHmrUrl(): undefined
+}
+export function run(
+  entry: string,
+  options?: RunOptions,
+): Omit<BunHmrRunner, 'getBrowserHmrUrl'> & {
+  getBrowserHmrUrl(): string | undefined | Promise<string | undefined>
+}
 export function run(entry: string, options: RunOptions = {}): BunHmrRunner {
   if (!process.versions.bun) throw new Error('bun-hmr must be run with Bun')
   if (options.bunArgs?.some((arg) => arg === '--hot' || arg === '--watch')) {
@@ -267,8 +326,12 @@ export function run(entry: string, options: RunOptions = {}): BunHmrRunner {
       return supervisor.generation
     },
 
-    ready() {
-      return supervisor.ready()
+    getBrowserHmrUrl() {
+      return supervisor.getBrowserHmrUrl()
+    },
+
+    ready(options) {
+      return supervisor.ready(options)
     },
   }
 }

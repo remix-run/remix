@@ -105,6 +105,9 @@ process.channel?.unref()
 
 process.once('SIGINT', () => disposeOnSignal('SIGINT'))
 process.once('SIGTERM', () => disposeOnSignal('SIGTERM'))
+process.on('uncaughtExceptionMonitor', (error: unknown) => {
+  reportFatalError(error)
+})
 
 function shouldTransformModule(
   url: string,
@@ -210,6 +213,34 @@ function reportModuleLoadFailed(url: string): void {
     type: 'node-hmr:child:module-load-failed',
     filePath: fileURLToPath(canonicalUrl),
   })
+}
+
+function reportFatalError(error: unknown): void {
+  if (!process.connected) return
+
+  process.send?.({
+    type: 'node-hmr:child:fatal-error',
+    error: serializeFatalError(error),
+  })
+}
+
+function serializeFatalError(error: unknown): {
+  message: string
+  name: string
+  stack?: string
+} {
+  if (error instanceof Error) {
+    return {
+      name: error.name || 'Error',
+      message: error.message,
+      ...(typeof error.stack === 'string' ? { stack: error.stack } : undefined),
+    }
+  }
+
+  return {
+    name: 'Error',
+    message: typeof error === 'string' ? error : String(error),
+  }
 }
 
 function reportModuleImport(parentUrl: string | undefined, url: string): void {

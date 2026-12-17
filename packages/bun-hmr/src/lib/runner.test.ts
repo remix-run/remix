@@ -52,6 +52,38 @@ describe('createBrowserHmrEventChannel', () => {
   )
 
   it(
+    'cancels a recovery readiness wait when its browser disconnects',
+    { timeout: 5_000 },
+    async () => {
+      let disconnected = Promise.withResolvers<void>()
+      let channel = await createBrowserHmrEventChannel(
+        {},
+        (signal) =>
+          new Promise((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                disconnected.resolve()
+                resolve(false)
+              },
+              { once: true },
+            )
+          }),
+      )
+      let response = await connectEventStream(channel.url + '?recovery')
+      let frames = readEventFrames(response)
+      try {
+        assert.equal((await frames.next()).value, ': connected')
+        response.destroy()
+        await disconnected.promise
+      } finally {
+        response.destroy()
+        await channel.close()
+      }
+    },
+  )
+
+  it(
     'clears a disconnected client timer without affecting other clients',
     { timeout: 5_000 },
     async (t) => {
@@ -267,6 +299,58 @@ describe('createBrowserHmrFetchChannel', () => {
       assert.ok(channel.fetch(new Request('https://remix.run/hmr')))
       assert.equal(channel.fetch(new Request('https://remix.run/app/hmr')), null)
     } finally {
+      channel.close()
+    }
+  })
+
+  it('emits server:ready for recovery clients and cancels readiness waits on disconnect', async () => {
+    let ready = Promise.withResolvers<boolean>()
+    let disconnected = Promise.withResolvers<void>()
+    let callCount = 0
+    let channel = createBrowserHmrFetchChannel({}, (signal) => {
+      callCount += 1
+      if (callCount === 1) return ready.promise
+      return new Promise((resolve) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            disconnected.resolve()
+            resolve(false)
+          },
+          { once: true },
+        )
+      })
+    })
+
+    let normal = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    let recovering = channel.fetch(new Request('https://remix.run/__remix_hmr?recovery='))
+    let abortController = new AbortController()
+    let disconnecting = channel.fetch(
+      new Request('https://remix.run/__remix_hmr?recovery=', { signal: abortController.signal }),
+    )
+    assert.ok(normal)
+    assert.ok(recovering)
+    assert.ok(disconnecting)
+
+    let normalFrames = readResponseEventFrames(normal)
+    let recoveringFrames = readResponseEventFrames(recovering)
+    let disconnectingFrames = readResponseEventFrames(disconnecting)
+
+    try {
+      assert.equal((await normalFrames.next()).value, ': connected')
+      assert.equal((await recoveringFrames.next()).value, ': connected')
+      assert.equal((await disconnectingFrames.next()).value, ': connected')
+      assert.equal(callCount, 2)
+
+      abortController.abort()
+      await disconnected.promise
+
+      ready.resolve(true)
+      assert.equal((await recoveringFrames.next()).value, 'data: {"type":"server:ready"}')
+    } finally {
+      await normalFrames.return(undefined)
+      await recoveringFrames.return(undefined)
+      await disconnectingFrames.return(undefined)
       channel.close()
     }
   })

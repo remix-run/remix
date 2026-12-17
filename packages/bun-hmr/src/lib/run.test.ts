@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { run } from './run.ts'
+import { HmrServerExitedError, run } from './run.ts'
 import {
   createHmrSupervisor,
   getSupervisorWatchedDirectories,
@@ -1166,6 +1166,187 @@ describe('bun-hmr', () => {
     }
   })
 
+  it('waits for a normal restart when navigation recovery is enabled', async () => {
+    await using fixture = await createHmrProxyFixture(
+      { 'server.ts': getHmrProxyChildServerSource('initial') },
+      { errorPage: true },
+    )
+    await using gates = await createFixtureGateServer()
+    let replacement = gates.hold('replacement')
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
+
+    try {
+      let ready = await server.waitForReady(0)
+      await writeFileAtomically(
+        fixture.entryPath,
+        `await fetch(process.env.GATE_URL + '/replacement')\n` +
+          getHmrProxyChildServerSource('replacement'),
+      )
+      await replacement.arrived
+
+      let navigation = new Promise<http.IncomingMessage>((resolve, reject) => {
+        http
+          .get(
+            `http://127.0.0.1:${ready.port}/during-restart`,
+            { headers: { 'Sec-Fetch-Mode': 'navigate' } },
+            resolve,
+          )
+          .on('error', reject)
+      })
+      await waitForOutput(server, /"path":"\/during-restart"/)
+      replacement.release()
+
+      let response = await navigation
+      assert.equal(response.statusCode, 200)
+      let body = ''
+      for await (let chunk of response) body += chunk
+      assert.equal(body, 'replacement')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('releases a waiting navigation into the recovery page when startup fails', async () => {
+    await using fixture = await createHmrProxyFixture(
+      {
+        'server.ts': `await fetch(process.env.GATE_URL + '/startup')\nthrow new Error('Invalid configuration')`,
+      },
+      { errorPage: true },
+    )
+    await using gates = await createFixtureGateServer()
+    let startup = gates.hold('startup')
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
+
+    try {
+      let ready = await server.waitForProxyReady()
+      await startup.arrived
+      let navigation = new Promise<http.IncomingMessage>((resolve, reject) => {
+        http
+          .get(
+            `http://127.0.0.1:${ready.port}/during-startup`,
+            { headers: { 'Sec-Fetch-Mode': 'navigate' } },
+            resolve,
+          )
+          .on('error', reject)
+      })
+      await waitForOutput(server, /"path":"\/during-startup"/)
+      startup.release()
+
+      let response = await navigation
+      assert.equal(response.statusCode, 503)
+      let body = ''
+      for await (let chunk of response) body += chunk
+      assert.match(body, /The development server stopped/)
+      assert.match(body, /<div class="details-summary">Error: Invalid configuration<\/div>/)
+      assert.match(body, /<div class="details-location">.*server\.ts:2:\d+<\/div>/)
+      assert.match(body, /<div class="code-frame"/)
+      assert.match(body, /throw new Error\(&#39;Invalid configuration&#39;\)/)
+      assert.match(body, /<span class="code-caret">/)
+      assert.match(body, /<pre class="stack">[\s\S]*server\.ts[\s\S]*<\/pre>/)
+      assert.match(body, /new EventSource/)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('serves the recovery page when the child exits during an upstream request', async () => {
+    let childSource = getHmrProxyChildServerSource('healthy').replace(
+      `() => new Response("healthy")`,
+      `(request) => { if (new URL(request.url).pathname === '/crash') process.exit(1); return new Response('healthy') }`,
+    )
+    await using fixture = await createHmrProxyFixture(
+      { 'server.ts': childSource },
+      { errorPage: true },
+    )
+    let server = startFixtureServer(fixture.path)
+    try {
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'healthy')
+      let response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        http
+          .get(
+            `http://127.0.0.1:${ready.port}/crash`,
+            { headers: { 'Sec-Fetch-Mode': 'navigate' } },
+            resolve,
+          )
+          .on('error', reject)
+      })
+      assert.equal(response.statusCode, 503)
+      let html = ''
+      for await (let chunk of response) html += chunk
+      assert.match(html, /The development server stopped/)
+      await writeFileAtomically(fixture.entryPath, getHmrProxyChildServerSource('fixed'))
+      await waitForOutput(server, /"type":"child-ready","message":"fixed"/)
+      assert.equal(await fetchText(ready.port), 'fixed')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('keeps in-flight assets waiting through repeated broken edits', async () => {
+    let childSource = getHmrProxyChildServerSource('initial').replace(
+      `() => new Response("initial")`,
+      `async (request) => { if (new URL(request.url).pathname === '/entry.js') await fetch(process.env.GATE_URL + '/asset'); return new Response('initial') }`,
+    )
+    await using fixture = await createHmrProxyFixture(
+      { 'server.ts': childSource },
+      { errorPage: true },
+    )
+    await using gates = await createFixtureGateServer()
+    let assetGate = gates.hold('asset')
+    let replacementGate = gates.hold('replacement')
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
+    try {
+      let ready = await server.waitForReady(0)
+      let entry = fetch(`http://127.0.0.1:${ready.port}/entry.js`)
+      await assetGate.arrived
+      await writeFileAtomically(fixture.entryPath, 'export function broken( {')
+      await waitForOutput(server, /Failed running server\.ts/)
+      let stylesheet = fetch(`http://127.0.0.1:${ready.port}/app.css`)
+      await waitForOutput(server, /"path":"\/app\.css"/)
+      await writeFileAtomically(
+        fixture.entryPath,
+        `await fetch(process.env.GATE_URL + '/replacement')\n` +
+          getHmrProxyChildServerSource('intermediate'),
+      )
+      await replacementGate.arrived
+      await writeFileAtomically(fixture.entryPath, 'export function brokenAgain( {')
+      await waitForOutput(server, /Failed running server\.ts[\s\S]*Failed running server\.ts/)
+      await writeFileAtomically(fixture.entryPath, getHmrProxyChildServerSource('final'))
+      let entryResponse = await entry
+      let stylesheetResponse = await stylesheet
+      assert.equal(entryResponse.status, 200)
+      assert.equal(await entryResponse.text(), 'final')
+      assert.equal(stylesheetResponse.status, 200)
+      assert.equal(await stylesheetResponse.text(), 'final')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('retries an asset after an unexpected child exit and subsequent fix', async () => {
+    let childSource = getHmrProxyChildServerSource('initial').replace(
+      `() => new Response("initial")`,
+      `(request) => { if (new URL(request.url).pathname === '/entry.js') process.exit(1); return new Response('initial') }`,
+    )
+    await using fixture = await createHmrProxyFixture(
+      { 'server.ts': childSource },
+      { errorPage: true },
+    )
+    let server = startFixtureServer(fixture.path)
+    try {
+      let ready = await server.waitForReady(0)
+      let entry = fetch(`http://127.0.0.1:${ready.port}/entry.js`)
+      await waitForOutput(server, /Failed running server\.ts/)
+      await writeFileAtomically(fixture.entryPath, getHmrProxyChildServerSource('fixed'))
+      let response = await entry
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), 'fixed')
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('waits for entry hot updates before proxying requests', async () => {
     await using fixture = await createHmrProxyFixture({
       'server.ts': getHmrProxyHotChildServerSource('one'),
@@ -2226,6 +2407,16 @@ describe('bun-hmr', () => {
 
         await writeFileAtomically(fixture.entryPath, `export function broken( {\n`)
         await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+        let crashPayload = await events.read()
+        assert.equal(crashPayload.type, 'server:error')
+        let crashError = crashPayload.error as {
+          codeFrame?: Array<{ highlighted: boolean }>
+          location?: string
+          summary?: string
+        }
+        assert.match(crashError.summary ?? '', /SyntaxError/)
+        assert.match(crashError.location ?? '', /^server\.ts:/)
+        assert.ok(crashError.codeFrame?.some((line) => line.highlighted))
 
         await writeFileAtomically(fixture.entryPath, getEventChannelServerSource('two'))
 
@@ -2602,6 +2793,118 @@ describe('bun-hmr', () => {
       await supervisor.ready()
       assert.equal(await fs.readFile(hmrUrlFile, 'utf-8'), '/public-hmr')
       assert.equal(supervisor.fetch, undefined)
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('rejects opted-in crash waits and recovers through the parent event stream', async () => {
+    await using fixture = await createFixture({
+      'server.ts': `await fetch(process.env.GATE_URL + '/startup')\nthrow new Error('broken startup')`,
+    })
+    await using gates = await createFixtureGateServer()
+    let gate = gates.hold('startup')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      env: { ...process.env, GATE_URL: gates.url },
+      browserHmrChannel: {},
+    })
+    let closed = supervisor.start()
+    try {
+      await gate.arrived
+      let waiting = supervisor.ready()
+      let crashError: unknown
+      let crash = supervisor.ready({ rejectOnCrash: true }).then(
+        () => assert.fail('Expected ready({ rejectOnCrash: true }) to reject'),
+        (error) => {
+          crashError = error
+        },
+      )
+      gate.release()
+      await withFailureBound(crash, () => 'Timed out waiting for crash rejection')
+      assert.ok(crashError instanceof HmrServerExitedError)
+      assert.equal(crashError.exitCode, 1)
+      assert.equal(crashError.signal, null)
+      assert.ok(crashError.cause instanceof Error)
+      assert.equal(crashError.cause.message, 'broken startup')
+      await assert.rejects(supervisor.ready({ rejectOnCrash: true }), HmrServerExitedError)
+
+      let controller = new AbortController()
+      let aborted = assert.rejects(supervisor.ready({ signal: controller.signal }), {
+        name: 'AbortError',
+      })
+      controller.abort()
+      await aborted
+      await assert.rejects(supervisor.ready({ signal: controller.signal }), { name: 'AbortError' })
+
+      // The child never requested a channel. The error page must be able to start one itself.
+      let url = await supervisor.getBrowserHmrUrl()
+      assert.ok(url)
+      let events = await connectHmrEvents(url + '?recovery')
+      try {
+        await writeFileAtomically(fixture.entryPath, getIdleHmrServerSource())
+        await withFailureBound(waiting, () => 'Timed out waiting for replacement')
+        let event = await events.read()
+        while (event.type !== 'server:ready') event = await events.read()
+        assert.deepEqual(event, { type: 'server:ready' })
+      } finally {
+        await events.close()
+      }
+      // A connection made after recovery receives the current ready state too.
+      let lateEvents = await connectHmrEvents(url + '?recovery')
+      try {
+        assert.deepEqual(await lateEvents.read(), { type: 'server:ready' })
+      } finally {
+        await lateEvents.close()
+      }
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('recovers through the parent fetch event stream after a cold startup crash', async () => {
+    await using fixture = await createFixture({
+      'server.ts': `await fetch(process.env.GATE_URL + '/startup')\nthrow new Error('broken startup')`,
+    })
+    await using gates = await createFixtureGateServer()
+    let gate = gates.hold('startup')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      env: { ...process.env, GATE_URL: gates.url },
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+    })
+    let closed = supervisor.start()
+    try {
+      await gate.arrived
+      let waiting = supervisor.ready()
+      let crash = assert.rejects(supervisor.ready({ rejectOnCrash: true }), HmrServerExitedError)
+      gate.release()
+      await withFailureBound(crash, () => 'Timed out waiting for crash rejection')
+
+      let url = supervisor.getBrowserHmrUrl()
+      assert.equal(url, '/__hmr')
+      assert.ok(supervisor.fetch)
+      let response = supervisor.fetch(new Request(`http://127.0.0.1${url}?recovery=`))
+      assert.ok(response)
+      let reader = readHmrResponseEvents(response)
+      try {
+        await writeFileAtomically(fixture.entryPath, getIdleHmrServerSource())
+        await withFailureBound(waiting, () => 'Timed out waiting for replacement')
+        let event = await reader.read()
+        while (event.type !== 'server:ready') event = await reader.read()
+        assert.deepEqual(event, { type: 'server:ready' })
+      } finally {
+        await reader.close()
+      }
+
+      let lateResponse = supervisor.fetch(new Request(`http://127.0.0.1${url}?recovery=`))
+      assert.ok(lateResponse)
+      let lateReader = readHmrResponseEvents(lateResponse)
+      try {
+        assert.deepEqual(await lateReader.read(), { type: 'server:ready' })
+      } finally {
+        await lateReader.close()
+      }
     } finally {
       await supervisor.stop()
       await closed
@@ -3080,6 +3383,7 @@ async function createFixture(
 
 async function createHmrProxyFixture(
   files: Record<string, string>,
+  options: { errorPage?: boolean } = {},
 ): Promise<AsyncDisposable & { entryPath: string; path: string }> {
   let fixtureRoot = path.join(packageRoot, '.tmp')
   await fs.mkdir(fixtureRoot, { recursive: true })
@@ -3143,6 +3447,7 @@ async function createHmrProxyFixture(
       `      return await fetch(targetUrl, init)`,
       `    },`,
       `  }),`,
+      `  ${JSON.stringify(options)},`,
       `)`,
       ``,
       `const server = http.createServer(`,
@@ -3375,6 +3680,20 @@ function startFixtureServer(cwd: string, options: { env?: Record<string, string>
       return processOutput
     },
 
+    async waitForProxyReady() {
+      await waitUntil(
+        () => readyEvents[0] !== undefined,
+        () => {
+          let exitText = exit
+            ? ` Process exited with code ${exit.code} and signal ${exit.signal}.`
+            : ''
+          return `Timed out waiting for fixture proxy server.${exitText}\n${processOutput}`
+        },
+        fixtureServerReadyTimeout,
+      )
+      return readyEvents[0]
+    },
+
     async waitForReady(index: number) {
       await waitUntil(
         () => readyEvents[index] !== undefined && (index !== 0 || initialRunnerReady),
@@ -3440,6 +3759,13 @@ async function connectHmrEvents(url: string): Promise<{
   read(): Promise<HmrEventPayload>
 }> {
   let response = await fetch(url)
+  return readHmrResponseEvents(response)
+}
+
+function readHmrResponseEvents(response: Response): {
+  close(): Promise<void>
+  read(): Promise<HmrEventPayload>
+} {
   assert.ok(response.body)
 
   let reader = response.body.getReader()

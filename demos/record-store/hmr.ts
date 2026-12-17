@@ -65,7 +65,7 @@ try {
         transforms: ['remix/component-hmr/bun-hmr'],
         browserHmrChannel,
       })
-      hmrProxyFetch = createHmrReadyFetch(hmrRunner, proxyFetch)
+      hmrProxyFetch = createHmrReadyFetch(hmrRunner, proxyFetch, { errorPage: true })
     } else {
       let { createHmrReadyFetch, run } = await import('remix/node-hmr')
       hmrRunner = run('server.ts', {
@@ -73,7 +73,7 @@ try {
         nodeArgs: ['--import', 'remix/node-tsx', '--import', 'remix/component-hmr/node'],
         browserHmrChannel,
       })
-      hmrProxyFetch = createHmrReadyFetch(hmrRunner, proxyFetch)
+      hmrProxyFetch = createHmrReadyFetch(hmrRunner, proxyFetch, { errorPage: true })
     }
   }
 } catch (error) {

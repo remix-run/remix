@@ -97,6 +97,16 @@ let fetchWhenReady = createHmrReadyFetch(hmrRunner, proxyFetch, {
 })
 ```
 
+To show an error page when the child server crashes, opt in with `errorPage`:
+
+```ts
+let fetchWhenReady = createHmrReadyFetch(hmrRunner, proxyFetch, {
+  errorPage: true,
+})
+```
+
+When the child exits unexpectedly, browser document navigations receive a `503` error page showing the captured server error and automatically reload once the server recovers (for `GET` requests with browser HMR enabled). Non-navigation requests such as assets and frame fetches continue waiting for a healthy server.
+
 ## Browser HMR Integration
 
 `node-hmr` can coordinate browser-facing HMR alongside server HMR. The parent process hosts the browser event stream, tracks files reported by asset servers in the child process, sends matching file events back to the child runtime, and emits the resulting browser updates to connected clients.
