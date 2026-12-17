@@ -32,10 +32,10 @@ describe('Docs search', () => {
       let { index, errors } = await pagefind.createIndex()
       try {
         assert.ok(index, errors.join('\n'))
-        let guide = await router.fetch(new Request('http://localhost/interactivity/'))
+        let guide = await router.fetch(new Request('http://localhost/navigation/'))
         assert.equal(guide.status, 200)
         assert.deepEqual(
-          (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
+          (await index.addHTMLFile({ url: '/navigation/', content: await guide.text() })).errors,
           [],
         )
         assert.deepEqual(
