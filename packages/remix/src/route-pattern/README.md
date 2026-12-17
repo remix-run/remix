@@ -340,6 +340,8 @@ Pathname variables that produce a standalone `.` or `..` segment throw with `err
 
 Pathname wildcards preserve internal slashes and dotted filenames, but reject standalone `.` and `..` segments with `error.details.type === 'invalid-pathname-wildcard'`. Generated pathnames have exactly one leading slash, including when the wildcard value starts with slashes. This normalization also applies to absolute URLs and happens before generating a relative href with `baseURL`.
 
+Parameter encoding and these structural checks are best-effort hardening, not a substitute for validating untrusted inputs (especially wildcard values and redirect destinations).
+
 **Note:** optional groups without params are included in the generated href:
 
 ```ts
