@@ -126,16 +126,60 @@ describe('Remix config loading', () => {
   })
 
   it('rejects unsupported database adapter types', async () => {
-    await withTempDir('remix-config-db-module-', async (cwd) => {
+    await withTempDir('remix-config-db-unknown-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
-        JSON.stringify({ db: { adapter: { type: 'module', module: './app/database.ts' } } }),
+        JSON.stringify({ db: { adapter: { type: 'mongo', uri: 'mongodb://localhost' } } }),
         'utf8',
       )
 
       await assert.rejects(
         () => loadRemixConfig(cwd, undefined),
-        /Expected one of: sqlite, postgres, mysql at db\.adapter\.type/,
+        /Expected one of: sqlite, postgres, mysql, module at db\.adapter\.type/,
+      )
+    })
+  })
+
+  it('parses a module database configuration', async () => {
+    await withTempDir('remix-config-db-module-', async (cwd) => {
+      await fs.writeFile(
+        path.join(cwd, 'remix.json'),
+        JSON.stringify({
+          db: {
+            adapter: {
+              type: 'module',
+              module: './app/database.ts',
+              export: 'createDatabase',
+              connection: { env: 'DATABASE_URL', default: 'libsql://localhost' },
+              options: { authToken: { env: 'DATABASE_AUTH_TOKEN' } },
+            },
+          },
+        }),
+        'utf8',
+      )
+
+      let config = await loadRemixConfig(cwd, undefined)
+      assert.deepEqual(config.db?.adapter, {
+        type: 'module',
+        module: './app/database.ts',
+        export: 'createDatabase',
+        connection: { env: 'DATABASE_URL', default: 'libsql://localhost' },
+        options: { authToken: { env: 'DATABASE_AUTH_TOKEN' } },
+      })
+    })
+  })
+
+  it('rejects a module database configuration without a module', async () => {
+    await withTempDir('remix-config-db-module-invalid-', async (cwd) => {
+      await fs.writeFile(
+        path.join(cwd, 'remix.json'),
+        JSON.stringify({ db: { adapter: { type: 'module' } } }),
+        'utf8',
+      )
+
+      await assert.rejects(
+        () => loadRemixConfig(cwd, undefined),
+        /Expected a string at db\.adapter\.module/,
       )
     })
   })
