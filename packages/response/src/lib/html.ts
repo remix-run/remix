@@ -11,6 +11,9 @@ type HtmlBody = string | SafeHtml | Blob | BufferSource | ReadableStream<Uint8Ar
  * Creates an HTML [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response)
  * that ensures the response has a valid DOCTYPE and appropriate `Content-Type` header.
  *
+ * Sends the body as supplied without HTML escaping or sanitization. Escape untrusted input
+ * (for example with `html` from `remix/html-template`) before passing it here.
+ *
  * @param body The body of the response
  * @param init The `ResponseInit` object for the response
  * @returns A `Response` object with a HTML body and the appropriate `Content-Type` header

@@ -85,6 +85,8 @@ export type NavigationOptions = {
  * Performs a Navigation API transition understood by Remix frame runtime state.
  * Invalid or cross-origin sources fall back to document navigation.
  *
+ * Applications should validate any user-supplied destinations before passing them to `navigate()`.
+ *
  * @param href Destination URL.
  * @param options Navigation options.
  * @returns A promise that settles when the Navigation API transition finishes.

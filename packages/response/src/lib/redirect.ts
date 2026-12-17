@@ -1,6 +1,9 @@
 /**
  * Creates a redirect [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response).
  *
+ * Accepts relative paths and absolute external URLs without validating the destination, so
+ * applications should validate any user-supplied `location` before passing it here.
+ *
  * @alias redirect
  * @param location The location to redirect to
  * @param init The `ResponseInit` object for the response, or a status code
