@@ -1,4 +1,4 @@
-import type { Router } from './router.ts'
+import type { Router } from './router-core.ts'
 
 import type { Simplify } from './type-utils.ts'
 

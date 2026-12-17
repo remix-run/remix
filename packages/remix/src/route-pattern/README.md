@@ -57,17 +57,18 @@ createHref('http(s)://:region.cdn.com/assets/*file.:ext', {
 
 ## API at a glance
 
-| Import                            | Description                                                                                                                            |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `remix/route-pattern`             | Parse and stringify patterns.                                                                                                          |
-| `remix/route-pattern/href`        | Generate hrefs for patterns with type safe params.                                                                                     |
-| `remix/route-pattern/match`       | Match against one pattern with type inference for params, or match against many patterns with deterministic ranking and attached data. |
-| `remix/route-pattern/join`        | Combine two patterns into one. Override protocol, hostname, port. Join pathnames. Merge search constraints.                            |
-| `remix/route-pattern/specificity` | Rank matches by [specificity](#ranking-matches-by-specificity).                                                                        |
+| Import                               | Description                                                                                                                            |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `remix/route-pattern`                | Parse and stringify patterns.                                                                                                          |
+| `remix/route-pattern/href`           | Generate hrefs for patterns with type safe params.                                                                                     |
+| `remix/route-pattern/match`          | Match against one pattern with type inference for params, or match against many patterns with deterministic ranking and attached data. |
+| `remix/route-pattern/match/pathname` | Lightweight pathname-only matchers for smaller bundles when origin, search, and non-trailing wildcard matching are not needed.         |
+| `remix/route-pattern/join`           | Combine two patterns into one. Override protocol, hostname, port. Join pathnames. Merge search constraints.                            |
+| `remix/route-pattern/specificity`    | Rank matches by [specificity](#ranking-matches-by-specificity).                                                                        |
 
 For in-depth reference, visit the [`route-pattern` API docs](https://docs.remix.run/api/route-pattern/)
 
-Examples in this README use `remix/route-pattern/*` imports. The same APIs are also available from the direct package entrypoints: `@remix-run/route-pattern`, `@remix-run/route-pattern/href`, `@remix-run/route-pattern/match`, `@remix-run/route-pattern/join`, and `@remix-run/route-pattern/specificity`.
+Examples in this README use `remix/route-pattern/*` imports. The same APIs are also available from the direct package entrypoints: `@remix-run/route-pattern`, `@remix-run/route-pattern/href`, `@remix-run/route-pattern/match`, `@remix-run/route-pattern/match/pathname`, `@remix-run/route-pattern/join`, and `@remix-run/route-pattern/specificity`.
 
 ## Pattern syntax
 
@@ -190,6 +191,26 @@ match?.url.href
 ```
 
 This works for root-relative, path-relative, query-relative, and network-path references. Without `baseURL`, string inputs must still be absolute.
+
+### Lightweight pathname-only matching
+
+If your routes only match URL pathnames and you want a smaller bundle for edge or serverless workers, import `createPathnameMatcher` or `createPathnameMultiMatcher` from `remix/route-pattern/match/pathname`:
+
+```ts
+import { createPathnameMultiMatcher } from 'remix/route-pattern/match/pathname'
+
+let matcher = createPathnameMultiMatcher<string>()
+matcher.add('/', 'home')
+matcher.add('/users/:id', 'user')
+matcher.add('/files/:name.:ext', 'file')
+matcher.add('/api(/v:version)/items', 'items')
+matcher.add('/assets/*path', 'assets')
+
+let match = matcher.match('https://example.com/api/v2/items')
+// { params: { version: '2' }, data: 'items', ... }
+```
+
+The pathname matchers implement the same `Matcher` and `MultiMatcher` interfaces and specificity ranking as `remix/route-pattern/match` without bundling hostname, protocol, port, punycode, search, or general state-matching internals. They support static segments, `:param` variables, structured segments such as `:name.:ext` and `v:version`, up to 4 optional groups per pattern, and trailing `*` wildcards. Registering a pattern with origin constraints, search constraints, non-trailing wildcards, or more than 4 optional groups throws a `TypeError`.
 
 ### Match against multiple patterns
 

@@ -22,6 +22,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./pathname": "./src/pathname.ts",
     "./routes": "./src/routes.ts",
     "./package.json": "./package.json"
   },
@@ -30,6 +31,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./pathname": {
+        "types": "./dist/pathname.d.ts",
+        "default": "./dist/pathname.js"
       },
       "./routes": {
         "types": "./dist/routes.d.ts",

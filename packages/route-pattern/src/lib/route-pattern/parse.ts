@@ -27,17 +27,7 @@ const closeOptionalToken: PartPatternToken = { type: ')' }
 export function parsePattern<source extends string>(source: source): RoutePattern<source> {
   // Fast path for pathname-only patterns (avoids split object, Span tuples, and options wrapper)
   if (source.indexOf('?') === -1 && source.indexOf('://') === -1) {
-    let start = source.charCodeAt(0) === 47 ? 1 : 0
-    return createRoutePattern<source>({
-      protocol: null,
-      hostname: null,
-      port: null,
-      pathname:
-        start === source.length
-          ? emptyPathname
-          : parsePartSpan(source, start, source.length, 'pathname'),
-      search: emptySearch,
-    })
+    return parsePathnamePattern(source)
   }
 
   let spans = split(source)
@@ -53,6 +43,25 @@ export function parsePattern<source extends string>(source: source): RoutePatter
       ? parsePartSpan(source, spans.pathname[0], spans.pathname[1], 'pathname')
       : emptyPathname,
     search: spans.search ? parseSearch(source.slice(...spans.search)) : emptySearch,
+  })
+}
+
+/**
+ * Parse a pathname-only route pattern without pulling in origin or search parsing.
+ *
+ * @private
+ */
+export function parsePathnamePattern<source extends string>(source: source): RoutePattern<source> {
+  let start = source.charCodeAt(0) === 47 ? 1 : 0
+  return createRoutePattern<source>({
+    protocol: null,
+    hostname: null,
+    port: null,
+    pathname:
+      start === source.length
+        ? emptyPathname
+        : parsePartSpan(source, start, source.length, 'pathname'),
+    search: emptySearch,
   })
 }
 

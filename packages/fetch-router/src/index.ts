@@ -32,4 +32,4 @@ export type {
   Router,
   RouterContext,
   RouterOptions,
-} from './lib/router.ts'
+} from './lib/router-core.ts'

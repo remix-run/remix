@@ -7,7 +7,8 @@ import { createRoutes as route } from '../routes.ts'
 import type { Action, Controller } from './controller.ts'
 import type { NextFunction } from './middleware.ts'
 import type { RequestContext } from './request-context.ts'
-import { createRouter, type MatchData } from './router.ts'
+import { createRouter } from './router.ts'
+import type { MatchData } from './router-core.ts'
 
 describe('router.fetch()', () => {
   it('can be passed as a direct function reference', async () => {

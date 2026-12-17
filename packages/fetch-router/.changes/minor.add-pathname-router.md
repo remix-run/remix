@@ -1,0 +1,1 @@
+Add `@remix-run/fetch-router/pathname` exporting `createPathnameRouter()` for lightweight pathname-only routing, and decouple the router core from full-URL matcher and href imports for better tree-shaking.

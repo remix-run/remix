@@ -4,6 +4,7 @@ import { createHref } from '@remix-run/route-pattern/href'
 import type { JoinPatterns } from '@remix-run/route-pattern/join'
 import { joinPatterns } from '@remix-run/route-pattern/join'
 
+import { routeBrand } from './request-methods.ts'
 import type { RequestMethod } from './request-methods.ts'
 import type { Simplify } from './type-utils.ts'
 
@@ -24,6 +25,8 @@ export class Route<
   method extends RequestMethod | 'ANY' = RequestMethod | 'ANY',
   pattern extends string = string,
 > {
+  readonly [routeBrand] = true
+
   /**
    * The HTTP method this route matches.
    */

@@ -27,6 +27,7 @@
     "./href": "./src/href.ts",
     "./join": "./src/join.ts",
     "./match": "./src/match.ts",
+    "./match/pathname": "./src/match-pathname.ts",
     "./specificity": "./src/specificity.ts",
     "./package.json": "./package.json"
   },
@@ -47,6 +48,10 @@
       "./match": {
         "types": "./dist/match.d.ts",
         "default": "./dist/match.js"
+      },
+      "./match/pathname": {
+        "types": "./dist/match-pathname.d.ts",
+        "default": "./dist/match-pathname.js"
       },
       "./specificity": {
         "types": "./dist/specificity.d.ts",

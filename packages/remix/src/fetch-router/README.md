@@ -975,6 +975,23 @@ let button = html`<button>${icon} Click me</button>` // icon is not escaped
 
 See the [`html-template` documentation](../html-template/README.md) for more details.
 
+### Lightweight Pathname Router
+
+For edge and serverless worker runtimes where bundle size matters and routes only match URL pathnames, use `createPathnameRouter` from `remix/router/pathname`:
+
+```ts
+import { createPathnameRouter } from 'remix/router/pathname'
+
+let router = createPathnameRouter()
+
+router.get('/users/:id', ({ params }) => Response.json({ id: params.id }))
+router.get('/assets/*path', ({ params }) => new Response(params.path))
+
+export default router
+```
+
+`createPathnameRouter` supports the full `Router` API (`get`, `post`, `map`, `mount`, controllers, middleware, `HEAD` fallback, `405 Method Not Allowed`, and cooperative request aborts) while avoiding the bundle weight of full-URL hostname, protocol, port, punycode, search, and general state-matching internals. It accepts `ignoreCase` and `limits` in addition to standard `RouterOptions`, and throws a `TypeError` if you register a route with origin constraints, search constraints, non-trailing wildcards, or more than 4 optional groups.
+
 ### Testing
 
 Testing is straightforward because `fetch-router` uses the standard `fetch()` API:

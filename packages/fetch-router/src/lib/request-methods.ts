@@ -1,5 +1,8 @@
 export type RequestBodyMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'
 
+// Internal brand for recognizing Route instances without importing Route (which pulls in href).
+export const routeBrand = Symbol('Route')
+
 /**
  * All HTTP request methods for requests that may have a body.
  */
