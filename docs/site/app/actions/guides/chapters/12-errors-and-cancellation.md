@@ -29,11 +29,11 @@ Pass `onError` and `request.signal` to `renderToStream()`. Root and blocking-ren
 
 ## Own frame-resolution failures {#frame-resolution-errors}
 
-The app's `resolveFrame` function decides how a non-success frame response appears. It may return bounded fallback HTML, preserve an authentication redirect policy, or reject and let the render/runtime error handler take over.
+The app's `resolveFrame` function decides how a non-success frame response appears. It may return bounded fallback HTML, preserve an authentication redirect policy, or reject and let the render/runtime error handler take over. When the default resolver receives a `5xx` for a top-frame GET link, form, or `navigate()` call that pushes or replaces a history entry, Remix then loads that URL as a document, so the browser shows the server's own error page. Back, Forward, and reloads keep the current document. A custom resolver keeps this behavior when it delegates to `defaultResolveFrame` with the options it received and rethrows its rejection.
 
 ## Handle browser runtime errors at the app root {#error-boundaries}
 
-The value returned by `run()` emits `error` events for hydration, component, scheduler, and frame failures. Listen once in the browser entry, report the original `event.error`, dispose broken runtime state when needed, and render or navigate to an app-owned fallback.
+The value returned by `run()` emits `error` events for hydration, component, scheduler, and frame failures. Listen once in the browser entry, report the original `event.error`, dispose broken runtime state when needed, and render or navigate to an app-owned fallback. When a top-frame GET link, form, or `navigate()` call fails with a server error, Remix loads the server's error document after the listener runs. Call `event.preventDefault()` to keep the current page for an app-owned fallback; disposing the runtime keeps it too. Send reports with `navigator.sendBeacon()` so they survive the page unloading.
 
 ## Treat request aborts as cancellation {#aborts-request-signal-and-the-router}
 

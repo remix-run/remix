@@ -1248,6 +1248,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       let { element: _, submitter: __, form: ___, ...resolveOptions } = options ?? {}
       let resolution = await init.resolveFrame(frame.src, {
         ...resolveOptions,
+        ...(resolveOptions[navigationRequest] && { [navigationRequest]: controller.signal }),
         signal: controller.signal,
         target: frameName,
       })
@@ -1283,7 +1284,11 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       if (isStale()) return { signal: controller.signal }
       failure = { error }
       rejectLoad(controller, error)
-      init.errorTarget.dispatchEvent(createComponentErrorEvent(error))
+      // Canceling a navigation's error event keeps the current document for that failure.
+      let event = createComponentErrorEvent(error, Boolean(options?.[navigationRequest]))
+      if (!init.errorTarget.dispatchEvent(event) && typeof error === 'object' && error !== null) {
+        currentDocumentErrors.add(error)
+      }
       throw error
     } finally {
       completeLoad(controller, failure)
@@ -2616,14 +2621,29 @@ function isDocumentFragmentNode(value: unknown): value is DocumentFragment {
 
 const documentReloadInfo = 'remix-document-reload'
 
+// Navigation errors whose app error event was canceled.
+const currentDocumentErrors = new WeakSet<object>()
+
 export function isDocumentReload(info: unknown): boolean {
   return info === documentReloadInfo
+}
+
+/**
+ * Checks whether an app error listener canceled a navigation error to keep the current document.
+ *
+ * @param error The navigation's rejection.
+ * @returns `true` when the app's `error` event for this rejection was canceled.
+ */
+export function keepsCurrentDocument(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && currentDocumentErrors.has(error)
 }
 
 export function reloadDocument(doc: Document, href = doc.location.href): void {
   let navigation = doc.defaultView?.navigation
   if (navigation) {
-    navigation.navigate(href, { history: 'replace', info: documentReloadInfo })
+    let result = navigation.navigate(href, { history: 'replace', info: documentReloadInfo })
+    // Only `finished` is marked handled by the Navigation API.
+    void result?.committed?.catch(() => {})
   } else {
     doc.location.replace(href)
   }
@@ -2632,7 +2652,7 @@ export function reloadDocument(doc: Document, href = doc.location.href): void {
 export function reloadCurrentDocument(doc: Document): void {
   let navigation = doc.defaultView?.navigation
   if (navigation && typeof navigation.reload === 'function') {
-    navigation.reload({ info: documentReloadInfo })
+    void navigation.reload({ info: documentReloadInfo })?.committed?.catch(() => {})
   } else {
     doc.location.reload()
   }
