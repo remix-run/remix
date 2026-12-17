@@ -7,7 +7,7 @@ Once `run()` starts the browser runtime, Remix enhances same-origin links and fo
 
 ## Client navigation {#client-navigation}
 
-Keep using real anchors for links. After [`run()`](/interactivity/#browser-entry-with-run) starts, Remix intercepts eligible same-origin navigations and updates the page without a full document reload. Cross-origin links, downloads, and navigations the browser cannot intercept continue as normal document requests.
+Keep using real anchors and forms. After [`run()`](/interactivity/#browser-entry-with-run) starts, Remix intercepts eligible same-origin navigations through the browser's Navigation API and updates the page without a full document reload. Because the browser still owns the URL bar, history, scroll restoration, and native tab loading spinner, seeing the favicon spin during a slow fetch is expected Navigation API behavior rather than a full reload. Cross-origin links, downloads, and browsers without JavaScript or Navigation API support fall back to standard multi-page navigation automatically.
 
 ```tsx filename=app/ui/album-link.tsx
 import type { Handle } from "remix/component";
@@ -20,6 +20,8 @@ function AlbumLink(handle: Handle<{ albumId: string; title: string }>) {
   );
 }
 ```
+
+Plain `<form method="post">` submissions work the same way. Remix sends the form's `FormData`, follows `303` redirects, reconciles the rendered response in place, and replaces the history entry when posting to the current URL so Back returns to the previous page rather than the POST. On an in-place form such as a favorite toggle, add `data-rmx-reset-scroll="manual"` and `data-rmx-reset-focus="manual"` so submitting keeps the visitor's scroll position and focus where they are.
 
 Use `navigate(href, options)` when navigation begins in code. Apply `link(href, options)` to any HTML host that should behave like a link, such as a card whose whole surface is interactive:
 
@@ -58,13 +60,44 @@ Native anchors and forms can control frame-aware navigation with attributes that
 | `data-rmx-reset-focus="manual"`    | Disables automatic focus reset instead of resetting `"after-transition"` (the default).                   |
 | `data-rmx-document`                | Opts out of interception and lets the browser perform a full-document navigation.                         |
 
-The top frame (the current page's top-level region) follows the browser URL. When `data-rmx-target` is omitted, an intercepted navigation reloads the top frame and reconciles the new page into the current document, so a client entry rendered in the same place keeps its local state while receiving updated server props. If a target does not match a mounted frame, or if `data-rmx-src` is invalid or cross-origin, the browser falls back to a full document navigation. Native form navigation preserves method, body, files, and submitter overrides, and Back/Forward traversal reloads the destination document.
+The top frame (the current page's top-level region) follows the browser URL. When `data-rmx-target` is omitted, an intercepted navigation reloads the top frame and reconciles the new HTML into the live DOM instead of replacing `<body>`, so unchanged DOM state (sidebar scroll position, draft input text, playing media, and hydrated client-entry state) survives across navigations while receiving updated server props. When switching between records should reset a container's DOM and component state instead of reusing it, give that container a `data-rmx-key` attribute such as `<article data-rmx-key={album.id}>`. If a target does not match a mounted frame, or if `data-rmx-src` is invalid or cross-origin, the browser falls back to a full document navigation. Native form navigation preserves method, body, files, and submitter overrides, and Back/Forward traversal reloads the destination document.
 
 These attributes pair directly with [named frames](/streaming-ui-with-frames/#frames-and-partial-server-rendered-ui) and [forms that target a frame](/streaming-ui-with-frames/#navigate-a-frame-with-a-form).
 
 ## Pending and optimistic UI {#optimistic-ui}
 
-For links and forms Remix handles as [client navigations](#client-navigation), listen for [`rmx:navigation`](../src/component/README.md#following-a-form-submission) with `on("rmx:navigation", handler)`. The event carries the submitted `formData`, and its `finished` promise resolves with an `AbortSignal` after rendering and navigation complete (including redirects) and rejects on failure. Cancellation resolves with an aborted signal. [Add pending feedback](/forms-and-mutations/#add-pending-feedback) shows a save button built on `rmx:navigation`.
+For links and forms Remix handles as [client navigations](#client-navigation), listen for [`rmx:navigation`](../src/component/README.md#following-a-form-submission). The event dispatches on the triggering link, button, or form and bubbles up to `window`. It carries the submitted `formData`, and its `finished` promise resolves with an `AbortSignal` after rendering and navigation complete (including redirects) and rejects on failure. Cancellation resolves with an aborted signal. [Add pending feedback](/forms-and-mutations/#add-pending-feedback) shows a save button built on `rmx:navigation`.
+
+Because `rmx:navigation` bubbles to `window`, a single listener can drive global pending UI such as a top progress bar:
+
+```tsx filename=app/ui/public/navigation-progress.tsx
+import { clientEntry } from "remix/component";
+import type { Handle } from "remix/component";
+
+export const NavigationProgress = clientEntry(
+  import.meta.url,
+  function NavigationProgress(handle: Handle) {
+    let pending = 0;
+
+    handle.queueTask(() => {
+      window.addEventListener(
+        "rmx:navigation",
+        async (event) => {
+          pending++;
+          handle.update();
+          await event.finished.catch(() => {});
+          if (handle.signal.aborted) return;
+          pending--;
+          handle.update();
+        },
+        { signal: handle.signal },
+      );
+    });
+
+    return () => (pending > 0 ? <div role="progressbar" aria-label="Loading page" /> : null);
+  },
+);
+```
 
 Optimistic UI renders the expected result before the request completes. A hydrated form can render what it just submitted and let the server response replace it once `event.finished` settles:
 
@@ -114,7 +147,7 @@ Optimistic state works best for reversible, predictable changes such as toggles,
 
 ## Prefetch links before navigation
 
-Opt into link prefetching to speed up client navigations with `data-rmx-prefetch="intent|viewport"`. Remix loads the destination HTML to discover stylesheets, module preloads, and declared script, image, and font preloads without running the destination's code. Navigation reuses matching fresh HTML and asset responses from the browser HTTP cache.
+Opt into link prefetching on plain, server-rendered `<a>` tags with `data-rmx-prefetch="intent|viewport"` (no `clientEntry` required). Remix loads the destination HTML without running its code, discovers and deduplicates its critical assets (stylesheets, module preloads, and explicit `<link rel="preload" as="image">` hints such as a full-size cover image), and lets the browser's HTTP cache handle storage. Built-in safeguards respect `Save-Data` and slow connections and pause `viewport` prefetching in background tabs.
 
 Use `intent` to prefetch on hover, focus, or pointer press, or `viewport` to prefetch links when they enter the viewport (including links visible on initial load):
 
@@ -134,7 +167,14 @@ import { routes } from "../routes.ts";
 prefetch(routes.albums.show.href({ albumId: "thriller" }));
 ```
 
-Only prefetch links whose GET requests are safe to make speculatively. See the [prefetching reference](../src/component/README.md#prefetching) for more information.
+Remix does not ship a proprietary client prefetch cache. Reuse is driven by standard HTTP caching:
+
+- **Assets served through `remix/assets`** use the caching and [fingerprinting settings](/files-and-assets/#production-asset-settings) configured on your asset server.
+- **Destination HTML** is only reused on click when the route response sends a `Cache-Control` header that allows the browser to keep it fresh. Without `Cache-Control`, discovered sub-assets still cache, but clicking the link fetches the HTML again.
+
+Leave mutation-heavy or user-specific pages such as carts and checkouts uncached, and use `Vary: Cookie` (or short freshness windows) when shared chrome like a header badge can change after a mutation.
+
+Only prefetch links whose GET requests are safe to make speculatively. See the [prefetching reference](../src/component/README.md#prefetching) for more information, including customizing prefetch behavior through `run({ prefetch })`.
 
 ## Enhancing forms with fetch and navigation
 
