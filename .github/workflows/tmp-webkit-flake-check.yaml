@@ -1,0 +1,60 @@
+name: Temporary WebKit Flake Check
+
+on:
+  push:
+    branches:
+      - markdalgleish/fix-browser-history-backoff-webkit-flake
+
+jobs:
+  soak_webkit_macos:
+    name: soak (WebKit, macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup-node-pnpm-cache
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get Playwright version and runner image
+        id: playwright-version
+        shell: bash
+        run: |
+          echo "version=$(pnpm --filter @remix-run/component exec playwright --version | cut -d ' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?Runner image is required}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Browsers
+        id: cache-browsers
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.image }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install WebKit
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @remix-run/component exec playwright install webkit
+
+      - name: Run WebKit flake soak (20 iterations)
+        env:
+          REMIX_TEST_WEBKIT: '1'
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 20); do
+            echo "=== Iteration $i / 20 ==="
+            if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only 'discards stale WebKit'; then
+              fails=$((fails + 1))
+            fi
+          done
+          echo "=== Summary: $fails / 20 failed ==="
+          if [ "$fails" -gt 0 ]; then
+            exit 1
+          fi

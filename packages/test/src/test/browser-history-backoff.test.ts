@@ -46,6 +46,11 @@ it('continues after the restarted file', () => {
       let firstModuleRequest = Promise.withResolvers<void>()
       let restartedModuleRequest = Promise.withResolvers<void>()
       let releaseFirstModule = Promise.withResolvers<void>()
+      let t0 = performance.now()
+      let trace: string[] = []
+      let record = (entry: string) => {
+        trace.push(`[+${(performance.now() - t0).toFixed(1)}ms] ${entry}`)
+      }
       let browser: Browser | undefined
       let launch = webkit.launch.bind(webkit)
       t.mock.method(webkit, 'launch', async (options) => {
@@ -54,12 +59,32 @@ it('continues after the restarted file', () => {
         t.mock.method(browser, 'newContext', async (options) => {
           let context = await newContext(options)
           let firstRequest = true
+          context.on('page', (p) => {
+            let idx = context.pages().indexOf(p)
+            p.on('request', (req) =>
+              record(
+                `p${idx} req ${req.isNavigationRequest() ? 'NAV ' : ''}${req.url().replace(fixture.baseUrl, '')}`,
+              ),
+            )
+            p.on('requestfailed', (req) =>
+              record(
+                `p${idx} FAIL ${req.url().replace(fixture.baseUrl, '')} ${JSON.stringify(req.failure())}`,
+              ),
+            )
+            p.on('framenavigated', (frame) => {
+              if (frame === p.mainFrame()) {
+                record(`p${idx} NAVIGATED ${frame.url().replace(fixture.baseUrl, '')}`)
+              }
+            })
+          })
           await context.route('**/slow.ts', async (route) => {
             if (firstRequest) {
               firstRequest = false
+              record('route slow.ts FIRST')
               firstModuleRequest.resolve()
               await releaseFirstModule.promise
             } else {
+              record('route slow.ts RESTARTED')
               restartedModuleRequest.resolve()
             }
             await route.fallback()
@@ -95,10 +120,18 @@ it('continues after the restarted file', () => {
           throw new Error('Browser run ended before the first module request')
         }),
       ])
+      let restarted = false
       await dashboard.reload()
+      record('test dashboard.reload() resolved')
       await Promise.race([
-        restartedModuleRequest.promise,
-        running.then(() => {
+        restartedModuleRequest.promise.then(() => {
+          restarted = true
+        }),
+        running.then((run) => {
+          if (restarted) return
+          console.error('DIAGNOSTIC TRACE:\n' + trace.join('\n'))
+          console.error('DIAGNOSTIC REPORTED:', JSON.stringify(reported, null, 2))
+          console.error('DIAGNOSTIC RUN RESULTS:', JSON.stringify(run.results))
           throw new Error('Browser run ended before the restarted module loaded')
         }),
       ])
