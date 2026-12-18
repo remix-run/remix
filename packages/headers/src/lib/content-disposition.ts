@@ -118,12 +118,16 @@ export class ContentDisposition implements HeaderValue, ContentDispositionInit {
         if (params.length > 0) {
           header.type = params[0][0]
           for (let [name, val] of params.slice(1)) {
-            if (name === 'filename') {
-              header.filename = val
-            } else if (name === 'filename*') {
-              header.filenameSplat = val
-            } else if (name === 'name') {
-              header.name = val
+            switch (name.toLowerCase()) {
+              case 'filename':
+                header.filename = val
+                break
+              case 'filename*':
+                header.filenameSplat = val
+                break
+              case 'name':
+                header.name = val
+                break
             }
           }
         }
