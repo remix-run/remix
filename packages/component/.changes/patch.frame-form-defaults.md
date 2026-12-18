@@ -1,0 +1,1 @@
+Frame navigations display and submit the destination’s values for untouched form fields, including selects whose first option becomes disabled. Rerendering a form preserves a user’s select or radio choice even if they chose the original default again or the response adds a checked radio. Resetting the form restores the latest response’s defaults.

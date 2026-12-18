@@ -72,6 +72,7 @@ import {
   diffNodes,
   findEndMarker,
   findOptionalEndMarker,
+  trackSelectEdits,
 } from './diff-dom.ts'
 import {
   createStyleManager,
@@ -405,6 +406,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     | { markerId: string; controller: AbortController | undefined; ready: Promise<void> }
     | undefined
   let lifecycleController = new AbortController()
+  if (!init.topFrame) trackSelectEdits(container.root, lifecycleController.signal)
 
   async function consumeClientEntryResources(
     source: ParentNode,
