@@ -376,6 +376,9 @@ function createMockRunner(options: { ready?: NodeHmrRunner['ready'] } = {}): Nod
     close() {
       return Promise.resolve()
     },
+    getBrowserHmrUrl() {
+      return undefined
+    },
     ready(readyOptions) {
       return options.ready?.(readyOptions) ?? Promise.resolve()
     },

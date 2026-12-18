@@ -111,9 +111,9 @@ export interface NodeHmrRunner {
    * Current server generation, incremented after every accepted hot update or process restart.
    */
   readonly generation: number
-  // TODO(next-major): Once server mode is removed, make `getBrowserHmrUrl` non-optional and
-  // synchronous (or replace it with `readonly browserHmrUrl?: string`) and remove the `run()`
-  // overloads that narrow its return type.
+  // TODO(next-major): Once server mode is removed, make `getBrowserHmrUrl` synchronous (or
+  // replace it with `readonly browserHmrUrl?: string`) and remove the `run()` overloads that
+  // narrow its return type.
   /**
    * Gets or starts the parent-owned browser HMR channel, including before the child is ready.
    *
@@ -122,7 +122,7 @@ export interface NodeHmrRunner {
    *
    * @returns The event stream URL, or `undefined` when browser HMR is disabled.
    */
-  getBrowserHmrUrl?(): string | undefined | Promise<string | undefined>
+  getBrowserHmrUrl(): string | undefined | Promise<string | undefined>
   /**
    * Waits until the latest update or restart has settled and the current child process is ready.
    *
@@ -239,7 +239,7 @@ export function createHmrReadyFetch(
     } catch (error) {
       if (!readyOptions?.rejectOnCrash || !(error instanceof HmrServerExitedError)) throw error
       let crashGeneration = runner.generation
-      let eventUrl = request.method === 'GET' ? await runner.getBrowserHmrUrl?.() : undefined
+      let eventUrl = request.method === 'GET' ? await runner.getBrowserHmrUrl() : undefined
       return createServerExitedResponse(request, eventUrl, error, crashGeneration)
     }
   }
@@ -273,12 +273,7 @@ export function run(
 ): Omit<NodeHmrRunner, 'getBrowserHmrUrl'> & {
   getBrowserHmrUrl(): undefined
 }
-export function run(
-  entry: string,
-  options?: RunOptions,
-): Omit<NodeHmrRunner, 'getBrowserHmrUrl'> & {
-  getBrowserHmrUrl(): string | undefined | Promise<string | undefined>
-}
+export function run(entry: string, options?: RunOptions): NodeHmrRunner
 export function run(entry: string, options: RunOptions = {}): NodeHmrRunner {
   let supervisor = createHmrSupervisor({
     browserHmrChannel: normalizeBrowserHmrChannelOptions(options.browserHmrChannel),
