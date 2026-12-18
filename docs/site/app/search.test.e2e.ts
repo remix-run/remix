@@ -29,6 +29,7 @@ describe('Docs search', () => {
         pagefindAssetsDir,
       })
 
+      let files: pagefind.IndexFile[]
       let { index, errors } = await pagefind.createIndex()
       try {
         assert.ok(index, errors.join('\n'))
@@ -67,10 +68,22 @@ describe('Docs search', () => {
           ).errors,
           [],
         )
-        assert.deepEqual((await index.writeFiles({ outputPath: pagefindAssetsDir })).errors, [])
+        // Pagefind's service backend writes via Tokio without flushing before writeFiles()
+        // resolves, so closing the service immediately can leave 0-byte files on disk.
+        let built = await index.getFiles()
+        assert.deepEqual(built.errors, [])
+        files = built.files
       } finally {
         await pagefind.close()
       }
+
+      await Promise.all(
+        files.map(async (file) => {
+          let filePath = path.join(pagefindAssetsDir, file.path)
+          await fs.mkdir(path.dirname(filePath), { recursive: true })
+          await fs.writeFile(filePath, file.content)
+        }),
+      )
 
       let server = await createTestServer(router.fetch)
       try {
