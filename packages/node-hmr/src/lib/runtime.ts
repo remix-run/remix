@@ -259,7 +259,6 @@ export function installNodeHmrRuntime(
   let browserEventUrl = options.browserEventUrl
   let browserHmrSessionData = new Map<string, BrowserHmrData>()
   let browserHmrChannelInitPromise: Promise<void> | undefined
-  let pendingBrowserHmrChannelCreations = new Set<Promise<unknown>>()
   let browserHmrChannelId = 0
   let browserHmrChannelRequestId = 0
   let pendingBrowserHmrChannelRequests = new Map<
@@ -294,105 +293,97 @@ export function installNodeHmrRuntime(
   })
 
   let runtime: RemixNodeHmrRuntime = {
-    createBrowserHmrChannel() {
-      let channelPromise = (async (): Promise<BrowserHmrChannel> => {
-        await ensureBrowserHmrChannelInitialized()
-        if (browserEventUrl === undefined) {
-          throw new Error('Browser HMR is disabled for this node-hmr runtime')
+    async createBrowserHmrChannel() {
+      await ensureBrowserHmrChannelInitialized()
+      if (browserEventUrl === undefined) {
+        throw new Error('Browser HMR is disabled for this node-hmr runtime')
+      }
+
+      let id = browserHmrChannelId++
+      let watchedFiles = new Set<string>()
+      let handlers = new Set<BrowserHmrFileEventHandler>()
+      let closed = false
+      browserHmrChannels.set(id, {
+        async handleFileEvents(events) {
+          let eventGroups = await Promise.all([...handlers].map((handler) => handler(events)))
+          return eventGroups.flat()
+        },
+      })
+
+      function updateWatchedFiles(delta: BrowserHmrWatchedFileDelta): void {
+        if (closed) return
+
+        for (let file of delta.add) {
+          watchedFiles.add(file)
         }
-
-        let id = browserHmrChannelId++
-        let watchedFiles = new Set<string>()
-        let handlers = new Set<BrowserHmrFileEventHandler>()
-        let closed = false
-        browserHmrChannels.set(id, {
-          async handleFileEvents(events) {
-            let eventGroups = await Promise.all([...handlers].map((handler) => handler(events)))
-            return eventGroups.flat()
-          },
+        for (let file of delta.remove) {
+          watchedFiles.delete(file)
+        }
+        process.send?.({
+          id,
+          delta,
+          type: 'node-hmr:child:browser-hmr-watch-files-changed',
         })
+      }
 
-        function updateWatchedFiles(delta: BrowserHmrWatchedFileDelta): void {
+      return {
+        close() {
           if (closed) return
+          closed = true
 
-          for (let file of delta.add) {
-            watchedFiles.add(file)
-          }
-          for (let file of delta.remove) {
-            watchedFiles.delete(file)
-          }
+          browserHmrChannels.delete(id)
+          handlers.clear()
+          let remove = [...watchedFiles]
+          watchedFiles.clear()
           process.send?.({
             id,
-            delta,
+            delta: { add: [], remove },
             type: 'node-hmr:child:browser-hmr-watch-files-changed',
           })
-        }
+        },
 
-        return {
-          close() {
+        onFileEvents(handler) {
+          if (closed) return () => {}
+
+          handlers.add(handler)
+          return () => {
+            handlers.delete(handler)
+          }
+        },
+
+        sessionData: {
+          delete(key) {
             if (closed) return
-            closed = true
 
-            browserHmrChannels.delete(id)
-            handlers.clear()
-            let remove = [...watchedFiles]
-            watchedFiles.clear()
+            browserHmrSessionData.delete(key)
             process.send?.({
-              id,
-              delta: { add: [], remove },
-              type: 'node-hmr:child:browser-hmr-watch-files-changed',
+              key,
+              type: 'node-hmr:child:browser-hmr-session-data-updated',
             })
           },
 
-          onFileEvents(handler) {
-            if (closed) return () => {}
-
-            handlers.add(handler)
-            return () => {
-              handlers.delete(handler)
-            }
+          get(key) {
+            let value = browserHmrSessionData.get(key)
+            return value === undefined ? undefined : structuredClone(value)
           },
 
-          sessionData: {
-            delete(key) {
-              if (closed) return
+          set(key, value) {
+            if (closed) return
 
-              browserHmrSessionData.delete(key)
-              process.send?.({
-                key,
-                type: 'node-hmr:child:browser-hmr-session-data-updated',
-              })
-            },
-
-            get(key) {
-              let value = browserHmrSessionData.get(key)
-              return value === undefined ? undefined : structuredClone(value)
-            },
-
-            set(key, value) {
-              if (closed) return
-
-              let clonedValue = structuredClone(value)
-              browserHmrSessionData.set(key, clonedValue)
-              process.send?.({
-                key,
-                type: 'node-hmr:child:browser-hmr-session-data-updated',
-                value: clonedValue,
-              })
-            },
+            let clonedValue = structuredClone(value)
+            browserHmrSessionData.set(key, clonedValue)
+            process.send?.({
+              key,
+              type: 'node-hmr:child:browser-hmr-session-data-updated',
+              value: clonedValue,
+            })
           },
+        },
 
-          updateWatchedFiles,
+        updateWatchedFiles,
 
-          url: browserEventUrl,
-        }
-      })()
-      let settled = channelPromise.catch(() => {})
-      pendingBrowserHmrChannelCreations.add(settled)
-      void settled.finally(() => {
-        pendingBrowserHmrChannelCreations.delete(settled)
-      })
-      return channelPromise
+        url: browserEventUrl,
+      }
     },
 
     createHotContext(url, resolveDependency = (specifier) => new URL(specifier, url).href) {
@@ -423,10 +414,11 @@ export function installNodeHmrRuntime(
     emitServerReady() {
       if (!hasNodeHmrParentProcess()) return
 
-      if (pendingBrowserHmrChannelCreations.size > 0) {
+      if (browserHmrChannelInitPromise !== undefined) {
         // Wait for any in-flight createBrowserHmrChannel() and its caller's immediate continuation
         // so restored watched files are registered before server-ready clears retained watchers.
-        void Promise.all([...pendingBrowserHmrChannelCreations])
+        void browserHmrChannelInitPromise
+          .then(() => Promise.resolve())
           .then(() => Promise.resolve())
           .then(() => {
             process.send?.({

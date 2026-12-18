@@ -2648,32 +2648,7 @@ describe('bun-hmr', () => {
     assert.ok(supervisor.fetch)
     let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
     assert.ok(response)
-    let reader = response.body!.getReader()
-    let decoder = new TextDecoder()
-    let buffer = ''
-
-    async function waitForServerUpdate(label: string): Promise<void> {
-      let event = await withFailureBound(
-        (async () => {
-          while (true) {
-            let end = buffer.indexOf('\n\n')
-            if (end !== -1) {
-              let frame = buffer.slice(0, end)
-              buffer = buffer.slice(end + 2)
-              if (frame.startsWith('data: ')) {
-                return JSON.parse(frame.slice('data: '.length)) as Record<string, unknown>
-              }
-              continue
-            }
-            let { done, value } = await reader.read()
-            if (done) throw new Error('Browser HMR stream closed unexpectedly')
-            buffer += decoder.decode(value, { stream: true })
-          }
-        })(),
-        () => `Timed out waiting for server:update (${label})`,
-      )
-      assert.deepEqual(event, { type: 'server:update' })
-    }
+    let events = createSseDataEventReader(response)
 
     async function readLog(): Promise<Array<{ pid: number; previous: unknown; step: string }>> {
       let text = await fs.readFile(stateLogPath, 'utf-8')
@@ -2688,11 +2663,11 @@ describe('bun-hmr', () => {
       await supervisor.ready()
 
       await writeFileAtomically(fixture.entryPath, makeServerSource('clear'))
-      await waitForServerUpdate('after write')
+      assert.deepEqual(await events.read('after write'), { type: 'server:update' })
       await supervisor.ready()
 
       await writeFileAtomically(fixture.entryPath, makeServerSource('verify-cleared'))
-      await waitForServerUpdate('after clear')
+      assert.deepEqual(await events.read('after clear'), { type: 'server:update' })
       await supervisor.ready()
 
       let entries = await readLog()
@@ -2706,7 +2681,7 @@ describe('bun-hmr', () => {
       assert.notEqual(entries[0].pid, entries[1].pid)
       assert.notEqual(entries[1].pid, entries[2].pid)
     } finally {
-      await reader.cancel()
+      await events.cancel()
       await supervisor.stop()
       await closed
     }
@@ -2753,12 +2728,39 @@ describe('bun-hmr', () => {
     assert.ok(supervisor.fetch)
     let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
     assert.ok(response)
-    let reader = response.body!.getReader()
-    let decoder = new TextDecoder()
-    let buffer = ''
+    let events = createSseDataEventReader(response)
 
-    async function readNextDataEvent(label: string): Promise<Record<string, unknown>> {
-      return await withFailureBound(
+    try {
+      await supervisor.ready()
+
+      await writeFileAtomically(fixture.entryPath, makeServerSource(2))
+      assert.deepEqual(await events.read('server:update'), { type: 'server:update' })
+
+      // Write immediately after server:update without waiting for supervisor.ready().
+      await writeFileAtomically(themePath, 'body { color: green; }\n')
+      assert.deepEqual(await events.read('browser:update'), {
+        data: { 'test/watch@1': { filePath: themePath, version: 2 } },
+        type: 'browser:update',
+      })
+    } finally {
+      await events.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
+})
+
+function createSseDataEventReader(response: Response) {
+  let reader = response.body!.getReader()
+  let decoder = new TextDecoder()
+  let buffer = ''
+
+  return {
+    cancel() {
+      return reader.cancel()
+    },
+    read(label: string): Promise<Record<string, unknown>> {
+      return withFailureBound(
         (async () => {
           while (true) {
             let end = buffer.indexOf('\n\n')
@@ -2777,27 +2779,9 @@ describe('bun-hmr', () => {
         })(),
         () => `Timed out waiting for browser HMR event (${label})`,
       )
-    }
-
-    try {
-      await supervisor.ready()
-
-      await writeFileAtomically(fixture.entryPath, makeServerSource(2))
-      assert.deepEqual(await readNextDataEvent('server:update'), { type: 'server:update' })
-
-      // Write immediately after server:update without waiting for supervisor.ready().
-      await writeFileAtomically(themePath, 'body { color: green; }\n')
-      assert.deepEqual(await readNextDataEvent('browser:update'), {
-        data: { 'test/watch@1': { filePath: themePath, version: 2 } },
-        type: 'browser:update',
-      })
-    } finally {
-      await reader.cancel()
-      await supervisor.stop()
-      await closed
-    }
-  })
-})
+    },
+  }
+}
 
 function getServerSource(importSpecifier: string, responseExpression: string): string {
   return getFixtureServerSource(importSpecifier, `String(${responseExpression})`)

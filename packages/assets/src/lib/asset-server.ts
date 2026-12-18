@@ -750,6 +750,24 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     pendingBrowserHmrWatchedFileDeltas.push(netDelta)
   }
 
+  function getSessionBucket(kind: 'script' | 'style') {
+    return kind === 'style'
+      ? {
+          getImporters: styleCompiler.getImporters,
+          getRootTrackedFiles: styleCompiler.getRootTrackedFiles,
+          pending: pendingStyleRoots,
+          roots: sessionStyleRoots,
+          warm: styleCompiler.warmStyle,
+        }
+      : {
+          getImporters: scriptCompiler.getImporters,
+          getRootTrackedFiles: scriptCompiler.getRootTrackedFiles,
+          pending: pendingScriptRoots,
+          roots: sessionScriptRoots,
+          warm: scriptCompiler.warmScript,
+        }
+  }
+
   function initializeBrowserHmrChannel(channel: BrowserHmrChannel): void {
     activeBrowserHmrChannel = channel
     pendingWatchDirectoryDeltas = null
@@ -771,18 +789,16 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     let hadPreChannelRoots = sessionStyleRoots.size > 0 || sessionScriptRoots.size > 0
     let restoredWatchedFiles: string[] = []
 
-    for (let [rootPath, trackedFiles] of restored.styles) {
-      if (sessionStyleRoots.has(rootPath)) continue
-      sessionStyleRoots.set(rootPath, trackedFiles)
-      pendingStyleRoots.set(rootPath, trackedFiles)
-      restoredWatchedFiles.push(...trackedFiles)
-    }
-
-    for (let [rootPath, trackedFiles] of restored.scripts) {
-      if (sessionScriptRoots.has(rootPath)) continue
-      sessionScriptRoots.set(rootPath, trackedFiles)
-      pendingScriptRoots.set(rootPath, trackedFiles)
-      restoredWatchedFiles.push(...trackedFiles)
+    for (let [entries, bucket] of [
+      [restored.styles, getSessionBucket('style')],
+      [restored.scripts, getSessionBucket('script')],
+    ] as const) {
+      for (let [rootPath, trackedFiles] of entries) {
+        if (bucket.roots.has(rootPath)) continue
+        bucket.roots.set(rootPath, trackedFiles)
+        bucket.pending.set(rootPath, trackedFiles)
+        restoredWatchedFiles.push(...trackedFiles)
+      }
     }
 
     if (restoredWatchedFiles.length > 0) {
@@ -801,37 +817,29 @@ export function createAssetServer<const transforms extends AssetRequestTransform
   ): Promise<void> {
     if (pendingStyleRoots.size === 0 && pendingScriptRoots.size === 0) return
 
-    let styleRootsToWarm = new Set<string>()
-    let scriptRootsToWarm = new Set<string>()
+    let pendingToWarm = new Map<string, { kind: 'script' | 'style'; rootPath: string }>()
 
     for (let event of events) {
       let normalizedFilePath = normalizeFilePath(event.filePath)
-      if (isStyleFilePath(normalizedFilePath)) {
-        for (let [rootPath, trackedFiles] of pendingStyleRoots) {
-          if (event.event === 'unlink' && rootPath === normalizedFilePath) continue
-          if (rootPath === normalizedFilePath || trackedFiles.includes(normalizedFilePath)) {
-            styleRootsToWarm.add(rootPath)
-          }
-        }
-        continue
-      }
+      let kind: 'script' | 'style' | null = isStyleFilePath(normalizedFilePath)
+        ? 'style'
+        : isScriptResolutionMetadataPath(normalizedFilePath)
+          ? null
+          : 'script'
+      if (!kind) continue
 
-      if (isScriptResolutionMetadataPath(normalizedFilePath)) continue
-
-      for (let [rootPath, trackedFiles] of pendingScriptRoots) {
+      for (let [rootPath, trackedFiles] of getSessionBucket(kind).pending) {
         if (event.event === 'unlink' && rootPath === normalizedFilePath) continue
         if (rootPath === normalizedFilePath || trackedFiles.includes(normalizedFilePath)) {
-          scriptRootsToWarm.add(rootPath)
+          pendingToWarm.set(`${kind}\0${rootPath}`, { kind, rootPath })
         }
       }
     }
 
-    if (styleRootsToWarm.size === 0 && scriptRootsToWarm.size === 0) return
-
-    await Promise.all([
-      ...[...styleRootsToWarm].map((rootPath) => warmPendingRoot('style', rootPath)),
-      ...[...scriptRootsToWarm].map((rootPath) => warmPendingRoot('script', rootPath)),
-    ])
+    if (pendingToWarm.size === 0) return
+    await Promise.all(
+      [...pendingToWarm.values()].map(({ kind, rootPath }) => warmPendingRoot(kind, rootPath)),
+    )
   }
 
   function warmPendingRoot(kind: 'script' | 'style', rootPath: string): Promise<void> {
@@ -839,55 +847,31 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     let existing = inFlightPendingWarms.get(key)
     if (existing) return existing
 
-    let pendingRoots = kind === 'style' ? pendingStyleRoots : pendingScriptRoots
-    let sessionRoots = kind === 'style' ? sessionStyleRoots : sessionScriptRoots
-    if (!pendingRoots.has(rootPath)) return Promise.resolve()
+    let bucket = getSessionBucket(kind)
+    if (!bucket.pending.has(rootPath)) return Promise.resolve()
 
     let promise = (async () => {
       if (closed) return
       let changed = false
+      let resolvedPath: string | null = rootPath
       try {
-        let identityPath =
-          kind === 'style'
-            ? await styleCompiler.warmStyle(rootPath)
-            : await scriptCompiler.warmScript(rootPath)
-        let trackedFiles =
-          kind === 'style'
-            ? styleCompiler.getRootTrackedFiles(identityPath)
-            : scriptCompiler.getRootTrackedFiles(identityPath)
-        if (identityPath !== rootPath) {
-          sessionRoots.delete(rootPath)
-          changed = true
-        }
-        let previousTrackedFiles = sessionRoots.get(identityPath)
-        if (!previousTrackedFiles || !haveSameStringElements(previousTrackedFiles, trackedFiles)) {
-          sessionRoots.set(identityPath, trackedFiles)
-          changed = true
-        }
+        resolvedPath = await bucket.warm(rootPath)
+        if (resolvedPath !== rootPath && bucket.roots.delete(rootPath)) changed = true
       } catch (error) {
         if (isPrunableSessionRootError(error)) {
-          if (sessionRoots.delete(rootPath)) changed = true
-        } else {
-          let trackedFiles =
-            kind === 'style'
-              ? styleCompiler.getRootTrackedFiles(rootPath)
-              : scriptCompiler.getRootTrackedFiles(rootPath)
-          let previousTrackedFiles = sessionRoots.get(rootPath)
-          if (
-            !previousTrackedFiles ||
-            !haveSameStringElements(previousTrackedFiles, trackedFiles)
-          ) {
-            sessionRoots.set(rootPath, trackedFiles)
-            changed = true
-          }
+          if (bucket.roots.delete(rootPath)) changed = true
+          resolvedPath = null
         }
       } finally {
         releasePendingRoot(kind, rootPath)
       }
 
       if (closed) return
-      let getImporters = kind === 'style' ? styleCompiler.getImporters : scriptCompiler.getImporters
-      if (pruneImportedRoots(kind, sessionRoots, getImporters)) changed = true
+      if (resolvedPath !== null) {
+        let trackedFiles = bucket.getRootTrackedFiles(resolvedPath)
+        if (setSessionRootTrackedFiles(bucket.roots, resolvedPath, trackedFiles)) changed = true
+      }
+      if (pruneImportedRoots(kind, bucket.roots, bucket.getImporters)) changed = true
       if (changed) syncHmrSessionData()
     })().finally(() => {
       if (inFlightPendingWarms.get(key) === promise) {
@@ -900,36 +884,39 @@ export function createAssetServer<const transforms extends AssetRequestTransform
   }
 
   function releasePendingRoot(kind: 'script' | 'style', rootPath: string): void {
-    let pendingRoots = kind === 'style' ? pendingStyleRoots : pendingScriptRoots
-    let trackedFiles = pendingRoots.get(rootPath)
+    let pending = getSessionBucket(kind).pending
+    let trackedFiles = pending.get(rootPath)
     if (!trackedFiles) return
-    pendingRoots.delete(rootPath)
+    pending.delete(rootPath)
     updateBrowserHmrWatchedFiles({ add: [], remove: trackedFiles })
   }
 
   function recordSessionRoot(kind: 'script' | 'style', identityPath: string): void {
     if (!resolvedOptions.hmr || closed) return
 
-    let roots = kind === 'style' ? sessionStyleRoots : sessionScriptRoots
-    let getImporters = kind === 'style' ? styleCompiler.getImporters : scriptCompiler.getImporters
-    let trackedFiles =
-      kind === 'style'
-        ? styleCompiler.getRootTrackedFiles(identityPath)
-        : scriptCompiler.getRootTrackedFiles(identityPath)
+    let bucket = getSessionBucket(kind)
+    let trackedFiles = bucket.getRootTrackedFiles(identityPath)
     let changed = false
 
     releasePendingRoot(kind, identityPath)
 
-    if (!hasSessionAncestor(identityPath, roots, getImporters)) {
-      let previousTrackedFiles = roots.get(identityPath)
-      if (!previousTrackedFiles || !haveSameStringElements(previousTrackedFiles, trackedFiles)) {
-        roots.set(identityPath, trackedFiles)
-        changed = true
-      }
+    if (!hasSessionAncestor(identityPath, bucket.roots, bucket.getImporters)) {
+      if (setSessionRootTrackedFiles(bucket.roots, identityPath, trackedFiles)) changed = true
     }
 
-    if (pruneImportedRoots(kind, roots, getImporters)) changed = true
+    if (pruneImportedRoots(kind, bucket.roots, bucket.getImporters)) changed = true
     if (changed) scheduleHmrSessionDataSync()
+  }
+
+  function setSessionRootTrackedFiles(
+    roots: Map<string, string[]>,
+    identityPath: string,
+    trackedFiles: string[],
+  ): boolean {
+    let previous = roots.get(identityPath)
+    if (previous && haveSameStringElements(previous, trackedFiles)) return false
+    roots.set(identityPath, trackedFiles)
+    return true
   }
 
   function pruneImportedRoots(

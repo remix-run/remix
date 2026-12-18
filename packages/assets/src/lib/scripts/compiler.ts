@@ -328,24 +328,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     },
 
     getRootTrackedFiles(rootIdentityPath) {
-      let trackedFiles = new Set<string>([rootIdentityPath])
-      let visited = new Set<string>()
-      let queue = [rootIdentityPath]
-
-      while (queue.length > 0) {
-        let identityPath = queue.pop()
-        if (!identityPath || visited.has(identityPath)) continue
-        visited.add(identityPath)
-        let record = scriptStore.get(identityPath)
-        for (let trackedFile of record.trackedFiles) {
-          trackedFiles.add(trackedFile)
-        }
-        for (let depPath of record.links.dependencies) {
-          if (!visited.has(depPath)) queue.push(depPath)
-        }
-      }
-
-      return [...trackedFiles]
+      return scriptStore.getRootTrackedFiles(rootIdentityPath)
     },
 
     async warmScript(filePath) {

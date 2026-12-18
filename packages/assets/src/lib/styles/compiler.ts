@@ -233,24 +233,7 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     },
 
     getRootTrackedFiles(rootIdentityPath) {
-      let trackedFiles = new Set<string>([rootIdentityPath])
-      let visited = new Set<string>()
-      let queue = [rootIdentityPath]
-
-      while (queue.length > 0) {
-        let identityPath = queue.pop()
-        if (!identityPath || visited.has(identityPath)) continue
-        visited.add(identityPath)
-        let record = styleStore.get(identityPath)
-        for (let trackedFile of record.trackedFiles) {
-          trackedFiles.add(trackedFile)
-        }
-        for (let depPath of record.links.dependencies) {
-          if (!visited.has(depPath)) queue.push(depPath)
-        }
-      }
-
-      return [...trackedFiles]
+      return styleStore.getRootTrackedFiles(rootIdentityPath)
     },
 
     async warmStyle(filePath) {
