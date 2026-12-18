@@ -3,7 +3,7 @@ title: Interactivity
 description: How server-rendered UI hydrates, handles events, connects components to application models, navigates, and cancels stale work.
 ---
 
-Remix renders pages on the server and hydrates only the components that need to run in the browser. Mark interactive boundaries with `clientEntry(...)`, boot the runtime once with `run()`, keep local UI state in setup variables, and keep business logic in ordinary TypeScript models outside your components.
+Remix renders pages on the server and hydrates only the components that need to run in the browser. This guide covers booting the client runtime, marking interactive boundaries, handling DOM events, updating local state and models, and cancelling stale async work.
 
 ## Progressive enhancement {#progressive-enhancement}
 

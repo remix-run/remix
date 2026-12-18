@@ -3,7 +3,7 @@ title: Assets
 description: How Remix compiles and serves browser source, import maps, stylesheets, images, and HMR without a bundler.
 ---
 
-Browser source that needs compiling, such as TypeScript, CSS, and images, lives in `public/` directories under `app/` and is served by `createAssetServer()` from [`remix/assets`](../src/assets/README.md). For files served unchanged from the root `public/` directory or user uploads, see [Files and Uploads](/files-and-uploads/).
+Remix compiles and serves browser TypeScript, JSX, CSS, and images on demand with [`remix/assets`](../src/assets/README.md), without a separate bundler step. This guide covers how the asset server works, how to control which files the browser can reach, how pages load scripts and stylesheets, and how watch mode, HMR, and production fingerprinting behave. For static files served unchanged from the root `public/` directory or user uploads, see [Files and Uploads](/files-and-uploads/).
 
 ## How the asset server works
 

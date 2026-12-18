@@ -3,7 +3,7 @@ title: Files and Uploads
 description: How Remix serves static files as-is, accepts bounded multipart uploads, stores files, and returns HTTP file responses.
 ---
 
-Static files served unchanged from the root `public/` directory go through `staticFiles()` from [`remix/middleware/static`](../src/static-middleware/README.md), while user uploads are parsed by `formData()` from [`remix/middleware/form-data`](../src/form-data-middleware/README.md), stored with [`remix/file-storage`](../src/file-storage/README.md), and sent back with `createFileResponse()` from [`remix/response/file`](../src/response/README.md). For browser TypeScript, CSS, and import maps under `app/**/public/**`, see [Assets](../src/assets/README.md).
+This guide covers serving static files unchanged from `public/`, accepting bounded multipart uploads, storing uploaded files on disk or in object storage, and sending them back with proper HTTP caching and range support. For browser TypeScript, CSS, and import maps compiled on demand under `app/**/public/**`, see [Assets](../src/assets/README.md).
 
 ## Serve files as-is with staticFiles()
 
