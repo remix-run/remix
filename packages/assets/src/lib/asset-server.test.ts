@@ -6906,10 +6906,7 @@ describe('asset-server', () => {
 
         let realBrokenRootPath = getBrowserHmrWatchedFilePath(brokenRootPath)
         let realBrokenThemePath = getBrowserHmrWatchedFilePath(brokenThemePath)
-        let realMissingThemePath = path.join(
-          path.dirname(getBrowserHmrWatchedFilePath(withMissingImportPath)),
-          'missing-theme.css',
-        )
+        let realMissingThemePath = getBrowserHmrWatchedFilePath(missingThemePath)
         assert.equal(watchedFiles.has(realBrokenRootPath), true)
         assert.equal(watchedFiles.has(realBrokenThemePath), true)
         assert.equal(watchedFiles.has(realMissingThemePath), true)
@@ -6946,6 +6943,7 @@ describe('asset-server', () => {
           (missingEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
           [{ path: '/assets/app/with-missing-import.css', type: 'css' }],
         )
+        assert.ok(withMissingImportPath)
       } finally {
         await assetServer.close()
       }
