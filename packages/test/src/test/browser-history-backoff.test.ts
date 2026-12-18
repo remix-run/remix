@@ -46,14 +46,6 @@ it('continues after the restarted file', () => {
       let firstModuleRequest = Promise.withResolvers<void>()
       let restartedModuleRequest = Promise.withResolvers<void>()
       let releaseFirstModule = Promise.withResolvers<void>()
-      let t0 = performance.now()
-      let trace: string[] = []
-      let deepEqualMs: number | undefined
-      let runFileCount = 0
-      let runFile2Ms: number | undefined
-      let record = (entry: string) => {
-        trace.push(`[+${(performance.now() - t0).toFixed(1)}ms] ${entry}`)
-      }
       let browser: Browser | undefined
       let launch = webkit.launch.bind(webkit)
       t.mock.method(webkit, 'launch', async (options) => {
@@ -62,39 +54,12 @@ it('continues after the restarted file', () => {
         t.mock.method(browser, 'newContext', async (options) => {
           let context = await newContext(options)
           let firstRequest = true
-          context.on('page', (p) => {
-            let idx = context.pages().indexOf(p)
-            p.on('request', (req) => {
-              let now = performance.now() - t0
-              let rel = req.url().replace(fixture.baseUrl, '')
-              if (idx === 0 && rel.startsWith('/run-file')) {
-                runFileCount++
-                if (runFileCount === 2) runFile2Ms = now
-              }
-              if (idx === 1 && rel.endsWith('/deep-equal.ts') && deepEqualMs === undefined) {
-                deepEqualMs = now
-              }
-              record(`p${idx} req ${req.isNavigationRequest() ? 'NAV ' : ''}${rel}`)
-            })
-            p.on('requestfailed', (req) =>
-              record(
-                `p${idx} FAIL ${req.url().replace(fixture.baseUrl, '')} ${JSON.stringify(req.failure())}`,
-              ),
-            )
-            p.on('framenavigated', (frame) => {
-              if (frame === p.mainFrame()) {
-                record(`p${idx} NAVIGATED ${frame.url().replace(fixture.baseUrl, '')}`)
-              }
-            })
-          })
           await context.route('**/slow.ts', async (route) => {
             if (firstRequest) {
               firstRequest = false
-              record('route slow.ts FIRST')
               firstModuleRequest.resolve()
               await releaseFirstModule.promise
             } else {
-              record('route slow.ts RESTARTED')
               restartedModuleRequest.resolve()
             }
             await route.fallback()
@@ -130,21 +95,10 @@ it('continues after the restarted file', () => {
           throw new Error('Browser run ended before the first module request')
         }),
       ])
-      let restarted = false
       await dashboard.reload()
-      record('test dashboard.reload() resolved')
       await Promise.race([
-        restartedModuleRequest.promise.then(() => {
-          restarted = true
-          console.log(
-            `[diag] deep-equal=${deepEqualMs?.toFixed(1)}ms run-file#2=${runFile2Ms?.toFixed(1)}ms delta=${deepEqualMs !== undefined && runFile2Ms !== undefined ? (runFile2Ms - deepEqualMs).toFixed(1) : 'n/a'}ms`,
-          )
-        }),
-        running.then((run) => {
-          if (restarted) return
-          console.error('DIAGNOSTIC TRACE:\n' + trace.join('\n'))
-          console.error('DIAGNOSTIC REPORTED:', JSON.stringify(reported, null, 2))
-          console.error('DIAGNOSTIC RUN RESULTS:', JSON.stringify(run.results))
+        restartedModuleRequest.promise,
+        running.then(() => {
           throw new Error('Browser run ended before the restarted module loaded')
         }),
       ])
@@ -169,6 +123,178 @@ it('continues after the restarted file', () => {
         ],
       )
       assert.equal(await execution.evaluate(() => localStorage.getItem('attempts')), '2')
+      await run.close()
+      await run.disconnected
+    },
+  )
+
+  it(
+    'ignores late WebKit script failures from the previous document before the next navigation commits',
+    { skip: SKIP_WEBKIT },
+    async (t) => {
+      let fixture = await createFixture(t, {
+        'a.test.browser.ts': `
+import * as assert from '@remix-run/assert'
+import { value } from './slow.ts'
+import { lateValue } from './late-parent.ts'
+import { it } from '../../src/lib/framework.ts'
+it('completes after discarding late previous-document script failures', () => {
+  assert.equal(value, 1)
+  assert.equal(lateValue, 2)
+})
+`,
+        'b.test.browser.ts': `
+import { it } from '../../src/lib/framework.ts'
+it('continues to the next file', () => {})
+`,
+      })
+      await fsp.writeFile(path.join(fixture.dir, 'slow.ts'), 'export const value = 1')
+      await fsp.writeFile(
+        path.join(fixture.dir, 'late-parent.ts'),
+        `import { cancelled } from './late-cancelled.ts'\nimport { failed } from './late-error.ts'\nexport const lateValue = cancelled + failed\n`,
+      )
+      await fsp.writeFile(path.join(fixture.dir, 'late-cancelled.ts'), 'export const cancelled = 1')
+      await fsp.writeFile(path.join(fixture.dir, 'late-error.ts'), 'export const failed = 1')
+
+      let firstModuleRequest = Promise.withResolvers<void>()
+      let firstLateParentRequest = Promise.withResolvers<void>()
+      let releaseFirstModule = Promise.withResolvers<void>()
+      let releaseLateParent = Promise.withResolvers<void>()
+      let lateCancelledRequested = Promise.withResolvers<void>()
+      let releaseLateCancelled = Promise.withResolvers<void>()
+      let lateErrorResponded = Promise.withResolvers<void>()
+      let restartedModuleRequest = Promise.withResolvers<void>()
+      let browser: Browser | undefined
+      let launch = webkit.launch.bind(webkit)
+      t.mock.method(webkit, 'launch', async (options) => {
+        browser = await launch(options)
+        let newContext = browser.newContext.bind(browser)
+        t.mock.method(browser, 'newContext', async (options) => {
+          let context = await newContext(options)
+          let newPage = context.newPage.bind(context)
+          let pageCount = 0
+          t.mock.method(context, 'newPage', async () => {
+            let page = await newPage()
+            pageCount++
+            if (pageCount === 2) {
+              let gotoCount = 0
+              let goto = page.goto.bind(page)
+              t.mock.method(page, 'goto', async (url, gotoOptions) => {
+                gotoCount++
+                if (gotoCount === 2) {
+                  // Release a transitive import from the previous document after the restarted
+                  // waitForBrowserTests call has attached its request listeners, before goto tears down the old page.
+                  releaseLateParent.resolve()
+                  await Promise.all([lateCancelledRequested.promise, lateErrorResponded.promise])
+                }
+                return goto(url, gotoOptions)
+              })
+              page.on('response', (response) => {
+                if (response.url().endsWith('/late-error.ts') && response.status() === 500) {
+                  lateErrorResponded.resolve()
+                }
+              })
+            }
+            return page
+          })
+
+          let firstSlow = true
+          await context.route('**/slow.ts', async (route) => {
+            if (firstSlow) {
+              firstSlow = false
+              firstModuleRequest.resolve()
+              await releaseFirstModule.promise
+            } else {
+              restartedModuleRequest.resolve()
+            }
+            await route.fallback()
+          })
+
+          let firstLateParent = true
+          await context.route('**/late-parent.ts', async (route) => {
+            if (firstLateParent) {
+              firstLateParent = false
+              firstLateParentRequest.resolve()
+              await releaseLateParent.promise
+            }
+            await route.fallback()
+          })
+
+          let firstLateCancelled = true
+          await context.route('**/late-cancelled.ts', async (route) => {
+            if (firstLateCancelled) {
+              firstLateCancelled = false
+              lateCancelledRequested.resolve()
+              await releaseLateCancelled.promise
+            }
+            await route.fallback()
+          })
+
+          let firstLateError = true
+          await context.route('**/late-error.ts', async (route) => {
+            if (firstLateError) {
+              firstLateError = false
+              await lateCancelledRequested.promise
+              await route.fulfill({ status: 500, body: 'stale script failure' })
+              return
+            }
+            await route.fallback()
+          })
+
+          return context
+        })
+        return browser
+      })
+
+      let reported: TestResults[] = []
+      let running = runBrowserTests({
+        ...fixture,
+        open: true,
+        playwrightUseOpts: { browserName: 'webkit' },
+        reporter: createReporter(reported),
+      })
+      t.after(async () => {
+        releaseFirstModule.resolve()
+        releaseLateParent.resolve()
+        releaseLateCancelled.resolve()
+        await browser?.close()
+        await running
+      })
+
+      let execution = await t.waitFor(
+        () => {
+          let page = browser?.contexts()[0]?.pages()[1]
+          assert.ok(page)
+          return page
+        },
+        { timeout: 10_000 },
+      )
+      let dashboard = execution.context().pages()[0]
+      await Promise.race([
+        Promise.all([firstModuleRequest.promise, firstLateParentRequest.promise]),
+        running.then(() => {
+          throw new Error('Browser run ended before the initial module requests')
+        }),
+      ])
+      await dashboard.reload()
+      await Promise.race([
+        restartedModuleRequest.promise,
+        running.then(() => {
+          throw new Error('Browser run ended before the restarted module loaded')
+        }),
+      ])
+      releaseFirstModule.resolve()
+      releaseLateCancelled.resolve()
+      let run = await running
+      assert.equal(run.results.passed, 2)
+      assert.equal(run.results.failed, 0)
+      assert.deepEqual(
+        reported.map(({ passed, failed }) => ({ passed, failed })),
+        [
+          { passed: 1, failed: 0 },
+          { passed: 1, failed: 0 },
+        ],
+      )
       await run.close()
       await run.disconnected
     },

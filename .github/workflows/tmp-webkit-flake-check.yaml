@@ -46,19 +46,29 @@ jobs:
         if: steps.cache-browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @remix-run/component exec playwright install webkit
 
-      - name: Run WebKit flake soak (20 iterations)
+      - name: Run WebKit flake soak (20 iterations + regression + full file)
         env:
           REMIX_TEST_WEBKIT: '1'
         shell: bash
         run: |
           fails=0
           for i in $(seq 1 20); do
-            echo "=== Iteration $i / 20 ==="
+            echo "=== discards stale WebKit: Iteration $i / 20 ==="
             if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only 'discards stale WebKit'; then
               fails=$((fails + 1))
             fi
           done
-          echo "=== Summary: $fails / 20 failed ==="
+          for i in $(seq 1 5); do
+            echo "=== ignores late WebKit: Iteration $i / 5 ==="
+            if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only 'ignores late WebKit'; then
+              fails=$((fails + 1))
+            fi
+          done
+          echo "=== Full WebKit file ==="
+          if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only WebKit; then
+            fails=$((fails + 1))
+          fi
+          echo "=== Summary: $fails failed ==="
           if [ "$fails" -gt 0 ]; then
             exit 1
           fi

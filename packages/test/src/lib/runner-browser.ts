@@ -1,5 +1,5 @@
 import * as path from 'node:path'
-import type { Browser, Page, Request, Response } from 'playwright'
+import type { Browser, Frame, Page, Request, Response } from 'playwright'
 import { colors } from './colors.ts'
 import { getBrowserTestRootDir } from './config.ts'
 import {
@@ -298,16 +298,24 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
 }
 
 async function waitForBrowserTests(page: Page, url: string): Promise<void> {
-  // Navigation can cancel script requests left over from the previous document.
+  let targetUrl = new URL(url).href
+  // Navigation can cancel or finish script requests left over from the previous document.
   let requests = new WeakSet<Request>()
+  let navigated = false
   let rejectScriptError: (error: Error) => void = () => {}
   let errorPromise = new Promise<never>((_, reject) => {
     rejectScriptError = reject
   })
   let isScriptRequest = (request: Request) =>
     new URL(request.url()).pathname.startsWith('/scripts/')
+  function onFrameNavigated(frame: Frame) {
+    if (frame === page.mainFrame()) {
+      navigated = frame.url() === targetUrl
+      requests = new WeakSet<Request>()
+    }
+  }
   function onRequest(request: Request) {
-    requests.add(request)
+    if (navigated) requests.add(request)
   }
   function onResponse(response: Response) {
     if (requests.has(response.request()) && !response.ok() && isScriptRequest(response.request())) {
@@ -317,11 +325,18 @@ async function waitForBrowserTests(page: Page, url: string): Promise<void> {
   function onRequestFailed(request: Request) {
     if (!requests.has(request) || !isScriptRequest(request)) return
     let failureText = request.failure()?.errorText
-    if (failureText === 'net::ERR_ABORTED') return
+    if (
+      failureText === 'net::ERR_ABORTED' ||
+      failureText === 'NS_BINDING_ABORTED' ||
+      failureText === 'cancelled'
+    ) {
+      return
+    }
     let reason = failureText ? ` (${failureText})` : ''
     rejectScriptError(new Error(`Failed to load script: ${request.url()}${reason}`))
   }
   let source = new URL(url).searchParams.get('isolation') === 'window' ? page.context() : page
+  page.on('framenavigated', onFrameNavigated)
   source.on('request', onRequest)
   source.on('response', onResponse)
   source.on('requestfailed', onRequestFailed)
@@ -336,6 +351,7 @@ async function waitForBrowserTests(page: Page, url: string): Promise<void> {
       errorPromise,
     ])
   } finally {
+    page.off('framenavigated', onFrameNavigated)
     source.off('request', onRequest)
     source.off('response', onResponse)
     source.off('requestfailed', onRequestFailed)
