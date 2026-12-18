@@ -32,6 +32,12 @@ export async function createTestServer(
     port: 0,
     hostname: '127.0.0.1',
     fetch: handler,
+    serverOptions: {
+      // Disable Node's 5s idle keep-alive timeout so the server does not close pooled
+      // browser connections (e.g. WebKit/CFNetwork) mid-flight on non-idempotent POST
+      // requests; close() tears down all sockets immediately via server.stop(true).
+      keepAliveTimeout: 0,
+    },
   })
 
   return {

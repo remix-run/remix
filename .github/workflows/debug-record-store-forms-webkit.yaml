@@ -47,6 +47,42 @@ jobs:
         if: steps.cache-browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @remix-run/component exec playwright install webkit
 
+      - name: Measure macOS 15 WebKit keep-alive socket close behavior (shard 1)
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          node --input-type=module -e "
+            import { webkit } from 'playwright'
+            import { serve } from './packages/node-fetch-server/src/lib/serve.ts'
+
+            for (let kat of [5000, 0]) {
+              let fetchServer = await serve({
+                port: 0,
+                hostname: '127.0.0.1',
+                serverOptions: { keepAliveTimeout: kat },
+                fetch: () => new Response('ok'),
+              })
+              let events = []
+              let sockId = 0
+              fetchServer.server.on('connection', (s) => {
+                let id = ++sockId
+                let created = performance.now()
+                s.on('end', () => events.push('sock#' + id + ' client-FIN +' + (performance.now() - created).toFixed(0) + 'ms'))
+                s.on('timeout', () => events.push('sock#' + id + ' server-timeout +' + (performance.now() - created).toFixed(0) + 'ms'))
+                s.on('close', () => events.push('sock#' + id + ' close +' + (performance.now() - created).toFixed(0) + 'ms'))
+              })
+              let browser = await webkit.launch()
+              let context = await browser.newContext({ baseURL: fetchServer.url.origin })
+              let page = await context.newPage()
+              await page.goto('/')
+              await page.evaluate(() => Promise.all(Array.from({ length: 4 }, (_, i) => fetch('/?w=' + i).then(r => r.text()))))
+              await new Promise(r => setTimeout(r, 7000))
+              console.log('keepAliveTimeout=' + kat + ' events before browser.close:', events)
+              await browser.close()
+              await fetchServer.stop(true)
+            }
+          "
+
       - name: Run 4 parallel loops x 12 iterations of forms.test.e2e.ts
         shell: bash
         run: |
