@@ -48,6 +48,9 @@ it('continues after the restarted file', () => {
       let releaseFirstModule = Promise.withResolvers<void>()
       let t0 = performance.now()
       let trace: string[] = []
+      let deepEqualMs: number | undefined
+      let runFileCount = 0
+      let runFile2Ms: number | undefined
       let record = (entry: string) => {
         trace.push(`[+${(performance.now() - t0).toFixed(1)}ms] ${entry}`)
       }
@@ -61,11 +64,18 @@ it('continues after the restarted file', () => {
           let firstRequest = true
           context.on('page', (p) => {
             let idx = context.pages().indexOf(p)
-            p.on('request', (req) =>
-              record(
-                `p${idx} req ${req.isNavigationRequest() ? 'NAV ' : ''}${req.url().replace(fixture.baseUrl, '')}`,
-              ),
-            )
+            p.on('request', (req) => {
+              let now = performance.now() - t0
+              let rel = req.url().replace(fixture.baseUrl, '')
+              if (idx === 0 && rel.startsWith('/run-file')) {
+                runFileCount++
+                if (runFileCount === 2) runFile2Ms = now
+              }
+              if (idx === 1 && rel.endsWith('/deep-equal.ts') && deepEqualMs === undefined) {
+                deepEqualMs = now
+              }
+              record(`p${idx} req ${req.isNavigationRequest() ? 'NAV ' : ''}${rel}`)
+            })
             p.on('requestfailed', (req) =>
               record(
                 `p${idx} FAIL ${req.url().replace(fixture.baseUrl, '')} ${JSON.stringify(req.failure())}`,
@@ -126,6 +136,9 @@ it('continues after the restarted file', () => {
       await Promise.race([
         restartedModuleRequest.promise.then(() => {
           restarted = true
+          console.log(
+            `[diag] deep-equal=${deepEqualMs?.toFixed(1)}ms run-file#2=${runFile2Ms?.toFixed(1)}ms delta=${deepEqualMs !== undefined && runFile2Ms !== undefined ? (runFile2Ms - deepEqualMs).toFixed(1) : 'n/a'}ms`,
+          )
         }),
         running.then((run) => {
           if (restarted) return

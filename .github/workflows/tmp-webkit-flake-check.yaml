@@ -7,9 +7,13 @@ on:
 
 jobs:
   soak_webkit_macos:
-    name: soak (WebKit, macOS)
+    name: soak (WebKit, macOS, shard ${{ matrix.shard }})
     runs-on: macos-15
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
