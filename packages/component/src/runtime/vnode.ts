@@ -209,15 +209,27 @@ function normalizeElementProps(props: ElementProps | null | undefined): ElementP
       let allFlat = true
       for (let i = 0; i < mix.length; i++) {
         let item = mix[i]
-        if (!item || Array.isArray(item) || isMixable(item)) {
+        if (!item || Array.isArray(item)) {
+          allFlat = false
+          break
+        }
+        let type = (item as { type?: unknown }).type
+        if (typeof type === 'function' && (DIRECT_EVENT in type || DIRECT_CSS in type)) continue
+        if (isMixable(item)) {
           allFlat = false
           break
         }
       }
       if (allFlat) return props
     }
-  } else if (mix && typeof mix === 'object' && !isMixable(mix)) {
-    return { ...props, mix: [mix] }
+  } else if (mix && typeof mix === 'object') {
+    let type = (mix as { type?: unknown }).type
+    if (
+      (typeof type === 'function' && (DIRECT_EVENT in type || DIRECT_CSS in type)) ||
+      !isMixable(mix)
+    ) {
+      return { ...props, mix: [mix] }
+    }
   }
 
   let { mix: _mix, ...rest } = props

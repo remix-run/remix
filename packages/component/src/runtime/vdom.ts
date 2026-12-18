@@ -1292,14 +1292,17 @@ function validateMixItem(item: unknown): void {
   invariant(isMixinDescriptor(item), 'Invalid mix prop')
 }
 
-export function parseHostProps(props: RuntimeElementProps): RuntimeHostProps {
-  let normalized: RuntimeHostProps =
-    props.outerHTML === undefined &&
+function normalizeHostProps(props: RuntimeElementProps): RuntimeHostProps {
+  return props.outerHTML === undefined &&
     props.innerHTML === undefined &&
     props.srcDoc === undefined &&
     props.srcdoc === undefined
-      ? (props as RuntimeHostProps)
-      : normalizeUnsafeHTMLProps(props)
+    ? (props as RuntimeHostProps)
+    : normalizeUnsafeHTMLProps(props)
+}
+
+export function parseHostProps(props: RuntimeElementProps): RuntimeHostProps {
+  let normalized = normalizeHostProps(props)
   let mix = normalized.mix
   if (mix !== undefined) {
     if (Array.isArray(mix)) {
@@ -1681,16 +1684,17 @@ function resolveNodeMixProps(
   let aux = curr?._aux
 
   if (mix || aux?.mix || aux?.evSync || aux?.css) {
-    if (!mix) {
+    if (mix === undefined) {
       clearAuxSlots(aux, true, true, 'empty')
     } else if (!Array.isArray(mix) || mix.length === 1) {
       let single = Array.isArray(mix) ? mix[0] : mix
-      let type = (single as unknown as { type: Record<PropertyKey, unknown> }).type
+      invariant(isMixinDescriptor(single), 'Invalid mix prop')
+      let type = single.type as unknown as Record<PropertyKey, unknown>
       if (DIRECT_EVENT in type) {
-        clearAuxSlots(aux, true, true, 'none')
+        if (aux?.mix || aux?.css) clearAuxSlots(aux, true, true, 'none')
         setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
       } else if (DIRECT_CSS in type) {
-        clearAuxSlots(aux, true, false, 'empty')
+        if (aux?.mix || aux?.evSync) clearAuxSlots(aux, true, false, 'empty')
         setDirectCss(
           node,
           aux,
@@ -1718,19 +1722,19 @@ function resolveNodeMixProps(
       let driver: MixinDriver | undefined
       let allDirect = true
       for (let i = 0; i < len; i++) {
-        let d = mix[i]
-        let type = (d as { type: Record<PropertyKey, unknown> }).type
+        let item = mix[i]
+        invariant(isMixinDescriptor(item), 'Invalid mix prop')
+        let type = item.type as unknown as Record<PropertyKey, unknown>
         if (allDirect && DIRECT_EVENT in type) {
-          if (evCount++ === 0) firstEv = d as unknown as OnMixinDescriptor
+          if (evCount++ === 0) firstEv = item as unknown as OnMixinDescriptor
         } else if (allDirect && DIRECT_CSS in type) {
           if (cssCount++ === 0) {
-            firstCss = d as unknown as CssMixinRuntimeDescriptor
+            firstCss = item as unknown as CssMixinRuntimeDescriptor
             cssSync = type[DIRECT_CSS] as DirectCssSync
           }
         } else {
           allDirect = false
           driver ??= type[MIXIN_RUNTIME] as MixinDriver | undefined
-          if (driver) break
         }
       }
 
@@ -1940,7 +1944,7 @@ function reconcileRaw(
       let { type, props, key } = raw
       if (typeof type === 'string') {
         if (curr && (curr.kind !== 'host' || curr.type !== type)) break replaceNode
-        let hostProps = parseHostProps(props)
+        let hostProps = normalizeHostProps(props)
         let svg = type === 'svg' ? true : vParent._svg
         if (!curr && cursor) {
           let c = cursor.current
@@ -2179,7 +2183,10 @@ function reconcileRawFragment(
 }
 
 function isHeadTag(type: string): boolean {
-  return type === 'head' || (type.length === 4 && type.toLowerCase() === 'head')
+  return (
+    type === 'head' ||
+    (type.length === 4 && (type.charCodeAt(0) | 32) === 104 && type.toLowerCase() === 'head')
+  )
 }
 
 function reconcileRawHost(
@@ -2895,10 +2902,7 @@ export function diffRawChildren(
     if (curr) {
       let oldLen = curr.length
       let start = 0
-      while (start < oldLen && start < newLen) {
-        let nk = getRawKey(list[start])
-        if (nk == null || curr[start].key !== nk || curr[start].type !== getRawType(list[start]))
-          break
+      while (start < oldLen && start < newLen && matchesKeyed(curr[start], list[start])) {
         start++
       }
       if (start === oldLen && start === newLen) {
@@ -2970,6 +2974,12 @@ function canBulkClearNode(node: CommittedVNode): boolean {
 const seenKeysSet = new Set<Key>()
 const oldKeysMap = new Map<Key, number>()
 
+function matchesKeyed(node: CommittedVNode, raw: unknown): boolean {
+  if (!isRemixElement(raw)) return false
+  let key = raw.key
+  return key != null && node.key === key && node.type === raw.type
+}
+
 function warnDuplicateKeys(dups: Set<Key> | undefined): void {
   if (dups?.size) {
     console.warn(
@@ -3014,10 +3024,7 @@ function patchKeyedRawChildren(
   // Fast paths for pure middle deletion or pure middle insertion/append.
   let oldEnd = oldLen - 1
   let newEnd = newLen - 1
-  while (oldEnd >= start && newEnd >= start) {
-    let nk = getRawKey(next[newEnd])
-    if (nk == null || curr[oldEnd].key !== nk || curr[oldEnd].type !== getRawType(next[newEnd]))
-      break
+  while (oldEnd >= start && newEnd >= start && matchesKeyed(curr[oldEnd], next[newEnd])) {
     oldEnd--
     newEnd--
   }
@@ -3944,7 +3951,7 @@ export function isAllowedHostPropName(name: string): boolean {
 }
 
 function sanitizeUrlValue(value: unknown): unknown {
-  let str = String(value)
+  let str = typeof value === 'string' ? value : String(value)
   if (str.length > 0) {
     let c = str.charCodeAt(0)
     // Leading non-whitespace ASCII other than 'j'/'J' cannot start with "javascript:".
