@@ -3,7 +3,7 @@ title: Data and Validation
 description: How Remix validates inputs, defines relational data, queries databases, and runs SQL migrations.
 ---
 
-Remix handles persistent data with [`remix/data-table`](../src/data-table/README.md) and untrusted input with [`remix/data-schema`](../src/data-schema/README.md). The examples below use SQLite and a record store's albums and tracks, and the same query APIs work with PostgreSQL and MySQL.
+This guide covers defining database tables, writing typed queries, running SQL migrations, and validating untrusted input with [`remix/data-table`](../src/data-table/README.md) and [`remix/data-schema`](../src/data-schema/README.md). The examples use SQLite, and the same query APIs work with PostgreSQL and MySQL.
 
 ## Describe the stored rows
 

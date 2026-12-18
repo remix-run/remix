@@ -3,7 +3,7 @@ title: Testing
 description: How to choose a test boundary and test Remix routes, stateful request flows, browser components, and end-to-end behavior.
 ---
 
-Remix includes [`remix/test`](/api/test/), whose three runner types (`server`, `browser`, and `e2e`) determine how and where a test runs. They do not determine how much application code the test exercises. [`remix/assert`](/api/assert/) provides assertions in all three.
+This guide covers how to test Remix apps at the narrowest useful boundary, from isolated unit helpers and `router.fetch()` requests to browser component tests and end-to-end flows. Remix ships [`remix/test`](/api/test/) with three runner types (`server`, `browser`, and `e2e`) and [`remix/assert`](/api/assert/) for assertions in all three.
 
 A Remix app already exposes its main test boundary in `app/router.ts`. The router accepts a Web `Request` and returns a Web `Response`, so most request behavior can be tested without starting a server or opening a browser.
 
