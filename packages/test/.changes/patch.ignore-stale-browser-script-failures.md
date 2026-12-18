@@ -1,0 +1,1 @@
+Prevent browser test runs from failing on script requests left over from a previous document during navigation or dashboard refresh, and ignore browser-cancelled script requests across Chromium, Firefox, and WebKit.

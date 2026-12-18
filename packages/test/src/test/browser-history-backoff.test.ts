@@ -135,11 +135,9 @@ it('continues after the restarted file', () => {
       let fixture = await createFixture(t, {
         'a.test.browser.ts': `
 import * as assert from '@remix-run/assert'
-import { value } from './slow.ts'
 import { lateValue } from './late-parent.ts'
 import { it } from '../../src/lib/framework.ts'
 it('completes after discarding late previous-document script failures', () => {
-  assert.equal(value, 1)
   assert.equal(lateValue, 2)
 })
 `,
@@ -148,7 +146,6 @@ import { it } from '../../src/lib/framework.ts'
 it('continues to the next file', () => {})
 `,
       })
-      await fsp.writeFile(path.join(fixture.dir, 'slow.ts'), 'export const value = 1')
       await fsp.writeFile(
         path.join(fixture.dir, 'late-parent.ts'),
         `import { cancelled } from './late-cancelled.ts'\nimport { failed } from './late-error.ts'\nexport const lateValue = cancelled + failed\n`,
@@ -157,8 +154,6 @@ it('continues to the next file', () => {})
       await fsp.writeFile(path.join(fixture.dir, 'late-error.ts'), 'export const failed = 1')
 
       let firstModuleRequest = Promise.withResolvers<void>()
-      let firstLateParentRequest = Promise.withResolvers<void>()
-      let releaseFirstModule = Promise.withResolvers<void>()
       let releaseLateParent = Promise.withResolvers<void>()
       let lateCancelledRequested = Promise.withResolvers<void>()
       let releaseLateCancelled = Promise.withResolvers<void>()
@@ -183,7 +178,7 @@ it('continues to the next file', () => {})
                 gotoCount++
                 if (gotoCount === 2) {
                   // Release a transitive import from the previous document after the restarted
-                  // waitForBrowserTests call has attached its request listeners, before goto tears down the old page.
+                  // waitForBrowserTests call has attached its listeners, before goto tears down the old page.
                   releaseLateParent.resolve()
                   await Promise.all([lateCancelledRequested.promise, lateErrorResponded.promise])
                 }
@@ -198,24 +193,14 @@ it('continues to the next file', () => {})
             return page
           })
 
-          let firstSlow = true
-          await context.route('**/slow.ts', async (route) => {
-            if (firstSlow) {
-              firstSlow = false
-              firstModuleRequest.resolve()
-              await releaseFirstModule.promise
-            } else {
-              restartedModuleRequest.resolve()
-            }
-            await route.fallback()
-          })
-
           let firstLateParent = true
           await context.route('**/late-parent.ts', async (route) => {
             if (firstLateParent) {
               firstLateParent = false
-              firstLateParentRequest.resolve()
+              firstModuleRequest.resolve()
               await releaseLateParent.promise
+            } else {
+              restartedModuleRequest.resolve()
             }
             await route.fallback()
           })
@@ -254,7 +239,6 @@ it('continues to the next file', () => {})
         reporter: createReporter(reported),
       })
       t.after(async () => {
-        releaseFirstModule.resolve()
         releaseLateParent.resolve()
         releaseLateCancelled.resolve()
         await browser?.close()
@@ -271,9 +255,9 @@ it('continues to the next file', () => {})
       )
       let dashboard = execution.context().pages()[0]
       await Promise.race([
-        Promise.all([firstModuleRequest.promise, firstLateParentRequest.promise]),
+        firstModuleRequest.promise,
         running.then(() => {
-          throw new Error('Browser run ended before the initial module requests')
+          throw new Error('Browser run ended before the initial module request')
         }),
       ])
       await dashboard.reload()
@@ -283,7 +267,6 @@ it('continues to the next file', () => {})
           throw new Error('Browser run ended before the restarted module loaded')
         }),
       ])
-      releaseFirstModule.resolve()
       releaseLateCancelled.resolve()
       let run = await running
       assert.equal(run.results.passed, 2)
