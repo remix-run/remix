@@ -242,8 +242,9 @@ export function createHmrReadyFetch(
       return await fetchWhenReady(request, readyOptions)
     } catch (error) {
       if (!readyOptions?.rejectOnCrash || !(error instanceof HmrServerExitedError)) throw error
+      let crashGeneration = runner.generation
       let eventUrl = request.method === 'GET' ? await runner.getBrowserHmrUrl?.() : undefined
-      return createServerExitedResponse(request, eventUrl, error)
+      return createServerExitedResponse(request, eventUrl, error, crashGeneration)
     }
   }
 }

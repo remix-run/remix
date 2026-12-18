@@ -43,6 +43,10 @@ export interface HmrError {
  */
 export type HmrPayload =
   | {
+      /** Indicates that the supervised server is ready to handle requests. */
+      type: 'server:ready'
+    }
+  | {
       /** Indicates that server-rendered output may have changed. */
       type: 'server:update'
     }
@@ -51,6 +55,8 @@ export type HmrPayload =
       error?: HmrError
       /** Exit code reported by the child process, or `null` if terminated by a signal. */
       exitCode: number | null
+      /** Server generation in which the crash occurred. */
+      generation?: number
       /** Signal that terminated the child process, or `null` if it exited with a code. */
       signal: string | null
       /** Indicates that the supervised server exited unexpectedly. */
@@ -624,7 +630,12 @@ async function handlePayload(payload) {
 
   ${
     options.errorOverlay
-      ? `if (payload.type === 'server:error') {
+      ? `if (payload.type === 'server:ready') {
+    clearErrorOverlay('server')
+    return
+  }
+
+  if (payload.type === 'server:error') {
     showErrorOverlay('server', {
       error: payload.error,
       exitCode: payload.exitCode ?? null,

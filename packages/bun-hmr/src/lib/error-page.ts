@@ -50,6 +50,7 @@ export interface HmrError {
 export function formatServerErrorEvent(
   error: HmrServerExitedError,
   cwd: string = process.cwd(),
+  generation?: number,
 ): HmrEventPayload {
   let formatted = formatServerError(error, cwd)
   let payload: HmrEventPayload = {
@@ -57,6 +58,7 @@ export function formatServerErrorEvent(
     exitCode: error.exitCode,
     signal: error.signal,
   }
+  if (generation !== undefined) payload.generation = generation
   if (formatted) payload.error = serializeHmrError(formatted)
   return payload
 }
@@ -91,11 +93,9 @@ export function createServerExitedResponse(
   request: Request,
   eventUrl: string | undefined,
   error: HmrServerExitedError,
+  generation?: number,
 ): Response {
-  let recover =
-    request.method === 'GET' && eventUrl !== undefined
-      ? appendRecoveryQueryParam(eventUrl)
-      : undefined
+  let recover = request.method === 'GET' ? eventUrl : undefined
   let formatted = formatServerError(error)
   let errorCode = formatServerExitCode(error)
   let hasDetails = formatted !== undefined
@@ -387,9 +387,17 @@ export function createServerExitedResponse(
     recover
       ? `<script>
     let events = new EventSource(${JSON.stringify(recover).replaceAll('<', '\\u003c')})
+    let currentGeneration = ${JSON.stringify(generation ?? null)}
     events.onmessage = (event) => {
-      let { type } = JSON.parse(event.data)
-      if (type !== 'server:ready' && type !== 'server:error') return
+      let payload = JSON.parse(event.data)
+      if (
+        payload.type !== 'server:ready' &&
+        (payload.type !== 'server:error' ||
+          payload.generation === undefined ||
+          payload.generation === currentGeneration)
+      ) {
+        return
+      }
       events.close()
       location.reload()
     }
@@ -771,14 +779,6 @@ function formatServerExitCode(error: HmrServerExitedError): string {
   if (error.signal !== null) return `HTTP ERROR 503 · SIGNAL ${error.signal}`
   if (error.exitCode !== null) return `HTTP ERROR 503 · EXIT CODE ${error.exitCode}`
   return 'HTTP ERROR 503'
-}
-
-function appendRecoveryQueryParam(eventUrl: string): string {
-  let hashIndex = eventUrl.indexOf('#')
-  let base = hashIndex === -1 ? eventUrl : eventUrl.slice(0, hashIndex)
-  let hash = hashIndex === -1 ? '' : eventUrl.slice(hashIndex)
-  let separator = base.includes('?') ? (base.endsWith('?') || base.endsWith('&') ? '' : '&') : '?'
-  return `${base}${separator}recovery=${hash}`
 }
 
 function stripAnsi(value: string): string {

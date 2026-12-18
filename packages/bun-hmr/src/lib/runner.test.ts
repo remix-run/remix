@@ -52,30 +52,15 @@ describe('createBrowserHmrEventChannel', () => {
   )
 
   it(
-    'cancels a recovery readiness wait when its browser disconnects',
+    'sends the initial server state event when a client connects',
     { timeout: 5_000 },
     async () => {
-      let disconnected = Promise.withResolvers<void>()
-      let channel = await createBrowserHmrEventChannel(
-        {},
-        (signal) =>
-          new Promise((resolve) => {
-            signal.addEventListener(
-              'abort',
-              () => {
-                disconnected.resolve()
-                resolve(false)
-              },
-              { once: true },
-            )
-          }),
-      )
-      let response = await connectEventStream(channel.url + '?recovery')
+      let channel = await createBrowserHmrEventChannel({}, () => ({ type: 'server:ready' }))
+      let response = await connectEventStream(channel.url)
       let frames = readEventFrames(response)
       try {
         assert.equal((await frames.next()).value, ': connected')
-        response.destroy()
-        await disconnected.promise
+        assert.equal((await frames.next()).value, 'data: {"type":"server:ready"}')
       } finally {
         response.destroy()
         await channel.close()
@@ -303,54 +288,19 @@ describe('createBrowserHmrFetchChannel', () => {
     }
   })
 
-  it('emits server:ready for recovery clients and cancels readiness waits on disconnect', async () => {
-    let ready = Promise.withResolvers<boolean>()
-    let disconnected = Promise.withResolvers<void>()
-    let callCount = 0
-    let channel = createBrowserHmrFetchChannel({}, (signal) => {
-      callCount += 1
-      if (callCount === 1) return ready.promise
-      return new Promise((resolve) => {
-        signal.addEventListener(
-          'abort',
-          () => {
-            disconnected.resolve()
-            resolve(false)
-          },
-          { once: true },
-        )
-      })
-    })
+  it('sends the initial server state event when a fetch client connects', async () => {
+    let initialEvent: { type: string } | undefined = { type: 'server:ready' }
+    let channel = createBrowserHmrFetchChannel({}, () => initialEvent)
 
-    let normal = channel.fetch(new Request('https://remix.run/__remix_hmr'))
-    let recovering = channel.fetch(new Request('https://remix.run/__remix_hmr?recovery='))
-    let abortController = new AbortController()
-    let disconnecting = channel.fetch(
-      new Request('https://remix.run/__remix_hmr?recovery=', { signal: abortController.signal }),
-    )
-    assert.ok(normal)
-    assert.ok(recovering)
-    assert.ok(disconnecting)
-
-    let normalFrames = readResponseEventFrames(normal)
-    let recoveringFrames = readResponseEventFrames(recovering)
-    let disconnectingFrames = readResponseEventFrames(disconnecting)
+    let response = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    assert.ok(response)
+    let frames = readResponseEventFrames(response)
 
     try {
-      assert.equal((await normalFrames.next()).value, ': connected')
-      assert.equal((await recoveringFrames.next()).value, ': connected')
-      assert.equal((await disconnectingFrames.next()).value, ': connected')
-      assert.equal(callCount, 2)
-
-      abortController.abort()
-      await disconnected.promise
-
-      ready.resolve(true)
-      assert.equal((await recoveringFrames.next()).value, 'data: {"type":"server:ready"}')
+      assert.equal((await frames.next()).value, ': connected')
+      assert.equal((await frames.next()).value, 'data: {"type":"server:ready"}')
     } finally {
-      await normalFrames.return(undefined)
-      await recoveringFrames.return(undefined)
-      await disconnectingFrames.return(undefined)
+      await frames.return(undefined)
       channel.close()
     }
   })

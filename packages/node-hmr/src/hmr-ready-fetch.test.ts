@@ -53,8 +53,9 @@ describe('createHmrReadyFetch', () => {
     let html = await response.text()
     assert.match(html, /The development server stopped/)
     assert.match(html, /Check your terminal for error details\./)
-    assert.match(html, /new EventSource\("http:\/\/127\.0\.0\.1:1234\/events\?recovery="\)/)
-    assert.match(html, /type !== 'server:ready' && type !== 'server:error'/)
+    assert.match(html, /new EventSource\("http:\/\/127\.0\.0\.1:1234\/events"\)/)
+    assert.match(html, /payload\.type !== 'server:ready'/)
+    assert.match(html, /payload\.generation === currentGeneration/)
 
     let rootCause = new Error('ENOENT: missing sqlite.db')
     rootCause.stack = 'Error: ENOENT: missing sqlite.db\n    at openDb (db.ts:1:1)'
@@ -95,14 +96,14 @@ describe('createHmrReadyFetch', () => {
       new Request('https://remix.run/', { headers: { 'Sec-Fetch-Mode': 'navigate' } }),
     )
     assert.equal(relativeResponse.status, 503)
-    assert.match(await relativeResponse.text(), /new EventSource\("\/__remix_hmr\?recovery="\)/)
+    assert.match(await relativeResponse.text(), /new EventSource\("\/__remix_hmr"\)/)
 
     runner.getBrowserHmrUrl = () => '/hmr?token=1#frag'
     let queryResponse = await fetch(
       new Request('https://remix.run/', { headers: { 'Sec-Fetch-Mode': 'navigate' } }),
     )
     assert.equal(queryResponse.status, 503)
-    assert.match(await queryResponse.text(), /new EventSource\("\/hmr\?token=1&recovery=#frag"\)/)
+    assert.match(await queryResponse.text(), /new EventSource\("\/hmr\?token=1#frag"\)/)
   })
 
   it('does not automatically replay a failed form submission', async () => {

@@ -565,6 +565,7 @@ describe('node-hmr', () => {
     try {
       await supervisor.ready()
       events = await connectHmrEvents(await fs.readFile(hmrUrlFile, 'utf-8'))
+      assert.deepEqual(await events.read(), { type: 'server:ready' })
 
       let handlerA = gates.hold('a')
       let handlerB = gates.hold('b')
@@ -622,6 +623,7 @@ describe('node-hmr', () => {
     try {
       await supervisor.ready()
       events = await connectHmrEvents(await fs.readFile(hmrUrlFile, 'utf-8'))
+      assert.deepEqual(await events.read(), { type: 'server:ready' })
       let watcher = getSupervisorWatchEvents(supervisor)
       assert.ok(watcher)
 
@@ -1172,6 +1174,7 @@ describe('node-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:initial`)
 
         await writeFileAtomically(path.join(fixture.path, 'message.ts'), updatedSource)
@@ -1218,6 +1221,7 @@ describe('node-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:one`)
 
         await writeFileAtomically(
@@ -1231,6 +1235,7 @@ describe('node-hmr', () => {
 
         let payload = await events.read()
         assert.deepEqual(payload, { type: 'server:update' })
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
 
         // The next event must be the marker if only one server update was sent.
         assert.equal(await fetchText(restarted.port, '/marker'), 'marker')
@@ -1260,6 +1265,7 @@ describe('node-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
         let replacement = gates.hold('replacement')
         let browserEvent: HmrEventPayload | undefined
         let browserEventPromise = events.read().then((event) => {
@@ -1484,6 +1490,7 @@ describe('node-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
         assert.equal(await fetchText(ready.port), 'one')
 
         await writeFileAtomically(fixture.entryPath, `export function broken( {\n`)
@@ -1509,6 +1516,7 @@ describe('node-hmr', () => {
         assert.equal(await fetchText(restarted.port), 'two')
         let payload = await events.read()
         assert.deepEqual(payload, { type: 'server:update' })
+        assert.deepEqual(await events.read(), { type: 'server:ready' })
       } finally {
         await events.close()
       }
@@ -1798,6 +1806,7 @@ describe('node-hmr', () => {
 
     try {
       await supervisor.ready()
+      assert.deepEqual(await readNextDataEvent('server:ready'), { type: 'server:ready' })
       let channelUrl = await fs.readFile(hmrUrlFile, 'utf-8')
       assert.equal(channelUrl, '/__hmr')
 
@@ -1820,6 +1829,7 @@ describe('node-hmr', () => {
       )
       let serverUpdate = await readNextDataEvent('server:update')
       assert.deepEqual(serverUpdate, { type: 'server:update' })
+      assert.deepEqual(await readNextDataEvent('server:ready'), { type: 'server:ready' })
 
       await supervisor.stop()
       await closed
@@ -1910,8 +1920,10 @@ describe('node-hmr', () => {
       // The child never requested a channel. The error page must be able to start one itself.
       let url = await supervisor.getBrowserHmrUrl()
       assert.ok(url)
-      let events = await connectHmrEvents(url + '?recovery')
+      let events = await connectHmrEvents(url)
       try {
+        let initialError = await events.read()
+        assert.equal(initialError.type, 'server:error')
         await writeFileAtomically(fixture.entryPath, getIdleHmrServerSource())
         await withFailureBound(waiting, () => 'Timed out waiting for replacement')
         let event = await events.read()
@@ -1921,7 +1933,7 @@ describe('node-hmr', () => {
         await events.close()
       }
       // A connection made after recovery receives the current ready state too.
-      let lateEvents = await connectHmrEvents(url + '?recovery')
+      let lateEvents = await connectHmrEvents(url)
       try {
         assert.deepEqual(await lateEvents.read(), { type: 'server:ready' })
       } finally {
@@ -1954,24 +1966,17 @@ describe('node-hmr', () => {
       let url = supervisor.getBrowserHmrUrl()
       assert.equal(url, '/__hmr')
       assert.ok(supervisor.fetch)
-      let lateOverlayResponse = supervisor.fetch(new Request(`http://127.0.0.1${url}`))
-      assert.ok(lateOverlayResponse)
-      let lateOverlayReader = readHmrResponseEvents(lateOverlayResponse)
+      let response = supervisor.fetch(new Request(`http://127.0.0.1${url}`))
+      assert.ok(response)
+      let reader = readHmrResponseEvents(response)
       try {
-        let replayed = await lateOverlayReader.read()
+        let replayed = await reader.read()
         assert.equal(replayed.type, 'server:error')
         assert.equal(replayed.exitCode, 1)
         assert.equal(
           (replayed.error as { message?: string } | undefined)?.message,
           'broken startup',
         )
-      } finally {
-        await lateOverlayReader.close()
-      }
-      let response = supervisor.fetch(new Request(`http://127.0.0.1${url}?recovery=`))
-      assert.ok(response)
-      let reader = readHmrResponseEvents(response)
-      try {
         await writeFileAtomically(fixture.entryPath, getIdleHmrServerSource())
         await withFailureBound(waiting, () => 'Timed out waiting for replacement')
         let event = await reader.read()
@@ -1981,7 +1986,7 @@ describe('node-hmr', () => {
         await reader.close()
       }
 
-      let lateResponse = supervisor.fetch(new Request(`http://127.0.0.1${url}?recovery=`))
+      let lateResponse = supervisor.fetch(new Request(`http://127.0.0.1${url}`))
       assert.ok(lateResponse)
       let lateReader = readHmrResponseEvents(lateResponse)
       try {
@@ -2024,10 +2029,13 @@ describe('node-hmr', () => {
       assert.equal(causeCrash.cause.cause.message, 'inner cause')
 
       let url = supervisor.getBrowserHmrUrl()
-      let response = supervisor.fetch!(new Request(`http://127.0.0.1${url}?recovery=`))
+      let response = supervisor.fetch!(new Request(`http://127.0.0.1${url}`))
       assert.ok(response)
       let reader = readHmrResponseEvents(response)
       try {
+        let initialError = await reader.read()
+        assert.equal(initialError.type, 'server:error')
+
         await writeFileAtomically(
           fixture.entryPath,
           `let value = Object.create(null); value.reason = 'null-proto'; throw value\n`,

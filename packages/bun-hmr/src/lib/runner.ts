@@ -315,11 +315,7 @@ export function createHmrSupervisor(options: {
 } {
   let browserHmrEventChannel: BrowserHmrEventChannel | null =
     options.browserHmrChannel?.mode === 'fetch'
-      ? createBrowserHmrFetchChannel(
-          options.browserHmrChannel,
-          waitForRecoveryReady,
-          getCurrentServerError,
-        )
+      ? createBrowserHmrFetchChannel(options.browserHmrChannel, getInitialBrowserHmrEvent)
       : null
   let browserHmrEventChannelPromise: Promise<BrowserHmrEventChannel | null> | undefined =
     browserHmrEventChannel ? Promise.resolve(browserHmrEventChannel) : undefined
@@ -348,6 +344,7 @@ export function createHmrSupervisor(options: {
   let pendingBrowserHmrEventServerPaths = new Set<string>()
   let browserHmrEventFlushTimer: NodeJS.Timeout | undefined
   let serverGeneration = 0
+  let announcedReady = false
   let lastChildError: Error | undefined
   let readyWaiters = new Set<{
     resolve(): void
@@ -387,6 +384,7 @@ export function createHmrSupervisor(options: {
   }
 
   function spawnChild() {
+    announcedReady = false
     lastChildError = undefined
     for (let waiter of readyWaiters) waiter.probeId = undefined
     for (let directory of directoryWatchers.keys()) {
@@ -439,12 +437,13 @@ export function createHmrSupervisor(options: {
           failedLoadDirectories.clear()
           syncWatchedDirectories()
         }
+        announcedReady = false
         let exitedError = createServerExitedError({
           error: lastChildError,
           exitCode: code,
           signal,
         })
-        let errorEvent = formatServerErrorEvent(exitedError, options.cwd)
+        let errorEvent = formatServerErrorEvent(exitedError, options.cwd, serverGeneration)
         state = {
           status: 'crashed',
           error: lastChildError,
@@ -571,12 +570,12 @@ export function createHmrSupervisor(options: {
     if (message.type === 'bun-hmr:child:server-ready') {
       if (state.status !== 'starting' && state.status !== 'running') return
       state = { status: 'running', child: state.child }
+      flushPendingServerUpdateEvent()
+      flushAcceptedHotUpdateBrowserEvent()
       if (retainedWatchedDirectories.size > 0) {
         retainedWatchedDirectories.clear()
         syncWatchedModuleFiles()
       }
-      flushPendingServerUpdateEvent()
-      flushAcceptedHotUpdateBrowserEvent()
       resolveReadyWaiters()
       return
     }
@@ -1063,8 +1062,7 @@ export function createHmrSupervisor(options: {
     let serverOptions = options.browserHmrChannel
     browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(
       serverOptions,
-      waitForRecoveryReady,
-      getCurrentServerError,
+      getInitialBrowserHmrEvent,
     ).then((channel) => {
       browserHmrEventChannel = channel
       return channel
@@ -1073,16 +1071,10 @@ export function createHmrSupervisor(options: {
     return browserHmrEventChannelPromise
   }
 
-  function getCurrentServerError(): HmrEventPayload | undefined {
-    return state.status === 'crashed' ? state.errorEvent : undefined
-  }
-
-  async function waitForRecoveryReady(signal: AbortSignal): Promise<boolean> {
-    while (state.status !== 'stopping') {
-      await ready({ signal })
-      if (isReady()) return true
-    }
-    return false
+  function getInitialBrowserHmrEvent(): HmrEventPayload | undefined {
+    if (state.status === 'crashed') return state.errorEvent
+    if (isReady()) return { type: 'server:ready' }
+    return undefined
   }
 
   function flushBrowserHmrEvents(options: { serverReady: boolean }): 'events' | 'reload' | 'none' {
@@ -1131,7 +1123,10 @@ export function createHmrSupervisor(options: {
     let isEntryUpdate = updates.some(
       (update) => (update.acceptedUrl ?? update.url) === pathToFileURL(getEntryPath()).href,
     )
-    if (isEntryUpdate && state.status === 'running') state = { status: 'starting', child }
+    if (isEntryUpdate && state.status === 'running') {
+      announcedReady = false
+      state = { status: 'starting', child }
+    }
     let messages = updates.map((update) => ({
       acceptedUrl: update.acceptedUrl,
       invalidatedUrls: update.invalidatedUrls,
@@ -1187,6 +1182,11 @@ export function createHmrSupervisor(options: {
 
   function resolveReadyWaiters(options: { force?: boolean } = {}): void {
     if (!options.force && !isReady()) return
+
+    if (!options.force && !announcedReady) {
+      announcedReady = true
+      browserHmrEventChannel?.send({ type: 'server:ready' })
+    }
 
     for (let waiter of [...readyWaiters]) {
       if (options.force || waiter.probeId === undefined) waiter.resolve()
@@ -1304,10 +1304,7 @@ const browserHmrEventHeaders = {
   'X-Accel-Buffering': 'no',
 } as const
 
-function createBrowserHmrEventHub(
-  waitForReady?: (signal: AbortSignal) => Promise<boolean>,
-  getCurrentServerError?: () => HmrEventPayload | undefined,
-) {
+function createBrowserHmrEventHub(getInitialEvent?: () => HmrEventPayload | undefined) {
   let clients = new Set<HmrEventClient>()
   let closed = false
 
@@ -1316,17 +1313,13 @@ function createBrowserHmrEventHub(
       return closed
     },
 
-    connect(
-      sink: { close(): void; write(chunk: string): void },
-      connectOptions?: { recovery?: boolean },
-    ): () => void {
+    connect(sink: { close(): void; write(chunk: string): void }): () => void {
       if (closed) {
         sink.close()
         return () => {}
       }
 
       let active = true
-      let recoveryController: AbortController | undefined
       let heartbeat = setInterval(() => {
         if (!active) return
         sink.write(browserHmrHeartbeatComment)
@@ -1337,7 +1330,6 @@ function createBrowserHmrEventHub(
         if (!active) return
         active = false
         clearInterval(heartbeat)
-        recoveryController?.abort()
         clients.delete(client)
       }
 
@@ -1360,33 +1352,15 @@ function createBrowserHmrEventHub(
         disconnect()
       }
 
-      if (active && !connectOptions?.recovery) {
-        let currentError = getCurrentServerError?.()
-        if (currentError) {
+      if (active) {
+        let initialEvent = getInitialEvent?.()
+        if (initialEvent) {
           try {
-            client.send(currentError)
+            client.send(initialEvent)
           } catch {
             disconnect()
           }
         }
-      }
-
-      if (active && connectOptions?.recovery && waitForReady) {
-        recoveryController = new AbortController()
-        let { signal } = recoveryController
-        waitForReady(signal).then(
-          (ready) => {
-            if (ready && active && !signal.aborted) {
-              client.send({ type: 'server:ready' })
-            }
-          },
-          (error: unknown) => {
-            if (!signal.aborted) {
-              console.error(error)
-              client.close()
-            }
-          },
-        )
       }
 
       return disconnect
@@ -1411,12 +1385,11 @@ function createBrowserHmrEventHub(
 
 export function createBrowserHmrFetchChannel(
   options: { pathname?: string; publicUrl?: string } = {},
-  waitForReady?: (signal: AbortSignal) => Promise<boolean>,
-  getCurrentServerError?: () => HmrEventPayload | undefined,
+  getInitialEvent?: () => HmrEventPayload | undefined,
 ): BrowserHmrEventChannel & { fetch(request: Request): Response | null } {
   let pathname = options.pathname ?? defaultBrowserHmrFetchPathname
   let url = options.publicUrl ?? pathname
-  let hub = createBrowserHmrEventHub(waitForReady, getCurrentServerError)
+  let hub = createBrowserHmrEventHub(getInitialEvent)
   let encoder = new TextEncoder()
 
   return {
@@ -1434,7 +1407,6 @@ export function createBrowserHmrFetchChannel(
         return new Response(null, { status: 204 })
       }
 
-      let recovery = requestUrl.searchParams.has('recovery')
       let disconnect: (() => void) | undefined
       let removeAbortListener: (() => void) | undefined
       let cleanup = () => {
@@ -1464,19 +1436,16 @@ export function createBrowserHmrFetchChannel(
           removeAbortListener = () => {
             request.signal.removeEventListener('abort', closeStream)
           }
-          disconnect = hub.connect(
-            {
-              close: closeStream,
-              write(chunk) {
-                try {
-                  controller.enqueue(encoder.encode(chunk))
-                } catch {
-                  closeStream()
-                }
-              },
+          disconnect = hub.connect({
+            close: closeStream,
+            write(chunk) {
+              try {
+                controller.enqueue(encoder.encode(chunk))
+              } catch {
+                closeStream()
+              }
             },
-            { recovery },
-          )
+          })
         },
         cancel() {
           cleanup()
@@ -1502,13 +1471,12 @@ export function createBrowserHmrFetchChannel(
 // `BunHmrRunner.fetch` always present (non-optional) and remove the `run()` overload.
 export async function createBrowserHmrEventChannel(
   options: Extract<BrowserHmrChannelOptions, { mode?: 'server' }>,
-  waitForReady?: (signal: AbortSignal) => Promise<boolean>,
-  getCurrentServerError?: () => HmrEventPayload | undefined,
+  getInitialEvent?: () => HmrEventPayload | undefined,
 ): Promise<Omit<BrowserHmrEventChannel, 'close'> & { close(): Promise<void> }> {
   let host = options.host ?? '127.0.0.1'
   let pathname = options.pathname ?? defaultBrowserHmrPathname
   let port = options.port ?? 0
-  let hub = createBrowserHmrEventHub(waitForReady, getCurrentServerError)
+  let hub = createBrowserHmrEventHub(getInitialEvent)
   let server: Server
 
   server = createServer((request, response) => {
@@ -1537,17 +1505,14 @@ export async function createBrowserHmrEventChannel(
     })
     response.flushHeaders()
 
-    let disconnect = hub.connect(
-      {
-        close() {
-          response.end()
-        },
-        write(chunk) {
-          response.write(chunk)
-        },
+    let disconnect = hub.connect({
+      close() {
+        response.end()
       },
-      { recovery: requestUrl.searchParams.has('recovery') },
-    )
+      write(chunk) {
+        response.write(chunk)
+      },
+    })
     response.once('close', disconnect)
   })
 
