@@ -1,0 +1,216 @@
+name: Temporary Cross-Browser & WebKit Soak Verification
+
+on:
+  push:
+    branches:
+      - markdalgleish/fix-browser-history-backoff-webkit-flake
+
+jobs:
+  verify_ubuntu_chromium_firefox:
+    name: verify (Chromium + Firefox, Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup-node-pnpm-cache
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get Playwright version and runner image
+        id: playwright-version
+        shell: bash
+        run: |
+          echo "version=$(pnpm --filter @remix-run/component exec playwright --version | cut -d ' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?Runner image is required}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Browsers
+        id: cache-browsers
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.image }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Chromium and Firefox
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @remix-run/component exec playwright install --with-deps chromium firefox
+
+      - name: Verify framenavigated ordering and script error detection on Chromium and Firefox
+        shell: bash
+        run: |
+          node --input-type=module -e '
+          import * as assert from "node:assert/strict";
+          import * as fsp from "node:fs/promises";
+          import * as path from "node:path";
+          import { chromium, firefox } from "playwright";
+          import { startServer } from "./packages/test/src/app/server.ts";
+          import { runBrowserTests } from "./packages/test/src/lib/runner-browser.ts";
+
+          // 1. Verify framenavigated fires BEFORE entry.ts request in Chromium & Firefox
+          for (let [name, launcher] of [["chromium", chromium], ["firefox", firefox]]) {
+            let parent = path.join(process.cwd(), "packages/test/.tmp");
+            await fsp.mkdir(parent, { recursive: true });
+            let dir = await fsp.mkdtemp(path.join(parent, `order-${name}-`));
+            let testFile = path.join(dir, "ok.test.browser.ts");
+            await fsp.writeFile(testFile, `import { it } from "../../src/lib/framework.ts"\nit("ok", () => {})\n`);
+            let { server, baseUrl } = await startServer([testFile]);
+            try {
+              let browser = await launcher.launch();
+              let page = await browser.newPage();
+              let events = [];
+              page.on("framenavigated", (f) => { if (f === page.mainFrame()) events.push("NAV:" + f.url()); });
+              page.on("request", (r) => {
+                if (new URL(r.url()).pathname.startsWith("/scripts/")) events.push("SCRIPT:" + new URL(r.url()).pathname);
+              });
+              await page.goto(new URL(baseUrl).href);
+              await page.waitForFunction("window.__testsDone");
+              await browser.close();
+              console.log(name, "first 3 events:", events.slice(0, 3));
+              assert.ok(events[0].startsWith("NAV:"), `${name}: expected NAV first, got ${events[0]}`);
+              assert.ok(events[1].startsWith("SCRIPT:"), `${name}: expected SCRIPT second, got ${events[1]}`);
+
+              // 2. Verify missing script (HTTP 500) IS caught by runBrowserTests on both Chromium & Firefox!
+              let badFile = path.join(dir, "bad.test.browser.ts");
+              await fsp.writeFile(badFile, `import "./does-not-exist.ts"\n`);
+              let badServer = await startServer([badFile]);
+              try {
+                let run = await runBrowserTests({
+                  baseUrl: badServer.baseUrl,
+                  testFiles: [badFile],
+                  playwrightUseOpts: { browserName: name },
+                  reporter: { onResult() {}, onSectionStart() {}, onSummary() {} },
+                });
+                console.log(name, "missing script run results:", run.results);
+                assert.equal(run.results.failed, 1, `${name}: expected missing script to fail`);
+                assert.equal(run.results.passed, 0, `${name}: expected 0 passed`);
+              } finally {
+                badServer.server.closeAllConnections();
+                badServer.server.close();
+              }
+            } finally {
+              server.closeAllConnections();
+              server.close();
+              await fsp.rm(dir, { recursive: true, force: true });
+            }
+          }
+          console.log("ALL CHROMIUM + FIREFOX CHECKS PASSED!");
+          '
+
+      - name: Run @remix-run/test suite
+        run: pnpm --filter @remix-run/test run test --quiet
+
+      - name: Run @remix-run/component browser tests (Chromium + Firefox)
+        run: pnpm --filter @remix-run/component run test --type browser --quiet
+
+  soak_webkit_macos:
+    name: soak (WebKit, macOS, shard ${{ matrix.shard }})
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup-node-pnpm-cache
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get Playwright version and runner image
+        id: playwright-version
+        shell: bash
+        run: |
+          echo "version=$(pnpm --filter @remix-run/component exec playwright --version | cut -d ' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?Runner image is required}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Browsers
+        id: cache-browsers
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.image }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install WebKit
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @remix-run/component exec playwright install webkit
+
+      - name: Run WebKit soak (30 iterations + 5 regression + full file)
+        env:
+          REMIX_TEST_WEBKIT: '1'
+        shell: bash
+        run: |
+          fails=0
+          for i in $(seq 1 30); do
+            echo "=== discards stale WebKit: Iteration $i / 30 ==="
+            if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only 'discards stale WebKit'; then
+              fails=$((fails + 1))
+            fi
+          done
+          for i in $(seq 1 5); do
+            echo "=== ignores late WebKit: Iteration $i / 5 ==="
+            if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only 'ignores late WebKit'; then
+              fails=$((fails + 1))
+            fi
+          done
+          echo "=== Full WebKit file ==="
+          if ! pnpm --filter @remix-run/test run test src/test/browser-history-backoff.test.ts --type server --only WebKit; then
+            fails=$((fails + 1))
+          fi
+          echo "=== Summary: $fails failed ==="
+          if [ "$fails" -gt 0 ]; then
+            exit 1
+          fi
+
+  webkit_component_tests:
+    name: component browser tests (WebKit, macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup-node-pnpm-cache
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get Playwright version and runner image
+        id: playwright-version
+        shell: bash
+        run: |
+          echo "version=$(pnpm --filter @remix-run/component exec playwright --version | cut -d ' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?Runner image is required}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Browsers
+        id: cache-browsers
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.image }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install WebKit
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @remix-run/component exec playwright install webkit
+
+      - name: Run WebKit browser tests
+        run: pnpm --filter @remix-run/component run test --type browser --project webkit --quiet

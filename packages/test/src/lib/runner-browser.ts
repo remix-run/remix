@@ -171,11 +171,14 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
       resetProgressTimeout()
     }
 
-    let executionResults: TestResults | undefined
+    let executionResults: { run: string | null; results: TestResults } | undefined
     await page.context().route('**/file-results', async (route) => {
       let results = route.request().postDataJSON() as TestResults
       if (route.request().frame().page() === executionPage) {
-        executionResults = results
+        executionResults = {
+          run: new URL(route.request().frame().url()).searchParams.get('run'),
+          results,
+        }
       } else {
         reportFileResults(results)
       }
@@ -185,9 +188,12 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
     if (executionPage) {
       let activeExecutionPage = executionPage
       let dashboardNavigation = 0
+      let executionRun = 0
+      let executionAbort: AbortController | undefined
       page.on('request', (request) => {
         if (request.isNavigationRequest() && request.frame() === page?.mainFrame()) {
           dashboardNavigation++
+          executionAbort?.abort()
         }
       })
       await page.route('**/run-file?*', async (route) => {
@@ -197,15 +203,24 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
           await route.fulfill({ status: 404, body: 'Unknown test file' })
           return
         }
-        let fileResults: TestResults
+        let runId = String(++executionRun)
+        let abortController = new AbortController()
+        executionAbort?.abort()
+        executionAbort = abortController
+        let fileResults: TestResults | undefined
         executionResults = undefined
         try {
           let fileUrl = new URL(options.baseUrl)
           fileUrl.searchParams.set('file', testFile)
           fileUrl.searchParams.set('historyBackoff', '1')
-          await waitForBrowserTests(activeExecutionPage, fileUrl.href)
-          if (!executionResults) throw new Error('Missing browser test results')
-          fileResults = executionResults
+          fileUrl.searchParams.set('run', runId)
+          await waitForBrowserTests(activeExecutionPage, fileUrl.href, abortController.signal)
+          if (navigation === dashboardNavigation) {
+            if (!executionResults || executionResults.run !== runId) {
+              throw new Error('Missing browser test results')
+            }
+            fileResults = executionResults.results
+          }
         } catch (error) {
           fileResults = {
             passed: 0,
@@ -226,9 +241,13 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
               },
             ],
           }
+        } finally {
+          if (executionAbort === abortController) {
+            executionAbort = undefined
+          }
         }
         // Refreshing the dashboard invalidates a request still waiting on the execution page.
-        if (navigation !== dashboardNavigation) {
+        if (navigation !== dashboardNavigation || !fileResults) {
           await route.abort()
           return
         }
@@ -297,17 +316,30 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
   }
 }
 
-async function waitForBrowserTests(page: Page, url: string): Promise<void> {
+async function waitForBrowserTests(
+  page: Page,
+  url: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return
   let targetUrl = new URL(url).href
   // Navigation can cancel or finish script requests left over from the previous document.
   let requests = new WeakSet<Request>()
   let navigated = false
+  let settled = false
   let rejectScriptError: (error: Error) => void = () => {}
   let errorPromise = new Promise<never>((_, reject) => {
     rejectScriptError = reject
   })
+  let resolveAbort: () => void = () => {}
+  let abortPromise = new Promise<void>((resolve) => {
+    resolveAbort = resolve
+  })
   let isScriptRequest = (request: Request) =>
     new URL(request.url()).pathname.startsWith('/scripts/')
+  function onAbort() {
+    resolveAbort()
+  }
   function onFrameNavigated(frame: Frame) {
     if (frame === page.mainFrame()) {
       navigated = frame.url() === targetUrl
@@ -336,6 +368,7 @@ async function waitForBrowserTests(page: Page, url: string): Promise<void> {
     rejectScriptError(new Error(`Failed to load script: ${request.url()}${reason}`))
   }
   let source = new URL(url).searchParams.get('isolation') === 'window' ? page.context() : page
+  signal?.addEventListener('abort', onAbort, { once: true })
   page.on('framenavigated', onFrameNavigated)
   source.on('request', onRequest)
   source.on('response', onResponse)
@@ -343,14 +376,18 @@ async function waitForBrowserTests(page: Page, url: string): Promise<void> {
   try {
     await Promise.race([
       page.goto(url).then((response) => {
+        if (settled) return
         if (response && !response.ok()) {
           throw new Error(`Failed to load test page: ${url} (${response.status()})`)
         }
         return page.waitForFunction('window.__testsDone', undefined, { timeout: 0 })
       }),
       errorPromise,
+      abortPromise,
     ])
   } finally {
+    settled = true
+    signal?.removeEventListener('abort', onAbort)
     page.off('framenavigated', onFrameNavigated)
     source.off('request', onRequest)
     source.off('response', onResponse)
