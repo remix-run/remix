@@ -1779,7 +1779,7 @@ describe('node-hmr', () => {
     }
   })
 
-  it('keeps subdirectory browser files watched when emitServerReady runs before an async channel resolves', async () => {
+  it('keeps subdirectory browser files watched across restarts when emitServerReady runs before createBrowserHmrChannel resolves', async () => {
     let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
     let makeServerSource = (version: number) =>
       [

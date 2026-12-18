@@ -6977,7 +6977,7 @@ describe('asset-server', () => {
     }
   })
 
-  it('rejects invalid optional browser HMR channel sessionData', async () => {
+  it('rejects a browser HMR channel with an invalid sessionData store', async () => {
     let caseDir = await makeTmpDir()
     try {
       let invalidSessionDataServer = createWatchedTestServer(caseDir, {

@@ -2712,7 +2712,7 @@ describe('bun-hmr', () => {
     }
   })
 
-  it('keeps subdirectory browser files watched when emitServerReady runs before an async channel resolves', async () => {
+  it('keeps subdirectory browser files watched across restarts when emitServerReady runs before createBrowserHmrChannel resolves', async () => {
     let bunHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.bun-hmr.ts')).href
     let makeServerSource = (version: number) =>
       [
