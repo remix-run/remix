@@ -4,6 +4,31 @@ import { parseParams } from './param-values.ts'
 // Taken from https://github.com/jjenzz/pretty-cache-header by jjenzz
 // License: MIT https://github.com/jjenzz/pretty-cache-header/blob/main/LICENSE
 
+type NumericDirectiveKey =
+  | 'maxAge'
+  | 'maxStale'
+  | 'minFresh'
+  | 'sMaxage'
+  | 'staleWhileRevalidate'
+  | 'staleIfError'
+
+const NUMERIC_DIRECTIVES: Record<string, NumericDirectiveKey> = {
+  'max-age': 'maxAge',
+  'max-stale': 'maxStale',
+  'min-fresh': 'minFresh',
+  's-maxage': 'sMaxage',
+  'stale-while-revalidate': 'staleWhileRevalidate',
+  'stale-if-error': 'staleIfError',
+}
+
+function parseDeltaSeconds(value: string | undefined): number | undefined {
+  if (value === undefined || !/^\d+$/.test(value)) {
+    return undefined
+  }
+  let parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
 /**
  * Initializer for a `Cache-Control` header value.
  */
@@ -320,19 +345,16 @@ export class CacheControl implements HeaderValue, CacheControlInit {
         let params = parseParams(value, ',')
         if (params.length > 0) {
           for (let [name, val] of params) {
-            switch (name.toLowerCase()) {
-              case 'max-age':
-                header.maxAge = Number(val)
-                break
-              case 'max-stale':
-                header.maxStale = Number(val)
-                break
-              case 'min-fresh':
-                header.minFresh = Number(val)
-                break
-              case 's-maxage':
-                header.sMaxage = Number(val)
-                break
+            let lower = name.toLowerCase()
+            if (Object.hasOwn(NUMERIC_DIRECTIVES, lower)) {
+              let seconds = parseDeltaSeconds(val)
+              if (seconds !== undefined) {
+                header[NUMERIC_DIRECTIVES[lower]] = seconds
+              }
+              continue
+            }
+
+            switch (lower) {
               case 'no-cache':
                 header.noCache = true
                 break
@@ -362,12 +384,6 @@ export class CacheControl implements HeaderValue, CacheControlInit {
                 break
               case 'immutable':
                 header.immutable = true
-                break
-              case 'stale-while-revalidate':
-                header.staleWhileRevalidate = Number(val)
-                break
-              case 'stale-if-error':
-                header.staleIfError = Number(val)
                 break
             }
           }
