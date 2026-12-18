@@ -2,6 +2,17 @@
 
 This is the changelog for [`remix`](https://github.com/remix-run/remix/tree/main/packages/remix). It follows [semantic versioning](https://semver.org/).
 
+## v3.5.1
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`auth@1.0.5`](https://github.com/remix-run/remix/releases/tag/auth@1.0.5)
+  - [`component@1.5.1`](https://github.com/remix-run/remix/releases/tag/component@1.5.1)
+  - [`render-middleware@1.1.4`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.4)
+  - [`session-storage-memcache@1.0.3`](https://github.com/remix-run/remix/releases/tag/session-storage-memcache@1.0.3)
+  - [`spa@1.0.6`](https://github.com/remix-run/remix/releases/tag/spa@1.0.6)
+
 ## v3.5.0
 
 ### Minor Changes

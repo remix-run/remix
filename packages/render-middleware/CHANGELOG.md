@@ -2,6 +2,13 @@
 
 This is the changelog for [`render-middleware`](https://github.com/remix-run/remix/tree/main/packages/render-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.4
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`component@1.5.1`](https://github.com/remix-run/remix/releases/tag/component@1.5.1)
+
 ## v1.1.3
 
 ### Patch Changes

@@ -2,6 +2,16 @@
 
 This is the changelog for [`component`](https://github.com/remix-run/remix/tree/main/packages/component). It follows [semantic versioning](https://semver.org/).
 
+## v1.5.1
+
+### Patch Changes
+
+- Optimize `@remix-run/component` CSS mixin, SSR, and hydration performance: batch stylesheet rule removals across scheduler flushes, add a fast flat-style cache key path for `css()`, write server-rendered HTML through a chunk buffer with iterative escaping and faster client-entry prop serialization, and hydrate cached client entries cleanly without unnecessary async overhead. ([#12595](https://github.com/remix-run/remix/pull/12595))
+
+- Lazily initialize the shared aborted `AbortSignal` in `vdom` so importing `@remix-run/component` in runtimes that disallow `AbortSignal.abort()` in module global scope (such as Cloudflare Workers / `workerd` and Shopify Oxygen) no longer fails startup. ([#12582](https://github.com/remix-run/remix/pull/12582))
+
+- Reduce client rendering scripting overhead for host elements with mixins, keyed list prefix and suffix checks, and URL attribute validation. ([#12596](https://github.com/remix-run/remix/pull/12596))
+
 ## v1.5.0
 
 ### Minor Changes
