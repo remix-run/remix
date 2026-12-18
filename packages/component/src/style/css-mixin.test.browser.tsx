@@ -442,6 +442,32 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('differentiates lone-surrogate values when hashing flat styles', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let surrogateValue = '"\uD800"'
+    let escapedValue = '"\\ud800"'
+
+    root.render(
+      <div>
+        <span id="surrogate" mix={css({ content: surrogateValue })} />
+        <span id="escaped" mix={css({ content: escapedValue })} />
+      </div>,
+    )
+    root.flush()
+
+    let surrogate = container.querySelector('#surrogate')
+    let escaped = container.querySelector('#escaped')
+    invariant(surrogate && escaped)
+    expect(surrogate.className).toMatch(/rmxc-/)
+    expect(escaped.className).toMatch(/rmxc-/)
+    expect(surrogate.className).not.toBe(escaped.className)
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {

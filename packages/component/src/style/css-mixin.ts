@@ -20,6 +20,8 @@ type StyleCache = Map<string, StyleEntry>
 type StyleManagerLike = {
   insert(className: string, rule: string): void
   remove(className: string): void
+  beginBatch?(): void
+  endBatch?(): void
   getGeneration?(): number
   adoptServerStyles?(source: ServerStyleSource): Set<string>
 }
@@ -401,6 +403,49 @@ function isEmptyStyle(styles: CSSProps): boolean {
   return true
 }
 
+const JSON_ESCAPE_PATTERN = /["\\\u0000-\u001f\ud800-\udfff]/
+
+function serializeFlatStyleKey(styles: CSSProps): string | undefined {
+  if (
+    typeof styles !== 'object' ||
+    styles === null ||
+    Array.isArray(styles) ||
+    Object.getPrototypeOf(styles) !== Object.prototype ||
+    typeof (styles as { toJSON?: unknown }).toJSON === 'function'
+  ) {
+    return undefined
+  }
+  let out = '{'
+  let first = true
+  for (let key in styles) {
+    if (!Object.hasOwn(styles, key)) continue
+    let value = styles[key]
+    if (value === undefined) continue
+    let type = typeof value
+    if (type === 'function' || type === 'symbol') continue
+    if ((type === 'object' && value !== null) || type === 'bigint') return undefined
+    if (JSON_ESCAPE_PATTERN.test(key)) return undefined
+    let serializedValue: string
+    if (type === 'string') {
+      if (JSON_ESCAPE_PATTERN.test(value as string)) return undefined
+      serializedValue = `"${value as string}"`
+    } else if (type === 'number') {
+      serializedValue = Number.isFinite(value as number) ? String(value) : 'null'
+    } else if (value === null) {
+      serializedValue = 'null'
+    } else {
+      serializedValue = value ? 'true' : 'false'
+    }
+    if (first) {
+      out += `"${key}":${serializedValue}`
+      first = false
+    } else {
+      out += `,"${key}":${serializedValue}`
+    }
+  }
+  return first ? '{}' : `${out}}`
+}
+
 export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEntry {
   let isFrozenObject = typeof styles === 'object' && styles !== null && Object.isFrozen(styles)
   if (isFrozenObject) {
@@ -410,18 +455,25 @@ export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEn
       return cached.entry
     }
   }
-  if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
 
-  // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
-  // picking up changes to unfrozen or shallowly frozen objects mutated in place.
-  let serialized = JSON.stringify(styles)
+  let serialized = serializeFlatStyleKey(styles)
+  if (serialized === '{}') return EMPTY_STYLE_ENTRY
+  if (serialized === undefined) {
+    if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
+    // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
+    // picking up changes to unfrozen or shallowly frozen objects mutated in place.
+    serialized = JSON.stringify(styles)
+  }
+
   let entry = cache?.get(serialized)
   if (entry) return entry
 
   entry = styleRuleCache.get(serialized)
   if (entry) {
-    styleRuleCache.delete(serialized)
-    styleRuleCache.set(serialized, entry)
+    if (styleRuleCache.size >= STYLE_RULE_CACHE_LIMIT) {
+      styleRuleCache.delete(serialized)
+      styleRuleCache.set(serialized, entry)
+    }
   } else {
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = { selector, css: styleToCss(styles, `.${selector}`) }

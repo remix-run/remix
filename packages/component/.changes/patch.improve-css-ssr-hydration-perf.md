@@ -1,0 +1,1 @@
+Optimize `@remix-run/component` CSS mixin, SSR, and hydration performance: batch stylesheet rule removals across scheduler flushes, add a fast flat-style cache key path for `css()`, write server-rendered HTML through a chunk buffer with iterative escaping and faster client-entry prop serialization, and hydrate cached client entries cleanly without unnecessary async overhead.
