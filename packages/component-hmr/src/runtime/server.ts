@@ -2,6 +2,7 @@ import { getComponentModuleInvalidationMessage } from '../lib/module-boundary.ts
 import {
   commitComponentModuleForHmr,
   getCurrentComponentForHmr,
+  getStableComponentForHmr,
   registerComponentForHmr,
 } from '../lib/server-runtime.ts'
 
@@ -14,5 +15,6 @@ export const __componentHmrServerRuntime__ = {
   getComponentModuleInvalidationMessage,
   commitComponentModuleForHmr,
   getCurrentComponentForHmr,
+  getStableComponentForHmr,
   registerComponentForHmr,
 }
