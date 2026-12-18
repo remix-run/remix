@@ -1,0 +1,78 @@
+# TEMPORARY investigation workflow — remove before merging.
+name: Debug record-store forms WebKit flake
+
+on:
+  push:
+    branches:
+      - markdalgleish/fix-record-store-forms-webkit-flake
+
+jobs:
+  repro_webkit_macos:
+    name: repro (${{ matrix.mode }} #${{ matrix.shard }})
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: full-suite
+            shard: 1
+          - mode: full-suite
+            shard: 2
+          - mode: full-suite
+            shard: 3
+          - mode: full-suite
+            shard: 4
+          - mode: forms-loop
+            shard: 1
+          - mode: forms-loop
+            shard: 2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup-node-pnpm-cache
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Get Playwright version and runner image
+        id: playwright-version
+        shell: bash
+        run: |
+          echo "version=$(pnpm --filter @remix-run/component exec playwright --version | cut -d ' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:?Runner image is required}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Browsers
+        id: cache-browsers
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.image }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install WebKit
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @remix-run/component exec playwright install webkit
+
+      - name: Run full record-store WebKit suite (4x)
+        if: matrix.mode == 'full-suite'
+        shell: bash
+        run: |
+          for i in 1 2 3 4; do
+            echo "=== Full suite iteration $i ==="
+            pnpm --filter record-store-demo run test -- --type browser --type e2e || exit 1
+          done
+
+      - name: Run forms.test.e2e.ts loop (25x)
+        if: matrix.mode == 'forms-loop'
+        shell: bash
+        run: |
+          for i in $(seq 1 25); do
+            echo "=== forms.test.e2e.ts iteration $i ==="
+            pnpm --filter record-store-demo run test -- --type e2e app/forms.test.e2e.ts || exit 1
+          done
