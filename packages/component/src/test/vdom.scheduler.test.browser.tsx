@@ -1,6 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createRoot, createScheduler } from '../runtime/vdom.ts'
+import { createStyleManager } from '../style/stylesheet.ts'
 import type { Handle, RemixNode } from '../runtime/component.ts'
 
 describe('vnode rendering', () => {
@@ -98,6 +99,37 @@ describe('vnode rendering', () => {
       capturedUpdate()
       root.flush()
       expect(taskCount).toBe(2)
+    })
+
+    it('releases scheduler frame batch references when a VirtualRoot is disposed', () => {
+      let scheduler = createScheduler(document, new EventTarget())
+      let styleManager = createStyleManager()
+      let beginBatchCalls = 0
+      let origBeginBatch = styleManager.beginBatch?.bind(styleManager)
+      if (origBeginBatch) {
+        styleManager.beginBatch = () => {
+          beginBatchCalls++
+          origBeginBatch()
+        }
+      }
+
+      let el1 = document.createElement('div')
+      let root1 = createRoot(el1, { scheduler, styleManager })
+      root1.render(<div>First</div>)
+      root1.flush()
+
+      root1.dispose()
+      root1.flush()
+      let callsAfterDispose = beginBatchCalls
+
+      let el2 = document.createElement('div')
+      let root2 = createRoot(el2, { scheduler })
+      root2.render(<div>Second</div>)
+      root2.flush()
+
+      expect(beginBatchCalls).toBe(callsAfterDispose)
+      root2.dispose()
+      styleManager.dispose()
     })
   })
 })

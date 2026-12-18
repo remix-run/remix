@@ -32,7 +32,7 @@ import {
 } from '../runtime/stream-protocol.ts'
 import { composeMixedProps } from '../runtime/mixins/mixin.ts'
 import { REMIX_UI_STYLE_LAYER } from '../style/stylesheet.ts'
-import { cssMixinType } from '../style/css-mixin.ts'
+import { cssMixinType, processStyleClass, type CSSProps } from '../style/css-mixin.ts'
 import {
   Fragment,
   FRAME_NODE,
@@ -596,7 +596,10 @@ export function renderToStream(
   })
 }
 
+const hasNodeBuffer = typeof Buffer !== 'undefined'
+
 function encodeHtml(html: string): Uint8Array {
+  if (hasNodeBuffer) return Buffer.from(html, 'utf8')
   if (html.length > MAX_BUFFERED_HTML_LENGTH) return textEncoder.encode(html)
 
   // Encoding is synchronous. Copy the written bytes so streams never share the scratch buffer.
@@ -870,90 +873,141 @@ function buildElementSegment(
   context: RenderContext,
   output: SsrBuffer,
 ): void {
-  let normalizedProps = normalizeUnsafeHTMLProps(props)
+  let normalizedProps =
+    props.outerHTML !== undefined ||
+    props.innerHTML !== undefined ||
+    props.srcDoc !== undefined ||
+    props.srcdoc !== undefined
+      ? normalizeUnsafeHTMLProps(props)
+      : props
   let innerHTML = normalizedProps.innerHTML
-  let mixedProps =
-    normalizedProps.mix !== undefined
-      ? resolveSsrMixedProps(tag, normalizedProps, context)
-      : normalizedProps
+  let mixedProps = normalizedProps
+  let extraClass: string | undefined
+  if (normalizedProps.mix !== undefined) {
+    let directCss = resolveDirectCssExtraClass(normalizedProps.mix, context)
+    if (directCss === null) {
+      mixedProps = resolveSsrMixedProps(tag, normalizedProps, context)
+    } else if (directCss !== '') {
+      extraClass = directCss
+    }
+  }
   let isVoid = SPECIAL_TAGS[tag]
   let isSpecial = isVoid !== undefined
   let currentIsSvg = context.insideSvg || (isSpecial && tag === 'svg')
 
   if (isSpecial && !currentIsSvg) {
     if (tag === 'textarea') {
-      output.html += buildTextareaElementSegment(tag, mixedProps)
+      output.html += buildTextareaElementSegment(tag, mixedProps, extraClass)
       return
     }
     if (tag === 'option' && context.selectValues !== undefined) {
-      buildSelectedOptionSegment(mixedProps, context, output)
+      buildSelectedOptionSegment(mixedProps, context, output, extraClass)
       return
     }
   }
 
-  let attrs =
-    isSpecial && !currentIsSvg && tag === 'input'
-      ? renderInputAttributes(mixedProps)
-      : renderAttributes(
-          tag,
-          mixedProps,
-          currentIsSvg,
-          isSpecial && !currentIsSvg && tag === 'select' ? SELECT_VALUE_PROPS : undefined,
-        )
-
   if (isVoid === true) {
+    let attrs =
+      !currentIsSvg && tag === 'input'
+        ? renderInputAttributes(mixedProps, extraClass)
+        : renderAttributes(tag, mixedProps, currentIsSvg, undefined, extraClass)
     output.html += `<${tag}${attrs} />`
     return
   }
 
-  let documentElement =
-    isSpecial && !currentIsSvg && (tag === 'html' || tag === 'body')
-      ? createDocumentElementSegments(tag, attrs, context)
+  let isDocElement = isSpecial && !currentIsSvg && (tag === 'html' || tag === 'body')
+  if (isDocElement || innerHTML !== undefined || (isSpecial && tag === 'script')) {
+    let attrs = renderAttributes(
+      tag,
+      mixedProps,
+      currentIsSvg,
+      isSpecial && !currentIsSvg && tag === 'select' ? SELECT_VALUE_PROPS : undefined,
+      extraClass,
+    )
+    let documentElement = isDocElement
+      ? createDocumentElementSegments(tag as 'html' | 'body', attrs, context)
       : undefined
 
-  if (innerHTML !== undefined) {
-    if (!currentIsSvg && (tag === 'select' || tag === 'optgroup')) {
-      invariant(
-        tag === 'select'
-          ? mixedProps.value == null && mixedProps.defaultValue == null
-          : context.selectValues === undefined,
-        'select value and defaultValue require options rendered as JSX children, not through select or optgroup innerHTML',
-      )
-    }
-    if (documentElement) {
-      pushSegment(output, documentElement.open)
-      output.html += innerHTML
-      pushSegment(output, documentElement.close)
-    } else {
-      output.html += `<${tag}${attrs}>${innerHTML}</${tag}>`
-    }
-    return
-  }
-
-  if (isSpecial && tag === 'script') {
-    if (typeof props.children === 'string') {
-      if (context.insideHead) {
-        collectAuthoredImportMap(context, tag, mixedProps, props.children)
+    if (innerHTML !== undefined) {
+      if (!currentIsSvg && (tag === 'select' || tag === 'optgroup')) {
+        invariant(
+          tag === 'select'
+            ? mixedProps.value == null && mixedProps.defaultValue == null
+            : context.selectValues === undefined,
+          'select value and defaultValue require options rendered as JSX children, not through select or optgroup innerHTML',
+        )
       }
-      output.html += `<${tag}${attrs}>${escapeScriptTextContent(props.children)}</${tag}>`
+      if (documentElement) {
+        pushSegment(output, documentElement.open)
+        output.html += innerHTML
+        pushSegment(output, documentElement.close)
+      } else {
+        output.html += `<${tag}${attrs}>${innerHTML}</${tag}>`
+      }
       return
     }
-    if (props.children != null) {
-      console.error(new Error('script elements with children must have a single string child'))
+
+    if (isSpecial && tag === 'script') {
+      if (typeof props.children === 'string') {
+        if (context.insideHead) {
+          collectAuthoredImportMap(context, tag, mixedProps, props.children)
+        }
+        output.html += `<${tag}${attrs}>${escapeScriptTextContent(props.children)}</${tag}>`
+        return
+      }
+      if (props.children != null) {
+        console.error(new Error('script elements with children must have a single string child'))
+      }
+      output.html += `<${tag}${attrs}></${tag}>`
+      return
     }
-    output.html += `<${tag}${attrs}></${tag}>`
+
+    pushSegment(output, documentElement!.open)
+    let children = props.children
+    if (children != null) {
+      if (isSpecial || currentIsSvg) {
+        let previousInsideSvg = context.insideSvg
+        context.insideSvg = currentIsSvg
+        context.elementDepth++
+        buildSegment(children, context, output)
+        context.elementDepth--
+        context.insideSvg = previousInsideSvg
+      } else if (context.documentSegments.depth !== undefined) {
+        context.elementDepth++
+        buildSegment(children, context, output)
+        context.elementDepth--
+      } else {
+        buildSegment(children, context, output)
+      }
+    }
+    pushSegment(output, documentElement!.close)
     return
   }
 
-  if (documentElement) {
-    pushSegment(output, documentElement.open)
-  } else {
-    output.html += `<${tag}${attrs}>`
-  }
+  output.html += `<${tag}`
+  appendAttributes(
+    tag,
+    mixedProps,
+    currentIsSvg,
+    isSpecial && !currentIsSvg && tag === 'select' ? SELECT_VALUE_PROPS : undefined,
+    extraClass,
+    output,
+  )
+  output.html += '>'
 
   let children = props.children
   if (children != null) {
-    if (isSpecial || currentIsSvg) {
+    if (!isSpecial && !currentIsSvg && context.documentSegments.depth === undefined) {
+      if (typeof children === 'string') {
+        if (context.optionText !== undefined) context.optionText += children
+        output.html += escapeTextContent(children)
+      } else if (typeof children === 'number' || typeof children === 'bigint') {
+        if (context.optionText !== undefined) context.optionText += String(children)
+        output.html += children
+      } else {
+        buildSegment(children, context, output)
+      }
+    } else if (isSpecial || currentIsSvg) {
       // Adjust svg context for children: foreignObject switches back to HTML
       let previousInsideSvg = context.insideSvg
       context.insideSvg = tag === 'foreignObject' ? false : currentIsSvg
@@ -972,26 +1026,21 @@ function buildElementSegment(
       context.selectValues = previousSelectValues
       context.selectScalar = previousSelectScalar
       context.insideSvg = previousInsideSvg
-    } else if (context.documentSegments.depth !== undefined) {
+    } else {
       context.elementDepth++
       buildSegment(children, context, output)
       context.elementDepth--
-    } else {
-      buildSegment(children, context, output)
     }
   }
 
-  if (documentElement) {
-    pushSegment(output, documentElement.close)
-  } else {
-    output.html += `</${tag}>`
-  }
+  output.html += `</${tag}>`
 }
 
 function buildSelectedOptionSegment(
   props: ElementProps,
   context: RenderContext,
   output: SsrBuffer,
+  extraClass?: string,
 ): void {
   invariant(
     props.innerHTML === undefined || props.value != null,
@@ -1012,7 +1061,7 @@ function buildSelectedOptionSegment(
   context.optionText = previousOptionText
   let selected = context.selectValues?.has(String(value))
   if (selected && context.selectScalar) context.selectValues?.clear()
-  let attrs = renderAttributes('option', { ...props, selected }, false)
+  let attrs = renderAttributes('option', { ...props, selected }, false, undefined, extraClass)
   output.html += `<option${attrs}>`
   if (childBuf.segments) {
     for (let seg of childBuf.segments) {
@@ -1023,8 +1072,8 @@ function buildSelectedOptionSegment(
   output.html += `${childBuf.html}</option>`
 }
 
-function buildTextareaElementSegment(tag: string, props: any): string {
-  let attrs = renderAttributes(tag, props, false, TEXTAREA_VALUE_PROPS)
+function buildTextareaElementSegment(tag: string, props: any, extraClass?: string): string {
+  let attrs = renderAttributes(tag, props, false, TEXTAREA_VALUE_PROPS, extraClass)
   let value = props.value ?? props.defaultValue ?? ''
   return `<${tag}${attrs}>${escapeTextContent(String(value))}</${tag}>`
 }
@@ -1106,7 +1155,7 @@ function buildImportMapSegment(props: ElementProps, context: RenderContext): Sta
   return segment
 }
 
-function renderInputAttributes(props: any): string {
+function renderInputAttributes(props: any, extraClass?: string): string {
   let value =
     props.value === undefined && props.defaultValue !== undefined ? props.defaultValue : props.value
   let checked =
@@ -1114,14 +1163,14 @@ function renderInputAttributes(props: any): string {
       ? props.defaultChecked
       : props.checked
   if (value === props.value && checked === props.checked) {
-    return renderAttributes('input', props, false, INPUT_DEFAULT_PROPS)
+    return renderAttributes('input', props, false, INPUT_DEFAULT_PROPS, extraClass)
   }
   let inputProps = {
     ...props,
     ...(value === undefined ? {} : { value }),
     ...(checked === undefined ? {} : { checked }),
   }
-  return renderAttributes('input', inputProps, false, INPUT_DEFAULT_PROPS)
+  return renderAttributes('input', inputProps, false, INPUT_DEFAULT_PROPS, extraClass)
 }
 
 function buildHeadElementSegment(
@@ -1164,10 +1213,14 @@ function createDocumentElementSegments(
   return segments
 }
 
-function appendClassAttribute(attrs: string, value: unknown): string {
-  if (typeof value === 'string') return `${attrs} class="${escapeHtml(value)}"`
-  if (typeof value === 'boolean') return value ? `${attrs} class` : attrs
-  return value != null ? `${attrs} class="${escapeHtml(String(value))}"` : attrs
+function writeClassAttribute(output: SsrBuffer, value: unknown): void {
+  if (typeof value === 'string') {
+    output.html += ` class="${escapeHtml(value)}"`
+  } else if (typeof value === 'boolean') {
+    if (value) output.html += ' class'
+  } else if (value != null) {
+    output.html += ` class="${escapeHtml(String(value))}"`
+  }
 }
 
 function mergeClassValues(classAttr: unknown, className: unknown): unknown {
@@ -1180,18 +1233,20 @@ function mergeClassValues(classAttr: unknown, className: unknown): unknown {
   return classAttr ?? className
 }
 
-function renderAttributes(
+function appendAttributes(
   tag: string,
   props: any,
   isSvg: boolean,
-  excludedProps?: Set<string>,
-): string {
+  excludedProps: Set<string> | undefined,
+  extraClass: string | undefined,
+  output: SsrBuffer,
+): void {
   let deferredClass: unknown
   let emittedClass = false
-  let attrs = ''
+  let checkOwn = Object.getPrototypeOf(props) !== Object.prototype
 
   for (let key in props) {
-    if (!Object.hasOwn(props, key)) continue
+    if (checkOwn && !Object.hasOwn(props, key)) continue
     if (key === 'children' || key === 'mix' || key === 'key') continue
 
     let value = props[key]
@@ -1207,21 +1262,27 @@ function renderAttributes(
       let ownClass =
         deferredClass !== undefined
           ? deferredClass
-          : Object.hasOwn(props, 'class')
+          : !checkOwn || Object.hasOwn(props, 'class')
             ? props.class
             : undefined
       deferredClass = undefined
-      attrs = appendClassAttribute(attrs, mergeClassValues(ownClass, value))
+      if (extraClass === undefined && ownClass == null && typeof value === 'string') {
+        output.html += ` class="${escapeHtml(value)}"`
+      } else {
+        let classVal =
+          extraClass !== undefined ? (value ? `${value} ${extraClass}` : extraClass) : value
+        writeClassAttribute(output, mergeClassValues(ownClass, classVal))
+      }
       continue
     }
 
     if (key === 'style') {
       if (typeof value === 'object') {
-        attrs += ` style="${escapeHtml(serializeStyleObject(value))}"`
+        output.html += ` style="${escapeHtml(serializeStyleObject(value))}"`
       } else if (typeof value === 'boolean') {
-        if (value) attrs += ' style'
+        if (value) output.html += ' style'
       } else {
-        attrs += ` style="${escapeHtml(String(value))}"`
+        output.html += ` style="${escapeHtml(String(value))}"`
       }
       continue
     }
@@ -1246,21 +1307,78 @@ function renderAttributes(
 
     if (typeof value === 'boolean') {
       if (isBoolish) {
-        attrs += ` ${attrName}="${value}"`
+        output.html += ` ${attrName}="${value}"`
       } else if (value) {
-        attrs += ` ${attrName}`
+        output.html += ` ${attrName}`
       }
     } else {
       let safeValue = fastSanitizeUrl(tag, attrName, isUrl, value)
-      attrs += ` ${attrName}="${escapeHtml(String(safeValue))}"`
+      output.html += ` ${attrName}="${escapeHtml(typeof safeValue === 'string' ? safeValue : String(safeValue))}"`
     }
   }
 
   if (deferredClass !== undefined) {
-    attrs = appendClassAttribute(attrs, deferredClass)
+    writeClassAttribute(
+      output,
+      extraClass !== undefined ? mergeClassValues(deferredClass, extraClass) : deferredClass,
+    )
+  } else if (!emittedClass && extraClass !== undefined) {
+    output.html += ` class="${extraClass}"`
   }
+}
 
-  return attrs
+function renderAttributes(
+  tag: string,
+  props: any,
+  isSvg: boolean,
+  excludedProps?: Set<string>,
+  extraClass?: string,
+): string {
+  let out: SsrBuffer = { html: '', segments: null }
+  appendAttributes(tag, props, isSvg, excludedProps, extraClass, out)
+  return out.html
+}
+
+function isDirectCssDescriptor(
+  value: unknown,
+): value is { type: typeof cssMixinType; args: [CSSProps] } {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { type?: unknown }).type === cssMixinType &&
+    Array.isArray((value as { args?: unknown }).args)
+  )
+}
+
+function resolveDirectCssExtraClass(mix: unknown, context: RenderContext): string | null {
+  if (!mix) return ''
+  if (!Array.isArray(mix)) {
+    if (isBrowserOnlyMixinDescriptor(mix)) return ''
+    if (!isDirectCssDescriptor(mix)) return null
+    try {
+      return processStyleClass(mix.args[0], (context.styleCache ??= new Map())).selector
+    } catch (error) {
+      console.error(error)
+      return ''
+    }
+  }
+  let len = mix.length
+  if (len === 0) return ''
+  if (len > 16) return null
+  let combined = ''
+  for (let i = 0; i < len; i++) {
+    let item = mix[i]
+    if (!item) continue
+    if (isBrowserOnlyMixinDescriptor(item)) continue
+    if (!isDirectCssDescriptor(item)) return null
+    try {
+      let selector = processStyleClass(item.args[0], (context.styleCache ??= new Map())).selector
+      if (selector) combined = combined ? `${combined} ${selector}` : selector
+    } catch (error) {
+      console.error(error)
+    }
+  }
+  return combined
 }
 
 function isBrowserOnlyMixinDescriptor(value: unknown): boolean {
@@ -1322,49 +1440,81 @@ function resolveSsrMixinRunner(
   }
 }
 
-function createSsrMixinHandle(
-  hostType: string,
-  _descriptor: { type?: unknown },
-  context: RenderContext,
-) {
-  // Context lookups read the shared render context, so capture the parent before it moves on.
-  let parentHandle = context.parentHandle
-  let element = ((handle: { props: ElementProps; update(): Promise<AbortSignal> }) => () =>
-    jsx(hostType, handle.props, null)) as ((handle: {
-    props: ElementProps
-    update(): Promise<AbortSignal>
-  }) => () => RemixElement) & {
-    __rmxMixinElementType: string
-  }
-  element.__rmxMixinElementType = hostType
+type SsrMixinElementType = ((handle: {
+  props: ElementProps
+  update(): Promise<AbortSignal>
+}) => () => RemixElement) & {
+  __rmxMixinElementType: string
+}
 
-  return {
-    id: 'ssr-mixin',
-    context: {
+const ssrMixinElementCache = new Map<string, SsrMixinElementType>()
+
+function getSsrMixinElement(hostType: string): SsrMixinElementType {
+  let cached = ssrMixinElementCache.get(hostType)
+  if (cached) return cached
+  let element = ((handle: { props: ElementProps; update(): Promise<AbortSignal> }) => () =>
+    jsx(hostType, handle.props, null)) as SsrMixinElementType
+  element.__rmxMixinElementType = hostType
+  if (ssrMixinElementCache.size < 256) ssrMixinElementCache.set(hostType, element)
+  return element
+}
+
+class SsrMixinHandle {
+  id = 'ssr-mixin'
+  element: SsrMixinElementType
+  signal = ssrSignal
+  #parentHandle: SsrComponentHandle | undefined
+  #renderContext: RenderContext
+  #context: { get(providerType: ElementType | symbol): unknown } | undefined
+  #frame: FrameHandle | undefined
+
+  constructor(hostType: string, context: RenderContext) {
+    this.element = getSsrMixinElement(hostType)
+    this.#parentHandle = context.parentHandle
+    this.#renderContext = context
+  }
+
+  get context() {
+    let parentHandle = this.#parentHandle
+    return (this.#context ??= {
       get(providerType: ElementType | symbol) {
         if (typeof providerType !== 'function') {
           return undefined
         }
         return parentHandle?.lookupContext(providerType as ElementFunction)
       },
-    },
-    frame: createFrameHandle({
+    })
+  }
+
+  get frame(): FrameHandle {
+    let context = this.#renderContext
+    return (this.#frame ??= createFrameHandle({
       src: context.frameState?.frame.src ?? context.frameSrc,
       $runtime: {
         styleCache: (context.styleCache ??= new Map()),
       },
-    }),
-    element,
-    signal: ssrSignal,
-    update: () => {
-      throw new Error('handle.update() is not available during SSR.')
-    },
-    queueTask: () => {},
-    on: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => true,
+    }))
   }
+
+  update(): never {
+    throw new Error('handle.update() is not available during SSR.')
+  }
+
+  queueTask(): void {}
+  on(): void {}
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  dispatchEvent(): boolean {
+    return true
+  }
+}
+
+function createSsrMixinHandle(
+  hostType: string,
+  _descriptor: { type?: unknown },
+  context: RenderContext,
+) {
+  return new SsrMixinHandle(hostType, context)
 }
 
 class SsrComponentHandle implements Handle<ElementProps, unknown> {

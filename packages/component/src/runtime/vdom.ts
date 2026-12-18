@@ -515,6 +515,7 @@ function createVirtualRoot(
   let frameStub =
     options.frame ??
     createRootFrameHandle(options.frameInit, eventTarget, scheduler, styles, styleRoot)
+  registerSchedulerFrame(scheduler, frameStub)
   let context: ReconcileContext = {
     frame: frameStub,
     scheduler,
@@ -522,6 +523,7 @@ function createVirtualRoot(
     rootTarget: eventTarget,
   }
 
+  let parentListening = true
   function forwardDomError(event: Event) {
     eventTarget.dispatchEvent(createComponentErrorEvent(getComponentError(event)))
   }
@@ -529,7 +531,10 @@ function createVirtualRoot(
 
   let root = Object.assign(eventTarget, {
     render(element: RemixNode) {
-      if (currentElement === undefined) parent.addEventListener('error', forwardDomError)
+      if (!parentListening) {
+        parent.addEventListener('error', forwardDomError)
+        parentListening = true
+      }
       currentElement = element
 
       let nonceManager = (frameStub.$runtime as { nonceManager?: NonceManager } | undefined)
@@ -578,16 +583,24 @@ function createVirtualRoot(
 
     dispose() {
       parent.removeEventListener('error', forwardDomError)
+      parentListening = false
       unregisterRoot(root)
       currentElement = undefined
 
-      if (!vroot) return
+      if (!vroot) {
+        unregisterSchedulerFrame(scheduler, frameStub)
+        return
+      }
       let current = vroot
       vroot = null
       scheduler.enqueueWork([
         () => {
-          remove(current, parent, context)
-          restoreAncestorSelect(parent)
+          try {
+            remove(current, parent, context)
+            restoreAncestorSelect(parent)
+          } finally {
+            unregisterSchedulerFrame(scheduler, frameStub)
+          }
         },
       ])
       scheduler.dequeue()
@@ -653,6 +666,30 @@ export interface Scheduler {
 }
 
 const CASCADING_UPDATE_LIMIT = 50
+const EMPTY_PARENTS = Object.freeze([]) as unknown as ParentNode[]
+const schedulerFrames = new WeakMap<Scheduler, Map<FrameHandle, number>>()
+
+function registerSchedulerFrame(scheduler: Scheduler, frame: FrameHandle): void {
+  let frames = schedulerFrames.get(scheduler)
+  if (!frames) {
+    frames = new Map()
+    schedulerFrames.set(scheduler, frames)
+  }
+  frames.set(frame, (frames.get(frame) ?? 0) + 1)
+}
+
+function unregisterSchedulerFrame(scheduler: Scheduler, frame: FrameHandle): void {
+  let frames = schedulerFrames.get(scheduler)
+  if (!frames) return
+  let count = frames.get(frame)
+  if (count === undefined) return
+  if (count <= 1) {
+    frames.delete(frame)
+    if (frames.size === 0) schedulerFrames.delete(scheduler)
+  } else {
+    frames.set(frame, count - 1)
+  }
+}
 
 export type SchedulerPhaseEvent = Event & {
   parents: ParentNode[]
@@ -737,7 +774,8 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
   }
 
   function dispatchPhase(type: SchedulerPhaseType, parents: ParentNode[]) {
-    phaseEvents?.dispatchEvent(Object.assign(new Event(type), { parents }))
+    if (!phaseEvents) return
+    phaseEvents.dispatchEvent(Object.assign(new Event(type), { parents }))
   }
 
   function flush() {
@@ -753,45 +791,96 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
         let batch = scheduled
         scheduled = new Map()
 
-        let updateParents = batch.size ? Array.from(new Set(batch.values())) : []
+        let updateParents = batch.size ? Array.from(new Set(batch.values())) : EMPTY_PARENTS
         setActiveSchedulerUpdateParents(updateParents)
-        dispatchPhase('beforeUpdate', updateParents)
+        if (phaseEvents) dispatchPhase('beforeUpdate', updateParents)
 
-        let hadFailure = false
-        try {
-          for (let [vnode, domParent] of batch) {
-            let skipped = false
-            for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
-              if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
-                skipped = true
-                break
-              }
-            }
-            if (skipped) continue
-            if (!trackCascadingUpdate(vnode)) {
-              hadFailure = true
-              return
-            }
-            try {
-              let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
-              if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
-              restoreAncestorSelect(domParent)
-            } catch (error) {
-              hadFailure = true
-              dispatchError(error)
-            }
-          }
-        } finally {
-          if (hadFailure) {
-            for (let vnode of batch.keys()) {
-              if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
-                vnode._handle.clearPendingUpdate()
+        let batchedManagers: StyleManager[] | undefined
+        let frames = schedulerFrames.get(schedulerObj)
+        if (frames) {
+          for (let frame of frames.keys()) {
+            let mgr = (frame.$runtime as { styleManager?: StyleManager } | undefined)?.styleManager
+            if (mgr?.beginBatch && mgr.endBatch) {
+              if (!batchedManagers) {
+                batchedManagers = [mgr]
+              } else if (!batchedManagers.includes(mgr)) {
+                batchedManagers.push(mgr)
+              } else {
+                continue
               }
             }
           }
         }
 
-        flushQueue(workTasks)
+        let begunManagers = 0
+        let workError: unknown
+        let hasWorkError = false
+        let cascadingFailure = false
+        try {
+          if (batchedManagers) {
+            for (; begunManagers < batchedManagers.length; begunManagers++) {
+              batchedManagers[begunManagers].beginBatch!()
+            }
+          }
+          let hadFailure = false
+          try {
+            for (let [vnode, domParent] of batch) {
+              let skipped = false
+              for (let p = vnode._parent; p.kind !== 'root'; p = p._parent) {
+                if (p.kind === 'component' && batch.has(p as CommittedComponentNode)) {
+                  skipped = true
+                  break
+                }
+              }
+              if (skipped) continue
+              if (!trackCascadingUpdate(vnode)) {
+                hadFailure = true
+                cascadingFailure = true
+                break
+              }
+              try {
+                let committed = renderComponent(vnode._content, vnode, domParent, vnode._context)
+                if (committed._cleanup) propagateCleanupUp(committed._parent, committed._cleanup)
+                restoreAncestorSelect(domParent)
+              } catch (error) {
+                hadFailure = true
+                dispatchError(error)
+              }
+            }
+          } finally {
+            if (hadFailure) {
+              for (let vnode of batch.keys()) {
+                if (!scheduled.has(vnode) && vnode._handle instanceof ComponentInstance) {
+                  vnode._handle.clearPendingUpdate()
+                }
+              }
+            }
+          }
+
+          if (!cascadingFailure) {
+            flushQueue(workTasks)
+          }
+        } catch (error) {
+          workError = error
+          hasWorkError = true
+        }
+        let endError: unknown
+        let hasEndError = false
+        if (batchedManagers && begunManagers > 0) {
+          for (let i = begunManagers - 1; i >= 0; i--) {
+            try {
+              batchedManagers[i].endBatch!()
+            } catch (error) {
+              if (!hasEndError) {
+                endError = error
+                hasEndError = true
+              }
+            }
+          }
+        }
+        if (hasWorkError) throw workError
+        if (hasEndError) throw endError
+        if (cascadingFailure) return
         setActiveSchedulerUpdateParents(undefined)
 
         flushQueue(commitPhaseTasks)
@@ -810,7 +899,7 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
     queueMicrotask(flush)
   }
 
-  return {
+  let schedulerObj: Scheduler = {
     enqueue(vnode, domParent) {
       scheduled.set(vnode, domParent)
       scheduleFlush()
@@ -835,6 +924,7 @@ export function createScheduler(doc: Document, rootTarget: EventTarget): Schedul
     },
     dequeue: flush,
   }
+  return schedulerObj
 }
 
 // -- Reconciler --
@@ -3387,8 +3477,14 @@ function isSkippedHostProp(name: string, select: HTMLSelectElement | null): bool
 function resolveClassName(props: ElementProps, extra?: string): string | undefined {
   let c = props.class
   let cn = props.className
-  let cls =
-    cn === undefined ? (typeof c === 'string' && c ? c : undefined) : getMergedClassName(props)
+  let cls: string | undefined
+  if (c === undefined) {
+    cls = typeof cn === 'string' && cn ? cn : undefined
+  } else if (cn === undefined) {
+    cls = typeof c === 'string' && c ? c : undefined
+  } else {
+    cls = getMergedClassName(props)
+  }
   return extra ? (cls ? `${cls} ${extra}` : extra) : cls
 }
 
@@ -3456,7 +3552,14 @@ export function patchHostProps(
 
   if (!isMount) {
     for (let name in curr) {
-      if (name === 'children' || name === 'class' || name === 'mix') continue
+      if (
+        name === 'children' ||
+        name === 'class' ||
+        name === 'className' ||
+        name === 'mix' ||
+        name === 'key'
+      )
+        continue
       let value = next[name]
       if (value != null || isSkippedHostProp(name, select)) continue
       let attr = resolveHostAttr(name, isSvg)
@@ -3470,7 +3573,14 @@ export function patchHostProps(
     }
   }
   for (let name in next) {
-    if (name === 'children' || name === 'class' || name === 'mix') continue
+    if (
+      name === 'children' ||
+      name === 'class' ||
+      name === 'className' ||
+      name === 'mix' ||
+      name === 'key'
+    )
+      continue
     let value = next[name]
     if (value == null) continue
     let prev = isMount ? undefined : curr[name]
@@ -3738,8 +3848,9 @@ export function camelToKebab(str: string): string {
 
 export function serializeStyleObject(style: Record<string, unknown>): string {
   let out = ''
+  let checkOwn = Object.getPrototypeOf(style) !== Object.prototype
   for (let key in style) {
-    if (!Object.hasOwn(style, key)) continue
+    if (checkOwn && !Object.hasOwn(style, key)) continue
     let value = style[key]
     if (value == null || typeof value === 'boolean') continue
     let cssValue =

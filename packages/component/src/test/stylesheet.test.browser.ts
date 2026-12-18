@@ -592,4 +592,30 @@ describe('createStyleManager', () => {
     el.remove()
     mgr.dispose()
   })
+
+  it('batches removals so re-inserted rules survive and remaining rules keep accurate indices', () => {
+    let mgr = createStyleManager()
+    mgr.insert('rmx-a', '.rmx-a { color: red; }')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    mgr.insert('rmx-c', '.rmx-c { color: blue; }')
+
+    expect(mgr.beginBatch).toBeDefined()
+    expect(mgr.endBatch).toBeDefined()
+    mgr.beginBatch?.()
+    mgr.remove('rmx-a')
+    mgr.remove('rmx-b')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    expect(mgr.has('rmx-b')).toBe(true)
+    mgr.endBatch?.()
+
+    expect(mgr.has('rmx-a')).toBe(false)
+    expect(mgr.has('rmx-b')).toBe(true)
+    expect(mgr.has('rmx-c')).toBe(true)
+
+    mgr.remove('rmx-c')
+    expect(mgr.has('rmx-c')).toBe(false)
+    expect(mgr.has('rmx-b')).toBe(true)
+
+    mgr.dispose()
+  })
 })

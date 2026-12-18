@@ -24,6 +24,8 @@ export type ServerStyleSource = ParentNode | Iterable<Node>
 export interface StyleManager {
   insert(className: string, rule: string): void
   remove(className: string): void
+  beginBatch?(): void
+  endBatch?(): void
   has(className: string): boolean
   getGeneration(): number
   reset(): void
@@ -61,6 +63,8 @@ export function createStyleManager(): StyleManager {
   let stylesheet: CSSStyleSheet | null = null
   let layerBlock: CSSGroupingRule | null = null
   let generation = 0
+  let batchDepth = 0
+  let pendingRemovals = new Set<string>()
 
   let ruleMap = new Map<string, RuleEntry>()
 
@@ -172,6 +176,7 @@ export function createStyleManager(): StyleManager {
   function insert(className: string, rule: string) {
     let entry = ruleMap.get(className)
     if (entry) {
+      if (entry.count === 0) pendingRemovals.delete(className)
       entry.count++
     } else {
       let layer = getLayerBlock()
@@ -189,10 +194,79 @@ export function createStyleManager(): StyleManager {
     }
   }
 
+  function deleteEntriesFromTarget(
+    target: CSSStyleSheet | CSSGroupingRule | null,
+    removals: RuleEntry[],
+  ) {
+    if (!target || removals.length === 0) return
+    removals.sort((a, b) => a.start - b.start)
+    for (let i = removals.length - 1; i >= 0; i--) {
+      let entry = removals[i]
+      for (let j = entry.length - 1; j >= 0; j--) {
+        target.deleteRule(entry.start + j)
+      }
+    }
+  }
+
+  function applyRemovalShifts(layerRemovals: RuleEntry[], sheetRemovals: RuleEntry[]) {
+    if (ruleMap.size === 0) return
+    for (let data of ruleMap.values()) {
+      let list = data.inLayer ? layerRemovals : sheetRemovals
+      if (list.length === 0) continue
+      let shift = 0
+      for (let i = 0; i < list.length && list[i].start < data.start; i++) {
+        shift += list[i].length
+      }
+      if (shift > 0) data.start -= shift
+    }
+  }
+
+  function flushPendingRemovals() {
+    if (pendingRemovals.size === 0) return
+    let layerRemovals: RuleEntry[] = []
+    let sheetRemovals: RuleEntry[] = []
+    for (let className of pendingRemovals) {
+      let entry = ruleMap.get(className)
+      if (!entry || entry.count > 0) continue
+      ruleMap.delete(className)
+      if (entry.length > 0) {
+        if (entry.inLayer) layerRemovals.push(entry)
+        else sheetRemovals.push(entry)
+      }
+    }
+    pendingRemovals.clear()
+    if (layerRemovals.length === 0 && sheetRemovals.length === 0) return
+
+    // If every tracked rule in the stylesheet was released and no foreign rules exist,
+    // clear in one CSSOM call.
+    if (
+      ruleMap.size === 0 &&
+      stylesheet &&
+      (!layerBlock
+        ? stylesheet.cssRules.length === 0
+        : stylesheet.cssRules.length === 1 && stylesheet.cssRules[0] === layerBlock)
+    ) {
+      stylesheet.replaceSync('')
+      layerBlock = null
+      return
+    }
+
+    try {
+      deleteEntriesFromTarget(layerBlock, layerRemovals)
+      deleteEntriesFromTarget(stylesheet, sheetRemovals)
+    } finally {
+      applyRemovalShifts(layerRemovals, sheetRemovals)
+    }
+  }
+
   function remove(className: string) {
     let entry = ruleMap.get(className)
     // Server-adopted rules have an infinite reference count.
     if (!entry || --entry.count > 0) return
+    if (batchDepth > 0) {
+      pendingRemovals.add(className)
+      return
+    }
     ruleMap.delete(className)
     let target = entry.inLayer ? layerBlock : stylesheet
     if (target) {
@@ -207,7 +281,20 @@ export function createStyleManager(): StyleManager {
     }
   }
 
+  function beginBatch() {
+    batchDepth++
+  }
+
+  function endBatch() {
+    if (batchDepth === 0) return
+    if (--batchDepth === 0 && pendingRemovals.size > 0) {
+      flushPendingRemovals()
+    }
+  }
+
   function reset() {
+    pendingRemovals.clear()
+    batchDepth = 0
     stylesheet?.replaceSync('')
     dispose()
   }
@@ -229,6 +316,8 @@ export function createStyleManager(): StyleManager {
   }
 
   function dispose() {
+    pendingRemovals.clear()
+    batchDepth = 0
     removeStylesheet()
     // Clear internal state
     ruleMap.clear()
@@ -238,6 +327,8 @@ export function createStyleManager(): StyleManager {
   return {
     insert,
     remove,
+    beginBatch,
+    endBatch,
     has,
     getGeneration,
     reset,
