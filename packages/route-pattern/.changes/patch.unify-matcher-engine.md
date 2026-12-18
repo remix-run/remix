@@ -1,0 +1,1 @@
+Further reduce `@remix-run/route-pattern/match` bundle size by unifying `program.ts` onto a single canonical-string state matcher and simplifying `Trie` capture and decoding internals without changing matching behavior or public APIs.

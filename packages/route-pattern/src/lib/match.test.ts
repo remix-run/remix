@@ -1509,5 +1509,29 @@ describe('Matcher', () => {
       assert.deepEqual(match.params, { a: 'y', b: undefined })
       assert.equal(Object.hasOwn(match.params, 'b'), true)
     })
+
+    it('preserves outer param captures when static and param branches overlap in matchAll', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('/a/:z', 'static-param')
+      matcher.add('/:x/:y', 'param-param')
+
+      let matches = matcher.matchAll('https://example.com/a/b')
+      assert.deepEqual(
+        matches.map((m) => [m.data, m.params]),
+        [
+          ['static-param', { z: 'b' }],
+          ['param-param', { x: 'a', y: 'b' }],
+        ],
+      )
+    })
+
+    it('prefers an explicit protocol wildcard-host route over a protocol-less static-host route', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('://example.com/users', 'host-only')
+      matcher.add('https://*/users', 'https-any-host')
+
+      assert.equal(matcher.match('https://example.com/users')?.data, 'https-any-host')
+      assert.equal(matcher.match('http://example.com/users')?.data, 'host-only')
+    })
   })
 })

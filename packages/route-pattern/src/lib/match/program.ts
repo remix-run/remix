@@ -1,19 +1,8 @@
 import type { PartPattern } from '../route-pattern.ts'
+import { compareHostnameRanges } from '../specificity.ts'
 import type { MatchParamMeta } from './types.ts'
 import { consumeMatchWork } from './limits.ts'
 import type { MatchWorkBudget } from './limits.ts'
-
-export type Unit = {
-  readonly value: string
-  readonly structural: boolean
-  readonly begin: number
-  readonly end: number
-}
-
-export type CanonicalText = {
-  readonly units: ReadonlyArray<Unit>
-  readonly length: number
-}
 
 type CompiledToken =
   | { readonly type: 'text'; readonly text: string }
@@ -21,27 +10,14 @@ type CompiledToken =
   | { readonly type: '('; readonly end: number }
   | { readonly type: ')' }
 
-export type UnitCompiledToken =
-  | { readonly type: 'unit'; readonly value: string; readonly structural: boolean }
-  | { readonly type: ':' | '*'; readonly name: string }
-  | { readonly type: '('; readonly end: number }
-  | { readonly type: ')' }
-
 export type PartProgram = {
-  readonly part: PartPattern
-  readonly ignoreCase: boolean
   readonly type: PartPattern['type']
   readonly tokens: ReadonlyArray<CompiledToken>
-  readonly matchKind: 'static' | 'linear' | 'trailing-wildcard' | 'single-wildcard' | 'state'
-  readonly hasNonStructuralSep: boolean
   readonly staticPrefix: string
   readonly staticSuffix: string
   readonly requiredAnchors: ReadonlyArray<string>
-  readonly minLength: number
-  readonly maxLength: number
-  readonly minLen: Int32Array | null
-  readonly maxLen: Float64Array | null
-  unitTokens: ReadonlyArray<UnitCompiledToken> | null
+  readonly minLen: Int32Array
+  readonly maxLen: Float64Array
 }
 
 type CaptureNode = {
@@ -74,23 +50,15 @@ pathEncodedLenTable[47] = 1 // '/' (structural)
 const paramEncodedLenTable = new Uint8Array(pathEncodedLenTable)
 paramEncodedLenTable[46] = 0
 
-// Lookup table for non-structural ASCII chars (where '.' and '/' are encoded as %2E and %2F = 3).
-const dataEncodedLenTable = new Uint8Array(pathEncodedLenTable)
-dataEncodedLenTable[46] = 3
-dataEncodedLenTable[47] = 3
-
-function encodedCharLength(code: number, isSurrogate: boolean, table: Uint8Array): number {
-  if (isSurrogate) return 12
-  if (code < 128) return table[code]
-  return code <= 0x7ff ? 6 : 9
-}
-
-// Computes canonical encoded length for a pathname slice where all '/' and '.' are structural.
+// Computes canonical encoded length for a pathname slice (handling '\x00X' non-structural escapes).
 export function encodedPathnameLength(text: string, start: number, end: number): number {
   let len = 0
   for (let i = start; i < end; i++) {
     let code = text.charCodeAt(i)
-    if (code < 128) {
+    if (code === 0) {
+      len += 3
+      i += 1
+    } else if (code < 128) {
       len += pathEncodedLenTable[code]
     } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
       len += 12
@@ -102,7 +70,7 @@ export function encodedPathnameLength(text: string, start: number, end: number):
   return len
 }
 
-// Scans a pathname `:param` segment in one pass: returns -1 if '.' is present, else encoded length.
+// Scans an unescaped pathname `:param` segment in one pass: returns -1 if '.' is present, else encoded length.
 export function scanParamEncodedLength(text: string, start: number, end: number): number {
   let len = 0
   for (let i = start; i < end; i++) {
@@ -131,54 +99,84 @@ export function decodePercentChunk(chunk: string, strict: boolean): string | nul
   }
 }
 
-function canonicalizeSegmentText(
-  text: string,
+// Canonicalizes a pattern or URL part into a string where non-structural '.', '/', and '\x00'
+// (from percent-encoding or pattern escapes) are prefixed with '\x00'.
+export function canonicalizePart(
+  raw: string,
   type: PartPattern['type'],
   ignoreCase: boolean,
-  allowNonStructuralSep: boolean,
-): { text: string; hasNonStructuralSep: boolean } | null {
-  let hasPercent = text.indexOf('%') !== -1
-  let hasEscapedSlash = type === 'pathname' && text.indexOf('/') !== -1
-  if (!hasPercent && !hasEscapedSlash) {
-    return { text: ignoreCase ? text.toLowerCase() : text, hasNonStructuralSep: false }
+  strict: boolean,
+  fromPattern: boolean,
+): string | null {
+  let isPathname = type === 'pathname'
+  if (
+    raw.indexOf('%') === -1 &&
+    raw.indexOf('\x00') === -1 &&
+    (!fromPattern || !isPathname || raw.indexOf('/') === -1)
+  ) {
+    return ignoreCase ? raw.toLowerCase() : raw
   }
 
-  let result = ''
-  let hasNonStructuralSep = false
-  let start = 0
-  for (let i = 0; i <= text.length; i++) {
-    if (i < text.length && text.charCodeAt(i) !== 46) continue
-    if (i > start) {
-      let decoded = decodePercentChunk(text.slice(start, i), false)!
-      if (ignoreCase) decoded = decoded.toLowerCase()
-      if (decoded.indexOf('.') !== -1 || (type === 'pathname' && decoded.indexOf('/') !== -1)) {
-        if (!allowNonStructuralSep) return null
-        hasNonStructuralSep = true
+  let out = ''
+  let i = 0
+  let len = raw.length
+  while (i < len) {
+    let code = raw.charCodeAt(i)
+    if (code === 37) {
+      let start = i
+      while (i + 2 < len && raw.charCodeAt(i) === 37) i += 3
+      if (i === start) {
+        if (strict) return null
+        out += '%'
+        i += 1
+        continue
       }
-      result += decoded
+      let chunk = raw.slice(start, i)
+      let decoded = decodePercentChunk(chunk, strict)
+      if (decoded === null) return null
+      if (ignoreCase) decoded = decoded.toLowerCase()
+      for (let j = 0; j < decoded.length; j++) {
+        let ch = decoded.charCodeAt(j)
+        if (ch === 46 || ch === 0 || (isPathname && ch === 47)) out += '\x00' + decoded[j]
+        else out += decoded[j]
+      }
+      continue
     }
-    if (i < text.length) result += '.'
-    start = i + 1
+    if (code === 0 || (fromPattern && isPathname && code === 47)) {
+      out += '\x00' + raw[i]
+    } else {
+      out += ignoreCase ? raw[i].toLowerCase() : raw[i]
+    }
+    i += 1
   }
-  return { text: result, hasNonStructuralSep }
+  return out
 }
 
-// Canonicalizes segment text without wrapper allocation; returns null if it contains a non-structural separator.
 export function canonicalizeSimpleSegmentText(
   text: string,
   type: PartPattern['type'],
   ignoreCase: boolean,
 ): string | null {
-  let canonical = canonicalizeSegmentText(text, type, ignoreCase, false)
-  return canonical === null ? null : canonical.text
+  let canon = canonicalizePart(text, type, ignoreCase, false, true)!
+  return canon.indexOf('\x00') === -1 ? canon : null
 }
 
-function canonicalizePatternSegmentText(
-  text: string,
-  type: PartPattern['type'],
-  ignoreCase: boolean,
-): { text: string; hasNonStructuralSep: boolean } {
-  return canonicalizeSegmentText(text, type, ignoreCase, true)!
+function unescapeCanonical(canon: string): string {
+  return canon.indexOf('\x00') === -1 ? canon : canon.replaceAll(/\x00(.)/g, '$1')
+}
+
+function isEscapedAt(input: string, pos: number): boolean {
+  let nulls = 0
+  while (pos > nulls && input.charCodeAt(pos - 1 - nulls) === 0) nulls += 1
+  return (nulls & 1) === 1
+}
+
+function findUnescaped(input: string, needle: string, from: number): number {
+  let idx = input.indexOf(needle, from)
+  while (idx !== -1 && isEscapedAt(input, idx)) {
+    idx = input.indexOf(needle, idx + 1)
+  }
+  return idx
 }
 
 export function compilePart(part: PartPattern, options?: { ignoreCase?: boolean }): PartProgram {
@@ -187,9 +185,8 @@ export function compilePart(part: PartPattern, options?: { ignoreCase?: boolean 
 
   let tokens: Array<CompiledToken> = []
   let optionalStack: Array<number> = []
-  let hasNonStructuralSep = false
 
-  let appendStaticText = (str: string) => {
+  let appendText = (str: string) => {
     if (str.length === 0) return
     let last = tokens[tokens.length - 1]
     if (last !== undefined && last.type === 'text') {
@@ -202,11 +199,9 @@ export function compilePart(part: PartPattern, options?: { ignoreCase?: boolean 
   for (let i = 0; i < part.tokens.length; i++) {
     let token = part.tokens[i]
     if (token.type === 'text') {
-      let canonical = canonicalizePatternSegmentText(token.text, part.type, ignoreCase)
-      if (canonical.hasNonStructuralSep) hasNonStructuralSep = true
-      appendStaticText(canonical.text)
+      appendText(canonicalizePart(token.text, part.type, ignoreCase, false, true)!)
     } else if (token.type === 'separator') {
-      appendStaticText(sepChar)
+      appendText(sepChar)
     } else if (token.type === '(') {
       optionalStack.push(tokens.length)
       tokens.push({ type: '(', end: -1 })
@@ -223,236 +218,103 @@ export function compilePart(part: PartPattern, options?: { ignoreCase?: boolean 
   let lastToken = tokens[tokens.length - 1]
   let staticPrefix = firstToken !== undefined && firstToken.type === 'text' ? firstToken.text : ''
   let staticSuffix = lastToken !== undefined && lastToken.type === 'text' ? lastToken.text : ''
-  let matchKind = classifyMatchKind(tokens)
 
-  let requiredAnchors: ReadonlyArray<string> = emptyStrings
-  let minLen: Int32Array | null = null
-  let maxLen: Float64Array | null = null
-  let minLength = 0
-  let maxLength = 0
+  let anchors: Array<string> | null = null
+  let optionalDepth = 0
+  for (let i = 0; i < tokens.length; i++) {
+    let token = tokens[i]
+    if (token.type === '(') optionalDepth += 1
+    else if (token.type === ')') optionalDepth -= 1
+    else if (token.type === 'text' && optionalDepth === 0 && i > 0 && i < tokens.length - 1) {
+      anchors ??= []
+      anchors.push(token.text)
+    }
+  }
 
-  if (matchKind === 'static') {
-    minLength = staticPrefix.length
-    maxLength = staticPrefix.length
-  } else if (matchKind !== 'state') {
-    maxLength = Infinity
-    for (let i = 0; i < tokens.length; i++) {
-      let token = tokens[i]
-      if (token.type === 'text') minLength += token.text.length
-      else if (token.type === ':') minLength += 1
+  let n = tokens.length
+  let minLen = new Int32Array(n + 1)
+  let maxLen = new Float64Array(n + 1)
+  for (let s = n - 1; s >= 0; s--) {
+    let token = tokens[s]
+    if (token.type === 'text') {
+      minLen[s] = token.text.length + minLen[s + 1]
+      maxLen[s] = token.text.length + maxLen[s + 1]
+    } else if (token.type === ':') {
+      minLen[s] = 1 + minLen[s + 1]
+      maxLen[s] = Infinity
+    } else if (token.type === '*') {
+      minLen[s] = minLen[s + 1]
+      maxLen[s] = Infinity
+    } else if (token.type === ')') {
+      minLen[s] = minLen[s + 1]
+      maxLen[s] = maxLen[s + 1]
+    } else if (token.type === '(') {
+      let incMin = minLen[s + 1]
+      let omitMin = minLen[token.end + 1]
+      minLen[s] = incMin < omitMin ? incMin : omitMin
+      let incMax = maxLen[s + 1]
+      let omitMax = maxLen[token.end + 1]
+      maxLen[s] = incMax > omitMax ? incMax : omitMax
     }
-  } else {
-    let anchors: Array<string> | null = null
-    let optionalDepth = 0
-    for (let i = 0; i < tokens.length; i++) {
-      let token = tokens[i]
-      if (token.type === '(') {
-        optionalDepth += 1
-      } else if (token.type === ')') {
-        optionalDepth -= 1
-      } else if (token.type === 'text' && optionalDepth === 0 && i > 0 && i < tokens.length - 1) {
-        anchors ??= []
-        anchors.push(token.text)
-      }
-    }
-    if (anchors !== null) requiredAnchors = anchors
-
-    let n = tokens.length
-    minLen = new Int32Array(n + 1)
-    maxLen = new Float64Array(n + 1)
-    for (let s = n - 1; s >= 0; s--) {
-      let token = tokens[s]
-      if (token.type === 'text') {
-        minLen[s] = token.text.length + minLen[s + 1]
-        maxLen[s] = token.text.length + maxLen[s + 1]
-      } else if (token.type === ':') {
-        minLen[s] = 1 + minLen[s + 1]
-        maxLen[s] = Infinity
-      } else if (token.type === '*') {
-        minLen[s] = minLen[s + 1]
-        maxLen[s] = Infinity
-      } else if (token.type === ')') {
-        minLen[s] = minLen[s + 1]
-        maxLen[s] = maxLen[s + 1]
-      } else if (token.type === '(') {
-        let incMin = minLen[s + 1]
-        let omitMin = minLen[token.end + 1]
-        minLen[s] = incMin < omitMin ? incMin : omitMin
-        let incMax = maxLen[s + 1]
-        let omitMax = maxLen[token.end + 1]
-        maxLen[s] = incMax > omitMax ? incMax : omitMax
-      }
-    }
-    minLength = minLen[0]
-    maxLength = maxLen[0]
   }
 
   return {
-    part,
-    ignoreCase,
     type: part.type,
     tokens,
-    matchKind,
-    hasNonStructuralSep,
     staticPrefix,
     staticSuffix,
-    requiredAnchors,
-    minLength,
-    maxLength,
+    requiredAnchors: anchors ?? emptyStrings,
     minLen,
     maxLen,
-    unitTokens: hasNonStructuralSep ? compileUnitTokens(part, ignoreCase) : null,
   }
-}
-
-function classifyMatchKind(tokens: ReadonlyArray<CompiledToken>): PartProgram['matchKind'] {
-  let starCount = 0
-  let starIdx = -1
-  let paramCount = 0
-  for (let i = 0; i < tokens.length; i++) {
-    let t = tokens[i].type
-    if (t === '(' || t === ')') return 'state'
-    if (t === '*') {
-      starCount += 1
-      starIdx = i
-    } else if (t === ':') {
-      paramCount += 1
-    }
-  }
-  if (starCount === 0) return paramCount === 0 ? 'static' : 'linear'
-  if (starCount === 1) {
-    if (starIdx === tokens.length - 1) return 'trailing-wildcard'
-    if (starIdx === tokens.length - 2 && tokens[tokens.length - 1].type === 'text') {
-      return 'single-wildcard'
-    }
-  }
-  return 'state'
-}
-
-function compileUnitTokens(part: PartPattern, ignoreCase: boolean): Array<UnitCompiledToken> {
-  let tokens: Array<UnitCompiledToken> = []
-  let optionalStack: Array<number> = []
-  let sepChar = part.type === 'hostname' ? '.' : '/'
-
-  for (let token of part.tokens) {
-    if (token.type === 'text') {
-      let canonical = canonicalizeText(token.text, part.type, { ignoreCase, pattern: true })!
-      for (let unit of canonical.units) {
-        tokens.push({ type: 'unit', value: unit.value, structural: unit.structural })
-      }
-    } else if (token.type === 'separator') {
-      tokens.push({ type: 'unit', value: sepChar, structural: true })
-    } else if (token.type === '(') {
-      optionalStack.push(tokens.length)
-      tokens.push({ type: '(', end: -1 })
-    } else if (token.type === ')') {
-      let begin = optionalStack.pop()!
-      tokens[begin] = { type: '(', end: tokens.length }
-      tokens.push({ type: ')' })
-    } else if (token.type === ':' || token.type === '*') {
-      tokens.push(token)
-    }
-  }
-
-  return tokens
-}
-
-// Lazily compiles and caches unit tokens when a URL has encoded separators (%2E/%2F).
-export function ensureUnitProgram(program: PartProgram): ReadonlyArray<UnitCompiledToken> {
-  return (program.unitTokens ??= compileUnitTokens(program.part, program.ignoreCase))
-}
-
-export function canonicalizeUrlPart(
-  text: string,
-  type: PartPattern['type'],
-  options: { budget: MatchWorkBudget; ignoreCase?: boolean },
-): CanonicalText | null {
-  consumeMatchWork(options.budget, text.length)
-  return canonicalizeText(text, type, { ignoreCase: options.ignoreCase, pattern: false })
-}
-
-function canonicalizeText(
-  text: string,
-  type: PartPattern['type'],
-  options: { ignoreCase?: boolean; pattern: boolean },
-): CanonicalText | null {
-  let units: Array<Unit> = []
-  let offset = 0
-  let chunkStart = 0
-  let checkSlash = type === 'pathname' && !options.pattern
-  let ignoreCase = options.ignoreCase ?? false
-  let isHostname = type === 'hostname'
-
-  let flushChunk = (end: number): boolean => {
-    if (end <= chunkStart) return true
-    let decoded = decodePercentChunk(text.slice(chunkStart, end), !options.pattern)
-    if (decoded === null) return false
-    if (ignoreCase) decoded = decoded.toLowerCase()
-    for (let i = 0; i < decoded.length; i++) {
-      let code = decoded.charCodeAt(i)
-      let isSurrogate = code >= 0xd800 && code <= 0xdbff && i + 1 < decoded.length
-      let value = isSurrogate ? decoded.slice(i, i + 2) : decoded[i]
-      if (isSurrogate) i += 1
-      let encLen = isHostname
-        ? isSurrogate
-          ? 2
-          : 1
-        : encodedCharLength(code, isSurrogate, dataEncodedLenTable)
-      units.push({ value, structural: false, begin: offset, end: offset + encLen })
-      offset += encLen
-    }
-    return true
-  }
-
-  for (let i = 0; i < text.length; i++) {
-    let code = text.charCodeAt(i)
-    if (code !== 46 && (!checkSlash || code !== 47)) continue
-    if (!flushChunk(i)) return null
-    units.push({ value: code === 46 ? '.' : '/', structural: true, begin: offset, end: offset + 1 })
-    offset += 1
-    chunkStart = i + 1
-  }
-  if (!flushChunk(text.length)) return null
-
-  return { units, length: offset }
 }
 
 function scanNonStructuralEnd(input: string, pos: number, isPathname: boolean): number {
   let len = input.length
   while (pos < len) {
     let code = input.charCodeAt(pos)
+    if (code === 0) {
+      pos += 2
+      continue
+    }
     if (code === 46 || (isPathname && code === 47)) break
     pos += 1
   }
   return pos
 }
 
-// Matches a compiled PartProgram against a string where every '/' and '.' is structural.
-export function matchPartString(
+function nextUnitPos(input: string, pos: number): number {
+  let code = input.charCodeAt(pos)
+  if (code === 0) return pos + 2
+  if (code >= 0xd800 && code <= 0xdbff && pos + 1 < input.length) return pos + 2
+  return pos + 1
+}
+
+// Matches a compiled PartProgram against a canonicalized input string (may contain '\x00X' escapes).
+export function matchPart(
   program: PartProgram,
   input: string,
   budget: MatchWorkBudget,
 ): ReadonlyArray<MatchParamMeta> | null {
+  let tokens = program.tokens
+  let n = tokens.length
   let len = input.length
-  let kind = program.matchKind
-  if (kind === 'static') {
+
+  if (n === 0 || (n === 1 && tokens[0].type === 'text')) {
     consumeMatchWork(budget, 1 + len)
     return input === program.staticPrefix ? emptyMeta : null
   }
 
   if (
-    len < program.minLength ||
-    len > program.maxLength ||
+    len < program.minLen[0] ||
+    len > program.maxLen[0] ||
     (program.staticPrefix.length > 0 && !input.startsWith(program.staticPrefix)) ||
-    (program.staticSuffix.length > 0 && !input.endsWith(program.staticSuffix))
+    (program.staticSuffix.length > 0 &&
+      (!input.endsWith(program.staticSuffix) ||
+        isEscapedAt(input, len - program.staticSuffix.length)))
   ) {
     consumeMatchWork(budget, 1)
     return null
-  }
-
-  if (kind !== 'state') {
-    consumeMatchWork(budget, program.tokens.length + len)
-    return matchLinearOrSingleWildcard(program, input, kind)
   }
 
   if (program.requiredAnchors.length > 0) {
@@ -461,117 +323,31 @@ export function matchPartString(
     let maxEnd = len - program.staticSuffix.length
     for (let i = 0; i < program.requiredAnchors.length; i++) {
       let anchor = program.requiredAnchors[i]
-      let found = input.indexOf(anchor, searchPos)
+      let found = findUnescaped(input, anchor, searchPos)
       if (found === -1 || found + anchor.length > maxEnd) return null
       searchPos = found + anchor.length
     }
   }
 
-  return matchStateString(program, input, budget)
-}
-
-function matchLinearOrSingleWildcard(
-  program: PartProgram,
-  input: string,
-  kind: 'linear' | 'trailing-wildcard' | 'single-wildcard',
-): ReadonlyArray<MatchParamMeta> | null {
   let isPathname = program.type === 'pathname'
-  let tokens = program.tokens
-  let stopIdx =
-    kind === 'linear'
-      ? tokens.length
-      : kind === 'trailing-wildcard'
-        ? tokens.length - 1
-        : tokens.length - 2
-  let maxEnd =
-    kind === 'single-wildcard' ? input.length - program.staticSuffix.length : input.length
-
-  let pos = 0
-  let startIdx = 0
-  if (program.staticPrefix.length > 0 && stopIdx > 0) {
-    // Already verified by matchPartString's staticPrefix guard
-    pos = program.staticPrefix.length
-    startIdx = 1
-  }
-  let curIdx = 0
-  let curEncOffset = 0
-  let captures: Array<MatchParamMeta> = []
-
-  let pushCapture = (type: ':' | '*', name: string, begin: number, end: number) => {
-    let value = input.slice(begin, end)
-    if (!isPathname) {
-      captures.push({ type, name, value, begin, end })
-      return
-    }
-    curEncOffset += encodedPathnameLength(input, curIdx, begin)
-    let encBegin = curEncOffset
-    curEncOffset += encodedPathnameLength(input, begin, end)
-    let encEnd = curEncOffset
-    curIdx = end
-    captures.push({ type, name, value, begin: encBegin, end: encEnd })
-  }
-
-  for (let i = startIdx; i < stopIdx; i++) {
-    let token = tokens[i]
-    if (token.type === 'text') {
-      if (!input.startsWith(token.text, pos)) return null
-      pos += token.text.length
-    } else if (token.type === ':') {
-      let begin = pos
-      pos = scanNonStructuralEnd(input, pos, isPathname)
-      if (pos === begin) return null
-      pushCapture(':', token.name, begin, pos)
-    } else {
-      throw new Error(`unexpected ${kind} token: ${token.type}`)
-    }
-  }
-
-  if (kind === 'linear') return pos === input.length ? captures : null
-  if (pos > maxEnd) return null
-  let star = tokens[stopIdx] as { type: '*'; name: string }
-  pushCapture('*', star.name, pos, maxEnd)
-  return captures
-}
-
-function matchStateString(
-  program: PartProgram,
-  input: string,
-  budget: MatchWorkBudget,
-): ReadonlyArray<MatchParamMeta> | null {
-  let tokens = program.tokens
-  let n = tokens.length
-  let len = input.length
-  let isPathname = program.type === 'pathname'
-  let minLen = program.minLen!
-  let maxLen = program.maxLen!
-
-  // Guard JS recursion depth for unusually large patterns (e.g. >512 tokens)
-  if (n > 512) {
-    return matchPartUnits(
-      ensureUnitProgram(program),
-      program.type,
-      stringToCanonicalText(input, isPathname),
-      budget,
-    )
-  }
-
+  let minLen = program.minLen
+  let maxLen = program.maxLen
   let stride = len + 1
   let totalCells = (n + 1) * stride
   let flatMemo: Array<Solution | null | undefined> | null =
     totalCells <= 4096 ? new Array<Solution | null | undefined>(totalCells) : null
   let sparseMemo: Map<number, Solution | null> | null = flatMemo === null ? new Map() : null
-  let hostnameOrder = isPathname ? null : buildHostnameOrder(len, (i) => input.charCodeAt(i) === 46)
 
   let solve = (state: number, pos: number): Solution | null => {
+    while (state < n && tokens[state].type === ')') {
+      consumeMatchWork(budget, 1)
+      state += 1
+    }
     let rem = len - pos
     if (rem < minLen[state] || rem > maxLen[state]) return null
     if (state === n) return pos === len ? emptySolution : null
 
     let token = tokens[state]
-    if (token.type === ')') {
-      consumeMatchWork(budget, 1)
-      return solve(state + 1, pos)
-    }
 
     let key = state * stride + pos
     let cached = flatMemo !== null ? flatMemo[key] : sparseMemo!.get(key)
@@ -588,26 +364,16 @@ function matchStateString(
           let nextState = state + 2 === token.end ? token.end + 1 : state + 2
           include = solve(nextState, pos + firstInner.text.length)
         }
-        // Zero captures (emptySolution) cannot be beaten by any alternative, and ties are identical.
-        if (include === emptySolution) {
-          result = emptySolution
-        } else {
-          result = betterSolution(
-            len,
-            hostnameOrder,
-            solve(token.end + 1, pos),
-            include,
-            budget,
-            pos,
-          )
-        }
+        result =
+          include === emptySolution
+            ? emptySolution
+            : betterSolution(input, isPathname, solve(token.end + 1, pos), include, budget, pos)
       } else {
         let omit = solve(token.end + 1, pos)
-        if (omit === emptySolution) {
-          result = emptySolution
-        } else {
-          result = betterSolution(len, hostnameOrder, omit, solve(state + 1, pos), budget, pos)
-        }
+        result =
+          omit === emptySolution
+            ? emptySolution
+            : betterSolution(input, isPathname, omit, solve(state + 1, pos), budget, pos)
       }
     } else if (token.type === 'text') {
       result = input.startsWith(token.text, pos) ? solve(state + 1, pos + token.text.length) : null
@@ -618,7 +384,7 @@ function matchStateString(
         end === pos
           ? null
           : prependCapture(solve(state + 1, end), { type: ':', name: token.name, begin: pos, end })
-    } else {
+    } else if (token.type === '*') {
       let maxEnd = len - minLen[state + 1]
       let nextToken = tokens[state + 1]
       if (nextToken === undefined) {
@@ -629,7 +395,7 @@ function matchStateString(
       } else {
         let best: Solution | null = null
         if (nextToken.type === 'text') {
-          let endPos = input.indexOf(nextToken.text, pos)
+          let endPos = findUnescaped(input, nextToken.text, pos)
           while (endPos !== -1 && endPos <= maxEnd) {
             consumeMatchWork(budget, 1)
             let tail = solve(state + 2, endPos + nextToken.text.length)
@@ -641,33 +407,38 @@ function matchStateString(
                 end: endPos,
               })!
               if (isPathname) {
-                // Earliest static continuation strictly beats any later wildcard split in pathname.
                 best = candidate
                 break
               }
-              best = betterSolution(len, hostnameOrder, candidate, best, budget, pos)
+              best = betterSolution(input, isPathname, candidate, best, budget, pos)
             }
-            endPos = input.indexOf(nextToken.text, endPos + 1)
+            endPos = findUnescaped(input, nextToken.text, endPos + 1)
           }
         } else {
           let minEnd = len - maxLen[state + 1]
-          let startPos = minEnd > pos ? minEnd : pos
-          for (let endPos = startPos; endPos <= maxEnd; endPos++) {
-            consumeMatchWork(budget, 1)
-            let tail = solve(state + 1, endPos)
-            if (tail !== null) {
-              let candidate = prependCapture(tail, {
-                type: '*',
-                name: token.name,
-                begin: pos,
-                end: endPos,
-              })!
-              best = betterSolution(len, hostnameOrder, candidate, best, budget, pos)
+          let endPos = pos
+          while (endPos <= maxEnd) {
+            if (endPos >= minEnd) {
+              consumeMatchWork(budget, 1)
+              let tail = solve(state + 1, endPos)
+              if (tail !== null) {
+                let candidate = prependCapture(tail, {
+                  type: '*',
+                  name: token.name,
+                  begin: pos,
+                  end: endPos,
+                })!
+                best = betterSolution(input, isPathname, candidate, best, budget, pos)
+              }
             }
+            if (endPos >= len) break
+            endPos = nextUnitPos(input, endPos)
           }
         }
         result = best
       }
+    } else {
+      result = null
     }
 
     if (flatMemo !== null) flatMemo[key] = result
@@ -675,179 +446,65 @@ function matchStateString(
     return result
   }
 
-  let solution = solve(0, 0)
-  return solution === null ? null : materializeStringCaptures(input, solution.captures, isPathname)
-}
-
-function stringToCanonicalText(input: string, isPathname: boolean): CanonicalText {
-  let units: Array<Unit> = []
-  let offset = 0
-  for (let i = 0; i < input.length; i++) {
-    let code = input.charCodeAt(i)
-    let isSurrogate = code >= 0xd800 && code <= 0xdbff && i + 1 < input.length
-    let value = isSurrogate ? input.slice(i, i + 2) : input[i]
-    if (isSurrogate) i += 1
-    let structural = !isSurrogate && (code === 46 || (isPathname && code === 47))
-    let encLen = isPathname
-      ? structural
-        ? 1
-        : encodedCharLength(code, isSurrogate, dataEncodedLenTable)
-      : isSurrogate
-        ? 2
-        : 1
-    units.push({ value, structural, begin: offset, end: offset + encLen })
-    offset += encLen
+  // Fill memo bottom-up for very large patterns (>512 tokens) so recursion depth stays O(1)
+  if (n > 512) {
+    for (let s = n - 1; s >= 0; s--) {
+      if (tokens[s].type === ')') continue
+      for (let p = len; p >= 0; p--) {
+        if (p < len && isEscapedAt(input, p)) continue
+        solve(s, p)
+      }
+    }
   }
-  return { units, length: offset }
+
+  let solution = solve(0, 0)
+  return solution === null ? null : materializeCaptures(input, solution.captures, isPathname)
 }
 
-function materializeStringCaptures(
+function materializeCaptures(
   input: string,
   captures: CaptureNode | null,
   isPathname: boolean,
 ): ReadonlyArray<MatchParamMeta> {
   if (captures === null) return emptyMeta
+  let hasEscapes = input.indexOf('\x00') !== -1
   let result: Array<MatchParamMeta> = []
   let curIdx = 0
-  let curEncOffset = 0
+  let curOffset = 0
+
   for (let capture: CaptureNode | null = captures; capture !== null; capture = capture.next) {
-    let value = input.slice(capture.begin, capture.end)
-    let begin = capture.begin
-    let end = capture.end
+    let rawSlice = input.slice(capture.begin, capture.end)
+    let value = hasEscapes ? unescapeCanonical(rawSlice) : rawSlice
+    let begin: number
+    let end: number
     if (isPathname) {
-      curEncOffset += encodedPathnameLength(input, curIdx, capture.begin)
-      begin = curEncOffset
-      curEncOffset += encodedPathnameLength(input, capture.begin, capture.end)
-      end = curEncOffset
+      curOffset += encodedPathnameLength(input, curIdx, capture.begin)
+      begin = curOffset
+      curOffset += encodedPathnameLength(input, capture.begin, capture.end)
+      end = curOffset
       curIdx = capture.end
+    } else if (hasEscapes) {
+      curOffset += unescapedLength(input, curIdx, capture.begin)
+      begin = curOffset
+      curOffset += value.length
+      end = curOffset
+      curIdx = capture.end
+    } else {
+      begin = capture.begin
+      end = capture.end
     }
     result.push({ type: capture.type, name: capture.name, value, begin, end })
   }
   return result
 }
 
-// Unit-level matcher for patterns or URLs with non-structural encoded separators (%2E / %2F).
-export function matchPartUnits(
-  tokens: ReadonlyArray<UnitCompiledToken>,
-  type: PartPattern['type'],
-  input: CanonicalText,
-  budget: MatchWorkBudget,
-): ReadonlyArray<MatchParamMeta> | null {
-  let stateCount = tokens.length + 1
-  let inputLength = input.units.length
-  consumeMatchWork(budget, stateCount * (inputLength + 1))
-
-  let hostnameOrder =
-    type === 'hostname'
-      ? buildHostnameOrder(
-          inputLength,
-          (i) => input.units[i].structural && input.units[i].value === '.',
-        )
-      : null
-  let stride = inputLength + 1
-  let solutions = new Array<Solution | null>(stateCount * stride).fill(null)
-
-  for (let position = inputLength; position >= 0; position--) {
-    solutions[tokens.length * stride + position] = position === inputLength ? emptySolution : null
-
-    for (let state = tokens.length - 1; state >= 0; state--) {
-      let token = tokens[state]
-      let cell = state * stride + position
-
-      if (token.type === ')') {
-        solutions[cell] = solutions[(state + 1) * stride + position]
-      } else if (token.type === '(') {
-        solutions[cell] = betterSolution(
-          inputLength,
-          hostnameOrder,
-          solutions[(token.end + 1) * stride + position],
-          solutions[(state + 1) * stride + position],
-          budget,
-          position,
-        )
-      } else if (token.type === 'unit') {
-        let unit = input.units[position]
-        solutions[cell] =
-          unit !== undefined && unit.value === token.value && unit.structural === token.structural
-            ? solutions[(state + 1) * stride + position + 1]
-            : null
-      } else if (token.type === ':') {
-        let end = position
-        while (end < inputLength && !input.units[end].structural) {
-          consumeMatchWork(budget, 1)
-          end += 1
-        }
-        let suffix = end === position ? null : solutions[(state + 1) * stride + end]
-        solutions[cell] = prependCapture(suffix, {
-          type: ':',
-          name: token.name,
-          begin: position,
-          end,
-        })
-      } else {
-        solutions[cell] = solveWildcardCell(
-          solutions,
-          cell,
-          state,
-          position,
-          inputLength,
-          stride,
-          token.name,
-          hostnameOrder,
-          budget,
-        )
-      }
-    }
+function unescapedLength(input: string, start: number, end: number): number {
+  let len = 0
+  for (let i = start; i < end; i++) {
+    if (input.charCodeAt(i) === 0) i += 1
+    len += 1
   }
-
-  let solution = solutions[0]
-  if (solution === null) return null
-  let result: Array<MatchParamMeta> = []
-  for (let capture = solution.captures; capture !== null; capture = capture.next) {
-    let value = ''
-    for (let p = capture.begin; p < capture.end; p++) {
-      value += input.units[p].value
-    }
-    result.push({
-      type: capture.type,
-      name: capture.name,
-      value,
-      begin: offsetAt(input, capture.begin),
-      end: offsetAt(input, capture.end),
-    })
-  }
-  return result
-}
-
-function solveWildcardCell(
-  solutions: ReadonlyArray<Solution | null>,
-  cell: number,
-  state: number,
-  pos: number,
-  inputLength: number,
-  stride: number,
-  name: string,
-  hostnameOrder: ReadonlyArray<number> | null,
-  budget: MatchWorkBudget,
-): Solution | null {
-  let consumed: Solution | null = null
-  if (pos < inputLength) {
-    let next = solutions[cell + 1]
-    if (next !== null) {
-      let capture = next.captures
-      if (capture === null || capture.type !== '*' || capture.name !== name) {
-        throw new Error('invalid wildcard continuation')
-      }
-      consumed = { captures: { ...capture, begin: pos }, captureCount: next.captureCount }
-    }
-  }
-  let exited = prependCapture(solutions[(state + 1) * stride + pos], {
-    type: '*',
-    name,
-    begin: pos,
-    end: pos,
-  })
-  return betterSolution(inputLength, hostnameOrder, consumed, exited, budget, pos)
+  return len
 }
 
 function prependCapture(
@@ -863,8 +520,8 @@ function prependCapture(
 }
 
 function betterSolution(
-  inputLength: number,
-  hostnameOrder: ReadonlyArray<number> | null,
+  input: string,
+  isPathname: boolean,
   preferred: Solution | null,
   alternative: Solution | null,
   budget: MatchWorkBudget,
@@ -872,20 +529,28 @@ function betterSolution(
 ): Solution | null {
   if (preferred === null) return alternative
   if (alternative === null) return preferred
-  return compareSolutions(inputLength, hostnameOrder, preferred, alternative, budget, startPos) >= 0
+  return compareSolutions(input, isPathname, preferred, alternative, budget, startPos) >= 0
     ? preferred
     : alternative
 }
 
+function capturesToRanges(captures: CaptureNode | null): Array<MatchParamMeta> {
+  let out: Array<MatchParamMeta> = []
+  for (let c = captures; c !== null; c = c.next) {
+    out.push({ type: c.type, name: c.name, value: '', begin: c.begin, end: c.end })
+  }
+  return out
+}
+
 function compareSolutions(
-  inputLength: number,
-  hostnameOrder: ReadonlyArray<number> | null,
+  input: string,
+  isPathname: boolean,
   a: Solution,
   b: Solution,
   budget: MatchWorkBudget,
   startPos: number,
 ): -1 | 0 | 1 {
-  if (hostnameOrder === null) {
+  if (isPathname) {
     let aCap = a.captures
     let bCap = b.captures
     let pos = startPos
@@ -910,61 +575,15 @@ function compareSolutions(
       pos = nextA < nextB ? nextA : nextB
     }
   } else {
-    let aEncoding = encodeSpecificity(inputLength, a.captures, budget, true)
-    let bEncoding = encodeSpecificity(inputLength, b.captures, budget, false)
-    for (let position of hostnameOrder) {
-      consumeMatchWork(budget, 1)
-      if (aEncoding[position] < bEncoding[position]) return 1
-      if (aEncoding[position] > bEncoding[position]) return -1
-    }
+    consumeMatchWork(budget, input.length * 3)
+    let cmp = compareHostnameRanges(
+      capturesToRanges(a.captures),
+      capturesToRanges(b.captures),
+      input,
+    )
+    if (cmp !== 0) return cmp
   }
   if (a.captureCount < b.captureCount) return 1
   if (a.captureCount > b.captureCount) return -1
   return 0
-}
-
-// Reusable scratch buffers for synchronous, non-reentrant hostname specificity comparisons
-const hostSpecBufs = {
-  a: new Uint8Array(256),
-  b: new Uint8Array(256),
-}
-
-function encodeSpecificity(
-  length: number,
-  captures: CaptureNode | null,
-  budget: MatchWorkBudget,
-  useA: boolean,
-): Uint8Array {
-  consumeMatchWork(budget, length)
-  let encoding: Uint8Array
-  if (useA) {
-    if (hostSpecBufs.a.length < length) hostSpecBufs.a = new Uint8Array(length)
-    encoding = hostSpecBufs.a
-  } else {
-    if (hostSpecBufs.b.length < length) hostSpecBufs.b = new Uint8Array(length)
-    encoding = hostSpecBufs.b
-  }
-  encoding.fill(0, 0, length)
-  for (let capture = captures; capture !== null; capture = capture.next) {
-    consumeMatchWork(budget, 1 + capture.end - capture.begin)
-    encoding.fill(capture.type === ':' ? 1 : 2, capture.begin, capture.end)
-  }
-  return encoding
-}
-
-function buildHostnameOrder(length: number, isDot: (index: number) => boolean): Array<number> {
-  let result: Array<number> = []
-  let end = length
-  for (let i = length - 1; i >= 0; i--) {
-    if (isDot(i)) {
-      for (let j = i + 1; j < end; j++) result.push(j)
-      end = i
-    }
-  }
-  for (let i = 0; i < end; i++) result.push(i)
-  return result
-}
-
-function offsetAt(input: CanonicalText, position: number): number {
-  return position === input.units.length ? input.length : input.units[position].begin
 }
