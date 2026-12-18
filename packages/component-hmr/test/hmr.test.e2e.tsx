@@ -131,6 +131,9 @@ export function Counter(handle) {
       `${source.replace('working', 'rejected')}\nthrow new Error('rejected edit')`,
     )
     await failed
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
     // This callback and its Child reference were captured by the original setup.
     await page.getByRole('button', { name: 'Toggle child' }).click()
     await waitForText(page, 'output', 'working')

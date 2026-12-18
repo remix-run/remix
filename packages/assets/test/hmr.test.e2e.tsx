@@ -908,9 +908,8 @@ describe('asset server HMR', () => {
     await waitForComputedStyle(page, '[data-testid="increment"]', 'padding-top', '13px')
 
     let stylesheetPath = path.join(fixture.rootDir, 'app/styles.css')
-    let failedStyleRequest = waitForStylesheetResponse(page, 500)
     await writeFileAtomically(stylesheetPath, 'body { background: url("foo); }\n')
-    await failedStyleRequest
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
 
     await waitForStylesheetLinkCount(page, '/assets/app/styles.css', 1)
     await waitForComputedStyle(page, '[data-testid="increment"]', 'color', 'rgb(255, 0, 0)')
@@ -1184,7 +1183,6 @@ describe('asset server HMR', () => {
       try {
         server = await startNodeHmrFixtureServer(fixture)
         let page = await serveNodeHmrFixture(t, server)
-        let requestFailures = monitorLocalRequestFailures(page, server.baseUrl)
         await navigateToHmrPage(page)
         await waitForText(page, '[data-testid="server-message"]', 'Server: before')
 
@@ -1194,7 +1192,9 @@ describe('asset server HMR', () => {
         await write(fixture.rootDir, 'server-message.ts', `export const serverMessage = \n`)
         await restartFailed
 
-        let reloadWhileBroken = page.goto('/')
+        let reloadWhileBroken = await page.goto('/')
+        assert.equal(reloadWhileBroken?.status(), 503)
+        await page.waitForSelector('html[data-remix-hmr-error]')
 
         await write(
           fixture.rootDir,
@@ -1202,9 +1202,7 @@ describe('asset server HMR', () => {
           `export const serverMessage = 'Server: after fix'\n`,
         )
 
-        await ignoreAbortedNavigation(reloadWhileBroken)
         await waitForText(page, '[data-testid="server-message"]', 'Server: after fix')
-        await requestFailures.assertNone(server.output)
         assert.ok(server.readyCount > 1)
       } finally {
         await server?.close()

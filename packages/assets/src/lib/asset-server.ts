@@ -102,10 +102,9 @@ export interface BrowserHmrOptions {
    * The module and its dependencies must be allowed and reachable through configured mounts.
    */
   moduleImporter?: string
-  // TODO(next-major): Default `errorOverlay` to `true` when `hmr` is configured.
   /**
    * Displays a dismissible error overlay in the browser when a server crash, client
-   * compilation error, or HMR update error occurs. (`false`)
+   * compilation error, or HMR update error occurs. (`true`)
    */
   errorOverlay?: boolean
 }
@@ -690,6 +689,9 @@ export function createAssetServer<const transforms extends AssetRequestTransform
         let failedUpdate = updates.find((update) => update.error !== undefined)
         if (failedUpdate) {
           return {
+            ...(failedUpdate.accepted
+              ? { acceptedPath: failedUpdate.acceptedUrlPathname }
+              : undefined),
             error: formatAssetErrorPayload(
               failedUpdate.error,
               resolvedOptions.rootDir,
@@ -704,20 +706,28 @@ export function createAssetServer<const transforms extends AssetRequestTransform
       if (payload.type === 'browser:reload') return payload
 
       let acceptedUpdates = updates.filter((update) => update.accepted)
-      let compilationError: { error: unknown; filePath: string; path: string } | undefined
+      let compilationError:
+        | { acceptedPath: string; error: unknown; filePath: string; path: string }
+        | undefined
       let importMaps = await Promise.all(
         acceptedUpdates.map(async (update) => {
           try {
             return await scriptCompiler.getImportMap(update.acceptedFilePath)
           } catch (error) {
             if (!isAssetServerCompilationError(error)) throw error
-            compilationError ??= { error, filePath: update.filePath, path: update.path }
+            compilationError ??= {
+              acceptedPath: update.acceptedUrlPathname,
+              error,
+              filePath: update.filePath,
+              path: update.path,
+            }
             return undefined
           }
         }),
       )
       if (resolvedOptions.hmrErrorOverlay && compilationError !== undefined) {
         return {
+          acceptedPath: compilationError.acceptedPath,
           error: formatAssetErrorPayload(
             compilationError.error,
             resolvedOptions.rootDir,
@@ -1223,6 +1233,9 @@ function createBrowserHmrEvent(
     return {
       data: {
         [dataKey]: {
+          ...(payload.acceptedPath !== undefined
+            ? { acceptedPath: payload.acceptedPath }
+            : undefined),
           error: serializedError,
           ...(payload.path !== undefined ? { path: payload.path } : undefined),
           type: 'browser:error',
@@ -1379,7 +1392,7 @@ function normalizeHmrOptions(options: AssetServerOptions['hmr']): {
 } {
   if (options === undefined) return { channel: null, errorOverlay: false, moduleImporter: null }
   if (typeof options === 'function') {
-    return { channel: options, errorOverlay: false, moduleImporter: null }
+    return { channel: options, errorOverlay: true, moduleImporter: null }
   }
   if (!options || typeof options !== 'object' || typeof options.channel !== 'function') {
     throw new TypeError('hmr must be a function or an object with a channel function')
@@ -1395,7 +1408,7 @@ function normalizeHmrOptions(options: AssetServerOptions['hmr']): {
   }
   return {
     channel: options.channel,
-    errorOverlay: options.errorOverlay ?? false,
+    errorOverlay: options.errorOverlay ?? true,
     moduleImporter: options.moduleImporter ?? null,
   }
 }

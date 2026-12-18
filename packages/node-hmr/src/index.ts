@@ -159,13 +159,12 @@ type HmrReadyFetchRetryContext = {
  * Options for {@link createHmrReadyFetch}.
  */
 export interface HmrReadyFetchOptions {
-  // TODO(next-major): Default `errorPage` to `true`.
   /**
    * Returns a 503 error page for document navigations when the child exits unexpectedly,
    * displaying the captured server error when available. Navigations are identified by
    * `Sec-Fetch-Mode: navigate`. GET navigations reload automatically once a replacement server
    * is ready when browser HMR is enabled. Asset and fetch requests keep waiting for a healthy
-   * server, including after a crash. Normal starts and restarts still wait for readiness. (`false`)
+   * server, including after a crash. Normal starts and restarts still wait for readiness. (`true`)
    */
   errorPage?: boolean
   /**
@@ -227,8 +226,10 @@ export function createHmrReadyFetch(
     }
   }
 
+  let errorPage = options.errorPage ?? true
+
   return async (request) => {
-    let readyOptions = options.errorPage
+    let readyOptions = errorPage
       ? {
           rejectOnCrash: request.headers.get('Sec-Fetch-Mode') === 'navigate',
           signal: request.signal,

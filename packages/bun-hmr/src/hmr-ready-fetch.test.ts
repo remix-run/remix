@@ -37,13 +37,9 @@ describe('createHmrReadyFetch', () => {
       },
     })
     runner.getBrowserHmrUrl = async () => 'http://127.0.0.1:1234/events'
-    let fetch = createHmrReadyFetch(
-      runner,
-      () => {
-        assert.fail('A crashed child cannot handle requests')
-      },
-      { errorPage: true },
-    )
+    let fetch = createHmrReadyFetch(runner, () => {
+      assert.fail('A crashed child cannot handle requests')
+    })
 
     let response = await fetch(
       new Request('https://remix.run/', { headers: { 'Sec-Fetch-Mode': 'navigate' } }),

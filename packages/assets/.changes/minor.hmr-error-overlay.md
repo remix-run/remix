@@ -1,4 +1,4 @@
-Added an opt-in `errorOverlay: true` option to `hmr` in `createAssetServer()`. When enabled, browser script or stylesheet compilation errors, unresolved imports, runtime HMR update errors, and dev server crashes display a dismissible error overlay with source code frames and stack traces instead of failing silently.
+Added a browser error overlay to `createAssetServer()` when `hmr` is enabled. Browser script or stylesheet compilation errors, unresolved imports, runtime HMR update errors, and dev server crashes now display a dismissible error overlay with source code frames and stack traces instead of failing silently. Pass `errorOverlay: false` in `hmr` to disable it:
 
 ```ts
 let assetServer = createAssetServer({
@@ -6,7 +6,7 @@ let assetServer = createAssetServer({
   allowFiles: ['app/routes.ts', 'app/**/public/**'],
   hmr: {
     channel: createBrowserHmrChannel,
-    errorOverlay: true,
+    errorOverlay: false,
   },
   watch: true,
 })

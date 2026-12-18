@@ -97,15 +97,13 @@ let fetchWhenReady = createHmrReadyFetch(hmrRunner, proxyFetch, {
 })
 ```
 
-To show an error page when the child server crashes, opt in with `errorPage`:
+When the child exits unexpectedly, browser document navigations receive a `503` error page showing the captured server error and automatically reload once the server recovers (for `GET` requests with browser HMR enabled). Non-navigation requests such as assets and frame fetches continue waiting for a healthy server. Pass `errorPage: false` to disable the error page and wait for all requests instead:
 
 ```ts
 let fetchWhenReady = createHmrReadyFetch(hmrRunner, proxyFetch, {
-  errorPage: true,
+  errorPage: false,
 })
 ```
-
-When the child exits unexpectedly, browser document navigations receive a `503` error page showing the captured server error and automatically reload once the server recovers (for `GET` requests with browser HMR enabled). Non-navigation requests such as assets and frame fetches continue waiting for a healthy server.
 
 ## Browser HMR Integration
 

@@ -1,8 +1,8 @@
-Added an opt-in recovery page for `createHmrReadyFetch()` via `{ errorPage: true }`. When the supervised child server exits unexpectedly, document navigations (`Sec-Fetch-Mode: navigate`) receive a `503` HTML page displaying the captured server error (or directing you to the terminal if the process exited without an uncaught exception) instead of hanging indefinitely. With browser HMR enabled, `GET` navigations reload automatically once a replacement server is ready, including after a failed first startup or when the fix finishes before the page connects. Non-`GET` navigations and runners with `browserHmrChannel: false` receive a static `503` error page. Asset requests, HTML frame fetches, normal starts and restarts, and responses from a living application keep their existing behavior.
+Added a `503` recovery page to `createHmrReadyFetch()`, enabled by default (`errorPage: true`). When the supervised child server exits unexpectedly, document navigations (`Sec-Fetch-Mode: navigate`) receive a `503` HTML page displaying the captured server error (or directing you to the terminal if the process exited without an uncaught exception) instead of hanging indefinitely. With browser HMR enabled, `GET` navigations reload automatically once a replacement server is ready, including after a failed first startup or when the fix finishes before the page connects. Non-`GET` navigations and runners with `browserHmrChannel: false` receive a static `503` error page. Asset requests, HTML frame fetches, normal starts and restarts, and responses from a living application keep their existing behavior. Pass `{ errorPage: false }` to disable the recovery page:
 
 ```ts
 let fetchWhenReady = createHmrReadyFetch(hmrRunner, proxyFetch, {
-  errorPage: true,
+  errorPage: false,
 })
 ```
 

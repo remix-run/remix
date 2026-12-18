@@ -1,1 +1,0 @@
-Enabled `{ errorPage: true }` on `createHmrReadyFetch()` in `hmr.ts` and `errorOverlay: true` on `createAssetServer()`'s `hmr` options in `app/assets.ts` for apps created with `remix new`, showing a `503` recovery page on failed document navigations and a live error overlay on open pages when server or browser HMR errors occur.

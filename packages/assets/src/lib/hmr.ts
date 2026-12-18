@@ -63,6 +63,8 @@ export type HmrPayload =
       type: 'server:error'
     }
   | {
+      /** Accepted dependency URL when the failing update targets an accepted JS boundary. */
+      acceptedPath?: string
       /** Structured compilation error details from the asset pipeline. */
       error: HmrError
       /** Public URL of the asset whose compilation failed, when known. */
@@ -592,6 +594,10 @@ events.onmessage = (event) => {
         ? `if (update.type === 'browser:error') {
       browserUpdatePromise = browserUpdatePromise.then(() => {
         if (pageReloadTimer !== undefined) return
+        console.error('[remix] HMR update failed', formatOverlaySummary(update.error, 'browser'))
+        if (update.path && update.acceptedPath) {
+          failedJavaScriptUpdates.set(update.path, update.acceptedPath)
+        }
         showErrorOverlay('browser', { error: update.error }, update.path)
       })
       return

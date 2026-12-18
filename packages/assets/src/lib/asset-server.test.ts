@@ -6568,7 +6568,7 @@ describe('asset-server', () => {
     }
   })
 
-  it('omits error overlay code by default and emits structured browser:error payloads when errorOverlay is enabled', async () => {
+  it('enables error overlay by default, omits it when disabled, and emits structured browser:error payloads', async () => {
     let caseDir = await fs.realpath(await makeTmpDir())
     try {
       let entryPath = await write(
@@ -6578,32 +6578,29 @@ describe('asset-server', () => {
       )
       let stylePath = await write(caseDir, 'app/styles.css', 'body { color: black; }\n')
 
-      let defaultServer = createWatchedTestServer(caseDir, {
-        hmr: { channel: createTestBrowserHmrChannel },
+      let disabledServer = createWatchedTestServer(caseDir, {
+        hmr: { channel: createTestBrowserHmrChannel, errorOverlay: false },
       })
       try {
-        let defaultClient = await get(defaultServer, '/assets/__remix_hmr/client.js')
-        assert.ok(defaultClient)
-        assert.equal(defaultClient.status, 200)
-        assert.doesNotMatch(await defaultClient.text(), /remix-hmr-error-overlay/)
+        let disabledClient = await get(disabledServer, '/assets/__remix_hmr/client.js')
+        assert.ok(disabledClient)
+        assert.equal(disabledClient.status, 200)
+        assert.doesNotMatch(await disabledClient.text(), /remix-hmr-error-overlay/)
       } finally {
-        await defaultServer.close()
+        await disabledServer.close()
       }
 
       let fileHandler: BrowserHmrFileEventHandler | undefined
       let overlayServer = createWatchedTestServer(caseDir, {
-        hmr: {
-          channel: () => ({
-            close() {},
-            onFileEvents(handler) {
-              fileHandler = handler
-              return () => {}
-            },
-            updateWatchedFiles() {},
-            url: 'http://127.0.0.1:1234/hmr',
-          }),
-          errorOverlay: true,
-        },
+        hmr: () => ({
+          close() {},
+          onFileEvents(handler) {
+            fileHandler = handler
+            return () => {}
+          },
+          updateWatchedFiles() {},
+          url: 'http://127.0.0.1:1234/hmr',
+        }),
       })
       try {
         let overlayClient = await get(overlayServer, '/assets/__remix_hmr/client.js')

@@ -30,7 +30,6 @@ export const assets = createAssetServer({
     ? {
         channel: async () => (await import('remix/node-hmr/runtime')).createBrowserHmrChannel(),
         moduleImporter: 'remix/multiple-import-maps-polyfill',
-        errorOverlay: true,
       }
     : undefined,
   scripts: { loaders: isHmr ? [componentHmr()] : undefined },
