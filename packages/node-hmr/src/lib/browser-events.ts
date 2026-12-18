@@ -73,6 +73,19 @@ export interface BrowserHmrWatchedFileDelta {
 }
 
 /**
+ * In-memory session store shared across dev server restarts within a single `node-hmr` supervisor
+ * session. Cleared when the supervisor stops; nothing is written to disk.
+ */
+export interface BrowserHmrSessionData {
+  /** Deletes the stored value for `key` from the current HMR session. */
+  delete(key: string): void
+  /** Returns the value stored for `key` in the current HMR session, or `undefined`. */
+  get(key: string): BrowserHmrData | undefined
+  /** Stores a JSON-serializable value for `key` in memory for the current HMR session. */
+  set(key: string, value: BrowserHmrData): void
+}
+
+/**
  * Child-process bridge between browser asset tooling and the parent `node-hmr` runtime.
  *
  * The channel contributes files to the parent's shared watcher and converts matching file changes
@@ -93,6 +106,11 @@ export interface BrowserHmrChannel {
    * @returns A cleanup function that unregisters only this handler.
    */
   onFileEvents(handler: BrowserHmrFileEventHandler): () => void
+  /**
+   * Optional in-memory key/value store scoped to the current HMR supervisor session, surviving
+   * child process restarts and hot reloads until the supervisor stops.
+   */
+  readonly sessionData?: BrowserHmrSessionData
   /**
    * Adds and removes absolute file paths from the parent process's watcher for this channel.
    *

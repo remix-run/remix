@@ -51,6 +51,19 @@ interface AssetServerWatchOptions {
 }
 
 /**
+ * In-memory session store shared across dev server restarts within a single HMR supervisor
+ * session. Cleared when the supervisor stops; nothing is written to disk.
+ */
+export interface BrowserHmrSessionData {
+  /** Deletes the stored value for `key` from the current HMR session. */
+  delete(key: string): void
+  /** Returns the value stored for `key` in the current HMR session, or `undefined`. */
+  get(key: string): BrowserHmrData | undefined
+  /** Stores a JSON-serializable value for `key` in memory for the current HMR session. */
+  set(key: string, value: BrowserHmrData): void
+}
+
+/**
  * Bridge used by an asset server to watch browser source files and publish update events through a
  * server-level HMR runtime.
  *
@@ -71,6 +84,11 @@ export interface BrowserHmrChannel {
    * @returns A cleanup function that stops forwarding file changes to this handler.
    */
   onFileEvents(handler: BrowserHmrFileEventHandler): () => void
+  /**
+   * Optional in-memory key/value store scoped to the current HMR supervisor session, surviving
+   * child process restarts and hot reloads until the supervisor stops.
+   */
+  readonly sessionData?: BrowserHmrSessionData
   /**
    * Applies additions and removals to the channel's set of watched absolute file paths.
    *
@@ -155,7 +173,7 @@ export type BrowserHmrEvent =
 
 type AssetSourceMaps = 'inline' | 'external'
 type AssetSourceMapSourcePaths = 'url' | 'absolute'
-type BrowserHmrData =
+export type BrowserHmrData =
   | null
   | boolean
   | number
@@ -438,12 +456,22 @@ export function createAssetServer<const transforms extends AssetRequestTransform
   let fileCompiler: FileCompiler | null = null
   let closed = false
   let unsubscribeBrowserHmrFileEvents: (() => void) | undefined
+  let activeBrowserHmrChannel: BrowserHmrChannel | null = null
+  let browserHmrWatchedFileRefCounts = new Map<string, number>()
+  let pendingBrowserHmrWatchedFileDeltas: BrowserHmrWatchedFileDelta[] = []
+  let sessionStyleRoots = new Set<string>()
+  let sessionScriptRoots = new Set<string>()
+  let sessionDataSyncQueued = false
+  let rehydratingHmrSession = false
+  let rehydrateHmrSessionPromise: Promise<void> = Promise.resolve()
   let pendingWatchDirectoryDeltas: Array<{
     delta: { add: readonly string[]; remove: readonly string[] }
     includeAncestors: boolean
   }> | null = resolvedOptions.watchOptions && resolvedOptions.hmr ? [] : null
   // Protect initial preloads while a configured channel starts without delaying script responses.
   let varyHmrScripts = resolvedOptions.hmr !== null
+  let hmrClientPathname = `${resolvedOptions.basePath}/__remix_hmr/client.js`
+  let hmrDataKey = `remix/assets@1:${resolvedOptions.basePath}`
   let browserHmrChannelPromise = createBrowserHmrChannel(
     resolvedOptions.hmr,
     handleBrowserHmrFileEvents,
@@ -451,9 +479,10 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     (unsubscribe) => {
       unsubscribeBrowserHmrFileEvents = unsubscribe
     },
+    (channel) => {
+      initializeBrowserHmrChannel(channel)
+    },
   )
-  let hmrClientPathname = `${resolvedOptions.basePath}/__remix_hmr/client.js`
-  let hmrDataKey = `remix/assets@1:${resolvedOptions.basePath}`
   let scriptCompiler = createScriptCompiler({
     define: resolvedOptions.define,
     external: resolvedOptions.external,
@@ -462,6 +491,9 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     hmr: resolvedOptions.hmr ? { clientPathname: hmrClientPathname } : undefined,
     isAllowed: accessPolicy.isAllowed,
     minify: resolvedOptions.minify,
+    onRootAccessed: (identityPath) => {
+      recordSessionRoot('script', identityPath)
+    },
     onWatchDirectoriesChange: (delta) => {
       recordWatchDirectoryDelta(delta, true)
     },
@@ -496,6 +528,9 @@ export function createAssetServer<const transforms extends AssetRequestTransform
       return fileCompiler?.isServedFilePath(filePath) ?? false
     },
     minify: resolvedOptions.minify,
+    onRootAccessed: (identityPath) => {
+      recordSessionRoot('style', identityPath)
+    },
     onWatchDirectoriesChange: (delta) => {
       recordWatchDirectoryDelta(delta, false)
     },
@@ -584,6 +619,7 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     events: readonly BrowserHmrFileEvent[],
   ): Promise<readonly BrowserHmrEvent[]> {
     if (events.length === 0) return []
+    await rehydrateHmrSessionPromise
     scriptEntries.clear()
     try {
       return await classifyBrowserHmrFileEvents(events)
@@ -598,9 +634,14 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     events: readonly BrowserHmrFileEvent[],
   ): Promise<readonly BrowserHmrEvent[]> {
     let browserHmrEvents: BrowserHmrEvent[] = []
+    let sessionDataChanged = false
 
     for (let event of events) {
       let normalizedFilePath = normalizeFilePath(event.filePath)
+      if (event.event === 'unlink') {
+        if (sessionStyleRoots.delete(normalizedFilePath)) sessionDataChanged = true
+        if (sessionScriptRoots.delete(normalizedFilePath)) sessionDataChanged = true
+      }
       accessPolicy.handleFileEvent(normalizedFilePath)
       let scriptUpdates = await scriptCompiler.classifyHmrFileEvent(normalizedFilePath, event.event)
       let scriptPayload = await createScriptHmrPayloadWithImportMaps(scriptUpdates)
@@ -637,6 +678,10 @@ export function createAssetServer<const transforms extends AssetRequestTransform
       await fileCompiler?.handleFileEvent(normalizedFilePath, event.event)
     }
 
+    if (sessionDataChanged) {
+      syncHmrSessionData()
+    }
+
     return browserHmrEvents
 
     async function createScriptHmrPayloadWithImportMaps(
@@ -667,13 +712,201 @@ export function createAssetServer<const transforms extends AssetRequestTransform
   }
 
   function updateBrowserHmrWatchedFiles(delta: BrowserHmrWatchedFileDelta): void {
-    browserHmrChannelPromise
-      .then((channel) => {
-        channel?.updateWatchedFiles(delta)
-      })
-      .catch((error: unknown) => {
-        console.error(`There was an error updating browser HMR watched files: ${error}`)
-      })
+    let add: string[] = []
+    let remove: string[] = []
+
+    for (let filePath of delta.add) {
+      let previousCount = browserHmrWatchedFileRefCounts.get(filePath) ?? 0
+      browserHmrWatchedFileRefCounts.set(filePath, previousCount + 1)
+      if (previousCount === 0) add.push(filePath)
+    }
+
+    for (let filePath of delta.remove) {
+      let previousCount = browserHmrWatchedFileRefCounts.get(filePath)
+      if (!previousCount) continue
+      if (previousCount === 1) {
+        browserHmrWatchedFileRefCounts.delete(filePath)
+        remove.push(filePath)
+      } else {
+        browserHmrWatchedFileRefCounts.set(filePath, previousCount - 1)
+      }
+    }
+
+    if (add.length === 0 && remove.length === 0) return
+
+    let netDelta = { add, remove }
+    if (closed) return
+    if (activeBrowserHmrChannel) {
+      activeBrowserHmrChannel.updateWatchedFiles(netDelta)
+      if (!rehydratingHmrSession && (sessionStyleRoots.size > 0 || sessionScriptRoots.size > 0)) {
+        scheduleHmrSessionDataSync()
+      }
+      return
+    }
+    pendingBrowserHmrWatchedFileDeltas.push(netDelta)
+  }
+
+  function initializeBrowserHmrChannel(channel: BrowserHmrChannel): void {
+    activeBrowserHmrChannel = channel
+    pendingWatchDirectoryDeltas = null
+
+    if (pendingBrowserHmrWatchedFileDeltas.length > 0) {
+      let pending = pendingBrowserHmrWatchedFileDeltas
+      pendingBrowserHmrWatchedFileDeltas = []
+      for (let delta of pending) {
+        channel.updateWatchedFiles(delta)
+      }
+    }
+
+    let packageWatchFiles = accessPolicy.getPackageWatchFiles()
+    if (packageWatchFiles.length > 0) {
+      updateBrowserHmrWatchedFiles({ add: packageWatchFiles, remove: [] })
+    }
+
+    let restored = parseHmrSessionData(channel.sessionData?.get(hmrDataKey))
+    let restoredStyles = restored.styles.filter((filePath) => !sessionStyleRoots.has(filePath))
+    let restoredScripts = restored.scripts.filter((filePath) => !sessionScriptRoots.has(filePath))
+    let hadPreChannelRoots = sessionStyleRoots.size > 0 || sessionScriptRoots.size > 0
+
+    for (let filePath of restoredStyles) sessionStyleRoots.add(filePath)
+    for (let filePath of restoredScripts) sessionScriptRoots.add(filePath)
+
+    let restoredWatchedFiles = [
+      ...new Set([...restored.watchedFiles, ...restoredStyles, ...restoredScripts]),
+    ]
+    if (restoredStyles.length > 0 || restoredScripts.length > 0) {
+      // Keep previously watched files (including transitive dependencies in subdirectories)
+      // watched across server-ready until rehydration finishes populating module-store ref counts.
+      rehydratingHmrSession = true
+      updateBrowserHmrWatchedFiles({ add: restoredWatchedFiles, remove: [] })
+      rehydrateHmrSessionPromise = rehydrateSessionRoots(restoredStyles, restoredScripts).finally(
+        () => {
+          rehydratingHmrSession = false
+          updateBrowserHmrWatchedFiles({ add: [], remove: restoredWatchedFiles })
+          syncHmrSessionData()
+        },
+      )
+    }
+
+    if (hadPreChannelRoots) {
+      syncHmrSessionData()
+    }
+  }
+
+  async function rehydrateSessionRoots(
+    styles: readonly string[],
+    scripts: readonly string[],
+  ): Promise<void> {
+    await Promise.all([
+      ...styles.map(async (filePath) => {
+        if (closed) return
+        try {
+          let identityPath = await styleCompiler.warmStyle(filePath)
+          if (identityPath !== filePath && sessionStyleRoots.delete(filePath)) {
+            sessionStyleRoots.add(identityPath)
+          }
+        } catch (error) {
+          if (isPrunableSessionRootError(error)) {
+            sessionStyleRoots.delete(filePath)
+          }
+        }
+      }),
+      ...scripts.map(async (filePath) => {
+        if (closed) return
+        try {
+          let identityPath = await scriptCompiler.warmScript(filePath)
+          if (identityPath !== filePath && sessionScriptRoots.delete(filePath)) {
+            sessionScriptRoots.add(identityPath)
+          }
+        } catch (error) {
+          if (isPrunableSessionRootError(error)) {
+            sessionScriptRoots.delete(filePath)
+          }
+        }
+      }),
+    ])
+
+    if (closed) return
+    pruneImportedRoots(sessionStyleRoots, styleCompiler.getImporters)
+    pruneImportedRoots(sessionScriptRoots, scriptCompiler.getImporters)
+  }
+
+  function recordSessionRoot(kind: 'script' | 'style', identityPath: string): void {
+    if (!resolvedOptions.hmr || closed) return
+
+    let roots = kind === 'style' ? sessionStyleRoots : sessionScriptRoots
+    let getImporters = kind === 'style' ? styleCompiler.getImporters : scriptCompiler.getImporters
+    let changed = false
+
+    if (!roots.has(identityPath) && !hasSessionAncestor(identityPath, roots, getImporters)) {
+      roots.add(identityPath)
+      changed = true
+    }
+
+    if (pruneImportedRoots(roots, getImporters)) changed = true
+    if (changed) syncHmrSessionData()
+  }
+
+  function pruneImportedRoots(
+    roots: Set<string>,
+    getImporters: (identityPath: string) => ReadonlySet<string>,
+  ): boolean {
+    let changed = false
+
+    for (let filePath of [...roots]) {
+      if (hasSessionAncestor(filePath, roots, getImporters)) {
+        roots.delete(filePath)
+        changed = true
+      }
+    }
+
+    return changed
+  }
+
+  function hasSessionAncestor(
+    identityPath: string,
+    roots: ReadonlySet<string>,
+    getImporters: (identityPath: string) => ReadonlySet<string>,
+  ): boolean {
+    let visited = new Set<string>([identityPath])
+    let queue = [...getImporters(identityPath)]
+
+    while (queue.length > 0) {
+      let importerPath = queue.pop()
+      if (!importerPath || visited.has(importerPath)) continue
+      if (roots.has(importerPath)) return true
+      visited.add(importerPath)
+      for (let parentPath of getImporters(importerPath)) {
+        if (!visited.has(parentPath)) queue.push(parentPath)
+      }
+    }
+
+    return false
+  }
+
+  function scheduleHmrSessionDataSync(): void {
+    if (closed || sessionDataSyncQueued || !activeBrowserHmrChannel?.sessionData) return
+    sessionDataSyncQueued = true
+    queueMicrotask(() => {
+      sessionDataSyncQueued = false
+      syncHmrSessionData()
+    })
+  }
+
+  function syncHmrSessionData(): void {
+    let sessionData = activeBrowserHmrChannel?.sessionData
+    if (closed || !sessionData) return
+
+    if (sessionStyleRoots.size === 0 && sessionScriptRoots.size === 0) {
+      sessionData.delete(hmrDataKey)
+      return
+    }
+
+    sessionData.set(hmrDataKey, {
+      scripts: [...sessionScriptRoots],
+      styles: [...sessionStyleRoots],
+      watchedFiles: [...browserHmrWatchedFileRefCounts.keys()],
+    })
   }
 
   let assetServer: AssetServer<transforms> = {
@@ -991,8 +1224,13 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     },
     async close() {
       if (closed) return
+      if (sessionDataSyncQueued) {
+        sessionDataSyncQueued = false
+        syncHmrSessionData()
+      }
       closed = true
       pendingWatchDirectoryDeltas = null
+      pendingBrowserHmrWatchedFileDeltas = []
       let unsubscribe = unsubscribeBrowserHmrFileEvents
       unsubscribeBrowserHmrFileEvents = undefined
       unsubscribe?.()
@@ -1013,19 +1251,15 @@ export function createAssetServer<const transforms extends AssetRequestTransform
     void browserHmrChannelPromise.then(
       (channel) => {
         varyHmrScripts = channel !== null
-        if (channel !== null) {
-          pendingWatchDirectoryDeltas = null
-          let packageWatchFiles = accessPolicy.getPackageWatchFiles()
-          if (packageWatchFiles.length > 0) {
-            channel.updateWatchedFiles({ add: packageWatchFiles, remove: [] })
-          }
-        } else {
+        if (channel === null) {
+          pendingBrowserHmrWatchedFileDeltas = []
           startLocalWatcher()
         }
       },
       () => {
         // The HMR client request and close() still report the original factory failure.
         varyHmrScripts = false
+        pendingBrowserHmrWatchedFileDeltas = []
         startLocalWatcher()
       },
     )
@@ -1276,6 +1510,7 @@ function createBrowserHmrChannel(
   handleFileEvents: BrowserHmrFileEventHandler,
   isClosed: () => boolean,
   setUnsubscribe: (unsubscribe: () => void) => void,
+  onChannelReady: (channel: BrowserHmrChannel) => void,
 ): Promise<BrowserHmrChannel | null> {
   if (!createChannel) return Promise.resolve(null)
 
@@ -1295,6 +1530,7 @@ function createBrowserHmrChannel(
       return null
     }
 
+    onChannelReady(channel)
     setUnsubscribe(channel.onFileEvents(handleFileEvents))
     return channel
   })
@@ -1316,6 +1552,57 @@ function validateBrowserHmrChannel(channel: unknown): asserts channel is Browser
   if (!('updateWatchedFiles' in channel) || typeof channel.updateWatchedFiles !== 'function') {
     throw new TypeError('hmr must create a channel with an updateWatchedFiles function')
   }
+  if ('sessionData' in channel && channel.sessionData !== undefined) {
+    let sessionData = channel.sessionData
+    if (
+      sessionData === null ||
+      typeof sessionData !== 'object' ||
+      !('get' in sessionData) ||
+      typeof sessionData.get !== 'function' ||
+      !('set' in sessionData) ||
+      typeof sessionData.set !== 'function' ||
+      !('delete' in sessionData) ||
+      typeof sessionData.delete !== 'function'
+    ) {
+      throw new TypeError('hmr channel sessionData must provide get, set, and delete functions')
+    }
+  }
+}
+
+function parseHmrSessionData(value: BrowserHmrData | undefined): {
+  scripts: string[]
+  styles: string[]
+  watchedFiles: string[]
+} {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { scripts: [], styles: [], watchedFiles: [] }
+  }
+
+  return {
+    scripts: Array.isArray(value.scripts)
+      ? [...new Set(value.scripts.filter((entry): entry is string => typeof entry === 'string'))]
+      : [],
+    styles: Array.isArray(value.styles)
+      ? [...new Set(value.styles.filter((entry): entry is string => typeof entry === 'string'))]
+      : [],
+    watchedFiles: Array.isArray(value.watchedFiles)
+      ? [
+          ...new Set(
+            value.watchedFiles.filter((entry): entry is string => typeof entry === 'string'),
+          ),
+        ]
+      : [],
+  }
+}
+
+function isPrunableSessionRootError(error: unknown): boolean {
+  return (
+    isAssetServerCompilationError(error) &&
+    (error.code === 'FILE_NOT_FOUND' ||
+      error.code === 'FILE_NOT_ALLOWED' ||
+      error.code === 'FILE_OUTSIDE_MOUNTS' ||
+      error.code === 'FILE_NOT_SUPPORTED')
+  )
 }
 
 function normalizeBasePath(basePath: string): string {

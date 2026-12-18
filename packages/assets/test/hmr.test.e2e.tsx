@@ -1129,6 +1129,118 @@ describe('asset server HMR', () => {
         await serverFrameReloaded
         await server.waitForReady(1)
         assert.equal(server.readyCount, 2)
+
+        let styleRequestAfterHotUpdate = waitForStylesheetResponse(page, 200)
+        await write(
+          fixture.rootDir,
+          'app/styles.css',
+          '[data-testid="client-label"] { color: green; }\n',
+        )
+        await styleRequestAfterHotUpdate
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(0, 128, 0)')
+      } finally {
+        await server?.close()
+        await fixture.close()
+      }
+    },
+  )
+
+  it(
+    'continues stylesheet and script HMR after a node-hmr child process restart',
+    { skip: isBun && 'node-hmr requires Node.js loader hooks' },
+    async (t) => {
+      let fixture = await createNodeHmrFixture({ acceptServerHotUpdates: false })
+      await write(fixture.rootDir, 'app/styles.css', '@import "./themes/theme.css";\n')
+      await write(
+        fixture.rootDir,
+        'app/themes/theme.css',
+        '[data-testid="client-label"] { color: red; }\n',
+      )
+      let server: NodeHmrTestServer | undefined
+
+      try {
+        server = await startNodeHmrFixtureServer(fixture)
+        let page = await serveNodeHmrFixture(t, server)
+        let initial = await server.waitForReady(0)
+        await navigateToHmrPage(page)
+        await waitForText(page, '[data-testid="client-label"]', 'Client: before')
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(255, 0, 0)')
+        await page.locator('[data-testid="client-field"]').fill('keep across restart')
+
+        let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+        await write(
+          fixture.rootDir,
+          'server-side-effect.ts',
+          `export const sideEffect = 'full-restart-1'\n`,
+        )
+        let restarted = await server.waitForReady(1)
+        await serverFrameReloaded
+        assert.notEqual(restarted.pid, initial.pid)
+
+        let importedStyleRequest = waitForStylesheetResponse(page, 200)
+        await writeFileAtomically(
+          path.join(fixture.rootDir, 'app/themes/theme.css'),
+          '[data-testid="client-label"] { color: green; }\n',
+        )
+        await importedStyleRequest
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(0, 128, 0)')
+
+        let rootStyleRequest = waitForStylesheetResponse(page, 200)
+        await writeFileAtomically(
+          path.join(fixture.rootDir, 'app/styles.css'),
+          '[data-testid="client-label"] { color: blue; }\n',
+        )
+        await rootStyleRequest
+        await waitForComputedStyle(page, '[data-testid="client-label"]', 'color', 'rgb(0, 0, 255)')
+
+        await writeFileAtomically(
+          path.join(fixture.rootDir, 'app/client-message.ts'),
+          getClientMessageSource('Client: after restart'),
+        )
+        await waitForText(page, '[data-testid="client-label"]', 'Client: after restart')
+
+        let failedStyleRequest = waitForStylesheetResponse(page, 500)
+        await writeFileAtomically(
+          path.join(fixture.rootDir, 'app/styles.css'),
+          'body { background: url("foo); }\n',
+        )
+        await failedStyleRequest
+
+        let restartFailed = server.waitForOutput(
+          /Failed running server\.tsx\. Waiting for file changes/,
+        )
+        await write(fixture.rootDir, 'server-message.ts', `export const serverMessage = \n`)
+        await restartFailed
+
+        let recoveredServerFrameReloaded = waitForConsoleMessage(
+          page,
+          'Server frame reload complete',
+        )
+        await write(
+          fixture.rootDir,
+          'server-message.ts',
+          `export const serverMessage = 'Server: after crash recovery'\n`,
+        )
+        let restartedWhileBroken = await server.waitForReady(2)
+        await recoveredServerFrameReloaded
+        assert.notEqual(restartedWhileBroken.pid, restarted.pid)
+
+        let recoveredStyleRequest = waitForStylesheetResponse(page, 200)
+        await writeFileAtomically(
+          path.join(fixture.rootDir, 'app/styles.css'),
+          '[data-testid="client-label"] { color: purple; }\n',
+        )
+        await recoveredStyleRequest
+        await waitForComputedStyle(
+          page,
+          '[data-testid="client-label"]',
+          'color',
+          'rgb(128, 0, 128)',
+        )
+        assert.equal(
+          await page.locator('[data-testid="client-field"]').inputValue(),
+          'keep across restart',
+        )
       } finally {
         await server?.close()
         await fixture.close()
@@ -1934,6 +2046,7 @@ function getBrowserInvalidationMessageSource(
 
 async function createNodeHmrFixture(
   options: {
+    acceptServerHotUpdates?: boolean
     devProxy?: boolean
     gateUrl?: string
   } = {},
@@ -2100,7 +2213,7 @@ function getNodeHmrProxyDevSource(): string {
 
 function getNodeHmrServerSource(
   rootDir: string,
-  options: { gateUrl?: string; title?: string } = {},
+  options: { acceptServerHotUpdates?: boolean; gateUrl?: string; title?: string } = {},
 ): string {
   let appDir = path.relative(workspaceDir, path.join(rootDir, 'app'))
 
@@ -2218,15 +2331,26 @@ function getNodeHmrServerSource(
     '  return Number(process.env.TEST_CHILD_SERVER_PORT ?? process.env.TEST_SERVER_PORT ?? 0)',
     '}',
     '',
-    'if (import.meta.hot) {',
-    '  import.meta.hot.accept()',
-    '  import.meta.hot.dispose(async () => {',
-    '    await assetServer.close()',
-    '    server.closeAllConnections()',
-    '    await new Promise((resolve) => server.close(resolve))',
-    "    await gate('dispose')",
-    '  })',
-    '}',
+    ...(options.acceptServerHotUpdates === false
+      ? [
+          "process.once('SIGTERM', async () => {",
+          '  await assetServer.close()',
+          '  server.closeAllConnections()',
+          '  await new Promise((resolve) => server.close(resolve))',
+          '  process.exit(0)',
+          '})',
+        ]
+      : [
+          'if (import.meta.hot) {',
+          '  import.meta.hot.accept()',
+          '  import.meta.hot.dispose(async () => {',
+          '    await assetServer.close()',
+          '    server.closeAllConnections()',
+          '    await new Promise((resolve) => server.close(resolve))',
+          "    await gate('dispose')",
+          '  })',
+          '}',
+        ]),
     '',
     'function toFetchHeaders(headers) {',
     '  let result = new Headers()',

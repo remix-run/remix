@@ -23,6 +23,7 @@ import type {
   AssetServer,
   AssetServerOptions,
   BrowserHmrChannel,
+  BrowserHmrData,
   BrowserHmrFileEventHandler,
 } from './asset-server.ts'
 import type { AssetRequestTransformMap } from './files/config.ts'
@@ -6669,6 +6670,311 @@ describe('asset-server', () => {
       assert.equal(createCount, 1)
       assert.equal(unsubscribeCount, 0)
       assert.equal(closeCount, 1)
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rehydrates style and script roots from browser HMR session data across restarts', async () => {
+    let caseDir = await makeTmpDir()
+    let sessionData = new Map<string, BrowserHmrData>()
+    let createStatefulChannel = () => {
+      let handleFileEvents: BrowserHmrFileEventHandler | undefined
+      let watchedFiles = new Set<string>()
+      let channel: BrowserHmrChannel = {
+        close() {},
+        onFileEvents(handler) {
+          handleFileEvents = handler
+          return () => {
+            handleFileEvents = undefined
+          }
+        },
+        sessionData,
+        updateWatchedFiles(delta) {
+          for (let filePath of delta.remove) watchedFiles.delete(filePath)
+          for (let filePath of delta.add) watchedFiles.add(filePath)
+        },
+        url: 'http://127.0.0.1:1234/hmr',
+      }
+      return {
+        channel,
+        getHandleFileEvents: () => handleFileEvents,
+        watchedFiles,
+      }
+    }
+
+    try {
+      let stylesPath = await write(caseDir, 'app/styles.css', '@import "./themes/theme.css";\n')
+      let themePath = await write(caseDir, 'app/themes/theme.css', 'body { color: red; }\n')
+      let deletedStylePath = await write(caseDir, 'app/deleted.css', 'body { margin: 0; }\n')
+      let entryPath = await write(
+        caseDir,
+        'app/entry.ts',
+        [
+          'import { label } from "./dep.ts"',
+          'console.log(label)',
+          'if (import.meta.hot) {',
+          '  import.meta.hot.accept("./dep.ts", () => {})',
+          '}',
+          '',
+        ].join('\n'),
+      )
+      let depPath = await write(caseDir, 'app/dep.ts', 'export const label = "before"\n')
+      let cyclicEntryPath = await write(
+        caseDir,
+        'app/cyclic-entry.ts',
+        [
+          'import { getCyclicLabel } from "./cyclic-helper.ts"',
+          'export function getTag() { return "cyclic" }',
+          'console.log(getCyclicLabel())',
+          'if (import.meta.hot) {',
+          '  import.meta.hot.accept("./cyclic-helper.ts", () => {})',
+          '}',
+          '',
+        ].join('\n'),
+      )
+      let cyclicHelperPath = await write(
+        caseDir,
+        'app/cyclic-helper.ts',
+        [
+          'import { getTag } from "./cyclic-entry.ts"',
+          'export function getCyclicLabel() { return getTag() + ":before" }',
+          '',
+        ].join('\n'),
+      )
+
+      let first = createStatefulChannel()
+      let firstServer = createWatchedTestServer(caseDir, {
+        hmr: () => first.channel,
+      })
+
+      try {
+        assert.equal((await get(firstServer, '/assets/app/styles.css'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/themes/theme.css'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/deleted.css'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/entry.ts'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/dep.ts'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/cyclic-entry.ts'))?.status, 200)
+        assert.equal((await get(firstServer, '/assets/app/cyclic-helper.ts'))?.status, 200)
+      } finally {
+        await firstServer.close()
+      }
+
+      let realStylesPath = getBrowserHmrWatchedFilePath(stylesPath)
+      let realThemePath = getBrowserHmrWatchedFilePath(themePath)
+      let realDeletedStylePath = getBrowserHmrWatchedFilePath(deletedStylePath)
+      let realEntryPath = getBrowserHmrWatchedFilePath(entryPath)
+      let realDepPath = getBrowserHmrWatchedFilePath(depPath)
+      let realCyclicEntryPath = getBrowserHmrWatchedFilePath(cyclicEntryPath)
+      let realCyclicHelperPath = getBrowserHmrWatchedFilePath(cyclicHelperPath)
+
+      let restoredBeforeRestart = sessionData.get('remix/assets@1:/assets') as {
+        scripts: string[]
+        styles: string[]
+        watchedFiles: string[]
+      }
+      assert.deepEqual(restoredBeforeRestart.scripts, [realEntryPath, realCyclicEntryPath])
+      assert.deepEqual(restoredBeforeRestart.styles, [realStylesPath, realDeletedStylePath])
+      assert.equal(restoredBeforeRestart.watchedFiles.includes(realThemePath), true)
+      assert.equal(restoredBeforeRestart.watchedFiles.includes(realDepPath), true)
+      assert.equal(restoredBeforeRestart.watchedFiles.includes(realCyclicHelperPath), true)
+
+      await fs.rm(deletedStylePath)
+
+      let second = createStatefulChannel()
+      let secondServer = createWatchedTestServer(caseDir, {
+        hmr: () => second.channel,
+      })
+
+      try {
+        await get(secondServer, '/assets/__remix_hmr/client.js')
+        // Transitive subdirectory dependencies must already be watched before rehydration finishes.
+        assert.equal(second.watchedFiles.has(realThemePath), true)
+        assert.equal(second.watchedFiles.has(realDepPath), true)
+
+        let handleFileEvents = second.getHandleFileEvents()
+        assert.ok(handleFileEvents)
+
+        await write(caseDir, 'app/themes/theme.css', 'body { color: blue; }\n')
+        let styleEvents = await handleFileEvents([{ event: 'change', filePath: realThemePath }])
+        assert.equal(styleEvents.length, 1)
+        assert.equal(styleEvents[0].type, 'update')
+        assert.deepEqual(
+          (styleEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
+          [{ path: '/assets/app/styles.css', type: 'css' }],
+        )
+
+        await write(caseDir, 'app/dep.ts', 'export const label = "after"\n')
+        let scriptEvents = await handleFileEvents([{ event: 'change', filePath: realDepPath }])
+        assert.equal(scriptEvents.length, 1)
+        assert.equal(scriptEvents[0].type, 'update')
+        assert.deepEqual(
+          (scriptEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
+          [
+            {
+              acceptedPath: '/assets/app/dep.ts',
+              importMap: { imports: {} },
+              path: '/assets/app/entry.ts',
+              type: 'js',
+            },
+          ],
+        )
+
+        let storedAfterRestart = sessionData.get('remix/assets@1:/assets') as {
+          scripts: string[]
+          styles: string[]
+          watchedFiles: string[]
+        }
+        assert.deepEqual(storedAfterRestart.scripts, [realEntryPath, realCyclicEntryPath])
+        assert.deepEqual(storedAfterRestart.styles, [realStylesPath])
+        assert.equal(storedAfterRestart.watchedFiles.includes(realDeletedStylePath), false)
+        assert.equal(second.watchedFiles.has(realDeletedStylePath), false)
+        assert.equal(second.watchedFiles.has(realStylesPath), true)
+        assert.equal(second.watchedFiles.has(realThemePath), true)
+        assert.equal(second.watchedFiles.has(realEntryPath), true)
+        assert.equal(second.watchedFiles.has(realDepPath), true)
+        assert.equal(second.watchedFiles.has(realCyclicEntryPath), true)
+        assert.equal(second.watchedFiles.has(realCyclicHelperPath), true)
+
+        await fs.rm(stylesPath)
+        await handleFileEvents([{ event: 'unlink', filePath: realStylesPath }])
+        let storedAfterUnlink = sessionData.get('remix/assets@1:/assets') as {
+          scripts: string[]
+          styles: string[]
+        }
+        assert.deepEqual(storedAfterUnlink.scripts, [realEntryPath, realCyclicEntryPath])
+        assert.deepEqual(storedAfterUnlink.styles, [])
+      } finally {
+        await secondServer.close()
+      }
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('emits CSS HMR updates when stylesheets that failed their first compile recover', async () => {
+    let caseDir = await makeTmpDir()
+    let handleFileEvents: BrowserHmrFileEventHandler | undefined
+    let watchedFiles = new Set<string>()
+
+    try {
+      let brokenRootPath = await write(
+        caseDir,
+        'app/broken.css',
+        'body { background: url("foo); }\n',
+      )
+      let withBrokenImportPath = await write(
+        caseDir,
+        'app/with-broken-import.css',
+        '@import "./broken-theme.css";\n',
+      )
+      let brokenThemePath = await write(
+        caseDir,
+        'app/broken-theme.css',
+        'body { background: url("foo); }\n',
+      )
+      let withMissingImportPath = await write(
+        caseDir,
+        'app/with-missing-import.css',
+        '@import "./missing-theme.css";\n',
+      )
+      let missingThemePath = path.join(caseDir, 'app/missing-theme.css')
+
+      let assetServer = createWatchedTestServer(caseDir, {
+        hmr: () => ({
+          close() {},
+          onFileEvents(handler) {
+            handleFileEvents = handler
+            return () => {
+              handleFileEvents = undefined
+            }
+          },
+          updateWatchedFiles(delta) {
+            for (let filePath of delta.remove) watchedFiles.delete(filePath)
+            for (let filePath of delta.add) watchedFiles.add(filePath)
+          },
+          url: 'http://127.0.0.1:1234/hmr',
+        }),
+        onError() {},
+      })
+
+      try {
+        assert.equal((await get(assetServer, '/assets/app/broken.css'))?.status, 500)
+        assert.equal((await get(assetServer, '/assets/app/with-broken-import.css'))?.status, 500)
+        assert.equal((await get(assetServer, '/assets/app/with-missing-import.css'))?.status, 500)
+        assert.ok(handleFileEvents)
+
+        let realBrokenRootPath = getBrowserHmrWatchedFilePath(brokenRootPath)
+        let realBrokenThemePath = getBrowserHmrWatchedFilePath(brokenThemePath)
+        let realMissingThemePath = path.join(
+          path.dirname(getBrowserHmrWatchedFilePath(withMissingImportPath)),
+          'missing-theme.css',
+        )
+        assert.equal(watchedFiles.has(realBrokenRootPath), true)
+        assert.equal(watchedFiles.has(realBrokenThemePath), true)
+        assert.equal(watchedFiles.has(realMissingThemePath), true)
+
+        await write(caseDir, 'app/broken.css', 'body { color: green; }\n')
+        let rootEvents = await handleFileEvents([{ event: 'change', filePath: realBrokenRootPath }])
+        assert.equal(rootEvents.length, 1)
+        assert.equal(rootEvents[0].type, 'update')
+        assert.deepEqual(
+          (rootEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
+          [{ path: '/assets/app/broken.css', type: 'css' }],
+        )
+
+        await write(caseDir, 'app/broken-theme.css', 'body { color: blue; }\n')
+        let importedEvents = await handleFileEvents([
+          { event: 'change', filePath: realBrokenThemePath },
+        ])
+        assert.equal(importedEvents.length, 1)
+        assert.equal(importedEvents[0].type, 'update')
+        assert.deepEqual(
+          (importedEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
+          [{ path: '/assets/app/with-broken-import.css', type: 'css' }],
+        )
+        assert.equal((await get(assetServer, '/assets/app/with-broken-import.css'))?.status, 200)
+        assert.ok(withBrokenImportPath)
+
+        await write(caseDir, 'app/missing-theme.css', 'body { color: purple; }\n')
+        let missingEvents = await handleFileEvents([
+          { event: 'add', filePath: getBrowserHmrWatchedFilePath(missingThemePath) },
+        ])
+        assert.equal(missingEvents.length, 1)
+        assert.equal(missingEvents[0].type, 'update')
+        assert.deepEqual(
+          (missingEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
+          [{ path: '/assets/app/with-missing-import.css', type: 'css' }],
+        )
+      } finally {
+        await assetServer.close()
+      }
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects invalid optional browser HMR channel sessionData', async () => {
+    let caseDir = await makeTmpDir()
+    try {
+      let invalidSessionDataServer = createWatchedTestServer(caseDir, {
+        hmr: () =>
+          ({
+            close() {},
+            onFileEvents: () => () => {},
+            sessionData: { get: () => undefined },
+            updateWatchedFiles() {},
+            url: 'http://127.0.0.1:1234/hmr',
+          }) as unknown as BrowserHmrChannel,
+      })
+      await assert.rejects(
+        () => get(invalidSessionDataServer, '/assets/__remix_hmr/client.js'),
+        /hmr channel sessionData must provide get, set, and delete functions/,
+      )
+      await assert.rejects(
+        () => invalidSessionDataServer.close(),
+        /hmr channel sessionData must provide get, set, and delete functions/,
+      )
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }

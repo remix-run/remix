@@ -30,6 +30,58 @@ describe('installNodeHmrRuntime', () => {
     )
   })
 
+  it('preserves browser HMR session data across closed channels and ignores writes after close', async (t) => {
+    using installed = installIsolatedRuntime({ browserEventUrl: 'http://127.0.0.1:1234/hmr' })
+    let sentMessages = mockProcessSend(t)
+    let first = await installed.runtime.createBrowserHmrChannel()
+
+    assert.equal(first.sessionData?.get('remix/assets@1:/assets'), undefined)
+
+    let data = { styles: ['/app/styles.css'] }
+    first.sessionData?.set('remix/assets@1:/assets', data)
+    data.styles.push('/app/mutated.css')
+    assert.deepEqual(first.sessionData?.get('remix/assets@1:/assets'), {
+      styles: ['/app/styles.css'],
+    })
+
+    first.close()
+    first.sessionData?.set('remix/assets@1:/assets', { styles: ['/app/ignored.css'] })
+    first.sessionData?.delete('remix/assets@1:/assets')
+
+    let second = await installed.runtime.createBrowserHmrChannel()
+    try {
+      assert.deepEqual(second.sessionData?.get('remix/assets@1:/assets'), {
+        styles: ['/app/styles.css'],
+      })
+
+      second.sessionData?.delete('remix/assets@1:/assets')
+      assert.equal(second.sessionData?.get('remix/assets@1:/assets'), undefined)
+    } finally {
+      second.close()
+    }
+
+    assert.deepEqual(
+      sentMessages.filter(
+        (message) =>
+          typeof message === 'object' &&
+          message !== null &&
+          'type' in message &&
+          message.type === 'node-hmr:child:browser-hmr-session-data-updated',
+      ),
+      [
+        {
+          key: 'remix/assets@1:/assets',
+          type: 'node-hmr:child:browser-hmr-session-data-updated',
+          value: { styles: ['/app/styles.css'] },
+        },
+        {
+          key: 'remix/assets@1:/assets',
+          type: 'node-hmr:child:browser-hmr-session-data-updated',
+        },
+      ],
+    )
+  })
+
   it('preserves data for repeated hot contexts with the same URL', () => {
     using installed = installIsolatedRuntime()
     let first = installed.runtime.createHotContext('file:///app/server.ts')

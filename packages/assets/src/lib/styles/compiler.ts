@@ -67,6 +67,7 @@ type StyleCompilerOptions = {
   isAllowed(absolutePath: string): boolean
   isServedFilePath(filePath: string): boolean
   minify: boolean
+  onRootAccessed?: (identityPath: string) => void
   onWatchDirectoriesChange?: (delta: { add: string[]; remove: string[] }) => void
   onWatchFilesChange?: (delta: { add: string[]; remove: string[] }) => void
   rootDir: string
@@ -80,8 +81,10 @@ type StyleCompilerOptions = {
 
 type StyleCompiler = {
   getHref(filePath: string): Promise<string>
+  getImporters(identityPath: string): ReadonlySet<string>
   getPreloadLayers(filePath: string | readonly string[]): Promise<string[][]>
   getStyle(filePath: string, options: StyleGetOptions): Promise<StyleGetResult>
+  warmStyle(filePath: string): Promise<string>
   classifyHmrFileEvent(
     filePath: string,
     event: 'add' | 'change' | 'unlink',
@@ -141,8 +144,12 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
         resolveInputFilePath(resolvedOptions.rootDir, filePath),
         resolveArgs,
       )
-      let graph = await resolveStyleGraph(resolvedStyle.identityPath)
-      return getServedUrlFromGraph(resolvedStyle.identityPath, graph)
+      try {
+        let graph = await resolveStyleGraph(resolvedStyle.identityPath)
+        return getServedUrlFromGraph(resolvedStyle.identityPath, graph)
+      } finally {
+        resolvedOptions.onRootAccessed?.(resolvedStyle.identityPath)
+      }
     },
 
     async getPreloadLayers(filePath) {
@@ -160,32 +167,38 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
         resolvedEntries.push(resolvedStyle.identityPath)
       }
 
-      let visited = new Set(resolvedEntries)
-      let queue = [...resolvedEntries]
-      let layers: string[][] = []
-      let graph = await resolveStyleGraph(resolvedEntries)
+      try {
+        let visited = new Set(resolvedEntries)
+        let queue = [...resolvedEntries]
+        let layers: string[][] = []
+        let graph = await resolveStyleGraph(resolvedEntries)
 
-      while (queue.length > 0) {
-        let frontier = queue
-        queue = []
+        while (queue.length > 0) {
+          let frontier = queue
+          queue = []
 
-        for (let identityPath of frontier) {
-          let graphEntry = graph.get(identityPath)
-          if (!graphEntry) throw new Error(`Missing resolved style ${identityPath}`)
-          for (let dep of graphEntry.resolvedStyle.deps) {
-            if (visited.has(dep)) continue
-            visited.add(dep)
-            queue.push(dep)
+          for (let identityPath of frontier) {
+            let graphEntry = graph.get(identityPath)
+            if (!graphEntry) throw new Error(`Missing resolved style ${identityPath}`)
+            for (let dep of graphEntry.resolvedStyle.deps) {
+              if (visited.has(dep)) continue
+              visited.add(dep)
+              queue.push(dep)
+            }
           }
+
+          let layer = await mapWithConcurrency(frontier, preloadConcurrency, (identityPath) =>
+            getServedUrlFromGraph(identityPath, graph),
+          )
+          layers.push(layer)
         }
 
-        let layer = await mapWithConcurrency(frontier, preloadConcurrency, (identityPath) =>
-          getServedUrlFromGraph(identityPath, graph),
-        )
-        layers.push(layer)
+        return layers
+      } finally {
+        for (let identityPath of resolvedEntries) {
+          resolvedOptions.onRootAccessed?.(identityPath)
+        }
       }
-
-      return layers
     },
 
     async getStyle(filePath, getOptions) {
@@ -193,29 +206,45 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
         resolveInputFilePath(resolvedOptions.rootDir, filePath),
         resolveArgs,
       )
-      let record = styleStore.get(resolvedStyle.identityPath)
-      let fresh = getFreshEmittedStyle(record)
-      if (fresh) {
-        let notModified = getNotModifiedResult(
-          getEmittedAssetForRequest(fresh, getOptions.isSourceMapRequest),
-          getOptions,
-        )
-        if (notModified) return notModified
-      }
+      try {
+        let record = styleStore.get(resolvedStyle.identityPath)
+        let fresh = getFreshEmittedStyle(record)
+        if (fresh) {
+          let notModified = getNotModifiedResult(
+            getEmittedAssetForRequest(fresh, getOptions.isSourceMapRequest),
+            getOptions,
+          )
+          if (notModified) return notModified
+        }
 
-      let emitted = await getOrCreateEmittedStyle(record)
-      return {
-        style: toStyleCompileResult(emitted),
-        type: 'style',
+        let emitted = await getOrCreateEmittedStyle(record)
+        return {
+          style: toStyleCompileResult(emitted),
+          type: 'style',
+        }
+      } finally {
+        resolvedOptions.onRootAccessed?.(resolvedStyle.identityPath)
       }
+    },
+
+    getImporters(identityPath) {
+      return styleStore.getImporters(identityPath)
+    },
+
+    async warmStyle(filePath) {
+      let resolvedStyle = resolveServedStyleOrThrow(
+        resolveInputFilePath(resolvedOptions.rootDir, filePath),
+        resolveArgs,
+      )
+      await resolveStyleGraph(resolvedStyle.identityPath)
+      return resolvedStyle.identityPath
     },
 
     async classifyHmrFileEvent(filePath, event) {
       let normalizedFilePath = normalizeFilePath(filePath)
       if (isWatchIgnored(normalizedFilePath)) return []
       let timestamp = Date.now()
-      let updatePathnames =
-        event === 'change' ? getHmrUpdatePathnames(normalizedFilePath, timestamp) : []
+      let updatePathnames = getHmrUpdatePathnames(normalizedFilePath, event, timestamp)
 
       if (event !== 'change') {
         realPathCache.clear()
@@ -464,34 +493,51 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
     for (let identityPath of rootPaths) visit(identityPath)
   }
 
-  function getHmrUpdatePathnames(identityPath: string, timestamp: number): string[] {
-    let resolvedStyles = findHmrUpdateStyles(identityPath, new Set())
+  function getHmrUpdatePathnames(
+    filePath: string,
+    event: 'add' | 'change' | 'unlink',
+    timestamp: number,
+  ): string[] {
+    if (event === 'unlink' || !isStyleFilePath(filePath)) return []
+
+    let updateIdentityPaths = new Set<string>()
+
+    function visit(identityPath: string): void {
+      if (updateIdentityPaths.has(identityPath)) return
+      updateIdentityPaths.add(identityPath)
+      for (let importerPath of styleStore.getImporters(identityPath)) {
+        visit(importerPath)
+      }
+    }
+
+    if (styleStore.getLastResolved(filePath) || styleStore.getImporters(filePath).size > 0) {
+      visit(filePath)
+    }
+    for (let trackedIdentityPath of styleStore.getTrackedIdentityPaths(filePath)) {
+      visit(trackedIdentityPath)
+    }
+
     // Mark update timestamps before invalidating so re-emitted importer stylesheets
     // can rewrite imports to the changed dependency with this HMR timestamp.
-    for (let resolvedStyle of resolvedStyles) {
-      styleStore.setHmrUpdateTimestamp(resolvedStyle.identityPath, timestamp)
+    for (let identityPath of updateIdentityPaths) {
+      styleStore.setHmrUpdateTimestamp(identityPath, timestamp)
     }
 
-    return dedupeHmrUpdatePathnames(
-      resolvedStyles
-        .filter((resolvedStyle) => styleStore.getImporters(resolvedStyle.identityPath).size === 0)
-        .map((resolvedStyle) => resolvedStyle.stableUrlPathname),
-    )
+    let pathnames: string[] = []
+    for (let identityPath of updateIdentityPaths) {
+      if (styleStore.getImporters(identityPath).size > 0) continue
+      let pathname =
+        styleStore.getLastResolved(identityPath)?.stableUrlPathname ??
+        getTrackedStylePathname(identityPath)
+      if (pathname) pathnames.push(pathname)
+    }
+
+    return dedupeHmrUpdatePathnames(pathnames)
   }
 
-  function findHmrUpdateStyles(identityPath: string, traversed: Set<string>): ResolvedStyle[] {
-    if (traversed.has(identityPath)) return []
-    traversed.add(identityPath)
-
-    let resolvedStyle = styleStore.getLastResolved(identityPath)
-    if (!resolvedStyle) return []
-
-    let resolvedStyles = [resolvedStyle]
-    for (let importerPath of styleStore.getImporters(identityPath)) {
-      resolvedStyles.push(...findHmrUpdateStyles(importerPath, traversed))
-    }
-
-    return resolvedStyles
+  function getTrackedStylePathname(identityPath: string): string | null {
+    if (!isStyleFilePath(identityPath) || !resolvedOptions.isAllowed(identityPath)) return null
+    return resolvedOptions.routes.toUrlPathname(identityPath)
   }
 
   function hasHmrTimestampedDependency(resolvedStyle: ResolvedStyle | undefined): boolean {
