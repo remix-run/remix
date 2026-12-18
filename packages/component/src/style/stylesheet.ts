@@ -57,7 +57,69 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
   })
 }
 
-let parserSheet: CSSStyleSheet | undefined
+// Matches comments, strings, unquoted url(...) values, escapes, and top-level rule delimiters so
+// raw CSS can be split without round-tripping through CSSRule.cssText (which serializes shorthand
+// var() longhands that are partially overridden as empty values).
+const CSS_TOKEN =
+  /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?<![-\w])url\(\s*(?!['"])(?:\\[\s\S]|[^)\\])*\)|\\[\s\S]|[{};]/gi
+
+function splitCssRules(css: string): string[] {
+  let rules: string[] = []
+  let start = 0
+  let depth = 0
+  let match: RegExpExecArray | null
+  CSS_TOKEN.lastIndex = 0
+
+  while ((match = CSS_TOKEN.exec(css)) !== null) {
+    let token = match[0]
+    if (token === '{') {
+      depth++
+    } else if (token === '}') {
+      if (depth > 0 && --depth === 0) {
+        let rule = css.slice(start, CSS_TOKEN.lastIndex).trim()
+        if (rule) rules.push(rule)
+        start = CSS_TOKEN.lastIndex
+      }
+    } else if (token === ';' && depth === 0) {
+      let rule = css.slice(start, CSS_TOKEN.lastIndex).trim()
+      if (rule) rules.push(rule)
+      start = CSS_TOKEN.lastIndex
+    } else if (depth === 0 && token.startsWith('/*') && !css.slice(start, match.index).trim()) {
+      start = CSS_TOKEN.lastIndex
+    }
+  }
+
+  let tail = css.slice(start).trim()
+  if (tail) rules.push(tail)
+  return rules
+}
+
+function unwrapLayerBody(css: string): string | undefined {
+  let bodyStart = -1
+  let bodyEnd = -1
+  let depth = 0
+  let match: RegExpExecArray | null
+  CSS_TOKEN.lastIndex = 0
+
+  while ((match = CSS_TOKEN.exec(css)) !== null) {
+    let token = match[0]
+    if (token === '{') {
+      if (depth === 0) {
+        if (bodyStart !== -1) return undefined
+        bodyStart = CSS_TOKEN.lastIndex
+      }
+      depth++
+    } else if (token === '}') {
+      if (depth === 0) return undefined
+      if (--depth === 0) bodyEnd = match.index
+    } else if (token === ';' && depth === 0) {
+      return undefined
+    }
+  }
+
+  if (depth !== 0 || bodyStart === -1 || bodyEnd === -1) return undefined
+  return css.slice(bodyStart, bodyEnd)
+}
 
 export function createStyleManager(): StyleManager {
   let stylesheet: CSSStyleSheet | null = null
@@ -97,14 +159,31 @@ export function createStyleManager(): StyleManager {
     layerBlock = null
   }
 
-  function insertRulesIntoLayer(className: string, rules: CSSRuleList, count: number) {
+  function insertLayerCss(className: string, css: string, count: number) {
     let layer = getLayerBlock()
     let start = layer.cssRules.length
+    try {
+      layer.insertRule(css, start)
+      ruleMap.set(className, { count, start, length: 1, inLayer: true })
+      return
+    } catch {
+      // Fall through to split multi-rule blocks and preserve block-level error recovery for
+      // unrecognized sibling at-rules (e.g. @starting-style or vendor @keyframes).
+    }
+
+    let rules = splitCssRules(css)
     let inserted = 0
     try {
       for (let i = 0; i < rules.length; i++) {
-        layer.insertRule(rules[i].cssText, start + inserted)
-        inserted++
+        try {
+          layer.insertRule(rules[i], start + inserted)
+          inserted++
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'SyntaxError') {
+            continue
+          }
+          throw error
+        }
       }
     } catch (error) {
       for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
@@ -142,17 +221,15 @@ export function createStyleManager(): StyleManager {
       try {
         let parsedRules = styleEl.sheet.cssRules
         let singleRule = parsedRules.length === 1 ? parsedRules[0] : undefined
-        if (
+        let layerBody =
           singleRule &&
           'cssRules' in singleRule &&
           'name' in singleRule &&
           (singleRule as { name: unknown }).name === REMIX_UI_STYLE_LAYER
-        ) {
-          insertRulesIntoLayer(
-            selector,
-            (singleRule as unknown as CSSGroupingRule).cssRules,
-            Infinity,
-          )
+            ? unwrapLayerBody(css)
+            : undefined
+        if (layerBody !== undefined) {
+          insertLayerCss(selector, layerBody, Infinity)
         } else {
           addSheetRule(selector, css, Infinity)
         }
@@ -179,18 +256,7 @@ export function createStyleManager(): StyleManager {
       if (entry.count === 0) pendingRemovals.delete(className)
       entry.count++
     } else {
-      let layer = getLayerBlock()
-      let start = layer.cssRules.length
-      try {
-        layer.insertRule(rule, start)
-        ruleMap.set(className, { count: 1, start, length: 1, inLayer: true })
-      } catch {
-        // Fall back to an unadopted stylesheet so the browser's CSS parser splits multi-rule
-        // blocks and preserves block-level error recovery for unrecognized at-rules.
-        let scratch = (parserSheet ??= new CSSStyleSheet())
-        scratch.replaceSync(rule)
-        insertRulesIntoLayer(className, scratch.cssRules, 1)
-      }
+      insertLayerCss(className, rule, 1)
     }
   }
 

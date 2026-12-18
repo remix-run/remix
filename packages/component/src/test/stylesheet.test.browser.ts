@@ -618,4 +618,83 @@ describe('createStyleManager', () => {
 
     mgr.dispose()
   })
+
+  it('preserves shorthand var() longhands when adopting server styles and inserting multi-rule blocks', () => {
+    let host = document.createElement('div')
+    host.style.setProperty('--pad', '52px')
+    host.style.setProperty('--pad-start', '36px')
+
+    // Browser CSSOM serializes pending-substitution longhands from a shorthand var() as empty
+    // strings once another longhand overrides part of the shorthand. Adopting or splitting rules
+    // via CSSRule.cssText drops the untouched sides (padding-right and padding-bottom here).
+    let serverStyle = document.createElement('style')
+    serverStyle.setAttribute('data-rmx-style', 'rmxc-var-shorthand-ssr')
+    serverStyle.textContent = `
+      @layer rmx {
+        .rmxc-var-shorthand-ssr {
+          padding: 24px;
+        }
+        @media all {
+          .rmxc-var-shorthand-ssr {
+            padding: var(--pad);
+            padding-top: 44px;
+            padding-left: var(--pad-start);
+          }
+        }
+      }
+    `
+
+    let ssrEl = document.createElement('div')
+    ssrEl.className = 'rmxc-var-shorthand-ssr'
+    let clientEl = document.createElement('div')
+    clientEl.className = 'rmxc-var-shorthand-client'
+    host.append(serverStyle, ssrEl, clientEl)
+    document.body.append(host)
+
+    let before = getComputedStyle(ssrEl)
+    expect([
+      before.paddingTop,
+      before.paddingRight,
+      before.paddingBottom,
+      before.paddingLeft,
+    ]).toEqual(['44px', '52px', '52px', '36px'])
+
+    let mgr = createStyleManager()
+    mgr.adoptServerStyles([host])
+
+    let after = getComputedStyle(ssrEl)
+    expect([after.paddingTop, after.paddingRight, after.paddingBottom, after.paddingLeft]).toEqual([
+      '44px',
+      '52px',
+      '52px',
+      '36px',
+    ])
+
+    mgr.insert(
+      'rmxc-var-shorthand-client',
+      `
+        .rmxc-var-shorthand-client {
+          padding: 24px;
+        }
+        @media all {
+          .rmxc-var-shorthand-client {
+            padding: var(--pad);
+            padding-top: 44px;
+            padding-left: var(--pad-start);
+          }
+        }
+      `,
+    )
+
+    let clientStyle = getComputedStyle(clientEl)
+    expect([
+      clientStyle.paddingTop,
+      clientStyle.paddingRight,
+      clientStyle.paddingBottom,
+      clientStyle.paddingLeft,
+    ]).toEqual(['44px', '52px', '52px', '36px'])
+
+    host.remove()
+    mgr.dispose()
+  })
 })
