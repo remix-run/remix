@@ -3459,12 +3459,22 @@ export function patchHostProps(
       if (name === 'children' || name === 'class' || name === 'mix') continue
       let value = next[name]
       if (value != null || isSkippedHostProp(name, select)) continue
+      let prev = curr[name]
+      if (
+        prev == null &&
+        (prev !== undefined ||
+          value !== null ||
+          (name !== 'value' && name !== 'checked') ||
+          select !== null)
+      ) {
+        continue
+      }
       let attr = resolveHostAttr(name, isSvg)
       if (attr !== null) {
         if (!isSvg && isDirectHtmlStringAttr(attr)) {
           dom.removeAttribute(attr)
         } else {
-          patchHostProp(dom, name, attr, value, curr[name], isSvg, select, false, localTag)
+          patchHostProp(dom, name, attr, value, prev, isSvg, select, false, localTag)
         }
       }
     }

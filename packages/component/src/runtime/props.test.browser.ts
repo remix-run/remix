@@ -1,6 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import {
+  createRoot,
   isAllowedHostPropName,
   normalizeAttributeName,
   normalizeCssValue,
@@ -8,6 +9,8 @@ import {
   sanitizeUrlAttribute,
   serializeStyleObject,
 } from './vdom.ts'
+import type { Handle } from './component.ts'
+import { createElement } from './create-element.ts'
 import { unsafeHTML } from './vnode.ts'
 
 describe('isAllowedHostPropName', () => {
@@ -206,5 +209,123 @@ describe('patchHostProps direct HTML string attribute fast path', () => {
     form.setAttribute('id', 'stale-form')
     patchHostProps({}, { id: 'hydrated-form' }, form, false, true)
     expect(form.getAttribute('id')).toBe('hydrated-form')
+  })
+
+  it('keeps externally set attributes when a prop stays undefined or null across updates', () => {
+    let div = document.createElement('div')
+    div.setAttribute('data-x', 'browser-owned')
+    div.setAttribute('aria-label', 'custom')
+    div.setAttribute('title', 'tooltip')
+    div.setAttribute('style', 'color: red;')
+
+    patchHostProps(
+      { 'data-x': undefined, 'aria-label': null, title: undefined, style: null },
+      { 'data-x': undefined, 'aria-label': null, title: undefined, style: null },
+      div,
+    )
+    expect(div.getAttribute('data-x')).toBe('browser-owned')
+    expect(div.getAttribute('aria-label')).toBe('custom')
+    expect(div.getAttribute('title')).toBe('tooltip')
+    expect(div.getAttribute('style')).toBe('color: red;')
+
+    // Transitioning between nullish values or omitting a previously nullish prop also leaves DOM untouched.
+    patchHostProps(
+      { 'data-x': undefined, 'aria-label': null, title: null },
+      { 'data-x': null, 'aria-label': undefined },
+      div,
+    )
+    expect(div.getAttribute('data-x')).toBe('browser-owned')
+    expect(div.getAttribute('aria-label')).toBe('custom')
+    expect(div.getAttribute('title')).toBe('tooltip')
+
+    let button = document.createElement('button')
+    button.disabled = true
+    patchHostProps({ disabled: undefined }, { disabled: undefined }, button)
+    expect(button.disabled).toBe(true)
+
+    let svgUse = document.createElementNS('http://www.w3.org/2000/svg', 'use')
+    svgUse.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#icon')
+    patchHostProps({ 'xlink:href': undefined }, { 'xlink:href': undefined }, svgUse, true)
+    expect(svgUse.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe('#icon')
+  })
+
+  it('still removes attributes when a defined prop transitions to undefined, null, or omitted', () => {
+    let div = document.createElement('div')
+    patchHostProps({}, { 'data-a': '1', 'data-b': '2', 'data-c': '3', title: 'hi' }, div)
+    expect(div.getAttribute('data-a')).toBe('1')
+    expect(div.getAttribute('data-b')).toBe('2')
+    expect(div.getAttribute('data-c')).toBe('3')
+    expect(div.getAttribute('title')).toBe('hi')
+
+    patchHostProps(
+      { 'data-a': '1', 'data-b': '2', 'data-c': '3', title: 'hi' },
+      { 'data-a': undefined, 'data-b': null, title: undefined },
+      div,
+    )
+    expect(div.hasAttribute('data-a')).toBe(false)
+    expect(div.hasAttribute('data-b')).toBe(false)
+    expect(div.hasAttribute('data-c')).toBe(false)
+    expect(div.hasAttribute('title')).toBe(false)
+  })
+
+  it('keeps an externally set attribute across component re-renders when prop stays undefined or null', (t) => {
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    t.after(() => root.dispose())
+
+    let propValue: string | null | undefined = undefined
+    let update = () => {}
+
+    function Box(handle: Handle) {
+      update = () => {
+        void handle.update()
+      }
+      return () => createElement('div', { id: 'box', 'data-x': propValue })
+    }
+
+    root.render(createElement(Box, {}))
+    root.flush()
+
+    let box = container.querySelector('#box')!
+    box.setAttribute('data-x', 'set by browser code')
+
+    update()
+    root.flush()
+    expect(box.getAttribute('data-x')).toBe('set by browser code')
+
+    propValue = null
+    update()
+    root.flush()
+    expect(box.getAttribute('data-x')).toBe('set by browser code')
+
+    // Once the component sets a value and later clears it, the attribute is removed.
+    propValue = 'rendered'
+    update()
+    root.flush()
+    expect(box.getAttribute('data-x')).toBe('rendered')
+
+    propValue = undefined
+    update()
+    root.flush()
+    expect(box.hasAttribute('data-x')).toBe(false)
+  })
+
+  it('keeps input value/checked on repeated null while still clearing on undefined -> null', () => {
+    let input = document.createElement('input')
+    input.value = 'typed'
+    patchHostProps({ value: null }, { value: null }, input)
+    expect(input.value).toBe('typed')
+
+    patchHostProps({ value: undefined }, { value: null }, input)
+    expect(input.value).toBe('')
+
+    let checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    checkbox.checked = true
+    patchHostProps({ checked: null }, { checked: null }, checkbox)
+    expect(checkbox.checked).toBe(true)
+
+    patchHostProps({ checked: undefined }, { checked: null }, checkbox)
+    expect(checkbox.checked).toBe(false)
   })
 })
