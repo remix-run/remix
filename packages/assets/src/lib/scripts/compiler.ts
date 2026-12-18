@@ -108,9 +108,14 @@ type ScriptCompiler = {
   getImportMap(filePath: string | readonly string[]): Promise<ScriptImportMap>
   getHref(filePath: string): Promise<string>
   getImporters(identityPath: string): ReadonlySet<string>
+  getRootTrackedFiles(rootIdentityPath: string): string[]
   warmScript(filePath: string): Promise<string>
   resolveSpecifierFromRoot(specifier: string): Promise<ResolvedScriptSpecifier>
-  classifyHmrFileEvent(filePath: string, event: ModuleWatchEvent): Promise<ScriptHmrUpdate[]>
+  classifyHmrFileEvent(
+    filePath: string,
+    event: ModuleWatchEvent,
+    options?: { hasSessionScripts?: boolean },
+  ): Promise<ScriptHmrUpdate[]>
   invalidateFileEvent(filePath: string, event: ModuleWatchEvent): void
 }
 
@@ -322,6 +327,27 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       return scriptStore.getImporters(identityPath)
     },
 
+    getRootTrackedFiles(rootIdentityPath) {
+      let trackedFiles = new Set<string>([rootIdentityPath])
+      let visited = new Set<string>()
+      let queue = [rootIdentityPath]
+
+      while (queue.length > 0) {
+        let identityPath = queue.pop()
+        if (!identityPath || visited.has(identityPath)) continue
+        visited.add(identityPath)
+        let record = scriptStore.get(identityPath)
+        for (let trackedFile of record.trackedFiles) {
+          trackedFiles.add(trackedFile)
+        }
+        for (let depPath of record.links.dependencies) {
+          if (!visited.has(depPath)) queue.push(depPath)
+        }
+      }
+
+      return [...trackedFiles]
+    },
+
     async warmScript(filePath) {
       let resolvedModule = resolveServedScriptOrThrow(
         resolveInputFilePath(resolvedOptions.rootDir, filePath),
@@ -350,7 +376,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       }
     },
 
-    async classifyHmrFileEvent(filePath, event) {
+    async classifyHmrFileEvent(filePath, event, classifyOptions) {
       let normalizedFilePath = normalizeFilePath(filePath)
       if (isWatchIgnored(normalizedFilePath)) return []
 
@@ -363,7 +389,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
 
       invalidateScriptFileEvent(normalizedFilePath, event)
 
-      if (resolutionMetadataChanged && hasResolvedScripts) {
+      if (resolutionMetadataChanged && (hasResolvedScripts || classifyOptions?.hasSessionScripts)) {
         return [
           {
             accepted: false,

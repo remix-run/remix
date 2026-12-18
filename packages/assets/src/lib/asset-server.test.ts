@@ -6768,29 +6768,48 @@ describe('asset-server', () => {
       let realCyclicEntryPath = getBrowserHmrWatchedFilePath(cyclicEntryPath)
       let realCyclicHelperPath = getBrowserHmrWatchedFilePath(cyclicHelperPath)
 
-      let restoredBeforeRestart = sessionData.get('remix/assets@1:/assets') as {
-        scripts: string[]
-        styles: string[]
-        watchedFiles: string[]
+      let readSessionRoots = () => {
+        let value = sessionData.get('remix/assets@1:/assets') as {
+          files: string[]
+          scripts: Array<[number, number[]]>
+          styles: Array<[number, number[]]>
+        }
+        return {
+          files: value.files,
+          scripts: value.scripts.map(([rootIndex]) => value.files[rootIndex]),
+          styles: value.styles.map(([rootIndex]) => value.files[rootIndex]),
+        }
       }
+
+      let restoredBeforeRestart = readSessionRoots()
       assert.deepEqual(restoredBeforeRestart.scripts, [realEntryPath, realCyclicEntryPath])
       assert.deepEqual(restoredBeforeRestart.styles, [realStylesPath, realDeletedStylePath])
-      assert.equal(restoredBeforeRestart.watchedFiles.includes(realThemePath), true)
-      assert.equal(restoredBeforeRestart.watchedFiles.includes(realDepPath), true)
-      assert.equal(restoredBeforeRestart.watchedFiles.includes(realCyclicHelperPath), true)
+      assert.equal(restoredBeforeRestart.files.includes(realThemePath), true)
+      assert.equal(restoredBeforeRestart.files.includes(realDepPath), true)
+      assert.equal(restoredBeforeRestart.files.includes(realCyclicHelperPath), true)
 
       await fs.rm(deletedStylePath)
 
+      let loadedScriptsOnSecondServer = new Set<string>()
       let second = createStatefulChannel()
       let secondServer = createWatchedTestServer(caseDir, {
         hmr: () => second.channel,
+        scripts: {
+          loaders: [
+            (url, context, nextLoad) => {
+              loadedScriptsOnSecondServer.add(url)
+              return nextLoad(url, context)
+            },
+          ],
+        },
       })
 
       try {
         await get(secondServer, '/assets/__remix_hmr/client.js')
-        // Transitive subdirectory dependencies must already be watched before rehydration finishes.
+        // Transitive subdirectory dependencies must already be watched without compiling upfront.
         assert.equal(second.watchedFiles.has(realThemePath), true)
         assert.equal(second.watchedFiles.has(realDepPath), true)
+        assert.equal(loadedScriptsOnSecondServer.size, 0)
 
         let handleFileEvents = second.getHandleFileEvents()
         assert.ok(handleFileEvents)
@@ -6803,6 +6822,8 @@ describe('asset-server', () => {
           (styleEvents[0].data['remix/assets@1:/assets'] as { updates: unknown }).updates,
           [{ path: '/assets/app/styles.css', type: 'css' }],
         )
+        // A CSS change must not trigger script rehydration.
+        assert.equal(loadedScriptsOnSecondServer.size, 0)
 
         await write(caseDir, 'app/dep.ts', 'export const label = "after"\n')
         let scriptEvents = await handleFileEvents([{ event: 'change', filePath: realDepPath }])
@@ -6819,15 +6840,22 @@ describe('asset-server', () => {
             },
           ],
         )
+        // Only the affected entry.ts graph should have warmed, not unrelated cyclic-entry.ts.
+        assert.equal(
+          [...loadedScriptsOnSecondServer].some((url) => url.endsWith('/cyclic-entry.ts')),
+          false,
+        )
 
-        let storedAfterRestart = sessionData.get('remix/assets@1:/assets') as {
-          scripts: string[]
-          styles: string[]
-          watchedFiles: string[]
-        }
+        // Touching a root deleted before restart prunes it and stops watching it.
+        let deletedEvents = await handleFileEvents([
+          { event: 'change', filePath: realDeletedStylePath },
+        ])
+        assert.deepEqual(deletedEvents, [])
+
+        let storedAfterRestart = readSessionRoots()
         assert.deepEqual(storedAfterRestart.scripts, [realEntryPath, realCyclicEntryPath])
         assert.deepEqual(storedAfterRestart.styles, [realStylesPath])
-        assert.equal(storedAfterRestart.watchedFiles.includes(realDeletedStylePath), false)
+        assert.equal(storedAfterRestart.files.includes(realDeletedStylePath), false)
         assert.equal(second.watchedFiles.has(realDeletedStylePath), false)
         assert.equal(second.watchedFiles.has(realStylesPath), true)
         assert.equal(second.watchedFiles.has(realThemePath), true)
@@ -6838,10 +6866,7 @@ describe('asset-server', () => {
 
         await fs.rm(stylesPath)
         await handleFileEvents([{ event: 'unlink', filePath: realStylesPath }])
-        let storedAfterUnlink = sessionData.get('remix/assets@1:/assets') as {
-          scripts: string[]
-          styles: string[]
-        }
+        let storedAfterUnlink = readSessionRoots()
         assert.deepEqual(storedAfterUnlink.scripts, [realEntryPath, realCyclicEntryPath])
         assert.deepEqual(storedAfterUnlink.styles, [])
       } finally {

@@ -83,6 +83,7 @@ type StyleCompiler = {
   getHref(filePath: string): Promise<string>
   getImporters(identityPath: string): ReadonlySet<string>
   getPreloadLayers(filePath: string | readonly string[]): Promise<string[][]>
+  getRootTrackedFiles(rootIdentityPath: string): string[]
   getStyle(filePath: string, options: StyleGetOptions): Promise<StyleGetResult>
   warmStyle(filePath: string): Promise<string>
   classifyHmrFileEvent(
@@ -229,6 +230,27 @@ export function createStyleCompiler(options: StyleCompilerOptions): StyleCompile
 
     getImporters(identityPath) {
       return styleStore.getImporters(identityPath)
+    },
+
+    getRootTrackedFiles(rootIdentityPath) {
+      let trackedFiles = new Set<string>([rootIdentityPath])
+      let visited = new Set<string>()
+      let queue = [rootIdentityPath]
+
+      while (queue.length > 0) {
+        let identityPath = queue.pop()
+        if (!identityPath || visited.has(identityPath)) continue
+        visited.add(identityPath)
+        let record = styleStore.get(identityPath)
+        for (let trackedFile of record.trackedFiles) {
+          trackedFiles.add(trackedFile)
+        }
+        for (let depPath of record.links.dependencies) {
+          if (!visited.has(depPath)) queue.push(depPath)
+        }
+      }
+
+      return [...trackedFiles]
     },
 
     async warmStyle(filePath) {
