@@ -2,6 +2,14 @@
 
 This is the changelog for [`spa`](https://github.com/remix-run/remix/tree/main/packages/spa). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.6
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`component@1.5.1`](https://github.com/remix-run/remix/releases/tag/component@1.5.1)
+  - [`render-middleware@1.1.4`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.4)
+
 ## v1.0.5
 
 ### Patch Changes

@@ -1,1 +1,0 @@
-Lazily initialize the shared aborted `AbortSignal` in `vdom` so importing `@remix-run/component` in runtimes that disallow `AbortSignal.abort()` in module global scope (such as Cloudflare Workers / `workerd` and Shopify Oxygen) no longer fails startup.

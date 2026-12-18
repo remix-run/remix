@@ -2,6 +2,12 @@
 
 This is the changelog for [`auth`](https://github.com/remix-run/remix/tree/main/packages/auth). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Use a constant-time string comparison when verifying the OAuth callback `state` parameter in `finishExternalAuth()`. ([#12576](https://github.com/remix-run/remix/pull/12576))
+
 ## v1.0.4
 
 ### Patch Changes
