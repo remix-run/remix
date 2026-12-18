@@ -65,7 +65,7 @@ jobs:
         run: |
           for i in 1 2 3 4; do
             echo "=== Full suite iteration $i ==="
-            pnpm --filter record-store-demo run test -- --type browser --type e2e || exit 1
+            pnpm --filter record-store-demo run test --type browser --type e2e || exit 1
           done
 
       - name: Run forms.test.e2e.ts loop (25x)
@@ -74,5 +74,5 @@ jobs:
         run: |
           for i in $(seq 1 25); do
             echo "=== forms.test.e2e.ts iteration $i ==="
-            pnpm --filter record-store-demo run test -- --type e2e app/forms.test.e2e.ts || exit 1
+            pnpm --filter record-store-demo run test --type e2e app/forms.test.e2e.ts || exit 1
           done
