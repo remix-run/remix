@@ -8,9 +8,9 @@ on:
 
 jobs:
   repro_webkit_macos:
-    name: repro (ci-load #${{ matrix.shard }})
+    name: repro (parallel-forms #${{ matrix.shard }})
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -47,13 +47,28 @@ jobs:
         if: steps.cache-browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @remix-run/component exec playwright install webkit
 
-      - name: Run record-store + assets concurrently like CI (3x)
+      - name: Run 4 parallel loops x 12 iterations of forms.test.e2e.ts
         shell: bash
         run: |
-          for i in 1 2 3; do
-            echo "=== CI-load iteration $i ==="
-            pnpm --recursive --no-sort --workspace-concurrency=2 --stream \
-              --filter ./demos/record-store \
-              --filter ./packages/assets \
-              run test --type browser --type e2e || exit 1
+          pids=()
+          for w in 1 2 3 4; do
+            (
+              for i in $(seq 1 12); do
+                echo "[w$w iter $i] starting"
+                if ! pnpm --filter record-store-demo run test --type e2e app/forms.test.e2e.ts > "/tmp/w${w}-i${i}.log" 2>&1; then
+                  echo "=== [w$w iter $i] FAILED ==="
+                  cat "/tmp/w${w}-i${i}.log"
+                  exit 1
+                fi
+                grep "forms.test.e2e.ts" "/tmp/w${w}-i${i}.log" | sed "s/^/[w$w iter $i] /"
+              done
+            ) &
+            pids+=($!)
           done
+          failed=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+          exit "$failed"

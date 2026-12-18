@@ -121,76 +121,32 @@ describe('record store form submissions', () => {
 async function installDiagnostics(page: Page, log: (msg: string) => void): Promise<void> {
   await page.addInitScript(() => {
     let emit = (...args: unknown[]) => console.log('__DIAG__', ...args)
-    if (typeof NavigateEvent !== 'undefined' && NavigateEvent.prototype.intercept) {
-      let origIntercept = NavigateEvent.prototype.intercept
-      NavigateEvent.prototype.intercept = function (options?: NavigationInterceptOptions) {
-        let id = Math.random().toString(36).slice(2, 6)
-        emit(
-          `intercept#${id}`,
-          'type=' + this.navigationType,
-          'dest=' + this.destination.url,
-          'precommit=' + Boolean(options?.precommitHandler),
-          'handler=' + Boolean(options?.handler),
-        )
-        this.signal.addEventListener('abort', () => {
-          emit(`intercept#${id} signal-abort`, String(this.signal.reason))
-        })
-        let wrapped: NavigationInterceptOptions = { ...options }
-        if (options?.precommitHandler) {
-          let origPre = options.precommitHandler
-          wrapped.precommitHandler = (controller) => {
-            emit(`intercept#${id} precommit-start`)
-            try {
-              let result = origPre(controller)
-              emit(`intercept#${id} precommit-end`)
-              return result
-            } catch (err) {
-              emit(`intercept#${id} precommit-err`, String(err))
-              throw err
-            }
-          }
-        }
-        if (options?.handler) {
-          let origHandler = options.handler
-          wrapped.handler = async () => {
-            emit(`intercept#${id} handler-start`)
-            try {
-              let result = await origHandler()
-              emit(`intercept#${id} handler-end`)
-              return result
-            } catch (err) {
-              emit(`intercept#${id} handler-err`, String(err))
-              throw err
-            }
-          }
-        }
-        return origIntercept.call(this, wrapped)
-      }
-    }
     if (window.navigation) {
       window.navigation.addEventListener(
         'navigate',
         (event) => {
           let e = event as NavigateEvent & { sourceElement?: Element | null }
           emit(
-            'nav:capture',
+            'nav:cap',
             e.navigationType,
             new URL(e.destination.url).pathname,
             'src=' + (e.sourceElement?.tagName ?? 'null'),
             'fd=' + Boolean(e.formData),
             'canIntercept=' + e.canIntercept,
-            'cancelable=' + e.cancelable,
             'info=' +
               (typeof e.info === 'object' && e.info
                 ? ((e.info as { type?: string }).type ?? e.info.constructor?.name)
                 : String(e.info)),
           )
+          e.signal.addEventListener('abort', () => {
+            emit('nav:signal-abort', new URL(e.destination.url).pathname, String(e.signal.reason))
+          })
         },
         { capture: true },
       )
       window.navigation.addEventListener('navigate', (event) => {
         emit(
-          'nav:bubble',
+          'nav:bub',
           event.navigationType,
           new URL(event.destination.url).pathname,
           'prevented=' + event.defaultPrevented,
@@ -215,49 +171,6 @@ async function installDiagnostics(page: Page, log: (msg: string) => void): Promi
         emit('navigateerror', event.message, String(event.error))
       })
     }
-    let origFetch = window.fetch.bind(window)
-    window.fetch = async function (input, init) {
-      let url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      let method = init?.method ?? (input instanceof Request ? input.method : 'GET')
-      let id = Math.random().toString(36).slice(2, 6)
-      emit(`fetch#${id} start`, method, url, 'aborted=' + Boolean(init?.signal?.aborted))
-      init?.signal?.addEventListener('abort', () => {
-        emit(`fetch#${id} signal-abort`, String(init?.signal?.reason))
-      })
-      try {
-        let res = await origFetch(input, init)
-        emit(`fetch#${id} res`, res.status, 'redir=' + res.redirected, res.url)
-        return res
-      } catch (err) {
-        emit(`fetch#${id} err`, String(err))
-        throw err
-      }
-    }
-    let origSVT = document.startViewTransition?.bind(document)
-    if (origSVT) {
-      let svtCount = 0
-      document.startViewTransition = function (cb?: ViewTransitionUpdateCallback) {
-        let id = ++svtCount
-        emit(`svt#${id} start`)
-        let vt = origSVT(async () => {
-          emit(`svt#${id} cb-start`)
-          try {
-            return await cb?.()
-          } finally {
-            emit(`svt#${id} cb-end`)
-          }
-        })
-        vt.ready.then(
-          () => emit(`svt#${id} ready`),
-          (err) => emit(`svt#${id} ready-err`, String(err)),
-        )
-        vt.finished.then(
-          () => emit(`svt#${id} finished`),
-          (err) => emit(`svt#${id} finished-err`, String(err)),
-        )
-        return vt
-      }
-    }
     document.addEventListener(
       'submit',
       (event) => {
@@ -268,7 +181,6 @@ async function installDiagnostics(page: Page, log: (msg: string) => void): Promi
           form?.getAttribute('action'),
           'sub=' + (sub?.tagName ?? 'null'),
           'noVal=' + form?.noValidate,
-          'trusted=' + event.isTrusted,
         )
       },
       { capture: true },
@@ -329,6 +241,29 @@ async function installDiagnostics(page: Page, log: (msg: string) => void): Promi
     }
   })
   page.on('pageerror', (err) => log(`PAGEERROR ${err.message}`))
+  page.on('request', (req) => {
+    let url = new URL(req.url())
+    if (
+      req.method() === 'POST' ||
+      url.pathname === '/register' ||
+      url.pathname === '/login' ||
+      url.pathname === '/account'
+    ) {
+      log(`PW req ${req.method()} ${url.pathname} frame=${req.headers()['x-remix-frame'] ?? ''}`)
+    }
+  })
+  page.on('response', (res) => {
+    let req = res.request()
+    let url = new URL(res.url())
+    if (
+      req.method() === 'POST' ||
+      url.pathname === '/register' ||
+      url.pathname === '/login' ||
+      url.pathname === '/account'
+    ) {
+      log(`PW res ${req.method()} ${url.pathname} -> ${res.status()}`)
+    }
+  })
   page.on('framenavigated', (frame) => {
     if (frame === page.mainFrame()) log(`PW framenavigated ${frame.url()}`)
   })
