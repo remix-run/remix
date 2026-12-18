@@ -1435,7 +1435,8 @@ export function createBrowserHmrFetchChannel(
 
 // TODO(next-major): Remove server mode (`createBrowserHmrEventChannel`, `mode: 'server'`, `host`,
 // `port`, and the `'server'`/`'fetch'` shorthands) so fetch mode is the only built-in mode. Make
-// `NodeHmrRunner.fetch` always present (non-optional) and remove the `run()` overload.
+// `NodeHmrRunner.fetch` and `NodeHmrRunner.getBrowserHmrUrl` non-optional (or replace
+// `getBrowserHmrUrl` with `readonly browserHmrUrl?: string`) and remove the `run()` overloads.
 export async function createBrowserHmrEventChannel(
   options: Extract<BrowserHmrChannelOptions, { mode?: 'server' }>,
   getInitialEvent?: () => HmrEventPayload | undefined,

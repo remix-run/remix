@@ -119,6 +119,9 @@ export interface BunHmrRunner {
    * Current server generation, incremented after every accepted hot update or process restart.
    */
   readonly generation: number
+  // TODO(next-major): Once server mode is removed, make `getBrowserHmrUrl` non-optional and
+  // synchronous (or replace it with `readonly browserHmrUrl?: string`) and remove the `run()`
+  // overloads that narrow its return type.
   /**
    * Gets or starts the parent-owned browser HMR channel, including before the child is ready.
    *
@@ -164,6 +167,7 @@ type HmrReadyFetchRetryContext = {
  * Options for {@link createHmrReadyFetch}.
  */
 export interface HmrReadyFetchOptions {
+  // TODO(next-major): Default `errorPage` to `true`.
   /**
    * Returns a 503 error page for document navigations when the child exits unexpectedly,
    * displaying the captured server error when available. Navigations are identified by

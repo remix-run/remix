@@ -102,6 +102,7 @@ export interface BrowserHmrOptions {
    * The module and its dependencies must be allowed and reachable through configured mounts.
    */
   moduleImporter?: string
+  // TODO(next-major): Default `errorOverlay` to `true` when `hmr` is configured.
   /**
    * Displays a dismissible error overlay in the browser when a server crash, client
    * compilation error, or HMR update error occurs. (`false`)
