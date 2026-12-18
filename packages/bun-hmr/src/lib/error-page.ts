@@ -171,7 +171,7 @@ export function createServerExitedResponse(
     .icon {
       display: block;
       width: 44px;
-      height: 52px;
+      height: 44px;
       margin: 0 0 ${hasDetails ? '24px' : '40px'};
       color: var(--text);
     }
@@ -281,9 +281,16 @@ export function createServerExitedResponse(
     }
     .nav-wrapper {
       display: flex;
-      justify-content: flex-end;
+      align-items: center;
+      justify-content: space-between;
       margin-top: ${hasDetails ? '24px' : '51px'};
       padding-bottom: 16px;
+    }
+    .brand {
+      display: block;
+      width: 28px;
+      height: 12px;
+      color: var(--dim);
     }
     button {
       appearance: none;
@@ -348,6 +355,9 @@ export function createServerExitedResponse(
         box-shadow: 0 -12px 24px var(--bg);
         z-index: 2;
       }
+      .nav-wrapper .brand {
+        display: none;
+      }
       button {
         width: 100%;
         padding: 14px 24px;
@@ -364,24 +374,25 @@ export function createServerExitedResponse(
 </head>
 <body>
   <main>
-    <svg class="icon" viewBox="0 0 44 52" fill="none" aria-hidden="true">
-      <path d="M0 0h30l14 14v38H0V0Zm3 3v46h38V17H27V3H3Zm27 0v11h11L30 3Z" fill="currentColor" />
-      <rect x="12" y="21" width="3" height="5" fill="currentColor" />
-      <rect x="29" y="21" width="3" height="5" fill="currentColor" />
-      <path d="M12 37h3v-3h14v3h3v-5h-3v-2H15v2h-3v5Z" fill="currentColor" />
+    <svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" />
+      <path d="M12 7.5v5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+      <circle cx="12" cy="16.5" r="1.15" fill="currentColor" />
     </svg>
     <h1>The development server stopped</h1>
     <p>${recover ? 'This page will reload automatically when the server is ready.' : 'Fix the error, then try your request again.'}</p>
     ${formatted ? '' : '<p>Check your terminal for error details.</p>'}
     <p class="error-code">${escapeHtml(errorCode)}</p>
     ${formatted ? renderErrorCard(formatted) : ''}
-    ${
-      request.method === 'GET'
-        ? `<div class="nav-wrapper">
-      <button type="button" onclick="location.reload()">Reload</button>
-    </div>`
-        : ''
-    }
+    <div class="nav-wrapper">
+      <svg class="brand" viewBox="0 0 37 16" fill="none" aria-hidden="true">
+        <path d="M30.3037 0.0117188L30.3027 0.0126953C34.5368 0.0126953 37.462 1.91275 36.8369 4.25684L36.4131 5.84473C35.7873 8.18872 31.8482 10.0889 27.6143 10.0889H27.1816L36.0752 15.9209H21.7959L14.6064 10.3711C14.3186 10.1865 13.984 10.0889 13.6426 10.0889H1.62402L2.75586 5.84375H23.8076C24.599 5.84375 25.3361 5.48816 25.4531 5.0498C25.57 4.61149 25.0232 4.25586 24.2314 4.25586H3.17969L4.31152 0.0117188H30.3037ZM11.6143 11.5537C12.0129 11.5539 12.3032 11.9335 12.2002 12.3203L11.2402 15.9199H0.0683594L1.23242 11.5537H11.6143Z" fill="currentColor" />
+      </svg>${
+        request.method === 'GET'
+          ? `\n      <button type="button" onclick="location.reload()">Reload</button>`
+          : ''
+      }
+    </div>
   </main>
   ${
     recover

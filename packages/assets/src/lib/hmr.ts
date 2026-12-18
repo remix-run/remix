@@ -1322,15 +1322,14 @@ function createErrorOverlayElement(source, entry) {
     }
     .topbar-title {
       display: flex;
-      align-items: flex-start;
-      gap: 14px;
+      align-items: center;
+      gap: 12px;
       min-width: 0;
     }
     .icon {
       flex: none;
       width: 24px;
-      height: 28px;
-      margin-top: 1px;
+      height: 24px;
       color: var(--text);
     }
     .title {
@@ -1462,6 +1461,22 @@ function createErrorOverlayElement(source, entry) {
       font-size: 12px;
       color: var(--text);
     }
+    .footer-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .footer-sep {
+      width: 1px;
+      height: 12px;
+      background: var(--border);
+    }
+    .brand {
+      display: block;
+      width: 26px;
+      height: 11px;
+      color: var(--dim);
+    }
     kbd {
       display: inline-block;
       padding: 1px 5px;
@@ -1503,20 +1518,16 @@ function createErrorOverlayElement(source, entry) {
 
   let iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   iconSvg.setAttribute('class', 'icon')
-  iconSvg.setAttribute('viewBox', '0 0 44 52')
+  iconSvg.setAttribute('viewBox', '0 0 24 24')
   iconSvg.setAttribute('fill', 'none')
   iconSvg.setAttribute('aria-hidden', 'true')
-  let iconPage = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  iconPage.setAttribute('d', 'M0 0h30l14 14v38H0V0Zm3 3v46h38V17H27V3H3Zm27 0v11h11L30 3Z')
-  iconPage.setAttribute('fill', 'currentColor')
-  let eyeL = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-  eyeL.setAttribute('x', '12'); eyeL.setAttribute('y', '21'); eyeL.setAttribute('width', '3'); eyeL.setAttribute('height', '5'); eyeL.setAttribute('fill', 'currentColor')
-  let eyeR = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-  eyeR.setAttribute('x', '29'); eyeR.setAttribute('y', '21'); eyeR.setAttribute('width', '3'); eyeR.setAttribute('height', '5'); eyeR.setAttribute('fill', 'currentColor')
-  let frown = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  frown.setAttribute('d', 'M12 37h3v-3h14v3h3v-5h-3v-2H15v2h-3v5Z')
-  frown.setAttribute('fill', 'currentColor')
-  iconSvg.append(iconPage, eyeL, eyeR, frown)
+  let iconRing = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+  iconRing.setAttribute('cx', '12'); iconRing.setAttribute('cy', '12'); iconRing.setAttribute('r', '10'); iconRing.setAttribute('stroke', 'currentColor'); iconRing.setAttribute('stroke-width', '1.85')
+  let iconStem = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  iconStem.setAttribute('d', 'M12 7.5v5.5'); iconStem.setAttribute('stroke', 'currentColor'); iconStem.setAttribute('stroke-width', '1.85'); iconStem.setAttribute('stroke-linecap', 'round')
+  let iconDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+  iconDot.setAttribute('cx', '12'); iconDot.setAttribute('cy', '16.5'); iconDot.setAttribute('r', '1.15'); iconDot.setAttribute('fill', 'currentColor')
+  iconSvg.append(iconRing, iconStem, iconDot)
 
   let headingWrap = document.createElement('div')
   let title = document.createElement('h1')
@@ -1617,12 +1628,28 @@ function createErrorOverlayElement(source, entry) {
   let hint = document.createElement('span')
   hint.append('Click outside or press ', Object.assign(document.createElement('kbd'), { textContent: 'Esc' }), ' to dismiss.')
   footer.appendChild(hint)
+  let footerRight = document.createElement('span')
+  footerRight.className = 'footer-right'
   let footerMeta = source === 'server' ? formatServerExitFooter(entry) : null
   if (footerMeta) {
     let code = document.createElement('span')
     code.textContent = footerMeta
-    footer.appendChild(code)
+    let sep = document.createElement('span')
+    sep.className = 'footer-sep'
+    sep.setAttribute('aria-hidden', 'true')
+    footerRight.append(code, sep)
   }
+  let brandSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  brandSvg.setAttribute('class', 'brand')
+  brandSvg.setAttribute('viewBox', '0 0 37 16')
+  brandSvg.setAttribute('fill', 'none')
+  brandSvg.setAttribute('aria-hidden', 'true')
+  let brandPath = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  brandPath.setAttribute('d', 'M30.3037 0.0117188L30.3027 0.0126953C34.5368 0.0126953 37.462 1.91275 36.8369 4.25684L36.4131 5.84473C35.7873 8.18872 31.8482 10.0889 27.6143 10.0889H27.1816L36.0752 15.9209H21.7959L14.6064 10.3711C14.3186 10.1865 13.984 10.0889 13.6426 10.0889H1.62402L2.75586 5.84375H23.8076C24.599 5.84375 25.3361 5.48816 25.4531 5.0498C25.57 4.61149 25.0232 4.25586 24.2314 4.25586H3.17969L4.31152 0.0117188H30.3037ZM11.6143 11.5537C12.0129 11.5539 12.3032 11.9335 12.2002 12.3203L11.2402 15.9199H0.0683594L1.23242 11.5537H11.6143Z')
+  brandPath.setAttribute('fill', 'currentColor')
+  brandSvg.appendChild(brandPath)
+  footerRight.appendChild(brandSvg)
+  footer.appendChild(footerRight)
 
   dialog.append(topbar, body, footer)
   backdrop.appendChild(dialog)
