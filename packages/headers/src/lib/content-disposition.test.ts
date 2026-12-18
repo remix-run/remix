@@ -156,6 +156,21 @@ describe('ContentDisposition', () => {
     assert.equal(header.filename, 'example.txt')
   })
 
+  it('matches attribute names case-insensitively', () => {
+    let header = new ContentDisposition(
+      'form-data; Name="field1"; FILENAME="example.txt"; Filename*=UTF-8\'\'example%20file.txt',
+    )
+    assert.equal(header.type, 'form-data')
+    assert.equal(header.name, 'field1')
+    assert.equal(header.filename, 'example.txt')
+    assert.equal(header.filenameSplat, "UTF-8''example%20file.txt")
+  })
+
+  it('reads a capitalized Filename on an attachment', () => {
+    let header = new ContentDisposition('attachment; Filename="example.txt"')
+    assert.equal(header.filename, 'example.txt')
+  })
+
   describe('preferredFilename', () => {
     it('returns filename* when both filename and filename* are present', () => {
       let header = new ContentDisposition(
