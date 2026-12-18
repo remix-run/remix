@@ -171,14 +171,12 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
       resetProgressTimeout()
     }
 
-    let executionResults: { run: string | null; results: TestResults } | undefined
+    let executionResults = new Map<string, TestResults>()
     await page.context().route('**/file-results', async (route) => {
       let results = route.request().postDataJSON() as TestResults
       if (route.request().frame().page() === executionPage) {
-        executionResults = {
-          run: new URL(route.request().frame().url()).searchParams.get('run'),
-          results,
-        }
+        let run = new URL(route.request().frame().url()).searchParams.get('run')
+        if (run) executionResults.set(run, results)
       } else {
         reportFileResults(results)
       }
@@ -208,7 +206,6 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
         executionAbort?.abort()
         executionAbort = abortController
         let fileResults: TestResults | undefined
-        executionResults = undefined
         try {
           let fileUrl = new URL(options.baseUrl)
           fileUrl.searchParams.set('file', testFile)
@@ -216,10 +213,9 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
           fileUrl.searchParams.set('run', runId)
           await waitForBrowserTests(activeExecutionPage, fileUrl.href, abortController.signal)
           if (navigation === dashboardNavigation) {
-            if (!executionResults || executionResults.run !== runId) {
-              throw new Error('Missing browser test results')
-            }
-            fileResults = executionResults.results
+            let results = executionResults.get(runId)
+            if (!results) throw new Error('Missing browser test results')
+            fileResults = results
           }
         } catch (error) {
           fileResults = {
@@ -242,6 +238,7 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
             ],
           }
         } finally {
+          executionResults.delete(runId)
           if (executionAbort === abortController) {
             executionAbort = undefined
           }
@@ -316,11 +313,7 @@ export async function runBrowserTests(options: TestRunOptions): Promise<{
   }
 }
 
-async function waitForBrowserTests(
-  page: Page,
-  url: string,
-  signal?: AbortSignal,
-): Promise<void> {
+async function waitForBrowserTests(page: Page, url: string, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return
   let targetUrl = new URL(url).href
   // Navigation can cancel or finish script requests left over from the previous document.
