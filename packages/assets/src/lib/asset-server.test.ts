@@ -6675,7 +6675,7 @@ describe('asset-server', () => {
     }
   })
 
-  it('rehydrates style and script roots from browser HMR session data across restarts', async () => {
+  it('resumes CSS and script HMR from browser HMR session data after restarts', async () => {
     let caseDir = await makeTmpDir()
     let sessionData = new Map<string, BrowserHmrData>()
     let createStatefulChannel = () => {
