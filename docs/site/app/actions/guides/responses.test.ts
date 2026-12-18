@@ -26,7 +26,7 @@ describe('docs responses', () => {
     let response = await router.fetch(
       new Request(
         new URL(
-          routes.guides.chapter.href({ chapter: 'auth-sessions-security' }),
+          routes.guides.chapter.href({ chapter: 'errors-and-cancellation' }),
           'http://localhost',
         ),
       ),
@@ -37,7 +37,7 @@ describe('docs responses', () => {
     assert.match(html, /This chapter is unfinished\./)
     assert.match(
       html,
-      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/session\/README\.md/,
+      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/fetch-router\/README\.md/,
     )
   })
 
