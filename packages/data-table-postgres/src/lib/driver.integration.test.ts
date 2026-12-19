@@ -81,12 +81,17 @@ describe('postgres driver integration', { skip: typeof DATABASE_URL !== 'string'
 
     try {
       await db.exec('create table users (id integer primary key)')
+      assert.equal(await db.hasTable({ name: 'users' }), true)
 
       await db.wipe()
 
       assert.equal(await db.hasTable({ name: 'users' }), false)
     } finally {
-      await db.wipe()
+      await db.close()
+      await pool.query(
+        'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()',
+        [WIPE_DATABASE],
+      )
       await pool.query('drop database if exists ' + WIPE_DATABASE)
     }
   })

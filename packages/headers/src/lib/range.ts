@@ -146,43 +146,41 @@ export class Range implements HeaderValue, RangeInit {
 
     // Resolve only satisfiable members, clamping end offsets and suffixes to the resource.
     // https://www.rfc-editor.org/rfc/rfc9110.html#section-14.1.2
-    return this.ranges.flatMap(({ start, end }) => {
+    let normalized: Array<{ start: number; end: number }> = []
+    for (let i = 0; i < this.ranges.length; i++) {
+      let { start, end } = this.ranges[i]
       if (!isValidRangeBound(start) || !isValidRangeBound(end)) {
-        return []
+        continue
       }
 
       if (start !== undefined && end !== undefined) {
-        if (start >= resourceSize) return []
+        if (start >= resourceSize) continue
 
         // Both bounds specified (e.g., "0-99")
-        return [
-          {
-            start,
-            end: Math.min(end, resourceSize - 1),
-          },
-        ]
+        normalized.push({
+          start,
+          end: Math.min(end, resourceSize - 1),
+        })
       } else if (start !== undefined) {
-        if (start >= resourceSize) return []
+        if (start >= resourceSize) continue
 
         // Only start specified (e.g., "100-")
-        return [
-          {
-            start,
-            end: resourceSize - 1,
-          },
-        ]
+        normalized.push({
+          start,
+          end: resourceSize - 1,
+        })
       } else {
         // Only end specified (e.g., "-500" means last 500 bytes)
-        if (end === undefined || end === 0) return []
+        if (end === undefined || end === 0) continue
 
-        return [
-          {
-            start: Math.max(0, resourceSize - end),
-            end: resourceSize - 1,
-          },
-        ]
+        normalized.push({
+          start: Math.max(0, resourceSize - end),
+          end: resourceSize - 1,
+        })
       }
-    })
+    }
+
+    return normalized
   }
 
   /**
@@ -193,16 +191,19 @@ export class Range implements HeaderValue, RangeInit {
   toString(): string {
     if (!this.unit || this.ranges.length === 0) return ''
 
-    let rangeParts = this.ranges.map((range) => {
+    let rangeParts: string[] = []
+    for (let i = 0; i < this.ranges.length; i++) {
+      let range = this.ranges[i]
       if (range.start !== undefined && range.end !== undefined) {
-        return `${range.start}-${range.end}`
+        rangeParts.push(`${range.start}-${range.end}`)
       } else if (range.start !== undefined) {
-        return `${range.start}-`
+        rangeParts.push(`${range.start}-`)
       } else if (range.end !== undefined) {
-        return `-${range.end}`
+        rangeParts.push(`-${range.end}`)
+      } else {
+        rangeParts.push('')
       }
-      return ''
-    })
+    }
 
     return `${this.unit}=${rangeParts.join(',')}`
   }

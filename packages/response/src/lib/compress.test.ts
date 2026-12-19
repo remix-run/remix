@@ -4,6 +4,8 @@ import {
   brotliDecompress,
   inflate,
   constants,
+  createBrotliCompress,
+  createGzip,
   createGunzip,
   createBrotliDecompress,
   createInflate,
@@ -12,7 +14,6 @@ import { promisify } from 'node:util'
 import { EventEmitter } from 'node:events'
 import { describe, it } from '@remix-run/test'
 
-import { Vary } from '@remix-run/headers/vary'
 import {
   compressResponse,
   compressStream,
@@ -41,6 +42,22 @@ function createMockCompressor(impl: {
   return Object.assign(emitter, impl) as MockCompressor
 }
 
+// Resolves when the compress loop releases its lock on the stream, i.e. once the loop has exited.
+function observeReaderRelease(stream: ReadableStream): Promise<void> {
+  let released = Promise.withResolvers<void>()
+  let getReader = stream.getReader.bind(stream)
+  stream.getReader = function () {
+    let reader = getReader()
+    let releaseLock = reader.releaseLock.bind(reader)
+    reader.releaseLock = () => {
+      releaseLock()
+      released.resolve()
+    }
+    return reader
+  }
+  return released.promise
+}
+
 describe('compressResponse()', () => {
   it('compresses response with gzip when client accepts it', async () => {
     let request = new Request('https://remix.run', {
@@ -52,8 +69,7 @@ describe('compressResponse()', () => {
 
     assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
     assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
-    let vary = Vary.from(compressed.headers.get('Vary'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
 
     let buffer = Buffer.from(await compressed.arrayBuffer())
     let decompressed = await gunzipAsync(buffer)
@@ -69,6 +85,8 @@ describe('compressResponse()', () => {
     let compressed = await compressResponse(response, request)
 
     assert.equal(compressed.headers.get('Content-Encoding'), 'br')
+    assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
 
     let buffer = Buffer.from(await compressed.arrayBuffer())
     let decompressed = await brotliDecompressAsync(buffer)
@@ -87,8 +105,7 @@ describe('compressResponse()', () => {
 
     assert.equal(compressed.headers.get('Content-Encoding'), 'deflate')
     assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
-    let vary = Vary.from(compressed.headers.get('Vary'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
 
     let buffer = Buffer.from(await compressed.arrayBuffer())
     let decompressed = await inflateAsync(buffer)
@@ -116,7 +133,7 @@ describe('compressResponse()', () => {
     assert.equal(compressed.headers.get('Content-Length'), '2048')
     assert.equal(compressed.headers.get('Accept-Ranges'), null)
     assert.equal(compressed.headers.get('ETag'), '"abc123"')
-    assert.ok(Vary.from(compressed.headers.get('Vary')).has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(await compressed.text(), 'Hello, World!')
   })
 
@@ -131,10 +148,42 @@ describe('compressResponse()', () => {
     })
 
     let compressed = await compressResponse(response, request)
-    let vary = Vary.from(compressed.headers.get('Vary'))
 
-    assert.ok(vary.has('Cookie'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Cookie, Accept-Encoding')
+  })
+
+  it('keeps the spelling of existing Vary values when adding Accept-Encoding', async () => {
+    let request = new Request('https://remix.run', {
+      headers: { 'Accept-Encoding': 'gzip' },
+    })
+    let response = new Response('Hello, World!', {
+      headers: {
+        'Content-Type': 'text/html',
+        Vary: 'Cookie',
+      },
+    })
+
+    let compressed = await compressResponse(response, request, { threshold: 0 })
+
+    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(compressed.headers.get('Vary'), 'Cookie, Accept-Encoding')
+  })
+
+  it('keeps Vary: * when adding Accept-Encoding', async () => {
+    let request = new Request('https://remix.run', {
+      headers: { 'Accept-Encoding': 'gzip' },
+    })
+    let response = new Response('Hello, World!', {
+      headers: {
+        'Content-Type': 'text/html',
+        Vary: '*',
+      },
+    })
+
+    let compressed = await compressResponse(response, request, { threshold: 0 })
+
+    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(compressed.headers.get('Vary'), '*')
   })
 
   it('does not duplicate Accept-Encoding in Vary header', async () => {
@@ -149,10 +198,7 @@ describe('compressResponse()', () => {
 
     let compressed = await compressResponse(response, request)
 
-    let varyHeader = compressed.headers.get('Vary') || ''
-    let encodingMatches = varyHeader.match(/accept-encoding/gi) || []
-    assert.ok(Vary.from(varyHeader).has('Cookie'))
-    assert.equal(encodingMatches.length, 1)
+    assert.equal(compressed.headers.get('Vary'), 'Cookie, Accept-Encoding')
   })
 
   it('selects identity when client does not send Accept-Encoding', async () => {
@@ -164,7 +210,7 @@ describe('compressResponse()', () => {
     // Per RFC 7231, when no Accept-Encoding header is present,
     // server should use identity (uncompressed) for compatibility
     assert.equal(compressed.headers.get('Content-Encoding'), null)
-    assert.ok(Vary.from(compressed.headers.get('Vary')).has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(await compressed.text(), 'Hello, World!')
   })
 
@@ -178,6 +224,8 @@ describe('compressResponse()', () => {
     let compressed = await compressResponse(response, request)
 
     assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
+    let decompressed = await gunzipAsync(Buffer.from(await compressed.arrayBuffer()))
+    assert.equal(decompressed.toString(), 'Small')
   })
 
   it('skips compression when Content-Length is below threshold', async () => {
@@ -190,22 +238,31 @@ describe('compressResponse()', () => {
 
     let compressed = await compressResponse(response, request)
 
+    assert.equal(compressed, response)
     assert.equal(compressed.headers.get('Content-Encoding'), null)
     assert.equal(compressed.headers.get('Vary'), null)
     assert.equal(await compressed.text(), 'Small')
   })
 
-  it('respects custom threshold option', async () => {
+  it('respects custom threshold option including exact boundary', async () => {
     let request = new Request('https://remix.run', {
       headers: { 'Accept-Encoding': 'gzip' },
     })
-    let response = new Response('Small', {
-      headers: { 'Content-Length': '5' },
-    })
+    let atThreshold = await compressResponse(
+      new Response('Small', { headers: { 'Content-Length': '5' } }),
+      request,
+      { threshold: 5 },
+    )
 
-    let compressed = await compressResponse(response, request, { threshold: 3 })
+    assert.equal(atThreshold.headers.get('Content-Encoding'), 'gzip')
+    assert.equal(atThreshold.headers.get('Content-Length'), null)
+    let decompressed = await gunzipAsync(Buffer.from(await atThreshold.arrayBuffer()))
+    assert.equal(decompressed.toString(), 'Small')
 
-    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
+    let belowThreshold = new Response('Small', { headers: { 'Content-Length': '5' } })
+    let skipped = await compressResponse(belowThreshold, request, { threshold: 6 })
+    assert.equal(skipped, belowThreshold)
+    assert.equal(skipped.headers.get('Content-Encoding'), null)
   })
 
   it('skips compression for already compressed responses', async () => {
@@ -420,7 +477,7 @@ describe('compressResponse()', () => {
 
     // Should return identity (no compression)
     assert.equal(compressed.headers.get('Content-Encoding'), null)
-    assert.ok(Vary.from(compressed.headers.get('Vary')).has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(await compressed.text(), 'Hello, World!')
   })
 
@@ -453,9 +510,11 @@ describe('compressResponse()', () => {
     // Should return 406 Not Acceptable per RFC 7231
     assert.equal(result.status, 406)
     assert.equal(result.statusText, 'Not Acceptable')
-    let vary = Vary.from(result.headers.get('Vary'))
-    assert.ok(vary.has('Cookie'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(result.headers.get('Vary'), 'Cookie, Accept-Encoding')
+    assert.equal(
+      await result.text(),
+      "Only 'gzip', 'deflate', 'br', 'identity' encodings are supported",
+    )
   })
 
   it('handles wildcard with quality factor', async () => {
@@ -489,6 +548,35 @@ describe('compressResponse()', () => {
     assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
   })
 
+  it('respects explicit rejection with q=0 when a wildcard accepts everything else', async () => {
+    let request = new Request('https://remix.run', {
+      // Client refuses gzip but accepts any other encoding
+      headers: { 'Accept-Encoding': 'gzip;q=0, *' },
+    })
+    let response = new Response('Hello, World!')
+
+    let compressed = await compressResponse(response, request, {
+      encodings: ['gzip', 'br'],
+    })
+
+    assert.equal(compressed.headers.get('Content-Encoding'), 'br')
+  })
+
+  it('falls back to identity when it is not listed and no supported encoding is accepted', async () => {
+    let request = new Request('https://remix.run', {
+      headers: { 'Accept-Encoding': 'gzip' },
+    })
+    let response = new Response('Hello, World!')
+
+    let compressed = await compressResponse(response, request, {
+      encodings: ['br'],
+    })
+
+    assert.equal(compressed.status, 200)
+    assert.equal(compressed.headers.get('Content-Encoding'), null)
+    assert.equal(await compressed.text(), 'Hello, World!')
+  })
+
   it('respects wildcard rejection with q=0', async () => {
     let request = new Request('https://remix.run', {
       // Only accepts gzip explicitly, rejects all others including identity with *;q=0
@@ -504,6 +592,7 @@ describe('compressResponse()', () => {
     // Wildcard *;q=0 also rejects identity, so should return 406 per RFC 7231
     assert.equal(result.status, 406)
     assert.equal(result.statusText, 'Not Acceptable')
+    assert.equal(await result.text(), "Only 'br', 'deflate', 'identity' encodings are supported")
   })
 
   it('allows identity when wildcard rejects compression but identity is explicit', async () => {
@@ -519,7 +608,7 @@ describe('compressResponse()', () => {
 
     // Should return uncompressed since identity is explicitly acceptable
     assert.equal(compressed.headers.get('Content-Encoding'), null)
-    assert.ok(Vary.from(compressed.headers.get('Vary')).has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(await compressed.text(), 'Hello, World!')
   })
 
@@ -551,6 +640,9 @@ describe('compressResponse()', () => {
 
     assert.equal(compressed.status, 201)
     assert.equal(compressed.statusText, 'Created')
+    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
+    let decompressed = await gunzipAsync(Buffer.from(await compressed.arrayBuffer()))
+    assert.equal(decompressed.toString(), 'Created')
   })
 
   it('removes Content-Length header', async () => {
@@ -564,18 +656,8 @@ describe('compressResponse()', () => {
 
     let compressed = await compressResponse(response, request)
 
+    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
     assert.equal(compressed.headers.get('Content-Length'), null)
-  })
-
-  it('sets Accept-Ranges to none', async () => {
-    let request = new Request('https://remix.run', {
-      headers: { 'Accept-Encoding': 'gzip' },
-    })
-    let response = new Response('Hello, World!')
-
-    let compressed = await compressResponse(response, request)
-
-    assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
   })
 
   it('converts strong ETags to weak', async () => {
@@ -630,7 +712,9 @@ describe('compressResponse()', () => {
 
     let compressed = await compressResponse(response, request)
 
+    assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
     assert.equal(compressed.headers.get('ETag'), 'W/"xyz789"')
+    assert.equal(compressed.body, null)
   })
 
   it('skips responses with Accept-Ranges: bytes', async () => {
@@ -680,8 +764,7 @@ describe('compressResponse()', () => {
     assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
     assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
     assert.equal(compressed.headers.get('Content-Length'), null)
-    let vary = Vary.from(compressed.headers.get('Vary'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(compressed.body, null)
   })
 
@@ -698,6 +781,7 @@ describe('compressResponse()', () => {
     let compressed = await compressResponse(response, request)
 
     assert.equal(compressed.headers.get('Content-Encoding'), 'br')
+    assert.equal(compressed.body, null)
   })
 
   it('returns identity for HEAD when client does not accept compression', async () => {
@@ -712,7 +796,7 @@ describe('compressResponse()', () => {
     let compressed = await compressResponse(response, request)
 
     assert.equal(compressed.headers.get('Content-Encoding'), null)
-    assert.ok(Vary.from(compressed.headers.get('Vary')).has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(await compressed.text(), content)
   })
 
@@ -731,9 +815,24 @@ describe('compressResponse()', () => {
     assert.equal(compressed.headers.get('Content-Encoding'), 'gzip')
     assert.equal(compressed.headers.get('Accept-Ranges'), 'none')
     assert.equal(compressed.headers.get('Content-Length'), null)
-    let vary = Vary.from(compressed.headers.get('Vary'))
-    assert.ok(vary.has('Accept-Encoding'))
+    assert.equal(compressed.headers.get('Vary'), 'Accept-Encoding')
     assert.equal(compressed.body, null)
+  })
+
+  it('skips compression for HEAD requests when Content-Length is below threshold', async () => {
+    let request = new Request('https://remix.run', {
+      method: 'HEAD',
+      headers: { 'Accept-Encoding': 'gzip' },
+    })
+    let response = new Response(null, {
+      headers: { 'Content-Type': 'text/plain', 'Content-Length': '100' },
+    })
+
+    let compressed = await compressResponse(response, request)
+
+    assert.equal(compressed, response)
+    assert.equal(compressed.headers.get('Content-Encoding'), null)
+    assert.equal(compressed.headers.get('Vary'), null)
   })
 
   describe('Streaming response types', () => {
@@ -814,53 +913,6 @@ describe('compressResponse()', () => {
       assert.equal(options.zlib?.flush, undefined)
       assert.equal(options.brotli?.params?.[constants.BROTLI_PARAM_QUALITY], 11)
       assert.equal(options.brotli?.flush, undefined)
-    })
-
-    async function assertSSECompression(encodingName: Encoding) {
-      let body = 'event: message\ndata: test-payload\n\n'
-      let response = new Response(body, {
-        headers: { 'Content-Type': 'text/event-stream' },
-      })
-
-      let request = new Request('https://remix.run', {
-        headers: { 'Accept-Encoding': encodingName },
-      })
-
-      let compressed = await compressResponse(response, request, {
-        encodings: [encodingName],
-        zlib: {
-          level: 9,
-        },
-        brotli: {
-          params: {
-            [constants.BROTLI_PARAM_QUALITY]: 11,
-          },
-        },
-      })
-
-      assert.equal(compressed.headers.get('Content-Encoding'), encodingName)
-
-      let buffer = Buffer.from(await compressed.arrayBuffer())
-      let decompressed =
-        encodingName === 'br'
-          ? await brotliDecompressAsync(buffer)
-          : encodingName === 'gzip'
-            ? await gunzipAsync(buffer)
-            : await inflateAsync(buffer)
-
-      assert.equal(decompressed.toString(), body)
-    }
-
-    it('compresses SSE with br', async () => {
-      await assertSSECompression('br')
-    })
-
-    it('compresses SSE with gzip', async () => {
-      await assertSSECompression('gzip')
-    })
-
-    it('compresses SSE with deflate', async () => {
-      await assertSSECompression('deflate')
     })
   })
 
@@ -1030,18 +1082,25 @@ describe('compressResponse()', () => {
       }
     }
 
-    async function assertHtmlStreamsBeforeCompletion(encoding: Encoding): Promise<void> {
-      let initialHtml = '<!DOCTYPE html><main>Initial content</main>'
-      let frameHtml = '<template>Deferred frame</template>'
-      let releaseFrame = () => {}
+    async function assertStreamsBeforeCompletion(
+      contentType: string,
+      initialChunk: string,
+      deferredChunk: string,
+      encoding: Encoding,
+      extraOptions?: {
+        zlib?: { level?: number }
+        brotli?: { params?: Record<number, number> }
+      },
+    ): Promise<void> {
+      let releaseDeferred = () => {}
       let source = new ReadableStream<Uint8Array>({
         start(controller) {
           let released = false
-          controller.enqueue(new TextEncoder().encode(initialHtml))
-          releaseFrame = () => {
+          controller.enqueue(new TextEncoder().encode(initialChunk))
+          releaseDeferred = () => {
             if (released) return
             released = true
-            controller.enqueue(new TextEncoder().encode(frameHtml))
+            controller.enqueue(new TextEncoder().encode(deferredChunk))
             controller.close()
           }
         },
@@ -1050,53 +1109,113 @@ describe('compressResponse()', () => {
         headers: { 'Accept-Encoding': encoding },
       })
       let response = new Response(source, {
-        headers: { 'Content-Type': 'text/html; charset=UTF-8' },
+        headers: { 'Content-Type': contentType },
       })
-      let compressed = await compressResponse(response, request, { encodings: [encoding] })
+      let compressed = await compressResponse(response, request, {
+        encodings: [encoding],
+        ...extraOptions,
+      })
+      assert.equal(compressed.headers.get('Content-Encoding'), encoding)
       let compressedBody = compressed.body
       assert.ok(compressedBody)
       let decompressed = decompressStream(compressedBody, encoding)
       let reader = decompressed.getReader()
       let decoder = new TextDecoder()
-      let html = ''
+      let output = ''
 
       try {
-        while (html.length < initialHtml.length) {
+        while (output.length < initialChunk.length) {
           let result = await readChunkWithTimeout(
             reader,
-            `Initial HTML was buffered by ${encoding} compression`,
+            `Initial ${contentType} chunk was buffered by ${encoding} compression`,
           )
-          assert.ok(!result.done, 'Compressed stream should contain the initial HTML')
-          html += decoder.decode(result.value, { stream: true })
+          assert.ok(!result.done, 'Compressed stream should contain the initial chunk')
+          output += decoder.decode(result.value, { stream: true })
         }
 
-        assert.equal(html, initialHtml)
-        releaseFrame()
+        assert.equal(output, initialChunk)
+        releaseDeferred()
 
         while (true) {
           let result = await reader.read()
           if (result.done) break
-          html += decoder.decode(result.value, { stream: true })
+          output += decoder.decode(result.value, { stream: true })
         }
-        html += decoder.decode()
+        output += decoder.decode()
 
-        assert.equal(html, initialHtml + frameHtml)
+        assert.equal(output, initialChunk + deferredChunk)
       } finally {
-        releaseFrame()
+        releaseDeferred()
       }
     }
 
     describe('HTML streaming', () => {
       it('flushes the initial HTML through Brotli before the source completes', async () => {
-        await assertHtmlStreamsBeforeCompletion('br')
+        await assertStreamsBeforeCompletion(
+          'text/html; charset=UTF-8',
+          '<!DOCTYPE html><main>Initial content</main>',
+          '<template>Deferred frame</template>',
+          'br',
+        )
       })
 
       it('flushes the initial HTML through gzip before the source completes', async () => {
-        await assertHtmlStreamsBeforeCompletion('gzip')
+        await assertStreamsBeforeCompletion(
+          'text/html; charset=UTF-8',
+          '<!DOCTYPE html><main>Initial content</main>',
+          '<template>Deferred frame</template>',
+          'gzip',
+        )
       })
 
       it('flushes the initial HTML through deflate before the source completes', async () => {
-        await assertHtmlStreamsBeforeCompletion('deflate')
+        await assertStreamsBeforeCompletion(
+          'text/html; charset=UTF-8',
+          '<!DOCTYPE html><main>Initial content</main>',
+          '<template>Deferred frame</template>',
+          'deflate',
+        )
+      })
+    })
+
+    describe('SSE streaming', () => {
+      let sseOptions = {
+        zlib: { level: 9 },
+        brotli: {
+          params: {
+            [constants.BROTLI_PARAM_QUALITY]: 11,
+          },
+        },
+      }
+
+      it('flushes SSE events through Brotli before the source completes', async () => {
+        await assertStreamsBeforeCompletion(
+          'text/event-stream',
+          'event: message\ndata: first\n\n',
+          'event: message\ndata: second\n\n',
+          'br',
+          sseOptions,
+        )
+      })
+
+      it('flushes SSE events through gzip before the source completes', async () => {
+        await assertStreamsBeforeCompletion(
+          'text/event-stream',
+          'event: message\ndata: first\n\n',
+          'event: message\ndata: second\n\n',
+          'gzip',
+          sseOptions,
+        )
+      })
+
+      it('flushes SSE events through deflate before the source completes', async () => {
+        await assertStreamsBeforeCompletion(
+          'text/event-stream',
+          'event: message\ndata: first\n\n',
+          'event: message\ndata: second\n\n',
+          'deflate',
+          sseOptions,
+        )
       })
     })
 
@@ -1321,11 +1440,12 @@ describe('compressResponse()', () => {
 
       let streamCancelled = false
       let cancelReason: string | undefined
+      let pulled = Promise.withResolvers<void>()
 
       let stream = new ReadableStream({
         async pull(controller) {
           controller.enqueue(new TextEncoder().encode('chunk\n'.repeat(100)))
-          await new Promise((resolve) => setTimeout(resolve, 10))
+          pulled.resolve()
         },
         cancel(reason) {
           streamCancelled = true
@@ -1344,13 +1464,10 @@ describe('compressResponse()', () => {
       reader.read()
 
       // Wait for streaming to start
-      await new Promise((resolve) => setTimeout(resolve, 30))
+      await pulled.promise
 
-      // Cancel the output stream
+      // Cancel the output stream; this resolves once the source stream's cancel() has run
       await reader.cancel('User cancelled')
-
-      // Wait for cancellation to propagate
-      await new Promise((resolve) => setTimeout(resolve, 100))
 
       // Verify source stream was cancelled
       assert.equal(streamCancelled, true, 'Source stream should be cancelled')
@@ -1402,9 +1519,6 @@ describe('compressResponse()', () => {
           },
         )
 
-        // Wait for any pending microtasks
-        await Promise.resolve()
-
         // Should not have received the data chunk emitted after error
         assert.equal(chunks.length, 0, 'Should not receive data chunks after error')
         assert.equal(errorEmitted, true, 'Error should have been emitted')
@@ -1413,11 +1527,13 @@ describe('compressResponse()', () => {
       it('ignores data events emitted after cancellation', async () => {
         let dataAfterCancel = false
         let lastChunk: Buffer
+        let writeStarted = Promise.withResolvers<void>()
 
         let mockCompressor = createMockCompressor({
           write: (chunk) => {
             // Store the chunk for later emission
             lastChunk = chunk
+            writeStarted.resolve()
             // Signal backpressure but never call callback or emit drain
             // This will cause the write to hang
             return false
@@ -1446,15 +1562,12 @@ describe('compressResponse()', () => {
         })
 
         // Cancel while blocked
-        await Promise.resolve()
+        await writeStarted.promise
         await reader.cancel()
 
         await readPromise.catch(() => {
           // May error or not, doesn't matter
         })
-
-        // Wait for any pending microtasks
-        await Promise.resolve()
 
         assert.equal(chunks.length, 0, 'Should not receive data chunks after cancel')
         assert.equal(dataAfterCancel, true, 'Data should have been emitted by mock')
@@ -1558,10 +1671,13 @@ describe('compressResponse()', () => {
 
       it('handles cancel while waiting for drain', async () => {
         let destroyed = false
+        let writeStarted = Promise.withResolvers<void>()
         let mockCompressor = createMockCompressor({
-          write: () =>
+          write: () => {
+            writeStarted.resolve()
             // Never call callback or emit drain, forcing the wait
-            false,
+            return false
+          },
           end: () => {},
           destroy: () => {
             destroyed = true
@@ -1581,8 +1697,8 @@ describe('compressResponse()', () => {
         // Start reading (will get stuck waiting for drain)
         let readPromise = reader.read()
 
-        // Cancel after a short delay
-        await Promise.resolve()
+        // Cancel once the write is blocked waiting for drain
+        await writeStarted.promise
         await reader.cancel('User cancelled')
 
         // Wait for the read to complete
@@ -1593,16 +1709,17 @@ describe('compressResponse()', () => {
         assert.equal(destroyed, true, 'Compressor should be destroyed on cancel')
       })
 
-      it('handles error emitted while waiting for drain and stops loop', async () => {
+      it('handles error emitted while waiting for drain and stops reading and writing', async () => {
         let writeCount = 0
         let mockCompressor = createMockCompressor({
-          write: () => {
+          write: (_chunk, callback) => {
             // Real zlib compressors continue to accept writes after error
             writeCount++
             if (writeCount === 1) {
-              // Emit error on next microtask (callback won't be called)
+              // Emit error, then complete the write so the loop can run again
               setImmediate(() => {
                 mockCompressor.emit('error', new Error('Compressor failed'))
+                callback?.()
               })
             }
             return false // Always signal backpressure
@@ -1616,109 +1733,9 @@ describe('compressResponse()', () => {
             controller.enqueue(new TextEncoder().encode('chunk'))
           },
         })
+        let loopExited = observeReaderRelease(stream)
 
-        let compressed = compressStream(stream, mockCompressor as any)
-        let reader = compressed.getReader()
-
-        // Expect error
-        await assert.rejects(
-          async () => {
-            await reader.read()
-          },
-          {
-            message: 'Compressor failed',
-          },
-        )
-
-        // Wait for any pending microtasks
-        await Promise.resolve()
-
-        let finalWriteCount = writeCount
-
-        assert.equal(
-          writeCount,
-          finalWriteCount,
-          `Should only write once before error stops loop (got ${writeCount})`,
-        )
-      })
-
-      it('handles compressor error after successful chunks', async () => {
-        let writeCount = 0
-        let mockCompressor = createMockCompressor({
-          write: (_chunk, callback) => {
-            // Real zlib compressors continue to accept writes after error
-            writeCount++
-            if (writeCount === 2) {
-              // Emit error on next microtask (callback won't be called)
-              setImmediate(() => {
-                mockCompressor.emit('error', new Error('Compressor failed mid-stream'))
-              })
-              return false // Signal backpressure to create an await point
-            }
-            if (callback) setImmediate(callback)
-            return true
-          },
-          end: () => {},
-          destroy: () => {},
-        })
-
-        let stream = new ReadableStream({
-          pull(controller) {
-            controller.enqueue(new TextEncoder().encode('chunk'))
-          },
-        })
-
-        let compressed = compressStream(stream, mockCompressor as any)
-        let reader = compressed.getReader()
-
-        // Expect error
-        await assert.rejects(
-          async () => {
-            while (true) {
-              let result = await reader.read()
-              if (result.done) break
-            }
-          },
-          {
-            message: 'Compressor failed mid-stream',
-          },
-        )
-
-        // Wait for any pending microtasks
-        await Promise.resolve()
-
-        let finalWriteCount = writeCount
-
-        assert.equal(
-          writeCount,
-          finalWriteCount,
-          `Should only write twice before error stops loop (got ${writeCount})`,
-        )
-      })
-
-      it('stops calling reader.read() after error', async () => {
-        let writeCount = 0
-        let mockCompressor = createMockCompressor({
-          write: () => {
-            writeCount++
-            if (writeCount === 1) {
-              setImmediate(() => {
-                mockCompressor.emit('error', new Error('Compressor failed'))
-              })
-            }
-            return false // Backpressure (callback won't be called)
-          },
-          end: () => {},
-          destroy: () => {},
-        })
-
-        let stream = new ReadableStream({
-          pull(controller) {
-            controller.enqueue(new TextEncoder().encode('chunk'))
-          },
-        })
-
-        // Monkey patch stream.getReader to count reader.read() calls
+        // Wrap stream.getReader to count reader.read() calls
         let readCount = 0
         let originalGetReader = stream.getReader.bind(stream)
         stream.getReader = function () {
@@ -1743,20 +1760,76 @@ describe('compressResponse()', () => {
           },
         )
 
-        // Wait for any pending microtasks
-        await Promise.resolve()
-
+        await loopExited
         assert.equal(
           readCount,
           1,
           `Should only call reader.read() once (called ${readCount} times)`,
         )
-        assert.equal(writeCount, 1, 'Should only write once')
+        assert.equal(
+          writeCount,
+          1,
+          `Should only write once before error stops loop (got ${writeCount})`,
+        )
+      })
+
+      it('handles compressor error after successful chunks', async () => {
+        let writeCount = 0
+        let mockCompressor = createMockCompressor({
+          write: (_chunk, callback) => {
+            // Real zlib compressors continue to accept writes after error
+            writeCount++
+            if (writeCount === 2) {
+              // Emit error, then complete the write so the loop can run again
+              setImmediate(() => {
+                mockCompressor.emit('error', new Error('Compressor failed mid-stream'))
+                callback?.()
+              })
+              return false // Signal backpressure to create an await point
+            }
+            if (callback) setImmediate(callback)
+            return true
+          },
+          end: () => {},
+          destroy: () => {},
+        })
+
+        let stream = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new TextEncoder().encode('chunk'))
+          },
+        })
+        let loopExited = observeReaderRelease(stream)
+
+        let compressed = compressStream(stream, mockCompressor as any)
+        let reader = compressed.getReader()
+
+        // Expect error
+        await assert.rejects(
+          async () => {
+            while (true) {
+              let result = await reader.read()
+              if (result.done) break
+            }
+          },
+          {
+            message: 'Compressor failed mid-stream',
+          },
+        )
+
+        await loopExited
+        assert.equal(
+          writeCount,
+          2,
+          `Should only write twice before error stops loop (got ${writeCount})`,
+        )
       })
 
       it('propagates reader.cancel() errors', async () => {
+        let writeStarted = Promise.withResolvers<void>()
         let mockCompressor = createMockCompressor({
           write: (_chunk, callback) => {
+            writeStarted.resolve()
             if (callback) setImmediate(callback)
             return true
           },
@@ -1780,8 +1853,8 @@ describe('compressResponse()', () => {
         // Start reading (will be in progress)
         let readPromise = reader.read()
 
-        // Wait a bit for processing to start
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        // Wait for processing to start
+        await writeStarted.promise
 
         // Cancel should propagate the error
         await assert.rejects(
@@ -1836,6 +1909,7 @@ describe('compressResponse()', () => {
 
       it('prevents duplicate error reporting if destroy() also emits error', async () => {
         let errorEmitCount = 0
+        let destroyErrorEmitted = Promise.withResolvers<void>()
         let mockCompressor = createMockCompressor({
           write: (_chunk, callback) => {
             // Call callback with error immediately
@@ -1850,6 +1924,7 @@ describe('compressResponse()', () => {
               setImmediate(() => {
                 errorEmitCount++
                 mockCompressor.emit('error', error)
+                destroyErrorEmitted.resolve()
               })
             }
           },
@@ -1874,123 +1949,121 @@ describe('compressResponse()', () => {
           },
         )
 
-        // Wait for any pending error emissions
-        await new Promise((resolve) => setImmediate(resolve))
+        // Wait for destroy() to emit its error
+        await destroyErrorEmitted.promise
 
         // Error event should have been emitted but ignored (duplicate)
         assert.equal(errorEmitCount, 1, 'Error event should have been emitted by destroy()')
       })
 
-      it('calls compressor.end() when input stream is done', async () => {
-        let endCalled = false
-        let mockCompressor = createMockCompressor({
-          write: (_chunk, callback) => {
-            if (callback) setImmediate(callback)
-            return true
-          },
-          end: () => {
-            endCalled = true
-            mockCompressor.emit('end')
-          },
-          destroy: () => {},
-        })
+      it('applies downstream backpressure and pauses real compressor when unread', async () => {
+        let totalChunks = 64
+        let chunkSize = 64 * 1024
+        let pulledChunks = 0
 
-        let stream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode('test'))
-            controller.close()
-          },
-        })
-
-        let compressed = compressStream(stream, mockCompressor as any)
-        let reader = compressed.getReader()
-
-        // Read all chunks
-        while (true) {
-          let result = await reader.read()
-          if (result.done) break
-        }
-
-        assert.equal(endCalled, true, 'compressor.end() should be called when input stream is done')
-      })
-
-      it('closes output stream when compressor emits end event', async () => {
-        let mockCompressor = createMockCompressor({
-          write: (chunk, callback) => {
-            // Emit data and end immediately
-            mockCompressor.emit('data', chunk)
-            if (callback) setImmediate(callback)
-            return true
-          },
-          end: () => {
-            setImmediate(() => {
-              mockCompressor.emit('end')
-            })
-          },
-          destroy: () => {},
-        })
-
-        let stream = new ReadableStream({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode('test'))
-            controller.close()
-          },
-        })
-
-        let compressed = compressStream(stream, mockCompressor as any)
-        let reader = compressed.getReader()
-
-        let chunks: Uint8Array[] = []
-        while (true) {
-          let result = await reader.read()
-          if (result.done) {
-            break
+        // Deterministic incompressible-ish chunk pattern so gzip emits compressed output quickly
+        function makeChunk(index: number): Uint8Array {
+          let bytes = new Uint8Array(chunkSize)
+          for (let i = 0; i < chunkSize; i++) {
+            bytes[i] = (i * 31 + index * 17 + (i >> 8)) & 0xff
           }
-          chunks.push(result.value)
+          return bytes
         }
 
-        assert.equal(chunks.length, 1, 'Should receive data chunk')
-        assert.equal(new TextDecoder().decode(chunks[0]), 'test')
-      })
-
-      it('handles end event with final data chunk', async () => {
-        let mockCompressor = createMockCompressor({
-          write: (chunk, callback) => {
-            mockCompressor.emit('data', chunk)
-            if (callback) setImmediate(callback)
-            return true
+        let source = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (pulledChunks >= totalChunks) {
+              controller.close()
+              return
+            }
+            controller.enqueue(makeChunk(pulledChunks++))
           },
-          end: () => {
-            setImmediate(() => {
-              // Emit final data chunk before end
-              mockCompressor.emit('data', Buffer.from(' final'))
-              mockCompressor.emit('end')
-            })
-          },
-          destroy: () => {},
         })
 
-        let stream = new ReadableStream({
+        let compressor = createGzip()
+        let paused = Promise.withResolvers<void>()
+        compressor.once('pause', () => paused.resolve())
+
+        let compressed = compressStream(source, compressor)
+
+        // Wait until downstream queue fills and pauses the compressor
+        await paused.promise
+
+        let pulledWhileUnread = pulledChunks
+        assert.ok(
+          pulledWhileUnread < totalChunks,
+          `Expected backpressure to stop reading before all ${totalChunks} chunks (pulled ${pulledWhileUnread})`,
+        )
+
+        // Now drain the stream and verify full round-trip integrity
+        let reader = compressed.getReader()
+        let compressedChunks: Uint8Array[] = []
+        while (true) {
+          let { done, value } = await reader.read()
+          if (done) break
+          if (value) compressedChunks.push(value)
+        }
+
+        assert.equal(pulledChunks, totalChunks)
+        let decompressed = await gunzipAsync(Buffer.concat(compressedChunks))
+        assert.equal(decompressed.length, totalChunks * chunkSize)
+        assert.deepEqual(new Uint8Array(decompressed.subarray(0, chunkSize)), makeChunk(0))
+        assert.deepEqual(
+          new Uint8Array(decompressed.subarray((totalChunks - 1) * chunkSize)),
+          makeChunk(totalChunks - 1),
+        )
+      })
+
+      it('round-trips a multi-chunk stream through brotli without deadlocking under backpressure', async () => {
+        let totalChunks = 24
+        let chunkSize = 32 * 1024
+        let pulledChunks = 0
+
+        let source = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (pulledChunks >= totalChunks) {
+              controller.close()
+              return
+            }
+            let bytes = new Uint8Array(chunkSize)
+            bytes.fill(pulledChunks & 0xff)
+            pulledChunks++
+            controller.enqueue(bytes)
+          },
+        })
+
+        let compressed = compressStream(source, createBrotliCompress())
+        let reader = compressed.getReader()
+        let compressedChunks: Uint8Array[] = []
+
+        while (true) {
+          let { done, value } = await reader.read()
+          if (done) break
+          if (value) compressedChunks.push(value)
+        }
+
+        let decompressed = await brotliDecompressAsync(Buffer.concat(compressedChunks))
+        assert.equal(decompressed.length, totalChunks * chunkSize)
+        assert.equal(decompressed[0], 0)
+        assert.equal(decompressed[(totalChunks - 1) * chunkSize], (totalChunks - 1) & 0xff)
+      })
+
+      it('does not throw when cancelled after the upstream input has already finished', async () => {
+        let source = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('test'))
+            controller.enqueue(new TextEncoder().encode('Hello, World!'.repeat(100)))
             controller.close()
           },
         })
+        let readerReleased = observeReaderRelease(source)
 
-        let compressed = compressStream(stream, mockCompressor as any)
-        let reader = compressed.getReader()
+        let compressed = compressStream(source, createGzip())
 
-        let chunks: Uint8Array[] = []
-        while (true) {
-          let result = await reader.read()
-          if (result.done) break
-          chunks.push(result.value)
-        }
+        // Wait until the upstream stream has been completely read and its reader lock released
+        await readerReleased
 
-        // Should receive both chunks
-        assert.equal(chunks.length, 2, 'Should receive all data chunks including final')
-        let fullText = chunks.map((c) => new TextDecoder().decode(c)).join('')
-        assert.equal(fullText, 'test final')
+        // Cancelling the output stream afterwards should succeed cleanly without throwing
+        await compressed.cancel('client disconnected')
       })
     })
   })

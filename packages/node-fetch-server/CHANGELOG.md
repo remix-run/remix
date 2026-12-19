@@ -2,6 +2,91 @@
 
 This is the changelog for [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server). It follows [semantic versioning](https://semver.org/).
 
+## v1.2.0
+
+### Minor Changes
+
+- Return high-throughput Node.js responses without patching `globalThis.Response` using `FastResponse`, and get faster buffered request body reads (`text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`) across `serve()`, `createRequestListener()`, and `createRequest()` while keeping native `Request` instances. ([#12510](https://github.com/remix-run/remix/pull/12510))
+
+  `FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true` and `new Response(response.body, response)` works natively), validates status, status text, null-body statuses, locked streams, iterable headers, and redirect arguments in the constructor (deferring plain-object header syntax validation until `.headers` is accessed or the response is sent), and lazily materializes a native `Response` when body inspection or cloning methods are called. When passed to `serve()`, `createRequestListener()`, or `sendResponse()`, string and binary payloads are written directly with `Content-Length`, and `Blob` and `ReadableStream` payloads stream directly without allocating a native `Response` or `Headers`.
+
+  ```ts
+  import { FastResponse, serve } from '@remix-run/node-fetch-server'
+
+  let server = await serve({
+    port: 3000,
+    async fetch(request) {
+      if (request.method === 'POST') {
+        let data = await request.json()
+        return FastResponse.json(data)
+      }
+
+      return new FastResponse('Hello, world!')
+    },
+  })
+  ```
+
+### Patch Changes
+
+- Fix request/response stream lifecycle, HTTP/2 close detection, and shutdown edge cases in `createRequestListener()`, `sendResponse()`, `FastIncomingMessage`, and `serve()`: ([#12539](https://github.com/remix-run/remix/pull/12539))
+  - Detect closed/destroyed HTTP/2 `Http2ServerResponse` streams via `res.stream.closed` / `res.stream.destroyed` (alongside HTTP/1 `res.closed` / `res.destroyed`) so `createRequestListener()`, `sendResponse()`, and `waitForDrainOrClose()` cancel streams and abort `request.signal` instead of hanging when an HTTP/2 stream is already closed.
+  - Cancel unconsumed `ReadableStream` response bodies across `HEAD` requests with standard `Response`, `writeHead()` failures, `res.write()`/`res.end()` errors, `sendResponse()` calls on already-closed/destroyed responses, and dropped `onError()` responses (when the connection closes while `onError()` runs or headers were already sent).
+  - Guard `RequestLifecycle.isAbortError()` with `this.#aborted` before checking the shared abort-reason set so another request's abort error cannot silently drop a healthy connection or stall graceful `serve().stop()`.
+  - Settle pending `FastIncomingMessage` direct body reads (`request.text()`, `json()`, `bytes()`, `arrayBuffer()`, `blob()`) with an `AbortError` when Node dumps an unread request body (`_dump()`) or emits `'close'` prematurely, and skip direct mode when `_dumped` is already set.
+  - Detach `onError` and attach a shared error-absorbing listener when cancelling an incomplete `request.body` stream or after an initial request error so late socket errors do not crash Node or retain buffered upload chunks, and avoid resuming `req` in `RequestBodySource.pull()` after a synchronous backpressure pause or abort.
+  - Fix `serve()` `pendingRequests` tracking and `stop()` completion so `onRequestEnd()` decrements immediately when `res` has already closed without `res.destroyed === true`, and `server.stop()` waits for `pendingRequests` to reach `0` before resolving.
+
+## v1.1.0
+
+### Minor Changes
+
+- Start Node.js HTTP and HTTPS servers with managed socket lifecycle and graceful shutdown using the new `serve()` helper, modeled after `Bun.serve()`. Calling `server.stop()` stops accepting new connections, closes idle and speculative zero-byte TCP/TLS sockets immediately, and waits for in-flight requests to finish; calling `server.stop(true)` closes all active connections immediately or escalates an in-progress graceful stop. ([#12491](https://github.com/remix-run/remix/pull/12491))
+
+  ```ts
+  import * as fs from 'node:fs'
+  import { serve } from '@remix-run/node-fetch-server'
+
+  let server = await serve({
+    port: 3000,
+    fetch(request) {
+      return new Response(`Hello from ${new URL(request.url).pathname}`)
+    },
+  })
+
+  // Graceful drain, or pass `true` to close active connections immediately
+  await server.stop()
+
+  // Pass `tls` options to serve over HTTPS using `node:https`
+  let secureServer = await serve({
+    port: 443,
+    fetch(request) {
+      return new Response(`Secure: ${request.url}`)
+    },
+    tls: {
+      key: fs.readFileSync('private-key.pem'),
+      cert: fs.readFileSync('certificate.pem'),
+    },
+  })
+  ```
+
+  `createTestServer()` in `@remix-run/node-fetch-server/test` now uses `serve()` under the hood so test servers close lingering connections immediately on teardown.
+
+### Patch Changes
+
+- HTTP/2 responses now omit connection-specific headers, including fields named by `Connection` within the same set of response headers. If the request listener cannot send an error response, it logs the write failure and closes the affected response. ([#12484](https://github.com/remix-run/remix/pull/12484))
+
+- Improve request and response handling throughput in `createRequestListener()`, `createRequest()`, and `sendResponse()`. As part of this change, `sendResponse()` no longer releases its reader lock on the consumed `response.body` stream after writing, bodyless HTTP/1.x requests (with `Content-Length: 0` or neither `Content-Length` nor `Transfer-Encoding`) now leave `request.body` as `null` instead of wrapping an empty stream, and `createRequestListener()` now always constructs and passes a `Request` to handlers with `.length === 0` (such as rest-parameter handlers) and routes their errors through `onError` consistently with other handlers. ([#12450](https://github.com/remix-run/remix/pull/12450))
+
+- Reject incoming requests with a literal backslash (`\`) in the URL path. `createRequestListener()` responds with `400 Bad Request` unless `onError` returns a custom response, and `createRequest()` throws. Percent-encoded backslashes (`%5C`) and backslashes in the query string are still accepted. ([#12368](https://github.com/remix-run/remix/pull/12368))
+
+- Finish single-chunk responses that include a matching `Content-Length` header directly with `res.end(chunk)` instead of calling `res.write()` followed by a separate `res.end()`. ([#12463](https://github.com/remix-run/remix/pull/12463))
+
+## v1.0.1
+
+### Patch Changes
+
+- `createRequest()` and `createRequestListener()` now validate the request host for every handler, including handlers that take no arguments. The effective host, whether it comes from the `host` option, a trusted `Forwarded` or `X-Forwarded-Host` header, HTTP/2 `:authority`, or `Host`, must be a hostname or bracketed IPv6 address with an optional port. Values with a path, query, fragment, userinfo, whitespace, or control characters, such as `example.com/../admin` or `user@example.com`, make `createRequest()` throw. `createRequestListener()` passes the error to `onError` and responds with `400 Bad Request` unless `onError` returns a response. An invalid trusted `X-Forwarded-Host` is rejected instead of falling back to `Host`. ([#12331](https://github.com/remix-run/remix/pull/12331))
+
 ## v1.0.0
 
 ### Major Changes

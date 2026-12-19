@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:prod": "esbuild index.tsx --bundle --minify --outfile=dist/index.js --format=esm",
-    "build": "esbuild index.tsx --bundle --outfile=dist/index.js --format=esm",
+    "build": "node build.mjs",
+    "build:profile": "PROFILE=1 node build.mjs",
     "dev": "esbuild index.tsx --bundle --minify --outfile=dist/index.js --format=esm --watch"
   },
   "dependencies": {

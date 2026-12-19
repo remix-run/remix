@@ -125,6 +125,9 @@ type ResolvedAllowedHeaders = {
 /**
  * Middleware that adds CORS headers and handles CORS preflight requests.
  *
+ * CORS is a browser enforcement mechanism: disallowed non-preflight requests still reach
+ * downstream handlers unless you add separate authentication, authorization, or CSRF protection.
+ *
  * @param options CORS options
  * @returns CORS middleware
  */

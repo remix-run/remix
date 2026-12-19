@@ -13,6 +13,7 @@ describe('createModuleStore', () => {
       addModule(store, 'unrelated')
       store.addDependency(serverUrl, messageUrl)
       store.addDependency(messageUrl, valueUrl)
+      store.addDependency(valueUrl, serverUrl)
 
       assert.deepEqual(
         store.getReachableFilePaths(serverUrl),

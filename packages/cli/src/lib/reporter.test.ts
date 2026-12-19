@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import { withCapturedWrites, withTTY } from '../../test/capture-output.ts'
 import { withEnv } from '../../test/with-env.ts'
 import { createCommandReporter } from './reporter.ts'
 import { configureColors } from './terminal.ts'
@@ -92,7 +93,8 @@ describe('reporter', () => {
     )
   })
 
-  it('renders progress to stderr with live tty updates', async () => {
+  it('renders progress to stderr with live tty updates', async (t) => {
+    let timers = t.useFakeTimers()
     await withEnv({ FORCE_COLOR: '1', NO_COLOR: undefined, TERM: 'xterm-256color' }, async () =>
       withTTY(process.stderr, true, async () =>
         withCapturedWrites(process.stderr, async (writes) => {
@@ -100,20 +102,15 @@ describe('reporter', () => {
           let reporter = createCommandReporter({ statusFrameIntervalMs: 5 })
 
           reporter.status.startStep('Checking environment')
-          await wait(25)
+          timers.advance(10)
           reporter.status.succeedStep()
           reporter.status.summaryGap()
 
-          assert.equal(writes[0], '\n')
-          assert.equal(writes[1], '\r\u001B[2K\u001B[90m• Checking environment.\u001B[0m')
-          assert.ok(
-            writes.some(
-              (write) =>
-                write === '\r\u001B[2K\u001B[90m• Checking environment..\u001B[0m' ||
-                write === '\r\u001B[2K\u001B[90m• Checking environment...\u001B[0m',
-            ),
-          )
-          assert.deepEqual(writes.slice(-2), [
+          assert.deepEqual(writes, [
+            '\n',
+            '\r\u001B[2K\u001B[90m• Checking environment.\u001B[0m',
+            '\r\u001B[2K\u001B[90m• Checking environment..\u001B[0m',
+            '\r\u001B[2K\u001B[90m• Checking environment...\u001B[0m',
             '\r\u001B[2K\u001B[92m✓\u001B[0m \u001B[90mChecking environment\u001B[0m\n',
             '\n',
           ])
@@ -123,26 +120,28 @@ describe('reporter', () => {
   })
 
   it('renders non-interactive progress as stable stderr lines', async () => {
-    await withEnv({ NO_COLOR: undefined, TERM: 'xterm-256color' }, async () =>
-      withTTY(process.stderr, false, async () =>
-        withCapturedWrites(process.stderr, async (writes) => {
-          configureColors({ disabled: false })
-          let reporter = createCommandReporter()
+    await withEnv(
+      { FORCE_COLOR: undefined, NO_COLOR: undefined, TERM: 'xterm-256color' },
+      async () =>
+        withTTY(process.stderr, false, async () =>
+          withCapturedWrites(process.stderr, async (writes) => {
+            configureColors({ disabled: false })
+            let reporter = createCommandReporter()
 
-          reporter.status.startStep('Checking project')
-          reporter.status.failStep()
-          reporter.status.skipStep('actions', 'Blocked by project warnings.')
-          reporter.finish()
+            reporter.status.startStep('Checking project')
+            reporter.status.failStep()
+            reporter.status.skipStep('actions', 'Blocked by project warnings.')
+            reporter.finish()
 
-          assert.deepEqual(writes, [
-            '\n',
-            '• Checking project...\n',
-            '✗ Checking project\n',
-            '• actions (skipped: Blocked by project warnings.)\n',
-            '\n',
-          ])
-        }),
-      ),
+            assert.deepEqual(writes, [
+              '\n',
+              '• Checking project...\n',
+              '✗ Checking project\n',
+              '• actions (skipped: Blocked by project warnings.)\n',
+              '\n',
+            ])
+          }),
+        ),
     )
   })
 
@@ -168,29 +167,31 @@ describe('reporter', () => {
   })
 
   it('does not add a second preamble when progress is on stderr and the summary is on stdout', async () => {
-    await withEnv({ NO_COLOR: undefined, TERM: 'xterm-256color' }, async () =>
-      withTTY(process.stderr, false, async () =>
-        withCapturedWrites(process.stdout, async (stdoutWrites) =>
-          withCapturedWrites(process.stderr, async (stderrWrites) => {
-            configureColors({ disabled: false })
-            let reporter = createCommandReporter()
+    await withEnv(
+      { FORCE_COLOR: undefined, NO_COLOR: undefined, TERM: 'xterm-256color' },
+      async () =>
+        withTTY(process.stderr, false, async () =>
+          withCapturedWrites(process.stdout, async (stdoutWrites) =>
+            withCapturedWrites(process.stderr, async (stderrWrites) => {
+              configureColors({ disabled: false })
+              let reporter = createCommandReporter()
 
-            reporter.status.startStep('Checking routes')
-            reporter.status.succeedStep()
-            reporter.status.summaryGap()
-            reporter.out.line('Checked Remix routes: 2 found.')
-            reporter.finish()
+              reporter.status.startStep('Checking routes')
+              reporter.status.succeedStep()
+              reporter.status.summaryGap()
+              reporter.out.line('Checked Remix routes: 2 found.')
+              reporter.finish()
 
-            assert.deepEqual(stderrWrites, [
-              '\n',
-              '• Checking routes...\n',
-              '✓ Checking routes\n',
-              '\n',
-            ])
-            assert.deepEqual(stdoutWrites, ['Checked Remix routes: 2 found.\n', '\n'])
-          }),
+              assert.deepEqual(stderrWrites, [
+                '\n',
+                '• Checking routes...\n',
+                '✓ Checking routes\n',
+                '\n',
+              ])
+              assert.deepEqual(stdoutWrites, ['Checked Remix routes: 2 found.\n', '\n'])
+            }),
+          ),
         ),
-      ),
     )
   })
 
@@ -204,48 +205,3 @@ describe('reporter', () => {
     }
   })
 })
-
-async function withCapturedWrites<T>(
-  stream: NodeJS.WriteStream,
-  callback: (writes: string[]) => Promise<T> | T,
-): Promise<T> {
-  let writes: string[] = []
-  let originalWrite = stream.write.bind(stream)
-
-  stream.write = ((chunk: string | Uint8Array) => {
-    writes.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
-    return true
-  }) as typeof stream.write
-
-  try {
-    return await callback(writes)
-  } finally {
-    stream.write = originalWrite
-  }
-}
-
-async function withTTY<T>(
-  stream: NodeJS.WriteStream,
-  isTTY: boolean,
-  callback: () => Promise<T> | T,
-): Promise<T> {
-  let previous = Object.getOwnPropertyDescriptor(stream, 'isTTY')
-  Object.defineProperty(stream, 'isTTY', {
-    configurable: true,
-    value: isTTY,
-  })
-
-  try {
-    return await callback()
-  } finally {
-    if (previous == null) {
-      delete (stream as { isTTY?: boolean }).isTTY
-    } else {
-      Object.defineProperty(stream, 'isTTY', previous)
-    }
-  }
-}
-
-async function wait(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms))
-}

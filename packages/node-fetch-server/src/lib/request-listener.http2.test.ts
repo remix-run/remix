@@ -3,11 +3,48 @@ import * as http2 from 'node:http2'
 import type { TestContext } from 'node:test'
 import { describe, it } from 'node:test'
 
-import type { FetchHandler } from './fetch-handler.ts'
+import type { ClientAddress, FetchHandler } from './fetch-handler.ts'
 import type { RequestListenerOptions } from './request-listener.ts'
 import { createRequestListener } from './request-listener.ts'
 
+describe('HTTP/2 request targets', () => {
+  it('rejects path backslashes before calling a handler with client information', async (t) => {
+    let handler = t.mock.fn((_request: Request, _client: ClientAddress) => new Response('ok'))
+    let response = await sendRequest(
+      t,
+      handler,
+      { ':path': '/files\\..\\notes.txt' },
+      {
+        onError() {
+          return new Response('Invalid path', { status: 422 })
+        },
+      },
+    )
+
+    assert.equal(response.status, 422)
+    assert.equal(response.body, 'Invalid path')
+    assert.equal(handler.mock.callCount(), 0)
+  })
+})
+
 describe('HTTP/2 request authority', () => {
+  it('rejects invalid trusted proxy authorities before calling a handler without arguments', async (t) => {
+    let handler = t.mock.fn(() => new Response('ok'))
+    let response = await sendRequest(
+      t,
+      handler,
+      {
+        ':authority': 'example.com',
+        host: 'example.com',
+        forwarded: 'host="example.com#admin"',
+      },
+      { trustProxy: true, onError() {} },
+    )
+
+    assert.equal(response.status, 400)
+    assert.equal(handler.mock.callCount(), 0)
+  })
+
   it('rejects conflicting Host values before calling a request handler', async (t) => {
     let handlerCalled = false
     let onError = t.mock.fn((_error: unknown) => undefined)
@@ -65,24 +102,6 @@ describe('HTTP/2 request authority', () => {
     assert.equal(response.status, 400)
     assert.equal(handlerCalled, false)
     assert.equal(onError.mock.callCount(), 1)
-  })
-
-  it('uses a custom error response for conflicting Host values', async (t) => {
-    let handler = t.mock.fn((_request: Request) => new Response('ok'))
-    let response = await sendRequest(
-      t,
-      handler,
-      { ':authority': 'example.com', host: 'other.example.com' },
-      {
-        onError() {
-          return new Response('Invalid host', { status: 422 })
-        },
-      },
-    )
-
-    assert.equal(response.status, 422)
-    assert.equal(response.body, 'Invalid host')
-    assert.equal(handler.mock.callCount(), 0)
   })
 
   it('returns 400 by default for conflicting Host values', async (t) => {
@@ -147,8 +166,8 @@ describe('HTTP/2 request authority', () => {
     assert.equal(response.body, 'http://example.com/')
   })
 
-  it('preserves explicit host and protocol overrides', async (t) => {
-    let response = await sendRequest(
+  it('applies explicit and trusted proxy host/protocol overrides over HTTP/2', async (t) => {
+    let explicit = await sendRequest(
       t,
       (request) => new Response(request.url),
       {
@@ -159,12 +178,10 @@ describe('HTTP/2 request authority', () => {
       { host: 'app.example.com', protocol: 'https:', trustProxy: true },
     )
 
-    assert.equal(response.status, 200)
-    assert.equal(response.body, 'https://app.example.com/')
-  })
+    assert.equal(explicit.status, 200)
+    assert.equal(explicit.body, 'https://app.example.com/')
 
-  it('preserves trusted proxy host and protocol overrides', async (t) => {
-    let response = await sendRequest(
+    let trustedProxy = await sendRequest(
       t,
       (request) => new Response(request.url),
       {
@@ -175,8 +192,52 @@ describe('HTTP/2 request authority', () => {
       { trustProxy: true },
     )
 
-    assert.equal(response.status, 200)
-    assert.equal(response.body, 'https://proxy.example.com/')
+    assert.equal(trustedProxy.status, 200)
+    assert.equal(trustedProxy.body, 'https://proxy.example.com/')
+  })
+})
+
+describe('HTTP/2 request bodies', () => {
+  it('reads POST request bodies directly over HTTP/2', async (t) => {
+    let server = http2.createServer()
+    server.on(
+      'request',
+      createRequestListener(async (request) => {
+        let payload = (await request.json()) as { hello: string }
+        return Response.json({ echoed: payload.hello })
+      }),
+    )
+    let client: http2.ClientHttp2Session | undefined
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(async () => {
+      client?.destroy()
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()))
+      })
+    })
+
+    let address = server.address()
+    assert.ok(address && typeof address !== 'string')
+
+    client = http2.connect(`http://127.0.0.1:${address.port}`)
+
+    let req = client.request({
+      ':method': 'POST',
+      ':scheme': 'http',
+      ':path': '/echo',
+      'content-type': 'application/json',
+    })
+    let status: number | undefined
+    req.on('response', (headers) => {
+      status = headers[':status']
+    })
+    req.setEncoding('utf8')
+    req.end(JSON.stringify({ hello: 'h2-direct' }))
+
+    let body = ''
+    for await (let chunk of req) body += chunk
+    assert.equal(status, 200)
+    assert.deepEqual(JSON.parse(body), { echoed: 'h2-direct' })
   })
 })
 

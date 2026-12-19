@@ -17,7 +17,7 @@ import type {
   WriteRowsResult,
 } from './database.ts'
 import type { Predicate, WhereInput } from './operators.ts'
-import { normalizeWhereInput } from './operators.ts'
+import { isPredicate, normalizeWhereInput } from './operators.ts'
 import { normalizeColumnInput } from './references.ts'
 import type { AnyRelation, AnyTable, LoadedRelationMap, OrderByClause } from './table.ts'
 import { getTableColumns, getTableName } from './table.ts'
@@ -374,6 +374,10 @@ export class Query<
     loaded,
     QueryAllPhase<phase>
   > {
+    if (!isPredicate(on)) {
+      throw new DataTableQueryError('Join condition must be a predicate')
+    }
+
     let normalizedOn = normalizePredicateValues(
       on,
       createPredicateColumnResolver([
@@ -942,16 +946,15 @@ function normalizePredicateValues(
   predicate: Predicate,
   resolveColumn: (column: string) => ResolvedPredicateColumn,
 ): Predicate {
+  if (!isPredicate(predicate)) {
+    throw new DataTableQueryError('Predicate must be created with an operator helper')
+  }
+
   if (predicate.type === 'comparison') {
     let column = resolveColumn(predicate.column)
 
-    if (predicate.valueType === 'column') {
-      resolveColumn(predicate.value)
-      return predicate
-    }
-
     if (predicate.operator === 'in' || predicate.operator === 'notIn') {
-      if (!Array.isArray(predicate.value)) {
+      if (predicate.valueType !== 'value' || !Array.isArray(predicate.value)) {
         throw new DataTableValidationError(
           'Invalid filter value for column "' +
             column.columnName +
@@ -971,6 +974,11 @@ function normalizePredicateValues(
       return predicate
     }
 
+    if (predicate.valueType === 'column') {
+      resolveColumn(predicate.value)
+      return predicate
+    }
+
     return predicate
   }
 
@@ -984,8 +992,9 @@ function normalizePredicateValues(
     return predicate
   }
 
-  return {
-    ...predicate,
-    predicates: predicate.predicates.map((child) => normalizePredicateValues(child, resolveColumn)),
+  for (let child of predicate.predicates) {
+    normalizePredicateValues(child, resolveColumn)
   }
+
+  return predicate
 }

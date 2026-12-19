@@ -139,7 +139,7 @@ let response = createHtmlResponse('<h1>Hello, World!</h1>')
 // Body: <!DOCTYPE html><h1>Hello, World!</h1>
 ```
 
-The helper automatically prepends `<!DOCTYPE html>` if not already present. It works with strings, `SafeHtml` [from `remix/html-template`](https://github.com/remix-run/remix/tree/main/packages/html-template), Blobs/Files, ArrayBuffers, and ReadableStreams.
+The helper automatically prepends `<!DOCTYPE html>` if not already present. It works with strings, `SafeHtml` [from `remix/html-template`](https://github.com/remix-run/remix/tree/main/packages/html-template), Blobs/Files, ArrayBuffers, and ReadableStreams. It does not escape or sanitize raw strings or streams, so escape untrusted input (for example with `html` from `remix/html-template`) before passing it to `createHtmlResponse()`.
 
 ```ts
 import { html } from 'remix/html-template'
@@ -156,6 +156,8 @@ The `createRedirectResponse` helper creates redirect responses. The main improve
 
 - Accepts a relative `location` instead of a full URL. This isn't technically spec-compliant, but it's so widespread that many applications use relative redirects regularly without issues.
 - Accepts a `ResponseInit` object as the second argument, allowing you to set additional headers and status code.
+
+`createRedirectResponse()` accepts relative paths and absolute external URLs without validating the destination, so applications should validate any user-supplied `location` before redirecting.
 
 ```ts
 import { createRedirectResponse } from 'remix/response/redirect'

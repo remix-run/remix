@@ -192,6 +192,44 @@ describe('createHref', () => {
         )
       })
 
+      it('rejects standalone dot segments', () => {
+        let pattern = RoutePattern.parse('/posts/:id')
+        assert.throws(() => createHref(pattern, { id: '.' }), {
+          details: { type: 'invalid-pathname-variable', pattern, paramName: 'id', value: '.' },
+        })
+        assert.throws(
+          () => createHref(pattern, { id: '..' }),
+          hrefError('invalid-pathname-variable'),
+        )
+      })
+
+      it('checks the complete segment when a pathname variable has a literal suffix', () => {
+        assert.throws(
+          () => createHref('/posts/:id.', { id: '.' }),
+          hrefError('invalid-pathname-variable'),
+        )
+        assert.equal(createHref('/posts/:id.json', { id: '..' }), '/posts/%2E%2E.json')
+      })
+
+      it('rejects dot segments assembled from literal text and a variable', () => {
+        let pattern = RoutePattern.parse('/posts/%2:id')
+        assert.throws(() => createHref(pattern, { id: 'e' }), {
+          details: { type: 'invalid-pathname-variable', pattern, paramName: 'id', value: 'e' },
+        })
+      })
+
+      it('accounts for whitespace removed by the URL parser', () => {
+        assert.throws(
+          () => createHref('/posts/\t:id', { id: '.' }),
+          hrefError('invalid-pathname-variable'),
+        )
+        assert.throws(
+          () => createHref('/posts/:id. ', { id: '.' }),
+          hrefError('invalid-pathname-variable'),
+        )
+        assert.equal(createHref('/posts/:id. ?page', { id: '.' }), '/posts/%2E. ?page=')
+      })
+
       it('ignores extra params', () => {
         assert.equal(createHref('/posts/:id', { id: '123', page: '2', sort: 'desc' }), '/posts/123')
       })
@@ -374,6 +412,30 @@ describe('createHref', () => {
   })
 
   describe('pattern with optionals', () => {
+    it('validates dot segments only in optional groups that are included', () => {
+      let pattern = 'https://example.com/posts(/:id/:view)'
+      let options = { baseURL: 'https://example.com/' }
+      assert.equal(createHref(pattern, { id: '..' }, options), 'posts')
+      assert.throws(
+        () => createHref(pattern, { id: '..', view: 'preview' }, options),
+        hrefError('invalid-pathname-variable'),
+      )
+    })
+
+    it('discards variable positions from omitted optional groups', () => {
+      assert.equal(createHref('/posts(/:id/:view)/..', { id: '..' }), '/posts/..')
+
+      let pattern = RoutePattern.parse('/posts(/:id/:view)/:slug')
+      assert.throws(() => createHref(pattern, { id: '..', slug: '.' }), {
+        details: {
+          type: 'invalid-pathname-variable',
+          pattern,
+          paramName: 'slug',
+          value: '.',
+        },
+      })
+    })
+
     it('includes optional with static content', () => {
       assert.equal(createHref('/posts(/edit)'), '/posts/edit')
       assert.equal(createHref('products(.md)'), '/products.md')
@@ -505,9 +567,9 @@ describe('createHref', () => {
     it('works with no constraints', () => {
       assert.equal(
         createHref('/posts', undefined, {
-          searchParams: { category: ['books', 'electronics'] },
+          searchParams: { category: ['books', 'electronics'], page: 2, empty: null },
         }),
-        '/posts?category=books&category=electronics',
+        '/posts?category=books&category=electronics&page=2',
       )
     })
 
@@ -616,8 +678,14 @@ describe('createHref', () => {
 
   describe('base URL', () => {
     it('requires a base URL that can resolve same-origin targets', () => {
-      assert.throws(() => createHref('/users', undefined, { baseURL: '/admin/settings' }))
-      assert.throws(() => createHref('/users', undefined, { baseURL: 'mailto:user@example.com' }))
+      assert.throws(
+        () => createHref('/users', undefined, { baseURL: '/admin/settings' }),
+        TypeError,
+      )
+      assert.throws(
+        () => createHref('/users', undefined, { baseURL: 'mailto:user@example.com' }),
+        TypeError,
+      )
       assert.equal(
         createHref('https://example.com/users', undefined, {
           baseURL: 'mailto:user@example.com',
@@ -657,6 +725,13 @@ describe('createHref', () => {
       )
     })
 
+    it('keeps the current-directory reference for a variable route', () => {
+      assert.equal(
+        createHref('/users/:id/', { id: '2' }, { baseURL: 'https://example.com/users/2/edit' }),
+        './',
+      )
+    })
+
     it('relativizes explicit same-origin patterns and keeps cross-origin targets absolute', () => {
       assert.equal(
         createHref(
@@ -686,6 +761,27 @@ describe('createHref', () => {
           baseURL: 'https://example.com/current',
         }),
         './docs:latest',
+      )
+    })
+
+    it('checks whitespace at the start of a relative reference', () => {
+      let baseURL = 'https://example.com/posts/index'
+      assert.throws(
+        () => createHref('/posts/ :id', { id: '.' }, { baseURL }),
+        hrefError('invalid-pathname-variable'),
+      )
+      assert.equal(createHref('/posts/ :id', { id: '.' }), '/posts/ %2E')
+    })
+
+    it('uses the base protocol to determine pathname separators', () => {
+      let pattern = String.raw`/posts/name\\:id`
+      assert.throws(
+        () => createHref(pattern, { id: '.' }, { baseURL: 'https://example.com/' }),
+        hrefError('invalid-pathname-variable'),
+      )
+      assert.equal(
+        createHref(pattern, { id: '.' }, { baseURL: 'custom://example.com/' }),
+        String.raw`posts/name\%2E`,
       )
     })
 
@@ -730,24 +826,6 @@ describe('createHref', () => {
         name: 'read/me.v1',
         ext: 'txt',
       })
-    })
-  })
-
-  describe('format', () => {
-    it('returns relative URL for pathname only', () => {
-      assert.equal(createHref('/posts/:id', { id: '123' }), '/posts/123')
-    })
-
-    it('returns absolute URL with protocol', () => {
-      assert.equal(createHref('https://example.com/path'), 'https://example.com/path')
-    })
-
-    it('returns absolute URL with hostname', () => {
-      assert.equal(createHref('://example.com/path'), 'https://example.com/path')
-    })
-
-    it('returns absolute URL with port', () => {
-      assert.equal(createHref('://example.com:8080/path'), 'https://example.com:8080/path')
     })
   })
 })
@@ -823,22 +901,52 @@ describe('CreateHrefError', () => {
   })
 
   describe('invalid-pathname-variable', () => {
-    it('shows param, pattern, and value', () => {
+    it('shows param, pattern, and value for empty and dot-segment errors', () => {
       let pattern = RoutePattern.parse('/posts/:id')
-      let error = new CreateHrefError({
+      let emptyError = new CreateHrefError({
         type: 'invalid-pathname-variable',
         pattern,
         paramName: 'id',
         value: '',
       })
       assert.equal(
-        error.toString(),
+        emptyError.toString(),
         dedent`
           CreateHrefError: invalid pathname variable param: 'id' cannot be empty
 
           Pattern: /posts/:id
           Value: ""
         `,
+      )
+
+      let dotError = new CreateHrefError({
+        type: 'invalid-pathname-variable',
+        pattern,
+        paramName: 'id',
+        value: '..',
+      })
+      assert.equal(
+        dotError.toString(),
+        dedent`
+          CreateHrefError: invalid pathname variable param: 'id' cannot produce a dot segment
+
+          Pattern: /posts/:id
+          Value: ".."
+        `,
+      )
+    })
+  })
+
+  describe('invalid-pathname-wildcard', () => {
+    it('shows value and dot segment', () => {
+      let error = new CreateHrefError({
+        type: 'invalid-pathname-wildcard',
+        value: 'docs/../readme.md',
+        segment: '..',
+      })
+      assert.equal(
+        error.toString(),
+        'CreateHrefError: invalid pathname wildcard param: "docs/../readme.md" contains dot segment ".."',
       )
     })
   })

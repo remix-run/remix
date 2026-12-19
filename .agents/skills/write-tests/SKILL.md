@@ -11,11 +11,11 @@ Write tests that prove behavior with the smallest useful fixture surface. Use Re
 
 ## Workflow
 
-1. Read the nearest `package.json`, `tsconfig.json`, and existing sibling tests before choosing a runner or fixture style.
+1. Read the nearest `package.json`, `tsconfig.json`, and existing tests covering the target module before adding new files so you extend or update existing coverage instead of duplicating it.
 2. Identify whether the package can depend on `@remix-run/test`, or whether it is a dependency of `@remix-run/test` and must avoid a circular dependency.
 3. Keep the test close to the behavior owner. Prefer local helpers and direct Web/Node primitives over importing higher-level workspace packages as fixtures.
 4. Put test-only workspace packages in `devDependencies` with `workspace:^`; do not add them to runtime `dependencies`.
-5. Run the package test and typecheck commands. Refresh `pnpm-lock.yaml` when package metadata changes.
+5. Before finishing, run a trimming pass on your diff to remove redundant cases, coverage filler, and repeated setup, then run the package test and typecheck commands. Refresh `pnpm-lock.yaml` when package metadata changes.
 
 ## Runner Choice
 
@@ -54,9 +54,10 @@ import { describe, it } from '@remix-run/test'
 
 - Name `describe()` blocks after the public API or behavior owner, and name `it()` tests by observable behavior.
 - Do not generate tests inside `describe()` with loops or conditionals; this breaks per-test IDE execution.
-- Prefer a few explicit cases over dense table tests when the cases document distinct behavior.
+- Prefer a few explicit cases over dense table tests when the cases document distinct behavior, and group closely related assertions that share the same contract and fixture into one `it()` block instead of fragmenting into single-property or single-input tests.
+- Test each behavior once at its owning boundary. Scope wrapper suites (such as Node or `Request` adapters) to wrapper-specific behavior instead of re-testing the core engine, and do not repeat shared mechanisms across every type or provider unless behavior diverges.
 - Keep async tests awaited all the way through. Avoid resolving promises before the behavior under test has completed.
-- Use mocks sparingly and locally. Prefer the Remix test context mocks when using `@remix-run/test`; use `mock.method()`/`mock.fn()` from `node:test` only in node-runner exception packages.
+- Prefer real implementations first, minimal local fakes second, and mocks last. Do not mock dependencies just to assert internal call counts without verifying observable output or state, and never manually monkey-patch globals or module methods—use `t.mock.method()`/`t.mock.fn()` in `@remix-run/test` or `mock.method()`/`mock.fn()` from `node:test` in node-runner exception packages.
 
 ## Fixtures
 
@@ -67,12 +68,37 @@ import { describe, it } from '@remix-run/test'
 - For HMR tests, use real file changes, child processes, watchers, and browser assertions when the public behavior depends on runtime coordination.
 - Close spawned processes, asset servers, watchers, and HTTP servers in test cleanup.
 
+## Determinism
+
+Tests must not depend on wall-clock timing; a test that passes because enough time went by flakes on slow CI.
+
+- Never sleep (`setTimeout(resolve, ms)`, `page.waitForTimeout()`, `sleep`/`delay` helpers), flush "a tick" (`setTimeout(resolve, 0)`, `setImmediate`, repeated `await Promise.resolve()`), or assert on durations from `Date.now()`/`performance.now()`.
+- Await the exact signal that proves the behavior happened: a promise returned by the code under test, an emitted event, a deferred the fixture resolves at a specific point, or a real condition (`MutationObserver`, Playwright web-first assertions, `waitForFunction`/`waitForResponse`/`waitForEvent`, a predicate over actual state).
+- Timeouts may only bound failure on an awaited condition, never make a test pass.
+- To prove something did _not_ happen, first await a later observable event that must follow it, then assert the absence.
+- For timer-based code (debounce, retry, timeouts), use `t.useFakeTimers()` with `advance`/`advanceAsync`, or `node:test` mock timers in node-runner exception packages. `t.useFakeTimers()` also fakes `Date` and `performance.now()`; pass `{ now }` for wall-clock code such as expiry or dates.
+- Fake timers do not hold animation frames. When code races its own events against frames, such as a fallback that gives up after two frames without a `transitionrun`, mock `requestAnimationFrame` so frames only run when the test runs them. Otherwise a slow runner renders frames while the test awaits something else.
+- If code cannot be tested without sleeping, add a deterministic hook (a returned promise, an event, an injected clock or scheduler).
+
 ## Assertions
 
 - Use `@remix-run/assert` by default.
 - Use `node:assert/strict` only in node-runner exception packages that cannot depend on `@remix-run/assert`/`@remix-run/test`.
 - Assert public behavior and observable side effects. Avoid asserting private implementation structure unless the package's public contract is the structure.
-- For error tests, assert the error shape/message that consumers can rely on.
+- Assert exact contracts over weak proxies: prefer exact parsed values, headers, byte contents, and error shapes/messages over truthiness, `.length`/`.size`, `'prop' in obj`, or `.includes()` substrings.
+- Make sure every test can fail on a real regression. Watch for tautological or false-positive setups where a precondition makes the assertion pass trivially (for example, verifying a tampered signature with the wrong secret, testing an option on a fixture where that feature is already disabled, or returning identical output from middleware and handler). For bug fixes and high-risk regressions, verify the test actually fails when the fix is reverted or the core condition is mutated.
+- For compile-time `@ts-expect-error` tests, verify the error comes from the intended type constraint rather than an unrelated typo or undeclared identifier.
+- Prefer behavioral invariants (round-trips, chunk-splitting invariance, idempotency, sort antisymmetry, delete-and-re-read persistence) over repetitive happy-path examples when the API obeys a general rule.
+- Never delete, skip, or weaken an existing assertion just to turn a run green. If a test exposes a real bug in production code, fix or report the bug.
+
+## Suite Hygiene & Trimming
+
+- Every new test must earn its place by proving a distinct requirement, boundary, invariant, contract, or bug reproduction—no coverage filler.
+- Prefer adding assertions to an existing realistic scenario over building a new fixture. Avoid generic test harnesses and scenario matrices that obscure what a test is proving.
+- Before deleting a test, name the behavior it uniquely detects and the surviving test that preserves it. Similar-looking tests often cover distinct lifecycle, race, cancellation, traversal, native-browser, type, or cleanup paths; deletion requires a concrete replacement.
+- Do not trim to hit a test-count, line-count, or runtime target.
+- When refactoring or auditing a suite, collapse fragmented single-input tests sharing a fixture, extract small file-local builders only when sibling tests repeat setup, and delete stray debug output (`console.log`, scratch reproducers).
+- For straightforward CI glue scripts, prefer a smoke test or dry run over extensive unit suites.
 
 ## Dependency Hygiene
 

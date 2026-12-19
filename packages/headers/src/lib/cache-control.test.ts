@@ -3,25 +3,6 @@ import { describe, it } from '@remix-run/test'
 
 import { CacheControl } from './cache-control.ts'
 
-const paramTestCases: Array<[string, keyof CacheControl, string, unknown]> = [
-  ['max-age', 'maxAge', '3600', 3600],
-  ['max-stale', 'maxStale', '7200', 7200],
-  ['min-fresh', 'minFresh', '1800', 1800],
-  ['s-maxage', 'sMaxage', '3600', 3600],
-  ['no-cache', 'noCache', '', true],
-  ['no-store', 'noStore', '', true],
-  ['no-transform', 'noTransform', '', true],
-  ['only-if-cached', 'onlyIfCached', '', true],
-  ['must-revalidate', 'mustRevalidate', '', true],
-  ['proxy-revalidate', 'proxyRevalidate', '', true],
-  ['must-understand', 'mustUnderstand', '', true],
-  ['private', 'private', '', true],
-  ['public', 'public', '', true],
-  ['immutable', 'immutable', '', true],
-  ['stale-while-revalidate', 'staleWhileRevalidate', '60', 60],
-  ['stale-if-error', 'staleIfError', '120', 120],
-]
-
 describe('CacheControl', () => {
   it('initializes with an empty string', () => {
     let header = new CacheControl('')
@@ -37,19 +18,67 @@ describe('CacheControl', () => {
     assert.equal(header.public, true)
   })
 
-  for (let [param, prop, value, expected] of paramTestCases) {
-    it(`initializes parameter: ${param}=${value}`, () => {
-      let header = new CacheControl(`${param}=${value}`)
-      assert.equal(header[prop], expected)
-    })
+  it('parses all numeric directives', () => {
+    let header = new CacheControl(
+      'max-age=3600, max-stale=7200, min-fresh=1800, s-maxage=600, stale-while-revalidate=60, stale-if-error=120',
+    )
+    assert.equal(header.maxAge, 3600)
+    assert.equal(header.maxStale, 7200)
+    assert.equal(header.minFresh, 1800)
+    assert.equal(header.sMaxage, 600)
+    assert.equal(header.staleWhileRevalidate, 60)
+    assert.equal(header.staleIfError, 120)
+  })
 
-    it(`coverts parameter to string: ${param}=${value}`, () => {
-      let header = new CacheControl('')
-      header[prop] = expected as never
-      let expectedString = value ? `${param}=${value}` : param
-      assert.equal(header.toString(), expectedString)
+  it('serializes all numeric directives', () => {
+    let header = new CacheControl({
+      maxAge: 3600,
+      maxStale: 7200,
+      minFresh: 1800,
+      sMaxage: 600,
+      staleWhileRevalidate: 60,
+      staleIfError: 120,
     })
-  }
+    assert.equal(
+      header.toString(),
+      'max-age=3600, s-maxage=600, stale-while-revalidate=60, stale-if-error=120, max-stale=7200, min-fresh=1800',
+    )
+  })
+
+  it('parses all boolean directives', () => {
+    let header = new CacheControl(
+      'public, private, no-cache, no-store, no-transform, only-if-cached, must-revalidate, proxy-revalidate, must-understand, immutable',
+    )
+    assert.equal(header.public, true)
+    assert.equal(header.private, true)
+    assert.equal(header.noCache, true)
+    assert.equal(header.noStore, true)
+    assert.equal(header.noTransform, true)
+    assert.equal(header.onlyIfCached, true)
+    assert.equal(header.mustRevalidate, true)
+    assert.equal(header.proxyRevalidate, true)
+    assert.equal(header.mustUnderstand, true)
+    assert.equal(header.immutable, true)
+  })
+
+  it('serializes all boolean directives', () => {
+    let header = new CacheControl({
+      public: true,
+      private: true,
+      noCache: true,
+      noStore: true,
+      noTransform: true,
+      onlyIfCached: true,
+      mustRevalidate: true,
+      proxyRevalidate: true,
+      mustUnderstand: true,
+      immutable: true,
+    })
+    assert.equal(
+      header.toString(),
+      'public, private, no-cache, no-store, no-transform, only-if-cached, must-revalidate, proxy-revalidate, must-understand, immutable',
+    )
+  })
 
   it('initializes with an object', () => {
     let header = new CacheControl({ public: true, maxAge: 3600, sMaxage: 3600 })
@@ -102,10 +131,24 @@ describe('CacheControl.from', () => {
     assert.equal(result.public, true)
   })
 
+  it('parses directive names case-insensitively', () => {
+    let result = CacheControl.from('PUBLIC, Max-Age=60, No-Store')
+    assert.equal(result.public, true)
+    assert.equal(result.maxAge, 60)
+    assert.equal(result.noStore, true)
+    assert.equal(result.toString(), 'public, max-age=60, no-store')
+  })
+
   it('accepts init object', () => {
     let result = CacheControl.from({ maxAge: 3600, public: true })
     assert.ok(result instanceof CacheControl)
     assert.equal(result.maxAge, 3600)
     assert.equal(result.public, true)
+  })
+
+  it('returns empty instance for null', () => {
+    let result = CacheControl.from(null)
+    assert.ok(result instanceof CacheControl)
+    assert.equal(result.toString(), '')
   })
 })

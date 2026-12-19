@@ -1,0 +1,831 @@
+import { useState } from 'react'
+import {
+  ACTIVITIES,
+  CHART_DATA,
+  CHECKBOX_LABELS,
+  DROPDOWN_ACTIONS,
+  METRIC_CARDS,
+  RADIO_LABELS,
+  buildData,
+  get1000Rows,
+  get10000Rows,
+  remove,
+  sortRows,
+  swapRows,
+  updatedEvery10thRow,
+} from '../shared.ts'
+import type { Row } from '../shared.ts'
+
+export function MetricCard({
+  label,
+  value,
+  change,
+}: {
+  id: number
+  label: string
+  value: string
+  change: string
+}) {
+  let [selected, setSelected] = useState(false)
+  let [hovered, setHovered] = useState(false)
+
+  return (
+    <div
+      className={`metric-card ${selected ? 'selected' : ''}`}
+      onClick={() => setSelected(!selected)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => {
+        e.currentTarget.style.outline = '2px solid #222'
+        e.currentTarget.style.outlineOffset = '2px'
+      }}
+      onBlur={(e) => {
+        e.currentTarget.style.outline = ''
+      }}
+      tabIndex={0}
+      style={{
+        backgroundColor: hovered ? '#f5f5f5' : '#fff',
+        transform: hovered && !selected ? 'translateY(-2px)' : 'translateY(0)',
+        transition: 'all 0.2s',
+        padding: '20px',
+        border: '1px solid #ddd',
+        borderRadius: '8px',
+        cursor: 'pointer',
+        boxShadow: selected ? '0 4px 8px rgba(0,0,0,0.1)' : '0 2px 4px rgba(0,0,0,0.05)',
+      }}
+    >
+      <div style={{ fontSize: '14px', color: '#666', marginBottom: '8px' }}>{label}</div>
+      <div style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '4px' }}>{value}</div>
+      <div style={{ fontSize: '12px', color: change.startsWith('+') ? '#28a745' : '#dc3545' }}>
+        {change}
+      </div>
+    </div>
+  )
+}
+
+export function ChartBar({ value }: { value: number; index: number }) {
+  let [hovered, setHovered] = useState(false)
+
+  return (
+    <div
+      className="chart-bar"
+      style={{
+        height: `${value}%`,
+        backgroundColor: hovered ? '#286090' : '#337ab7',
+        width: '30px',
+        margin: '0 2px',
+        cursor: 'pointer',
+        transition: 'all 0.2s',
+        opacity: hovered ? 0.9 : 1,
+        transform: hovered ? 'scaleY(1.1)' : 'scaleY(1)',
+      }}
+      onClick={() => {}}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => {
+        e.currentTarget.style.outline = '2px solid #222'
+        e.currentTarget.style.outlineOffset = '2px'
+      }}
+      onBlur={(e) => {
+        e.currentTarget.style.outline = ''
+      }}
+      tabIndex={0}
+    />
+  )
+}
+
+export function ActivityItem({
+  title,
+  time,
+  icon,
+}: {
+  id: number
+  title: string
+  time: string
+  icon: string
+}) {
+  let [read, setRead] = useState(false)
+  let [hovered, setHovered] = useState(false)
+
+  return (
+    <li
+      className={`activity-item ${read ? 'read' : ''}`}
+      onClick={() => setRead(!read)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        padding: '12px',
+        borderBottom: '1px solid #eee',
+        cursor: 'pointer',
+        backgroundColor: hovered ? '#f5f5f5' : read ? 'rgba(245, 245, 245, 0.6)' : '#fff',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '12px',
+      }}
+    >
+      <span
+        style={{
+          width: '32px',
+          height: '32px',
+          borderRadius: '50%',
+          backgroundColor: '#337ab7',
+          color: '#fff',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontWeight: 'bold',
+        }}
+      >
+        {icon}
+      </span>
+      <div style={{ flex: 1 }}>
+        <div style={{ fontWeight: read ? 'normal' : 'bold' }}>{title}</div>
+        <div style={{ fontSize: '12px', color: '#666' }}>{time}</div>
+      </div>
+    </li>
+  )
+}
+
+export function DropdownMenu({ rowId: _rowId }: { rowId: number }) {
+  let [open, setOpen] = useState(false)
+  let [hovered, setHovered] = useState(false)
+
+  return (
+    <div style={{ position: 'relative', display: 'inline-block' }}>
+      <button
+        className="btn btn-primary"
+        onClick={(e) => {
+          e.stopPropagation()
+          setOpen(!open)
+        }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={(e) => {
+          e.currentTarget.style.outline = '2px solid #222'
+          e.currentTarget.style.outlineOffset = '2px'
+        }}
+        onBlur={(e) => {
+          e.currentTarget.style.outline = ''
+        }}
+        style={{
+          padding: '4px 8px',
+          fontSize: '12px',
+          backgroundColor: hovered ? '#286090' : '#337ab7',
+        }}
+      >
+        ⋮
+      </button>
+      {open && (
+        <div
+          style={{
+            position: 'absolute',
+            top: '100%',
+            right: 0,
+            backgroundColor: '#fff',
+            border: '1px solid #ddd',
+            borderRadius: '4px',
+            boxShadow: '0 4px 8px rgba(0,0,0,0.1)',
+            zIndex: 1000,
+            minWidth: '150px',
+            marginTop: '4px',
+          }}
+          onMouseLeave={() => setOpen(false)}
+        >
+          {DROPDOWN_ACTIONS.map((action, idx) => (
+            <div
+              key={idx}
+              onClick={(e) => {
+                e.stopPropagation()
+                setOpen(false)
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = '#f5f5f5'
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = '#fff'
+              }}
+              style={{
+                padding: '8px 12px',
+                cursor: 'pointer',
+                borderBottom: idx < DROPDOWN_ACTIONS.length - 1 ? '1px solid #eee' : 'none',
+              }}
+            >
+              {action}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function DashboardTableRow({ row }: { row: Row }) {
+  let [hovered, setHovered] = useState(false)
+  let [selected, setSelected] = useState(false)
+
+  return (
+    <tr
+      className={selected ? 'danger' : ''}
+      onClick={() => setSelected(!selected)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        backgroundColor: hovered ? '#f5f5f5' : '#fff',
+        cursor: 'pointer',
+      }}
+    >
+      <td style={{ padding: '12px', borderTop: '1px solid #ddd' }}>{row.id}</td>
+      <td style={{ padding: '12px', borderTop: '1px solid #ddd' }}>{row.label}</td>
+      <td style={{ padding: '12px', borderTop: '1px solid #ddd' }}>
+        <span style={{ color: '#28a745' }}>Active</span>
+      </td>
+      <td style={{ padding: '12px', borderTop: '1px solid #ddd' }}>
+        ${(row.id * 10.5).toFixed(2)}
+      </td>
+      <td style={{ padding: '12px', borderTop: '1px solid #ddd' }}>
+        <DropdownMenu rowId={row.id} />
+      </td>
+    </tr>
+  )
+}
+
+export function SearchInput() {
+  let [value, setValue] = useState('')
+  let [focused, setFocused] = useState(false)
+
+  return (
+    <input
+      type="text"
+      placeholder="Search..."
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      style={{
+        padding: '8px 12px',
+        border: `1px solid ${focused ? '#337ab7' : '#ddd'}`,
+        borderRadius: '4px',
+        fontSize: '14px',
+        width: '300px',
+        outline: focused ? '2px solid #337ab7' : 'none',
+        outlineOffset: '2px',
+      }}
+    />
+  )
+}
+
+export function FormWidgets() {
+  let [selectValue, setSelectValue] = useState('option1')
+  let [checkboxValues, setCheckboxValues] = useState<Set<string>>(() => new Set())
+  let [radioValue, setRadioValue] = useState('radio1')
+  let [toggleValue, setToggleValue] = useState(false)
+  let [progressValue] = useState(45)
+
+  return (
+    <div style={{ padding: '20px', backgroundColor: '#f9f9f9', borderRadius: '8px' }}>
+      <h3 style={{ marginTop: 0, marginBottom: '16px' }}>Settings</h3>
+      <div style={{ marginBottom: '16px' }}>
+        <label style={{ display: 'block', marginBottom: '4px', fontSize: '14px' }}>
+          Select Option
+        </label>
+        <select
+          value={selectValue}
+          onChange={(e) => setSelectValue(e.target.value)}
+          onFocus={(e) => {
+            e.currentTarget.style.borderColor = '#337ab7'
+            e.currentTarget.style.outline = '2px solid #337ab7'
+            e.currentTarget.style.outlineOffset = '2px'
+          }}
+          onBlur={(e) => {
+            e.currentTarget.style.borderColor = '#ddd'
+            e.currentTarget.style.outline = 'none'
+          }}
+          style={{
+            padding: '6px 12px',
+            border: '1px solid #ddd',
+            borderRadius: '4px',
+            fontSize: '14px',
+            width: '100%',
+          }}
+        >
+          <option value="option1">Option 1</option>
+          <option value="option2">Option 2</option>
+          <option value="option3">Option 3</option>
+          <option value="option4">Option 4</option>
+        </select>
+      </div>
+      {CHECKBOX_LABELS.map((label, idx) => (
+        <div
+          key={idx}
+          style={{ marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}
+        >
+          <input
+            type="checkbox"
+            id={`checkbox-${idx}`}
+            checked={checkboxValues.has(`checkbox-${idx}`)}
+            onChange={(e) => {
+              let next = new Set(checkboxValues)
+              if (e.target.checked) {
+                next.add(`checkbox-${idx}`)
+              } else {
+                next.delete(`checkbox-${idx}`)
+              }
+              setCheckboxValues(next)
+            }}
+            onFocus={(e) => {
+              e.currentTarget.style.outline = '2px solid #337ab7'
+              e.currentTarget.style.outlineOffset = '2px'
+            }}
+            onBlur={(e) => {
+              e.currentTarget.style.outline = ''
+            }}
+          />
+          <label htmlFor={`checkbox-${idx}`} style={{ fontSize: '14px', cursor: 'pointer' }}>
+            {label}
+          </label>
+        </div>
+      ))}
+      <div style={{ marginBottom: '16px' }}>
+        {RADIO_LABELS.map((label, idx) => (
+          <label key={idx} style={{ display: 'block', marginBottom: '8px', cursor: 'pointer' }}>
+            <input
+              type="radio"
+              name="radio-group"
+              value={`radio${idx + 1}`}
+              checked={radioValue === `radio${idx + 1}`}
+              onChange={(e) => setRadioValue(e.target.value)}
+              onFocus={(e) => {
+                e.currentTarget.style.outline = '2px solid #337ab7'
+                e.currentTarget.style.outlineOffset = '2px'
+              }}
+              onBlur={(e) => {
+                e.currentTarget.style.outline = ''
+              }}
+              style={{ marginRight: '8px' }}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+      <div style={{ marginBottom: '16px' }}>
+        <label style={{ display: 'block', marginBottom: '4px', fontSize: '14px' }}>
+          Toggle Switch
+        </label>
+        <label
+          style={{
+            display: 'inline-block',
+            position: 'relative',
+            width: '50px',
+            height: '24px',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={toggleValue}
+            onChange={(e) => setToggleValue(e.target.checked)}
+            onFocus={(e) => {
+              e.currentTarget.style.outline = '2px solid #222'
+              e.currentTarget.style.outlineOffset = '2px'
+            }}
+            onBlur={(e) => {
+              e.currentTarget.style.outline = ''
+            }}
+            style={{ opacity: 0, width: 0, height: 0 }}
+          />
+          <span
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: toggleValue ? '#337ab7' : '#ccc',
+              borderRadius: '24px',
+              transition: 'background-color 0.3s',
+            }}
+          >
+            <span
+              style={{
+                position: 'absolute',
+                content: '""',
+                height: '18px',
+                width: '18px',
+                left: '3px',
+                bottom: '3px',
+                backgroundColor: '#fff',
+                borderRadius: '50%',
+                transition: 'transform 0.3s',
+                transform: toggleValue ? 'translateX(26px)' : 'translateX(0)',
+              }}
+            />
+          </span>
+        </label>
+      </div>
+      <div>
+        <label style={{ display: 'block', marginBottom: '4px', fontSize: '14px' }}>
+          Progress Bar
+        </label>
+        <div
+          style={{
+            width: '100%',
+            height: '24px',
+            backgroundColor: '#eee',
+            borderRadius: '4px',
+            overflow: 'hidden',
+            position: 'relative',
+          }}
+        >
+          <div
+            style={{
+              width: `${progressValue}%`,
+              height: '100%',
+              backgroundColor: '#337ab7',
+              transition: 'width 0.3s',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#fff',
+              fontSize: '12px',
+            }}
+          >
+            {progressValue}%
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function Dashboard({
+  onSwitchToTable,
+  initialRows,
+}: {
+  onSwitchToTable: () => void
+  initialRows?: Row[]
+}) {
+  let [dashboardRows, setDashboardRows] = useState(() => initialRows ?? buildData(300))
+
+  let sortDashboardAsc = () => {
+    setDashboardRows((current) => sortRows(current, true))
+  }
+
+  let sortDashboardDesc = () => {
+    setDashboardRows((current) => sortRows(current, false))
+  }
+
+  return (
+    <div className="container" style={{ maxWidth: '1400px' }}>
+      <div
+        style={{
+          display: 'flex',
+          marginBottom: '20px',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <h1 style={{ margin: 0 }}>Dashboard</h1>
+        <button
+          id="switchToTable"
+          className="btn btn-primary"
+          type="button"
+          onClick={onSwitchToTable}
+          onFocus={(e) => {
+            e.currentTarget.style.outline = '2px solid #222'
+            e.currentTarget.style.outlineOffset = '2px'
+          }}
+          onBlur={(e) => {
+            e.currentTarget.style.outline = ''
+          }}
+        >
+          Switch to Table
+        </button>
+      </div>
+
+      <div style={{ display: 'flex', gap: '20px', marginBottom: '20px' }}>
+        <div style={{ flex: 1, display: 'flex', gap: '16px' }}>
+          {METRIC_CARDS.map((card) => (
+            <MetricCard key={card.id} {...card} />
+          ))}
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: '20px',
+          marginBottom: '20px',
+        }}
+      >
+        <div
+          style={{
+            padding: '20px',
+            backgroundColor: '#fff',
+            border: '1px solid #ddd',
+            borderRadius: '8px',
+          }}
+        >
+          <h3 style={{ marginTop: 0, marginBottom: '16px' }}>Sales Performance</h3>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'space-around',
+              height: '200px',
+              padding: '20px 0',
+            }}
+          >
+            {CHART_DATA.map((value, index) => (
+              <ChartBar key={index} value={value} index={index} />
+            ))}
+          </div>
+        </div>
+
+        <div
+          style={{
+            padding: '20px',
+            backgroundColor: '#fff',
+            border: '1px solid #ddd',
+            borderRadius: '8px',
+          }}
+        >
+          <h3 style={{ marginTop: 0, marginBottom: '16px' }}>Recent Activity</h3>
+          <ul
+            style={{
+              listStyle: 'none',
+              padding: 0,
+              margin: 0,
+              maxHeight: '200px',
+              overflowY: 'auto',
+            }}
+          >
+            {ACTIVITIES.map((activity) => (
+              <ActivityItem key={activity.id} {...activity} />
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      <div style={{ marginBottom: '20px' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <h3 style={{ margin: 0 }}>Dashboard Items</h3>
+            <button
+              id="sortDashboardAsc"
+              className="btn btn-primary"
+              type="button"
+              onClick={sortDashboardAsc}
+              style={{ padding: '4px 8px', fontSize: '12px' }}
+            >
+              Sort ↑
+            </button>
+            <button
+              id="sortDashboardDesc"
+              className="btn btn-primary"
+              type="button"
+              onClick={sortDashboardDesc}
+              style={{ padding: '4px 8px', fontSize: '12px' }}
+            >
+              Sort ↓
+            </button>
+          </div>
+          <SearchInput />
+        </div>
+        <div
+          style={{
+            backgroundColor: '#fff',
+            border: '1px solid #ddd',
+            borderRadius: '8px',
+            overflow: 'hidden',
+          }}
+        >
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr style={{ backgroundColor: '#f5f5f5' }}>
+                <th style={{ padding: '12px', textAlign: 'left', borderBottom: '2px solid #ddd' }}>
+                  ID
+                </th>
+                <th style={{ padding: '12px', textAlign: 'left', borderBottom: '2px solid #ddd' }}>
+                  Label
+                </th>
+                <th style={{ padding: '12px', textAlign: 'left', borderBottom: '2px solid #ddd' }}>
+                  Status
+                </th>
+                <th style={{ padding: '12px', textAlign: 'left', borderBottom: '2px solid #ddd' }}>
+                  Value
+                </th>
+                <th style={{ padding: '12px', textAlign: 'left', borderBottom: '2px solid #ddd' }}>
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {dashboardRows.map((row) => (
+                <DashboardTableRow key={row.id} row={row} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <FormWidgets />
+    </div>
+  )
+}
+
+export function TableView({ initialRows }: { initialRows?: Row[] }) {
+  let [rows, setRows] = useState<Row[]>(() => initialRows ?? [])
+  let [selected, setSelected] = useState<number | null>(null)
+  let [view, setView] = useState<'table' | 'dashboard'>('table')
+
+  let run = () => {
+    setRows(get1000Rows())
+    setSelected(null)
+  }
+
+  let runLots = () => {
+    setRows(get10000Rows())
+    setSelected(null)
+  }
+
+  let add = () => {
+    setRows((current) => [...current, ...get1000Rows()])
+  }
+
+  let update = () => {
+    setRows((current) => updatedEvery10thRow(current))
+  }
+
+  let clear = () => {
+    setRows([])
+    setSelected(null)
+  }
+
+  let swap = () => {
+    setRows((current) => swapRows(current))
+  }
+
+  let removeRow = (id: number) => {
+    setRows((current) => remove(current, id))
+  }
+
+  let sortAsc = () => {
+    setRows((current) => sortRows(current, true))
+  }
+
+  let sortDesc = () => {
+    setRows((current) => sortRows(current, false))
+  }
+
+  let switchToDashboard = () => {
+    setView('dashboard')
+  }
+
+  let switchToTable = () => {
+    setView('table')
+  }
+
+  if (view === 'dashboard') {
+    return <Dashboard onSwitchToTable={switchToTable} />
+  }
+
+  return (
+    <div className="container">
+      <div className="jumbotron">
+        <div className="row">
+          <div className="col-md-6">
+            <h1>React</h1>
+          </div>
+          <div className="col-md-6">
+            <div className="row">
+              <div className="col-sm-6 smallpad">
+                <button id="run" className="btn btn-primary btn-block" type="button" onClick={run}>
+                  Create 1,000 rows
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="runlots"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={runLots}
+                >
+                  Create 10,000 rows
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button id="add" className="btn btn-primary btn-block" type="button" onClick={add}>
+                  Append 1,000 rows
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="update"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={update}
+                >
+                  Update every 10th row
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="clear"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={clear}
+                >
+                  Clear
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="swaprows"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={swap}
+                >
+                  Swap Rows
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="sortasc"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={sortAsc}
+                >
+                  Sort Ascending
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="sortdesc"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={sortDesc}
+                >
+                  Sort Descending
+                </button>
+              </div>
+              <div className="col-sm-6 smallpad">
+                <button
+                  id="switchToDashboard"
+                  className="btn btn-primary btn-block"
+                  type="button"
+                  onClick={switchToDashboard}
+                >
+                  Switch to Dashboard
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <table className="table table-hover table-striped test-data">
+        <tbody>
+          {rows.map((row) => {
+            let rowId = row.id
+            return (
+              <tr key={rowId} className={selected === rowId ? 'danger' : ''}>
+                <td className="col-md-1">{rowId}</td>
+                <td className="col-md-4">
+                  <a
+                    href="#"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      setSelected(rowId)
+                    }}
+                  >
+                    {row.label}
+                  </a>
+                </td>
+                <td className="col-md-1">
+                  <a
+                    href="#"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      removeRow(rowId)
+                    }}
+                  >
+                    <span className="glyphicon glyphicon-remove" aria-hidden="true" />
+                  </a>
+                </td>
+                <td className="col-md-6" />
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <span className="preloadicon glyphicon glyphicon-remove" aria-hidden="true" />
+    </div>
+  )
+}

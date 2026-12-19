@@ -1,27 +1,18 @@
 import * as assert from 'remix/assert'
-import { describe, it } from 'remix/test'
 import { createRoot } from 'remix/component'
+import { describe, it } from 'remix/test'
 
 import { CodeBlockCopyButtons } from './public/code-block-copy.tsx'
 
 describe('CodeBlockCopyButtons', () => {
   it('restarts after navigation and cancels stale clipboard work', async (t) => {
     let attemptedCopies: string[] = []
-    let resolveFirstCopy: (() => void) | undefined
-    let clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText(text: string) {
-          attemptedCopies.push(text)
-          if (attemptedCopies.length === 1) {
-            return new Promise<void>((resolve) => {
-              resolveFirstCopy = resolve
-            })
-          }
-          return Promise.resolve()
-        },
-      },
+    let firstCopy = Promise.withResolvers<void>()
+    let lastCopy = Promise.resolve()
+    t.mock.method(navigator.clipboard, 'writeText', (text: string) => {
+      attemptedCopies.push(text)
+      lastCopy = attemptedCopies.length === 1 ? firstCopy.promise : Promise.resolve()
+      return lastCopy
     })
 
     let content = document.createElement('div')
@@ -37,18 +28,13 @@ describe('CodeBlockCopyButtons', () => {
 
     let behaviorContainer = document.createElement('div')
     let root = createRoot(behaviorContainer)
-    let codeBlocks = getElement('test-code-blocks')
-    let copyButton = codeBlocks.querySelector<HTMLButtonElement>('[data-code-block-copy]')
-    if (!copyButton) throw new Error('Missing code block copy button')
+    let codeBlocks = document.getElementById('test-code-blocks')
+    let copyButton = codeBlocks?.querySelector<HTMLButtonElement>('[data-code-block-copy]')
+    if (!codeBlocks || !copyButton) throw new Error('Missing code block fixture elements')
 
     t.after(() => {
       root.dispose()
       content.remove()
-      if (clipboardDescriptor) {
-        Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
-      } else {
-        Reflect.deleteProperty(navigator, 'clipboard')
-      }
     })
 
     root.render(<CodeBlockCopyButtons rootId="test-code-blocks" />)
@@ -60,13 +46,13 @@ describe('CodeBlockCopyButtons', () => {
     root.render(<CodeBlockCopyButtons rootId="next-code-blocks" />)
     root.flush()
 
-    if (!resolveFirstCopy) throw new Error('Clipboard write did not start')
-    resolveFirstCopy()
-    await Promise.resolve()
+    // The click handler awaited each write before this test did, so it has finished.
+    firstCopy.resolve()
+    await firstCopy.promise
     assert.equal(copyButton.hasAttribute('data-copied'), false)
 
     copyButton.click()
-    await Promise.resolve()
+    await lastCopy
     assert.deepEqual(attemptedCopies, ['let count = 1', 'let count = 1'])
     assert.equal(copyButton.getAttribute('data-copied'), 'true')
 
@@ -75,9 +61,3 @@ describe('CodeBlockCopyButtons', () => {
     assert.equal(copyButton.hasAttribute('data-copied'), false)
   })
 })
-
-function getElement(id: string): HTMLElement {
-  let element = document.getElementById(id)
-  if (!element) throw new Error(`Missing test element #${id}`)
-  return element
-}

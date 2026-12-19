@@ -11,27 +11,42 @@ describe('Accept-Encoding', () => {
 
   it('initializes with a string', () => {
     let header = new AcceptEncoding('gzip, deflate;q=0.9')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with an array', () => {
     let header = new AcceptEncoding(['gzip', ['deflate', 0.9]])
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with an object', () => {
     let header = new AcceptEncoding({ gzip: 1, deflate: 0.9 })
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('initializes with another AcceptEncoding', () => {
     let header = new AcceptEncoding(new AcceptEncoding('gzip, deflate;q=0.9'))
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('handles whitespace in initial value', () => {
     let header = new AcceptEncoding(' gzip ,  deflate;q=  0.9  ')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['gzip', 1],
+      ['deflate', 0.9],
+    ])
   })
 
   it('preserves weights and ordering around empty list entries', () => {
@@ -74,6 +89,27 @@ describe('Accept-Encoding', () => {
     assert.equal(header.getWeight('gzip'), 1)
     assert.equal(header.getWeight('deflate'), 0.9)
     assert.equal(header.getWeight('br'), 0.8)
+  })
+
+  it('uses an explicit encoding weight over the wildcard', () => {
+    let header = new AcceptEncoding('gzip;q=0, *')
+    assert.equal(header.getWeight('gzip'), 0)
+    assert.equal(header.accepts('gzip'), false)
+    assert.equal(header.getWeight('br'), 1)
+    assert.equal(header.getPreferred(['gzip', 'br']), 'br')
+    assert.equal(header.getPreferred(['gzip']), null)
+  })
+
+  it('uses an explicit identity weight over the wildcard', () => {
+    let header = new AcceptEncoding('identity;q=0, *')
+    assert.equal(header.getWeight('identity'), 0)
+    assert.equal(header.accepts('identity'), false)
+  })
+
+  it('accepts identity unless the header refuses it', () => {
+    assert.equal(new AcceptEncoding('gzip').accepts('identity'), true)
+    assert.equal(new AcceptEncoding('gzip, *;q=0').accepts('identity'), false)
+    assert.equal(new AcceptEncoding('identity, *;q=0').accepts('identity'), true)
   })
 
   it('gets the preferred encoding', () => {
@@ -170,6 +206,9 @@ describe('AcceptEncoding.from', () => {
   it('parses a string value', () => {
     let result = AcceptEncoding.from('gzip, deflate;q=0.5')
     assert.ok(result instanceof AcceptEncoding)
-    assert.equal(result.size, 2)
+    assert.deepEqual(Array.from(result), [
+      ['gzip', 1],
+      ['deflate', 0.5],
+    ])
   })
 })

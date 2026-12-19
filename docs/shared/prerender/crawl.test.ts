@@ -1,8 +1,10 @@
 import * as assert from 'remix/assert'
+import { createRouter } from 'remix/router'
+import type { RequestContext, Router } from 'remix/router'
 import { describe, it } from 'remix/test'
 
 import { crawl } from './crawl.ts'
-import { createRouter } from 'remix/router'
+import type { CrawlOptions } from './crawl.ts'
 
 function html(content: string): Response {
   return new Response(content, { headers: { 'Content-Type': 'text/html' } })
@@ -14,6 +16,17 @@ function css(content = ''): Response {
 
 function js(content = ''): Response {
   return new Response(content, { headers: { 'Content-Type': 'application/javascript' } })
+}
+
+async function collectPaths<context extends RequestContext<any, any>>(
+  router: Router<context>,
+  options?: CrawlOptions,
+): Promise<string[]> {
+  let visited: string[] = []
+  for await (let { pathname } of crawl(router, options)) {
+    visited.push(pathname)
+  }
+  return visited
 }
 
 describe('crawl(router)', () => {
@@ -68,76 +81,54 @@ describe('crawl(router)', () => {
     ])
   })
 
-  it('does not follow links when spider is false', async () => {
+  it('follows links by default and skips them when spider is false', async () => {
     let router = createRouter()
     router.get('/', () => html('<a href="/about">About</a>'))
     router.get('/about', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router, { spider: false })) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
+    assert.deepEqual(await collectPaths(router), ['/', '/about'])
+    assert.deepEqual(await collectPaths(router, { spider: false }), ['/'])
   })
 
-  it('follows links by default (spider is true)', async () => {
-    let router = createRouter()
-    router.get('/', () => html('<a href="/about">About</a>'))
-    router.get('/about', () => html('<html></html>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/about'])
-  })
-
-  it('always queues CSS, JS, and image assets regardless of spider mode', async () => {
+  it('always queues CSS, JS, image, and preload assets even when spider is false', async () => {
     let router = createRouter()
     router.get('/', () =>
       html(`
         <link rel="stylesheet" href="/style.css">
+        <link rel="preload" href="/preload.css" as="style">
+        <link rel="prefetch" href="/prefetch.js">
+        <link rel="modulepreload" href="/module.js">
         <script src="/app.js"></script>
         <img src="/logo.png">
+        <a href="/ignored">Ignored</a>
       `),
     )
     router.get('/style.css', () => css('body {}'))
+    router.get('/preload.css', () => css())
+    router.get('/prefetch.js', () => js())
+    router.get('/module.js', () => js())
     router.get('/app.js', () => js())
     router.get('/logo.png', () => new Response('', { headers: { 'Content-Type': 'image/png' } }))
+    router.get('/ignored', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/style.css', '/app.js', '/logo.png'])
+    assert.deepEqual(await collectPaths(router, { spider: false }), [
+      '/',
+      '/style.css',
+      '/preload.css',
+      '/prefetch.js',
+      '/module.js',
+      '/app.js',
+      '/logo.png',
+    ])
   })
 
-  it('skips absolute http/https URLs by default', async () => {
-    let router = createRouter()
-    router.get('/', () => html('<a href="https://example.com/page">External</a>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
-  })
-
-  it('skips protocol-relative URLs by default', async () => {
-    let router = createRouter()
-    router.get('/', () => html('<a href="//example.com/page">External</a>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
-  })
-
-  it('skips non-navigable href schemes', async () => {
+  it('skips external, protocol-relative, and non-navigable hrefs', async () => {
     let router = createRouter()
     router.get('/', () =>
       html(`
+        <a href="http://example.com/page">HTTP</a>
+        <a href="https://example.com/page">HTTPS</a>
+        <a href="//example.com/page">Protocol-relative</a>
         <a href="#section">Anchor</a>
         <a href="mailto:a@b.com">Email</a>
         <a href="tel:123">Phone</a>
@@ -148,11 +139,7 @@ describe('crawl(router)', () => {
     )
     router.get('/real', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/real'])
+    assert.deepEqual(await collectPaths(router), ['/', '/real'])
   })
 
   it('does not follow links with rel="nofollow"', async () => {
@@ -162,73 +149,37 @@ describe('crawl(router)', () => {
     )
     router.get('/follow', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/follow'])
+    assert.deepEqual(await collectPaths(router), ['/', '/follow'])
   })
 
-  it('queues preload/prefetch link elements', async () => {
+  it('resolves relative hrefs and strips query strings and fragments', async () => {
     let router = createRouter()
-    router.get('/', () =>
-      html(`
-        <link rel="preload" href="/preload.css" as="style">
-        <link rel="prefetch" href="/prefetch.js">
-        <link rel="modulepreload" href="/module.js">
-        <link rel="stylesheet" href="/real.css">
-      `),
-    )
-    router.get('/preload.css', () => css())
-    router.get('/prefetch.js', () => js())
-    router.get('/module.js', () => js())
-    router.get('/real.css', () => css())
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/preload.css', '/prefetch.js', '/module.js', '/real.css'])
-  })
-
-  it('resolves relative hrefs against the current page URL', async () => {
-    let router = createRouter()
-    router.get('/blog/', () => html('<a href="post-1">Post 1</a>'))
+    router.get('/blog/', () => html('<a href="post-1?tab=api#details">Post 1</a>'))
     router.get('/blog/post-1', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router, { paths: ['/blog/'] })) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/blog/', '/blog/post-1'])
+    assert.deepEqual(await collectPaths(router, { paths: ['/blog/'] }), ['/blog/', '/blog/post-1'])
   })
 
-  it('removes query strings and fragments from crawled paths', async () => {
-    let router = createRouter()
-    router.get('/', () => html('<a href="/about?tab=api#details">About</a>'))
-    router.get('/about', () => html('<html></html>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/about'])
-  })
-
-  it('throws on non-2xx responses', async () => {
-    let router = createRouter()
-    router.get('/', () => new Response('Not Found', { status: 404, statusText: 'Not Found' }))
-
-    await assert.rejects(
-      async () => {
-        for await (let _ of crawl(router)) {
-        }
-      },
-      { message: 'Crawl failed: 404 Not Found (/)' },
+  it('throws on non-2xx responses and redirects without Location', async () => {
+    let notFoundRouter = createRouter()
+    notFoundRouter.get(
+      '/',
+      () => new Response('Not Found', { status: 404, statusText: 'Not Found' }),
     )
+
+    await assert.rejects(() => collectPaths(notFoundRouter), {
+      message: 'Crawl failed: 404 Not Found (/)',
+    })
+
+    let brokenRedirectRouter = createRouter()
+    brokenRedirectRouter.get('/broken', () => new Response(null, { status: 302 }))
+
+    await assert.rejects(() => collectPaths(brokenRedirectRouter, { paths: ['/broken'] }), {
+      message: 'Crawl failed: redirect has no Location header (/broken)',
+    })
   })
 
-  it('writes static redirect pages and visits same-site destinations', async () => {
+  it('writes static redirect pages and visits only same-site destinations', async () => {
     let router = createRouter()
     router.get(
       '/old',
@@ -238,53 +189,60 @@ describe('crawl(router)', () => {
           headers: { Location: '/new?from=old&mode=fast' },
         }),
     )
+    router.get(
+      '/external',
+      () =>
+        new Response(null, {
+          status: 301,
+          headers: { Location: 'https://example.com/moved' },
+        }),
+    )
     router.get('/new', () => html('<html><body>New</body></html>'))
 
     let results: { pathname: string; filepath: string; body: string }[] = []
-    for await (let { pathname, filepath, response } of crawl(router, { paths: ['/old'] })) {
+    for await (let { pathname, filepath, response } of crawl(router, {
+      paths: ['/old', '/external'],
+    })) {
       results.push({ pathname, filepath, body: await response.text() })
     }
 
-    assert.equal(results[0]?.pathname, '/old')
-    assert.equal(results[0]?.filepath, '/old/index.html')
+    assert.deepEqual(
+      results.map((result) => [result.pathname, result.filepath]),
+      [
+        ['/old', '/old/index.html'],
+        ['/external', '/external/index.html'],
+        ['/new', '/new/index.html'],
+      ],
+    )
     assert.match(
-      results[0]?.body ?? '',
+      results[0].body,
       /http-equiv="refresh" content="0; url=\/new\?from=old&amp;mode=fast"/,
     )
-    assert.deepEqual(
-      results.map((result) => result.pathname),
-      ['/old', '/new'],
+    assert.match(
+      results[1].body,
+      /http-equiv="refresh" content="0; url=https:\/\/example\.com\/moved"/,
     )
   })
 
   it('fetches pages concurrently when concurrency > 1', async () => {
     let router = createRouter()
-    let inflight = 0
-    let maxInflight = 0
+    let held: (() => void)[] = []
 
-    function slowHtml(content: string): Promise<Response> {
-      inflight++
-      maxInflight = Math.max(maxInflight, inflight)
-      return new Promise((resolve) =>
-        setTimeout(() => {
-          inflight--
-          resolve(html(content))
-        }, 20),
-      )
+    // Hold each child page until all three are in flight at once. A crawler that fetched them one
+    // at a time would never release the first one.
+    function heldHtml(content: string): Promise<Response> {
+      let response = new Promise<Response>((resolve) => held.push(() => resolve(html(content))))
+      if (held.length === 3) held.splice(0).forEach((release) => release())
+      return response
     }
 
-    router.get('/', () => slowHtml('<a href="/a">A</a><a href="/b">B</a><a href="/c">C</a>'))
-    router.get('/a', () => slowHtml('<html></html>'))
-    router.get('/b', () => slowHtml('<html></html>'))
-    router.get('/c', () => slowHtml('<html></html>'))
+    router.get('/', () => html('<a href="/a">A</a><a href="/b">B</a><a href="/c">C</a>'))
+    router.get('/a', () => heldHtml('<html></html>'))
+    router.get('/b', () => heldHtml('<html></html>'))
+    router.get('/c', () => heldHtml('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router, { concurrency: 3 })) {
-      visited.push(pathname)
-    }
-
+    let visited = await collectPaths(router, { concurrency: 3 })
     assert.deepEqual(visited.toSorted(), ['/', '/a', '/b', '/c'])
-    assert.ok(maxInflight > 1, `expected concurrent requests, got max inflight: ${maxInflight}`)
   })
 
   it('does not visit the same path twice', async () => {
@@ -293,100 +251,66 @@ describe('crawl(router)', () => {
     router.get('/about', () => html('<a href="/shared">Shared</a>'))
     router.get('/shared', () => html('<html></html>'))
 
-    let visitCount: Record<string, number> = {}
-    for await (let { pathname } of crawl(router, { paths: ['/', '/about'] })) {
-      visitCount[pathname] = (visitCount[pathname] ?? 0) + 1
-    }
-    assert.equal(visitCount['/shared'], 1)
+    assert.deepEqual(await collectPaths(router, { paths: ['/', '/about'] }), [
+      '/',
+      '/about',
+      '/shared',
+    ])
   })
 
-  it('follows same-site link[rel="alternate"]', async () => {
-    let router = createRouter()
-    router.get('/', () =>
-      html('<link rel="alternate" type="text/markdown" href="/index.md"><h1>Home</h1>'),
-    )
-    router.get(
-      '/index.md',
-      () => new Response('# Home', { headers: { 'Content-Type': 'text/markdown' } }),
-    )
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited.toSorted(), ['/', '/index.md'])
-  })
-
-  it('skips cross-origin link[rel="alternate"] hrefs', async () => {
+  it('follows same-site link[rel="alternate"] unless cross-origin or nofollow', async () => {
     let router = createRouter()
     router.get('/', () =>
       html(`
+        <link rel="alternate" type="text/markdown" href="/follow.md">
+        <link rel="alternate nofollow" type="text/markdown" href="/skip.md">
         <link rel="alternate" type="application/rss+xml" href="https://example.com/feed.xml">
         <link rel="alternate" type="application/rss+xml" href="//example.com/feed.xml">
       `),
     )
+    router.get(
+      '/follow.md',
+      () => new Response('follow', { headers: { 'Content-Type': 'text/markdown' } }),
+    )
+    router.get(
+      '/skip.md',
+      () => new Response('skip', { headers: { 'Content-Type': 'text/markdown' } }),
+    )
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
+    assert.deepEqual((await collectPaths(router)).toSorted(), ['/', '/follow.md'])
   })
 
-  it('does not follow links on pages with <meta name="robots" content="nofollow">', async () => {
+  it('respects meta robots and googlebot nofollow directives while still queuing assets', async () => {
     let router = createRouter()
-    router.get('/', () =>
+    router.get('/robots', () =>
       html(`
         <meta name="robots" content="nofollow">
+        <link rel="stylesheet" href="/style.css">
         <a href="/about">About</a>
-        <a href="/contact">Contact</a>
       `),
     )
-    router.get('/about', () => html('<html></html>'))
-    router.get('/contact', () => html('<html></html>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
-  })
-
-  it('does not follow links on pages with <meta name="robots" content="noindex, nofollow">', async () => {
-    let router = createRouter()
-    router.get('/', () =>
+    router.get('/combined', () =>
       html(`
         <meta name="robots" content="noindex, nofollow">
         <a href="/about">About</a>
       `),
     )
-    router.get('/about', () => html('<html></html>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
-  })
-
-  it('does not follow links on pages with <meta name="googlebot" content="nofollow">', async () => {
-    let router = createRouter()
-    router.get('/', () =>
+    router.get('/googlebot', () =>
       html(`
         <meta name="googlebot" content="nofollow">
         <a href="/about">About</a>
       `),
     )
+    router.get('/style.css', () => css())
     router.get('/about', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/'])
+    assert.deepEqual(
+      (await collectPaths(router, { paths: ['/robots', '/combined', '/googlebot'] })).toSorted(),
+      ['/combined', '/googlebot', '/robots', '/style.css'],
+    )
   })
 
-  it('still follows links on pages without a meta robots nofollow directive', async () => {
+  it('follows links when meta robots does not include nofollow', async () => {
     let router = createRouter()
     router.get('/', () =>
       html(`
@@ -396,54 +320,6 @@ describe('crawl(router)', () => {
     )
     router.get('/about', () => html('<html></html>'))
 
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited, ['/', '/about'])
-  })
-
-  it('still queues assets even when meta robots nofollow prevents link following', async () => {
-    let router = createRouter()
-    router.get('/', () =>
-      html(`
-        <meta name="robots" content="nofollow">
-        <link rel="stylesheet" href="/style.css">
-        <a href="/about">About</a>
-      `),
-    )
-    router.get('/style.css', () => css())
-    router.get('/about', () => html('<html></html>'))
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    assert.deepEqual(visited.toSorted(), ['/', '/style.css'])
-  })
-
-  it('does not follow link[rel="alternate nofollow"]', async () => {
-    let router = createRouter()
-    router.get('/', () =>
-      html(`
-        <link rel="alternate nofollow" type="text/markdown" href="/skip.md">
-        <link rel="alternate" type="text/markdown" href="/follow.md">
-      `),
-    )
-    router.get(
-      '/skip.md',
-      () => new Response('skip', { headers: { 'Content-Type': 'text/markdown' } }),
-    )
-    router.get(
-      '/follow.md',
-      () => new Response('follow', { headers: { 'Content-Type': 'text/markdown' } }),
-    )
-
-    let visited: string[] = []
-    for await (let { pathname } of crawl(router)) {
-      visited.push(pathname)
-    }
-    console.log({ visited })
-    assert.deepEqual(visited.toSorted(), ['/', '/follow.md'])
+    assert.deepEqual(await collectPaths(router), ['/', '/about'])
   })
 })

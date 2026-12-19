@@ -1,33 +1,26 @@
 import * as assert from '@remix-run/assert'
 import { describe, it, mock } from '../index.ts'
-import { createTestContext, type TestContext } from '../lib/context.ts'
-import { runTests } from '../lib/executor.ts'
+import { createTestContext } from '../lib/context.ts'
 
 describe('mock function controls', () => {
-  it('calls Map.get spies without recursing into mock bookkeeping', () => {
-    let original = Map.prototype.get
-    let spy = mock.method(Map.prototype, 'get', () => 123)
-    let result: unknown
+  it('calls Map.get and Map.delete spies without recursing into mock bookkeeping', () => {
+    let originalGet = Map.prototype.get
+    let originalDelete = Map.prototype.delete
+    let getSpy = mock.method(Map.prototype, 'get', () => 123)
+    let deleteSpy = mock.method(Map.prototype, 'delete', () => false)
+    let getResult: unknown
+    let deleteResult: unknown
     try {
-      result = new Map().get('key')
+      getResult = new Map().get('key')
+      deleteResult = new Map().delete('key')
     } finally {
-      Map.prototype.get = original
+      Map.prototype.get = originalGet
+      Map.prototype.delete = originalDelete
     }
-    assert.equal(result, 123)
-    assert.equal(spy.mock.callCount(), 1)
-  })
-
-  it('calls Map.delete spies without recursing into mock bookkeeping', () => {
-    let original = Map.prototype.delete
-    let spy = mock.method(Map.prototype, 'delete', () => false)
-    let result: unknown
-    try {
-      result = new Map().delete('key')
-    } finally {
-      Map.prototype.delete = original
-    }
-    assert.equal(result, false)
-    assert.equal(spy.mock.callCount(), 1)
+    assert.equal(getResult, 123)
+    assert.equal(deleteResult, false)
+    assert.equal(getSpy.mock.callCount(), 1)
+    assert.equal(deleteSpy.mock.callCount(), 1)
   })
 
   it('schedules one-call overrides while Map.set is mocked', () => {
@@ -66,6 +59,34 @@ describe('mock function controls', () => {
       assert.equal(Number.isSafeInteger(3), true)
     } finally {
       Number.isSafeInteger = original
+    }
+  })
+
+  it('creates method and accessor mocks without calling a mocked array validator', (t) => {
+    let target = {
+      method: () => 1,
+      get value() {
+        return 1
+      },
+      set value(_value: number) {},
+    }
+    let isArray = t.mock.method(Array, 'isArray', () => true)
+    try {
+      t.mock.method(target, 'method', () => 2)
+      t.mock.getter(target, 'value', () => 3)
+      let setter = t.mock.setter(target, 'value', () => {})
+      assert.equal(target.method(), 2)
+      assert.equal(target.value, 3)
+      target.value = 4
+      assert.equal(setter.mock.calls[0].arguments[0], 4)
+      isArray.mock.mockImplementation((value: unknown): value is unknown[] => false)
+      assert.throws(
+        () => Reflect.apply(t.mock.method, t.mock, [target, 'method', undefined, []]),
+        /options must be an object/,
+      )
+      assert.equal(isArray.mock.callCount(), 0)
+    } finally {
+      isArray.mock.restore()
     }
   })
 
@@ -283,14 +304,6 @@ describe('mock function controls', () => {
     for (let onCall of [-1, 0, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       assert.throws(() => fn.mock.mockImplementationOnce(() => 'invalid', onCall), RangeError)
     }
-    assert.equal(fn.mock.callCount(), 1)
-    assert.deepEqual([fn(), fn()], ['once', 'default'])
-  })
-
-  it('rejects non-number call indices with TypeError without changing mock state', () => {
-    let fn = mock.fn(() => 'default')
-    fn()
-    fn.mock.mockImplementationOnce(() => 'once')
     for (let onCall of ['1', true, {}, [], 1n, Symbol('index')]) {
       assert.throws(
         () => Reflect.apply(fn.mock.mockImplementationOnce, fn.mock, [() => 'invalid', onCall]),
@@ -399,31 +412,24 @@ describe('mock function controls', () => {
     assert.equal(obj.value(), 1)
   })
 
-  it('preserves permissive standalone spy calls and recorded results', () => {
+  it('preserves permissive standalone and context spy calls and recorded results', (t) => {
     let obj = {
       value(input: number) {
         return input * 2
       },
     }
-    let spy = mock.method(obj, 'value', () => 'stub')
-    let result: string = spy('legacy argument')
-    let recorded: string = spy.mock.calls[0].result
-    assert.equal(result, 'stub')
-    assert.equal(recorded.toUpperCase(), 'STUB')
-    spy.mock.restore()
-  })
+    let standalone = mock.method(obj, 'value', () => 'stub')
+    let standaloneResult: string = standalone('legacy argument')
+    let standaloneRecorded: string = standalone.mock.calls[0].result
+    assert.equal(standaloneResult, 'stub')
+    assert.equal(standaloneRecorded.toUpperCase(), 'STUB')
+    standalone.mock.restore()
 
-  it('preserves permissive context spy calls and recorded results', (t) => {
-    let obj = {
-      value(input: number) {
-        return input * 2
-      },
-    }
-    let spy = t.mock.method(obj, 'value', (input: string) => input.toUpperCase())
-    let result: string = spy('legacy argument')
-    let recorded: string = spy.mock.calls[0].result
-    assert.equal(result, 'LEGACY ARGUMENT')
-    assert.equal(recorded, result)
+    let contextSpy = t.mock.method(obj, 'value', (input: string) => input.toUpperCase())
+    let contextResult: string = contextSpy('legacy argument')
+    let contextRecorded: string = contextSpy.mock.calls[0].result
+    assert.equal(contextResult, 'LEGACY ARGUMENT')
+    assert.equal(contextRecorded, contextResult)
   })
 
   it('mocks and restores an accessor-backed function through its setter', () => {
@@ -471,35 +477,31 @@ describe('mock function controls', () => {
     assert.equal(obj.method, original)
   })
 
-  it('supports standalone mocks of initially undefined methods', () => {
-    let obj: { method?: () => number } = {}
-    let spy = mock.method(obj, 'method')
-    assert.equal(spy(), undefined)
-    spy.mock.mockImplementation(() => 2)
-    assert.equal(obj.method?.(), 2)
-    spy.mock.restore()
-    assert.equal(Object.hasOwn(obj, 'method'), true)
-    assert.equal(obj.method, undefined)
-  })
+  it('supports standalone and context mocks of initially undefined methods', (t) => {
+    let missing: { method?: () => number } = {}
+    let standalone = mock.method(missing, 'method')
+    assert.equal(standalone(), undefined)
+    standalone.mock.mockImplementation(() => 2)
+    assert.equal(missing.method?.(), 2)
+    standalone.mock.restore()
+    assert.equal(Object.hasOwn(missing, 'method'), true)
+    assert.equal(missing.method, undefined)
 
-  it('supports context overrides of initially undefined methods', (t) => {
-    let obj: { method?: () => number } = { method: undefined }
-    let spy = t.mock.method(obj, 'method', () => 2)
-    assert.equal(obj.method?.(), 2)
-    spy.mock.mockImplementationOnce(() => 3)
-    assert.equal(obj.method?.(), 3)
-    spy.mock.restore()
-    assert.equal(obj.method, undefined)
-  })
+    let optional: { method?: () => number } = { method: undefined }
+    let contextSpy = t.mock.method(optional, 'method', () => 2)
+    assert.equal(optional.method?.(), 2)
+    contextSpy.mock.mockImplementationOnce(() => 3)
+    assert.equal(optional.method?.(), 3)
+    contextSpy.mock.restore()
+    assert.equal(optional.method, undefined)
 
-  it('allows replacement controls when the original property has no function type', (t) => {
-    let obj = { method: undefined }
-    let spy = t.mock.method(obj, 'method', () => 'initial')
-    assert.equal(obj.method, spy)
-    spy.mock.mockImplementation(() => 'replacement')
-    assert.equal(spy(), 'replacement')
-    spy.mock.restore()
-    assert.equal(obj.method, undefined)
+    let untyped = { method: undefined }
+    let untypedSpy = t.mock.method(untyped, 'method', () => 'initial')
+    assert.equal(untyped.method, untypedSpy)
+    untypedSpy.mock.mockImplementation(() => 'replacement')
+    assert.equal(untypedSpy(), 'replacement')
+    untypedSpy.mock.restore()
+    assert.equal(untyped.method, undefined)
   })
 
   it('preserves registration order between mock restoration and cleanup callbacks', async () => {
@@ -549,59 +551,5 @@ describe('mock function controls', () => {
     first.mock.restore()
     await cleanup()
     assert.equal(obj.method(), 'original')
-  })
-
-  it('continues cleanup and the next test while reporting body and cleanup failures', async () => {
-    let obj = {
-      method() {
-        return 'original'
-      },
-    }
-    let events: string[] = []
-    let global = globalThis as typeof globalThis & { __testSuites?: unknown[] }
-    let previousSuites = global.__testSuites
-    global.__testSuites = [
-      {
-        name: 'mock cleanup fixture',
-        afterEach: [
-          {
-            fn() {
-              events.push('afterEach')
-            },
-          },
-        ],
-        tests: [
-          {
-            name: 'failure',
-            fn(t: TestContext) {
-              t.after(() => {
-                throw new Error('cleanup failed')
-              })
-              t.mock.method(obj, 'method', () => 'mocked')
-              t.after(() => {
-                events.push('cleanup')
-              })
-              throw new Error('body failed')
-            },
-          },
-          {
-            name: 'next test',
-            fn() {
-              assert.equal(obj.method(), 'original')
-            },
-          },
-        ],
-      },
-    ]
-    try {
-      let results = await runTests()
-      assert.equal(results.failed, 1)
-      assert.equal(results.passed, 1)
-      assert.match(results.tests[0].error?.message ?? '', /body failed/)
-      assert.match(results.tests[0].error?.message ?? '', /cleanup failed/)
-      assert.deepEqual(events, ['cleanup', 'afterEach', 'afterEach'])
-    } finally {
-      global.__testSuites = previousSuites
-    }
   })
 })

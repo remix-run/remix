@@ -1,4 +1,7 @@
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
 import * as path from 'node:path'
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import * as typedoc from 'typedoc'
 import { debug, getApiNameFromFullName, info, invariant, verbose, warn } from './utils.ts'
 
@@ -52,40 +55,167 @@ async function loadTypedocJson(opts: {
     return reflection
   } else if (opts.entryPoints && opts.typedocDir) {
     info(`Generating TypeDoc from project`)
-    let app = await typedoc.Application.bootstrap({
-      name: 'Remix',
-      entryPoints: [opts.entryPoints],
-      entryPointStrategy: 'packages',
-      packageOptions: {
-        // Allow custom tags
-        blockTags: [...typedoc.OptionDefaults.blockTags, '@alias'],
-        // Tag to use in source code links
-        gitRevision: opts.tag,
-        skipErrorChecking: true,
-        // exclude test files via the build config
-        tsconfig: 'tsconfig.build.json',
-        validation: {
-          // Don't warn for referenced but not exported types
-          notExported: false,
-        },
-      },
-    })
-    let reflection = await app.convert()
-    invariant(reflection, 'Failed to generate TypeDoc reflection from source code')
+    let packageDirs = await resolvePackageDirs(opts.entryPoints)
+    let reflection =
+      packageDirs.length > 1
+        ? await convertPackagesInParallel(packageDirs, opts.tag)
+        : await convertPackagesDirect(
+            packageDirs.length === 1 ? packageDirs : [opts.entryPoints],
+            opts.tag,
+          )
 
     let outPath = path.resolve(process.cwd(), opts.typedocDir)
-    await app.renderer.render(reflection!, outPath)
-
     let jsonPath = path.join(outPath, 'api.json')
-    await app.application.generateJson(reflection, jsonPath)
+    await appGenerateJson(reflection, jsonPath)
 
-    info(`HTML docs generated at: ${outPath}`)
     info(`JSON docs generated at: ${jsonPath}`)
 
     return reflection
   } else {
     throw new Error('Invalid options: must specify either `input` or `entryPoints`/`typedocDir`')
   }
+}
+
+function getPackageOptions(tag?: string): Partial<typedoc.TypeDocOptions> {
+  return {
+    // Allow custom tags
+    blockTags: [...typedoc.OptionDefaults.blockTags, '@alias'],
+    // Tag to use in source code links
+    gitRevision: tag,
+    skipErrorChecking: true,
+    // exclude test files via the build config
+    tsconfig: 'tsconfig.build.json',
+    validation: {
+      // Don't warn for referenced but not exported types
+      notExported: false,
+    },
+  }
+}
+
+async function resolvePackageDirs(entryPointsPattern: string): Promise<string[]> {
+  let matched: string[] = []
+  for await (let entry of fs.glob(entryPointsPattern)) {
+    let resolved = path.resolve(entry)
+    // Skip the umbrella `remix` package: createLookupMaps() ignores it and converting it
+    // re-analyzes every re-exported `@remix-run/*` package.
+    if (path.basename(resolved) === 'remix') continue
+    try {
+      let stat = await fs.stat(resolved)
+      if (stat.isDirectory()) {
+        matched.push(resolved)
+      }
+    } catch {
+      // Ignore vanished entries
+    }
+  }
+  return matched.sort()
+}
+
+async function convertPackagesDirect(
+  entryPoints: string[],
+  tag?: string,
+): Promise<typedoc.ProjectReflection> {
+  let app = await typedoc.Application.bootstrap({
+    name: 'Remix',
+    entryPoints,
+    entryPointStrategy: 'packages',
+    packageOptions: getPackageOptions(tag),
+  })
+  let reflection = await app.convert()
+  invariant(reflection, 'Failed to generate TypeDoc reflection from source code')
+  return reflection
+}
+
+async function convertPackagesInParallel(
+  packageDirs: string[],
+  tag?: string,
+): Promise<typedoc.ProjectReflection> {
+  let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-typedoc-'))
+  try {
+    let jsonFiles: string[] = []
+    let nextIndex = 0
+    // Cap workers so CI runners (2-4 vCPUs) stay bounded while local machines scale out.
+    let workerCount = Math.min(os.availableParallelism(), 8, packageDirs.length)
+
+    await Promise.all(
+      Array.from(
+        { length: workerCount },
+        () =>
+          new Promise<void>((resolve, reject) => {
+            let worker = new Worker(new URL(import.meta.url), {
+              workerData: { typedocWorker: true, tag },
+            })
+
+            function dispatchNext() {
+              if (nextIndex >= packageDirs.length) {
+                worker.postMessage(null)
+                return
+              }
+              let current = nextIndex++
+              let outFile = path.join(tmpDir, `${String(current).padStart(3, '0')}.json`)
+              jsonFiles[current] = outFile
+              worker.postMessage({ pkgDir: packageDirs[current], outFile })
+            }
+
+            worker.on('message', (msg: { ok?: boolean; error?: string }) => {
+              if (msg.error) {
+                void worker.terminate()
+                reject(new Error(msg.error))
+                return
+              }
+              dispatchNext()
+            })
+            worker.on('error', reject)
+            worker.on('exit', (code) => {
+              if (code !== 0) reject(new Error(`TypeDoc worker exited with code ${code}`))
+              else resolve()
+            })
+
+            dispatchNext()
+          }),
+      ),
+    )
+
+    let mergeApp = await typedoc.Application.bootstrap({
+      name: 'Remix',
+      entryPoints: jsonFiles,
+      entryPointStrategy: 'merge',
+    })
+    let merged = await mergeApp.convert()
+    invariant(merged, 'Failed to merge TypeDoc package reflections')
+    return merged
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+}
+
+async function appGenerateJson(reflection: typedoc.ProjectReflection, jsonPath: string) {
+  let app = await typedoc.Application.bootstrap({ name: 'Remix' })
+  await app.application.generateJson(reflection, jsonPath)
+}
+
+if (!isMainThread && parentPort && workerData?.typedocWorker) {
+  let tag = workerData.tag as string | undefined
+  parentPort.on('message', async (job: { pkgDir: string; outFile: string } | null) => {
+    if (job === null) {
+      process.exit(0)
+    }
+    try {
+      let app = await typedoc.Application.bootstrap({
+        entryPoints: [job.pkgDir],
+        entryPointStrategy: 'packages',
+        packageOptions: getPackageOptions(tag),
+      })
+      let reflection = await app.convert()
+      invariant(reflection, `Failed to convert package at ${job.pkgDir}`)
+      await app.application.generateJson(reflection, job.outFile)
+      parentPort!.postMessage({ ok: true })
+    } catch (error) {
+      parentPort!.postMessage({
+        error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+      })
+    }
+  })
 }
 
 // Walk the TypeDoc reflection and collect all APIs we wish to document as well

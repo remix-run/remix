@@ -2,20 +2,21 @@ import * as assert from '@remix-run/assert'
 import * as net from 'node:net'
 import { afterEach, beforeEach, describe, it } from '@remix-run/test'
 
-import type { SessionStorage } from '@remix-run/session'
+import type { Session, SessionStorage } from '@remix-run/session'
 import { createMemcacheSessionStorage } from './memcache-storage.ts'
 
-type FakeMemcacheServer = {
-  address: string
-  close: () => Promise<void>
-}
+const MAX_RELATIVE_EXPIRATION_SECONDS = 60 * 60 * 24 * 30
 
 type FakeMemcacheEntry = {
   value: Buffer
-  expiresAt: number | undefined
+  exptime: number
 }
 
-const MAX_RELATIVE_EXPIRATION_SECONDS = 60 * 60 * 24 * 30
+type FakeMemcacheServer = {
+  address: string
+  store: Map<string, FakeMemcacheEntry>
+  close: () => Promise<void>
+}
 
 describe('memcache session storage', () => {
   let server: FakeMemcacheServer
@@ -28,185 +29,213 @@ describe('memcache session storage', () => {
     await server.close()
   })
 
-  it('does not use unknown session IDs by default', async () => {
-    let storage = createMemcacheSessionStorage(server.address)
-    let session = await storage.read('unknown')
-    assert.notEqual(session.id, 'unknown')
-  })
+  it('rejects unknown session IDs by default and reuses them when useUnknownIds is enabled', async () => {
+    let defaultStorage = createMemcacheSessionStorage(server.address)
+    let session1 = await defaultStorage.read('unknown')
+    assert.notEqual(session1.id, 'unknown')
 
-  it('uses unknown session IDs if enabled', async () => {
-    let storage = createMemcacheSessionStorage(server.address, { useUnknownIds: true })
-    let session = await storage.read('unknown')
-    assert.equal(session.id, 'unknown')
+    let reuseStorage = createMemcacheSessionStorage(server.address, { useUnknownIds: true })
+    let session2 = await reuseStorage.read('unknown')
+    assert.equal(session2.id, 'unknown')
   })
 
   it('persists session data across requests', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestIndex()
-    assert.equal(response1.session.get('count'), 1)
+    let r1 = await runRequest(storage, null, incrementCount)
+    assert.equal(r1.session.get('count'), 1)
+    assert.equal(r1.cookie, r1.session.id)
 
-    let response2 = await requests.requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
+    let r2 = await runRequest(storage, r1.cookie, incrementCount)
+    assert.equal(r2.session.get('count'), 2)
 
-    let response3 = await requests.requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 3)
+    let r3 = await runRequest(storage, r2.cookie, incrementCount)
+    assert.equal(r3.session.get('count'), 3)
   })
 
-  it('clears session data when the session is destroyed', async () => {
+  it('deletes session data from Memcache when the session is destroyed', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestIndex()
-    assert.equal(response1.session.get('count'), 1)
+    let r1 = await runRequest(storage, null, incrementCount)
+    let r2 = await runRequest(storage, r1.cookie, incrementCount)
+    assert.equal(r2.session.get('count'), 2)
 
-    let response2 = await requests.requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
+    let destroyed = await runRequest(storage, r2.cookie, (s) => s.destroy())
+    assert.equal(destroyed.session.destroyed, true)
+    assert.equal(destroyed.cookie, '')
+    assert.equal(server.store.size, 0)
 
-    let response3 = await requests.requestDestroy(response2.cookie)
-    assert.ok(response3.session.destroyed)
-
-    let response4 = await requests.requestIndex(response3.cookie)
-    assert.equal(response4.session.get('count'), 1)
-    assert.notEqual(response4.session.id, response3.session.id)
+    // Re-reading the destroyed session ID must not recover old data
+    let after = await runRequest(storage, r2.cookie, incrementCount)
+    assert.equal(after.session.get('count'), 1)
+    assert.notEqual(after.session.id, r2.session.id)
   })
 
-  it('does not set a cookie when session data is not changed', async () => {
+  it('does not write or return a cookie when session data is unchanged', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response = await requests.requestSession()
+    let response = await runRequest(storage)
     assert.equal(response.session.dirty, false)
     assert.equal(response.cookie, null)
+    assert.equal(server.store.size, 0)
   })
 
   it('makes flash data available only on the next request', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestSession()
-    assert.equal(response1.session.get('message'), undefined)
+    let r1 = await runRequest(storage)
+    assert.equal(r1.session.get('message'), undefined)
 
-    let response2 = await requests.requestFlash(response1.cookie)
-    assert.equal(response2.session.get('message'), undefined)
+    let r2 = await runRequest(storage, r1.cookie, (s) => s.flash('message', 'success!'))
+    assert.equal(r2.session.get('message'), undefined)
 
-    let response3 = await requests.requestSession(response2.cookie)
-    assert.equal(response3.session.get('message'), 'success!')
+    let r3 = await runRequest(storage, r2.cookie)
+    assert.equal(r3.session.get('message'), 'success!')
 
-    let response4 = await requests.requestSession(response3.cookie)
-    assert.equal(response4.session.get('message'), undefined)
+    let r4 = await runRequest(storage, r3.cookie)
+    assert.equal(r4.session.get('message'), undefined)
   })
 
   it('leaves old session data in storage by default when the id is regenerated', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestIndex()
-    assert.equal(response1.session.get('count'), 1)
+    let r1 = await runRequest(storage, null, incrementCount)
+    let r2 = await runRequest(storage, r1.cookie, (s) => s.regenerateId())
+    assert.notEqual(r2.session.id, r1.session.id)
 
-    let response2 = await requests.requestLogin(response1.cookie)
-    assert.notEqual(response2.session.id, response1.session.id)
+    let r3 = await runRequest(storage, r2.cookie, incrementCount)
+    assert.equal(r3.session.get('count'), 2)
 
-    let response3 = await requests.requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 2)
-
-    let response4 = await requests.requestIndex(response1.cookie)
-    assert.equal(response4.session.get('count'), 2, 'old session data should still be in storage')
+    let r4 = await runRequest(storage, r1.cookie, incrementCount)
+    assert.equal(r4.session.get('count'), 2, 'old session data should still be in storage')
   })
 
-  it('deletes old session data when the id is regenerated and the deleteOldSession option is true', async () => {
+  it('deletes old session data when the id is regenerated with deleteOldSession', async () => {
     let storage = createMemcacheSessionStorage(server.address)
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestIndex()
-    assert.equal(response1.session.get('count'), 1)
+    let r1 = await runRequest(storage, null, incrementCount)
+    let r2 = await runRequest(storage, r1.cookie, (s) => s.regenerateId(true))
+    assert.notEqual(r2.session.id, r1.session.id)
 
-    let response2 = await requests.requestLoginAndDeleteOldSession(response1.cookie)
-    assert.notEqual(response2.session.id, response1.session.id)
+    let r3 = await runRequest(storage, r2.cookie, incrementCount)
+    assert.equal(r3.session.get('count'), 2)
 
-    let response3 = await requests.requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 2)
-
-    let response4 = await requests.requestIndex(response1.cookie)
-    assert.equal(response4.session.get('count'), 1, 'old session data should be deleted')
+    let r4 = await runRequest(storage, r1.cookie, incrementCount)
+    assert.equal(r4.session.get('count'), 1, 'old session data should be deleted')
   })
 
-  it('preserves sessions when ttlSeconds exceeds Memcache relative expiration limit', async () => {
-    let storage = createMemcacheSessionStorage(server.address, {
+  it('isolates sessions by keyPrefix using hashed keys', async () => {
+    let storageA = createMemcacheSessionStorage(server.address, {
+      keyPrefix: 'app-a:',
+      useUnknownIds: true,
+    })
+    let storageB = createMemcacheSessionStorage(server.address, {
+      keyPrefix: 'app-b:',
+      useUnknownIds: true,
+    })
+
+    await runRequest(storageA, 'shared-id', (s) => s.set('owner', 'a'))
+    await runRequest(storageB, 'shared-id', (s) => s.set('owner', 'b'))
+
+    assert.equal((await storageA.read('shared-id')).get('owner'), 'a')
+    assert.equal((await storageB.read('shared-id')).get('owner'), 'b')
+
+    let keys = [...server.store.keys()]
+    assert.equal(keys.length, 2)
+    assert.ok(keys.every((key) => /^app-[ab]:[0-9a-f]{64}$/.test(key)))
+  })
+
+  it('forwards ttlSeconds to Memcache including values exceeding 30 days', async (t) => {
+    t.mock.method(Date, 'now', () => 1_700_000_000_000)
+
+    let defaultStorage = createMemcacheSessionStorage(server.address, { keyPrefix: 't0:' })
+    let relativeStorage = createMemcacheSessionStorage(server.address, {
+      keyPrefix: 't1:',
+      ttlSeconds: 300,
+    })
+    let longStorage = createMemcacheSessionStorage(server.address, {
+      keyPrefix: 't2:',
       ttlSeconds: MAX_RELATIVE_EXPIRATION_SECONDS + 1,
     })
-    let requests = createRequestHelpers(storage)
 
-    let response1 = await requests.requestIndex()
-    assert.equal(response1.session.get('count'), 1)
+    await runRequest(defaultStorage, null, incrementCount)
+    await runRequest(relativeStorage, null, incrementCount)
+    let longResponse = await runRequest(longStorage, null, incrementCount)
 
-    let response2 = await requests.requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
+    let exptimes = new Map(
+      [...server.store.entries()].map(([key, entry]) => [key.slice(0, 3), entry.exptime]),
+    )
+    assert.equal(exptimes.get('t0:'), 0)
+    assert.equal(exptimes.get('t1:'), 300)
+    assert.equal(exptimes.get('t2:'), 1_700_000_000 + MAX_RELATIVE_EXPIRATION_SECONDS + 1)
+
+    let next = await runRequest(longStorage, longResponse.cookie, incrementCount)
+    assert.equal(next.session.get('count'), 2)
   })
 
-  it('throws for invalid configuration', () => {
+  it('throws when stored session data is invalid JSON', async () => {
+    let storage = createMemcacheSessionStorage(server.address)
+    let r1 = await runRequest(storage, null, incrementCount)
+    let [storedKey] = server.store.keys()
+
+    server.store.set(storedKey, { value: Buffer.from('{not-json'), exptime: 0 })
+
+    await assert.rejects(
+      () => storage.read(r1.cookie),
+      new RegExp(`Failed to parse session data for session ID ${r1.session.id}:`),
+    )
+  })
+
+  it('validates configuration options', () => {
     assert.throws(
       () => createMemcacheSessionStorage(server.address, { ttlSeconds: -1 }),
       /ttlSeconds must be a non-negative integer/,
     )
-
+    assert.throws(
+      () => createMemcacheSessionStorage(server.address, { ttlSeconds: 1.5 }),
+      /ttlSeconds must be a non-negative integer/,
+    )
+    assert.throws(
+      () => createMemcacheSessionStorage(server.address, { ttlSeconds: Number.NaN }),
+      /ttlSeconds must be a non-negative integer/,
+    )
     assert.throws(
       () => createMemcacheSessionStorage(server.address, { keyPrefix: 'invalid prefix' }),
       /keyPrefix may only contain printable ASCII characters without spaces/,
     )
+    assert.throws(
+      () => createMemcacheSessionStorage(server.address, { keyPrefix: 'bad\nprefix' }),
+      /keyPrefix may only contain printable ASCII characters without spaces/,
+    )
+    assert.throws(
+      () => createMemcacheSessionStorage(server.address, { keyPrefix: 'é' }),
+      /keyPrefix may only contain printable ASCII characters without spaces/,
+    )
+    assert.throws(
+      () => createMemcacheSessionStorage(server.address, { keyPrefix: 'a'.repeat(187) }),
+      /Maximum length is 186 bytes/,
+    )
+
+    // Boundary valid prefixes
+    createMemcacheSessionStorage(server.address, { keyPrefix: '' })
+    createMemcacheSessionStorage(server.address, { keyPrefix: 'a'.repeat(186) })
   })
 })
 
-function createRequestHelpers(storage: SessionStorage) {
+function incrementCount(session: Session): void {
+  session.set('count', Number(session.get('count') ?? 0) + 1)
+}
+
+async function runRequest(
+  storage: SessionStorage,
+  cookie: string | null = null,
+  mutate?: (session: Session) => void,
+) {
+  let session = await storage.read(cookie)
+  mutate?.(session)
   return {
-    async requestSession(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
-    async requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
-    async requestFlash(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.flash('message', 'success!')
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
-    async requestDestroy(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.destroy()
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
-    async requestLogin(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.regenerateId()
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
-    async requestLoginAndDeleteOldSession(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.regenerateId(true)
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    },
+    cookie: await storage.save(session),
+    session,
   }
 }
 
@@ -216,13 +245,12 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
 
     let server = net.createServer((socket) => {
       socket.on('error', () => {
-        // The client closes each request socket with socket.destroy() after it
-        // reads a response. On Windows, that close can show up here as a reset
-        // on the fake server socket after the test already asserted the response.
+        // The client closes each request socket with socket.destroy() after reading
+        // a response, which can emit a reset on the server socket on Windows.
       })
 
       let buffer = Buffer.alloc(0)
-      let pendingSet: { key: string; expiresAt: number | undefined; bytes: number } | undefined
+      let pendingSet: { key: string; exptime: number; bytes: number } | undefined
 
       socket.on('data', (chunk) => {
         buffer = Buffer.concat([buffer, chunk])
@@ -230,10 +258,7 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
         while (true) {
           if (pendingSet) {
             let expected = pendingSet.bytes + 2
-
-            if (buffer.length < expected) {
-              return
-            }
+            if (buffer.length < expected) return
 
             let value = buffer.subarray(0, pendingSet.bytes)
             let suffix = buffer.subarray(pendingSet.bytes, expected)
@@ -247,7 +272,7 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
 
             store.set(pendingSet.key, {
               value: Buffer.from(value),
-              expiresAt: pendingSet.expiresAt,
+              exptime: pendingSet.exptime,
             })
             pendingSet = undefined
             socket.write('STORED\r\n')
@@ -255,9 +280,7 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
           }
 
           let lineEnd = buffer.indexOf('\r\n')
-          if (lineEnd === -1) {
-            return
-          }
+          if (lineEnd === -1) return
 
           let line = buffer.subarray(0, lineEnd).toString('utf8')
           buffer = buffer.subarray(lineEnd + 2)
@@ -265,31 +288,25 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
           let getMatch = /^get (\S+)$/.exec(line)
           if (getMatch) {
             let key = getMatch[1]
-            let value = readStoredValue(store, key)
-
-            if (value == null) {
+            let entry = store.get(key)
+            if (entry == null) {
               socket.write('END\r\n')
               continue
             }
 
-            let header = `VALUE ${key} 0 ${value.byteLength}\r\n`
-            socket.write(Buffer.concat([Buffer.from(header), value, Buffer.from('\r\nEND\r\n')]))
+            let header = `VALUE ${key} 0 ${entry.value.byteLength}\r\n`
+            socket.write(
+              Buffer.concat([Buffer.from(header), entry.value, Buffer.from('\r\nEND\r\n')]),
+            )
             continue
           }
 
           let setMatch = /^set (\S+) (\d+) (\d+) (\d+)$/.exec(line)
           if (setMatch) {
-            let bytes = Number(setMatch[4])
-
-            if (!Number.isInteger(bytes) || bytes < 0) {
-              socket.write('CLIENT_ERROR bad command line format\r\n')
-              continue
-            }
-
             pendingSet = {
               key: setMatch[1],
-              expiresAt: parseMemcacheExpiration(setMatch[3]),
-              bytes,
+              exptime: Number(setMatch[3]),
+              bytes: Number(setMatch[4]),
             }
             continue
           }
@@ -306,13 +323,9 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
       })
     })
 
-    server.once('error', (error) => {
-      reject(error)
-    })
-
+    server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {
       let address = server.address()
-
       if (address == null || typeof address === 'string') {
         reject(new Error('Failed to resolve fake Memcache server address'))
         return
@@ -320,52 +333,16 @@ async function startFakeMemcacheServer(): Promise<FakeMemcacheServer> {
 
       resolve({
         address: `127.0.0.1:${address.port}`,
+        store,
         close: async () => {
           await new Promise<void>((resolveClose, rejectClose) => {
             server.close((error) => {
-              if (error) {
-                rejectClose(error)
-                return
-              }
-
-              resolveClose()
+              if (error) rejectClose(error)
+              else resolveClose()
             })
           })
         },
       })
     })
   })
-}
-
-function readStoredValue(store: Map<string, FakeMemcacheEntry>, key: string): Buffer | undefined {
-  let entry = store.get(key)
-
-  if (entry == null) {
-    return undefined
-  }
-
-  if (entry.expiresAt != null && entry.expiresAt <= getCurrentTimeSeconds()) {
-    store.delete(key)
-    return undefined
-  }
-
-  return entry.value
-}
-
-function parseMemcacheExpiration(exptime: string): number | undefined {
-  let seconds = Number(exptime)
-
-  if (seconds === 0) {
-    return undefined
-  }
-
-  if (seconds > MAX_RELATIVE_EXPIRATION_SECONDS) {
-    return seconds
-  }
-
-  return getCurrentTimeSeconds() + seconds
-}
-
-function getCurrentTimeSeconds(): number {
-  return Math.floor(Date.now() / 1000)
 }

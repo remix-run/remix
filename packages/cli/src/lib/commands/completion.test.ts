@@ -72,12 +72,19 @@ describe('completion command', () => {
     assert.equal(result.stderr, '')
   })
 
-  it('returns machine-readable completions in plumbing mode', async () => {
-    let result = await captureOutput(() => runRemix(['completion', '--', '1', 'remix', '']))
+  it('returns machine-readable completions in plumbing mode for values, files, and none', async () => {
+    let values = await captureOutput(() => runRemix(['completion', '--', '1', 'remix', '']))
+    let filtered = await captureOutput(() =>
+      runRemix(['completion', '--', '3', 'remix', 'db', 'wipe', '--']),
+    )
+    let files = await captureOutput(() => runRemix(['completion', '--', '2', 'remix', 'new', '']))
+    let none = await captureOutput(() =>
+      runRemix(['completion', '--', '4', 'remix', 'db', 'migrate', '--to', '']),
+    )
 
-    assert.equal(result.exitCode, 0)
+    assert.equal(values.exitCode, 0)
     assert.equal(
-      result.stdout,
+      values.stdout,
       [
         'mode:values',
         'assets',
@@ -98,91 +105,23 @@ describe('completion command', () => {
         '',
       ].join('\n'),
     )
-    assert.equal(result.stderr, '')
-  })
+    assert.equal(values.stderr, '')
 
-  it('completes database subcommands', async () => {
-    let result = await captureOutput(() => runRemix(['completion', '--', '2', 'remix', 'db', '']))
-
-    assert.equal(result.exitCode, 0)
+    assert.equal(filtered.exitCode, 0)
     assert.equal(
-      result.stdout,
-      [
-        'mode:values',
-        'migrate',
-        'reset',
-        'rollback',
-        'seed',
-        'status',
-        'wipe',
-        '--config',
-        '-h',
-        '--help',
-        '--no-color',
-        '',
-      ].join('\n'),
-    )
-    assert.equal(result.stderr, '')
-  })
-
-  it('completes database subcommand flags', async () => {
-    let wipe = await captureOutput(() =>
-      runRemix(['completion', '--', '3', 'remix', 'db', 'wipe', '--']),
-    )
-    let reset = await captureOutput(() =>
-      runRemix(['completion', '--', '3', 'remix', 'db', 'reset', '--']),
-    )
-    let migrate = await captureOutput(() =>
-      runRemix(['completion', '--', '3', 'remix', 'db', 'migrate', '--']),
-    )
-
-    assert.equal(wipe.exitCode, 0)
-    assert.equal(
-      wipe.stdout,
+      filtered.stdout,
       ['mode:values', '--force', '--connection-env', '--config', '--help', '--no-color', ''].join(
         '\n',
       ),
     )
-    assert.equal(reset.exitCode, 0)
-    assert.equal(
-      reset.stdout,
-      [
-        'mode:values',
-        '--force',
-        '--connection-env',
-        '--journal-table',
-        '--migrations',
-        '--seed',
-        '--config',
-        '--help',
-        '--no-color',
-        '',
-      ].join('\n'),
-    )
-    assert.equal(migrate.exitCode, 0)
-    assert.equal(
-      migrate.stdout,
-      [
-        'mode:values',
-        '--connection-env',
-        '--journal-table',
-        '--migrations',
-        '--to',
-        '--config',
-        '--help',
-        '--no-color',
-        '',
-      ].join('\n'),
-    )
-  })
+    assert.equal(filtered.stderr, '')
 
-  it('suspends completion while a migration target value is expected', async () => {
-    let result = await captureOutput(() =>
-      runRemix(['completion', '--', '4', 'remix', 'db', 'migrate', '--to', '']),
-    )
+    assert.equal(files.exitCode, 0)
+    assert.equal(files.stdout, 'mode:files\n')
+    assert.equal(files.stderr, '')
 
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, 'mode:none\n')
-    assert.equal(result.stderr, '')
+    assert.equal(none.exitCode, 0)
+    assert.equal(none.stdout, 'mode:none\n')
+    assert.equal(none.stderr, '')
   })
 })

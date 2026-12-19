@@ -1,6 +1,7 @@
 import * as assert from 'remix/assert'
-import { describe, it } from 'remix/test'
 import { createRoot } from 'remix/component'
+import { describe, it } from 'remix/test'
+import type { TestContext } from 'remix/test'
 
 import {
   startTableOfContentsBehavior,
@@ -10,8 +11,7 @@ import { initializeTableOfContentsScript } from './table-of-contents.tsx'
 
 describe('initial table of contents selection', () => {
   it('uses the restored viewport position before hydration', (t) => {
-    let fixture = createTableOfContentsFixture({ startBehavior: false })
-    t.after(fixture.cleanup)
+    let fixture = createTableOfContentsFixture(t, { startBehavior: false })
 
     fixture.setHeadingTops([-200, 80, 360])
     let script = document.createElement('script')
@@ -25,8 +25,7 @@ describe('initial table of contents selection', () => {
 
 describe('startTableOfContentsBehavior', () => {
   it('synchronizes the current link after scrolling', async (t) => {
-    let fixture = createTableOfContentsFixture()
-    t.after(fixture.cleanup)
+    let fixture = createTableOfContentsFixture(t)
 
     assert.equal(fixture.firstLink.getAttribute('aria-current'), 'location')
     assert.equal(fixture.secondLink.hasAttribute('aria-current'), false)
@@ -45,8 +44,7 @@ describe('startTableOfContentsBehavior', () => {
   })
 
   it('preserves fractional indicator geometry', async (t) => {
-    let fixture = createTableOfContentsFixture()
-    t.after(fixture.cleanup)
+    let fixture = createTableOfContentsFixture(t)
 
     fixture.setHeadingTops([-200, 80, 360])
     fixture.setLinkRects([
@@ -65,13 +63,10 @@ describe('startTableOfContentsBehavior', () => {
   })
 
   it('restarts when navigation re-renders the client entry', (t) => {
-    let fixture = createTableOfContentsFixture({ startBehavior: false })
+    let fixture = createTableOfContentsFixture(t, { startBehavior: false })
     let rootContainer = document.createElement('div')
     let root = createRoot(rootContainer)
-    t.after(() => {
-      root.dispose()
-      fixture.cleanup()
-    })
+    t.after(() => root.dispose())
 
     root.render(<TableOfContentsBehavior listId="test-toc" />)
     root.flush()
@@ -84,8 +79,8 @@ describe('startTableOfContentsBehavior', () => {
     assert.equal(fixture.list.getAttribute('data-has-current'), '')
   })
 
-  it('restores server-rendered state during cleanup', () => {
-    let fixture = createTableOfContentsFixture()
+  it('restores server-rendered state during cleanup', (t) => {
+    let fixture = createTableOfContentsFixture(t)
 
     fixture.cleanup()
 
@@ -96,7 +91,7 @@ describe('startTableOfContentsBehavior', () => {
   })
 })
 
-function createTableOfContentsFixture(options: { startBehavior?: boolean } = {}) {
+function createTableOfContentsFixture(t: TestContext, options: { startBehavior?: boolean } = {}) {
   let container = document.createElement('div')
   container.style.minHeight = '5000px'
   container.innerHTML = `
@@ -112,12 +107,13 @@ function createTableOfContentsFixture(options: { startBehavior?: boolean } = {})
   document.body.append(container)
 
   let headingTops = [180, 420, 760]
-  let headings = [
-    getElement('first-heading'),
-    getElement('second-heading'),
-    getElement('third-heading'),
-  ]
-  let links = [getLink('first-link'), getLink('second-link'), getLink('third-link')]
+  let headings = Array.from(container.querySelectorAll<HTMLElement>('h2'))
+  let links = Array.from(container.querySelectorAll<HTMLAnchorElement>('a'))
+  let list = container.querySelector<HTMLOListElement>('ol')
+  if (!list || headings.length !== 3 || links.length !== 3) {
+    throw new Error('Missing table of contents fixture elements')
+  }
+
   let linkRects = [
     { y: 0, height: 32 },
     { y: 36, height: 32 },
@@ -125,18 +121,25 @@ function createTableOfContentsFixture(options: { startBehavior?: boolean } = {})
   ]
 
   for (let [index, heading] of headings.entries()) {
-    heading.getBoundingClientRect = () => DOMRect.fromRect({ y: headingTops[index] })
+    t.mock.method(heading, 'getBoundingClientRect', () =>
+      DOMRect.fromRect({ y: headingTops[index] }),
+    )
   }
   for (let [index, link] of links.entries()) {
-    link.getBoundingClientRect = () => DOMRect.fromRect(linkRects[index])
+    t.mock.method(link, 'getBoundingClientRect', () => DOMRect.fromRect(linkRects[index]))
   }
+  t.mock.method(list, 'getBoundingClientRect', () => DOMRect.fromRect())
 
-  let list = getList('test-toc')
-  list.getBoundingClientRect = () => DOMRect.fromRect()
   let controller = new AbortController()
   if (options.startBehavior !== false) {
     startTableOfContentsBehavior(list, controller.signal)
   }
+
+  function cleanup() {
+    controller.abort()
+    container.remove()
+  }
+  t.after(cleanup)
 
   return {
     list,
@@ -148,33 +151,8 @@ function createTableOfContentsFixture(options: { startBehavior?: boolean } = {})
     setLinkRects(rects: Array<{ y: number; height: number }>) {
       linkRects = rects
     },
-    cleanup() {
-      controller.abort()
-      container.remove()
-    },
+    cleanup,
   }
-}
-
-function getElement(id: string): HTMLElement {
-  let element = document.getElementById(id)
-  if (!element) throw new Error(`Missing test element #${id}`)
-  return element
-}
-
-function getLink(id: string): HTMLAnchorElement {
-  let element = document.getElementById(id)
-  if (!(element instanceof HTMLAnchorElement)) {
-    throw new Error(`Missing test link #${id}`)
-  }
-  return element
-}
-
-function getList(id: string): HTMLOListElement {
-  let element = document.getElementById(id)
-  if (!(element instanceof HTMLOListElement)) {
-    throw new Error(`Missing ordered list #${id}`)
-  }
-  return element
 }
 
 function nextAnimationFrame(): Promise<void> {

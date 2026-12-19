@@ -11,27 +11,42 @@ describe('Accept', () => {
 
   it('initializes with a string', () => {
     let header = new Accept('text/html,application/json;q=0.9')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['text/html', 1],
+      ['application/json', 0.9],
+    ])
   })
 
   it('initializes with an array', () => {
     let header = new Accept(['text/html', ['application/json', 0.9]])
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['text/html', 1],
+      ['application/json', 0.9],
+    ])
   })
 
   it('initializes with an object', () => {
     let header = new Accept({ 'text/html': 1, 'application/json': 0.9 })
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['text/html', 1],
+      ['application/json', 0.9],
+    ])
   })
 
   it('initializes with another Accept', () => {
     let header = new Accept(new Accept('text/html,application/json;q=0.9'))
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['text/html', 1],
+      ['application/json', 0.9],
+    ])
   })
 
   it('handles whitespace in initial value', () => {
     let header = new Accept(' text/html ,  application/json;q=  0.9  ')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['text/html', 1],
+      ['application/json', 0.9],
+    ])
   })
 
   it('preserves weights and ordering around empty list entries', () => {
@@ -73,10 +88,23 @@ describe('Accept', () => {
     let header = new Accept('text/html,text/*;q=0.9,application/json;q=0.8')
     assert.equal(header.getWeight('text/html'), 1)
     assert.equal(header.getWeight('*/*'), 1)
-    assert.equal(header.getWeight('text/*'), 1)
+    assert.equal(header.getWeight('text/*'), 0.9)
     assert.equal(header.getWeight('text/plain'), 0.9)
     assert.equal(header.getWeight('application/json'), 0.8)
     assert.equal(header.getWeight('image/jpeg'), 0)
+  })
+
+  it('uses the most specific matching range for weights', () => {
+    let header = new Accept('text/html;q=0, */*')
+    assert.equal(header.getWeight('text/html'), 0)
+    assert.equal(header.accepts('text/html'), false)
+    assert.equal(header.getWeight('application/json'), 1)
+
+    header = new Accept('*/*;q=0.8, text/*;q=0.5, text/html;q=0.1')
+    assert.equal(header.getWeight('text/html'), 0.1)
+    assert.equal(header.getWeight('text/plain'), 0.5)
+    assert.equal(header.getWeight('image/png'), 0.8)
+    assert.equal(header.getPreferred(['text/html', 'text/plain', 'image/png']), 'image/png')
   })
 
   it('gets the preferred media type', () => {
@@ -171,9 +199,9 @@ describe('Accept', () => {
 
   it('sorts updated value', () => {
     let header = new Accept('text/html,application/json;q=0.9')
-    header.set('application/json', 0.8)
-    assert.equal(header.toString(), 'text/html,application/json;q=0.8')
-    assert.deepEqual(header.mediaTypes, ['text/html', 'application/json'])
+    header.set('text/html', 0.5)
+    assert.equal(header.toString(), 'application/json;q=0.9,text/html;q=0.5')
+    assert.deepEqual(header.mediaTypes, ['application/json', 'text/html'])
   })
 })
 

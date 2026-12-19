@@ -258,7 +258,7 @@ If you want a handler to receive every request method at a given URL instead, re
 
 #### HEAD Requests
 
-Routes registered for `GET` also serve `HEAD` requests. The `GET` handler runs as usual, and the router strips the body from its response, so a `HEAD` request observes the same status and headers as the equivalent `GET` request.
+Routes registered for `GET` also serve `HEAD` requests. The `GET` handler runs as usual, and the router strips the body from its response after router middleware runs, so middleware and the client observe the same status and headers as for the equivalent `GET` request.
 
 ```ts
 let router = createRouter()
@@ -826,7 +826,7 @@ In this example, the router's inline middleware array defines the app context co
 
 Apps that install `@remix-run/fetch-router` directly should augment the `@remix-run/fetch-router` module instead.
 
-Prefer plain inline arrays for `middleware` options on routers, controllers, actions, and route helpers. Inline arrays already give TypeScript enough information to infer middleware-provided context for downstream handlers, so `createAction()` and direct action objects see action middleware context, and `createController()` sees controller middleware context without `createMiddleware()`.
+Prefer plain inline arrays for `middleware` options on routers, controllers, actions, and route helpers. Inline arrays already give TypeScript enough information to infer middleware-provided context for downstream handlers, so `createAction()` and direct action objects see action middleware context, and `createController()` sees controller middleware context without `createMiddleware()`. Conditional entries like `...(isDev ? [logger()] : [])` are fine too: the middleware around them still types the context, but the conditional middleware's values are left out because it may not run.
 
 Use `createMiddleware()` only when a middleware chain is stored somewhere and its exact tuple type needs to survive that boundary. The common cases are deriving `MiddlewareContext<typeof rootMiddleware>` without a router value, exporting a reusable chain, or returning a chain from a factory. A standalone array like `let middleware = [loadSession(), loadDatabase()]` widens to a normal array, so `MiddlewareContext<typeof middleware>` cannot derive the ordered middleware context.
 
@@ -885,7 +885,8 @@ type AppContext = MiddlewareContext<typeof middleware>
 #### Error Handling and Aborted Requests
 
 - wrap `router.fetch()` in a try/catch to handle errors
-- `AbortError` is thrown when a request is aborted
+- when `request.signal` aborts, the router stops running middleware and handlers and rejects with the abort reason once work already in progress settles, even if that work fails with its own error
+- pass `context.request.signal` to `fetch()`, database queries, and other work that should stop when the client disconnects
 
 #### Content Negotiation
 
@@ -1003,6 +1004,27 @@ describe('blog routes', () => {
 ```
 
 No special test harness or mocking required! Just use `fetch()` like you would in production.
+
+## Benchmarks
+
+Average time to dispatch one request compared with [Hono](https://hono.dev). Handlers return a pre-created `Response`, so results measure routing and middleware overhead. Lower is better.
+
+<!-- Update with `pnpm run bench:update-readme` -->
+<!-- benchmarks:start -->
+
+| Scenario                       | `fetch-router` |  `hono` |
+| ------------------------------ | -------------: | ------: |
+| Static route, 100 routes       |         133 ns | 73.3 ns |
+| One param, 100 routes          |         463 ns |  354 ns |
+| One param, 1,000 routes        |         487 ns | 1.90 µs |
+| Not found, 1,000 routes        |        1.33 µs | 1.72 µs |
+| Async handler, 100 routes      |         154 ns |  170 ns |
+| 3 sync middleware, 100 routes  |         236 ns |  382 ns |
+| 3 async middleware, 100 routes |         425 ns |  457 ns |
+
+Measured 2026-11-28 on Apple M5 Pro (Darwin 25.6.0) with Node.js v24.18.0, `fetch-router@1.0.1` (`a6bced7033`), and `hono@4.13.22`.
+
+<!-- benchmarks:end -->
 
 ## Related Packages
 

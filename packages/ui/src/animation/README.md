@@ -88,6 +88,20 @@ Passing `true` uses the default opacity animation. Passing `false`, `null`, or `
 <div mix={[animateEntrance(true), animateExit(false)]} />
 ```
 
+`animateExit` also accepts a callback `(node) => config` evaluated lazily when removal begins. Use this when an exiting keyed element needs the latest parent state or DOM measurements at exit time, or return `false`, `null`, or `undefined` to skip the exit animation.
+
+```tsx
+<div
+  key={activeTab}
+  mix={animateExit((node) => ({
+    opacity: 0,
+    translate: `${direction * node.offsetWidth}px 0`,
+    duration: 200,
+    easing: 'ease-in',
+  }))}
+/>
+```
+
 Animation configs combine WAAPI timing options with style properties for the animated keyframe.
 
 ```ts
@@ -97,8 +111,37 @@ type AnimateMixinConfig = {
   delay?: number
   composite?: CompositeOperation
   initial?: boolean
+  transition?: Record<
+    string,
+    | {
+        duration?: number
+        easing?: string
+        delay?: number
+        composite?: CompositeOperation
+      }
+    | undefined
+  >
   [property: string]: unknown
 }
+```
+
+Use `transition` to override duration, delay, easing or compositing for individual properties.
+
+```tsx
+<div
+  key={id}
+  mix={animateExit({
+    position: 'absolute',
+    opacity: 0,
+    translate: '32px 0',
+    duration: 160,
+    easing: 'ease-out',
+    transition: {
+      position: { duration: 0 },
+      translate: spring('snappy'),
+    },
+  })}
+/>
 ```
 
 Pass `initial: false` to skip only the first keyed entrance for an element within a parent. Later insertions for the same key can still animate.

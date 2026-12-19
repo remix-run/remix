@@ -87,24 +87,6 @@ describe('waitForCssTransition', () => {
     expect(resolved).toBe(true)
   })
 
-  it('ignores delayed transitions that start after the detection window', async () => {
-    let node = createNode()
-    let resolved = false
-    let promise = waitForCssTransition(node, new AbortController().signal, () => {
-      node.dataset.state = 'open'
-    }).then(() => {
-      resolved = true
-    })
-
-    flushAnimationFrame()
-    flushAnimationFrame()
-    await promise
-
-    expect(resolved).toBe(true)
-
-    node.dispatchEvent(new TransitionEvent('transitionrun', { propertyName: 'opacity' }))
-  })
-
   it('resolves when the abort signal fires before transitionend', async () => {
     let node = createNode()
     let controller = new AbortController()

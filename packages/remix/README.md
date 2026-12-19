@@ -55,6 +55,12 @@ await runRemix(['test'])
 await runRemix(['version'])
 ```
 
+## Package Imports
+
+Import paths under `/internal/*` are reserved for Remix's own implementation.
+
+The `remix/data-table/sql-helpers` import path is deprecated and will be removed in the next major release of Data Table.
+
 ## License
 
 See [LICENSE](https://github.com/remix-run/remix/blob/main/LICENSE)

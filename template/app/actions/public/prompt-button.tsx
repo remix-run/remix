@@ -11,13 +11,8 @@ export const PromptButton = clientEntry(
 
     return () => {
       let promptLabel = `\u201C${handle.props.text}\u201D`
-      let label =
-        state === 'copied' || state === 'resetting'
-          ? 'Copied to clipboard'
-          : state === 'failed'
-            ? 'Copy failed'
-            : promptLabel
-      let active = state === 'copied' || state === 'failed' || state === 'resetting'
+      let feedbackLabel = state === 'failed' ? 'Copy failed' : 'Copied to clipboard'
+      let active = state !== 'idle'
 
       return (
         <button
@@ -27,21 +22,10 @@ export const PromptButton = clientEntry(
               try {
                 await navigator.clipboard.writeText(handle.props.text)
                 if (signal.aborted) return
+                state = 'copied'
               } catch {
                 state = 'failed'
-                await handle.update()
-                await wait(HOLD_MS)
-                if (signal.aborted) return
-                state = 'resetting'
-                await handle.update()
-                await wait(FADE_MS)
-                if (signal.aborted) return
-                state = 'idle'
-                handle.update()
-                return
               }
-
-              state = 'copied'
               await handle.update()
               await wait(HOLD_MS)
               if (signal.aborted) return
@@ -66,7 +50,7 @@ export const PromptButton = clientEntry(
               padding: '16px',
               border: 0,
               borderRadius: '12px',
-              color: 'var(--text-primary)',
+              color: 'inherit',
               background: 'transparent',
               transition: 'background-color 150ms ease, color 150ms ease',
               '&:hover, &:focus-visible': {
@@ -74,42 +58,25 @@ export const PromptButton = clientEntry(
                 color: 'var(--brand-blue)',
                 outline: 'none',
               },
+              '& svg': {
+                flex: 'none',
+                width: '20px',
+                height: '20px',
+                margin: '0 2px',
+                transform: 'rotate(180deg)',
+              },
             }),
           ]}
           style={
-            active
-              ? {
-                  background: 'var(--surface-4)',
-                  color: 'var(--brand-blue)',
-                }
-              : undefined
+            active ? { background: 'var(--surface-4)', color: 'var(--brand-blue)' } : undefined
           }
         >
-          <span
-            aria-hidden="true"
-            mix={css({
-              flex: '0 0 24px',
-              width: '24px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              '& svg': {
-                width: '20px',
-                height: '20px',
-                display: 'block',
-                transform: 'rotate(180deg)',
-              },
-            })}
-          >
-            <CopyIcon />
-          </span>
+          <svg viewBox="0 0 14 16.5" aria-hidden="true">
+            <use href="/welcome-icons.svg#copy" />
+          </svg>
           <span
             mix={css({
-              alignItems: 'center',
-              display: 'flex',
-              fontSize: '14px',
-              flex: '1 1 0',
-              lineHeight: 1.5,
+              flex: 1,
               minWidth: 0,
               position: 'relative',
               transition: `opacity ${FADE_MS}ms ease`,
@@ -117,20 +84,15 @@ export const PromptButton = clientEntry(
             style={{ opacity: state === 'resetting' ? 0 : 1 }}
           >
             <span
-              aria-hidden={state === 'idle' ? true : undefined}
-              mix={css({
-                alignItems: 'center',
-                display: 'flex',
-                inset: 0,
-                position: 'absolute',
-              })}
-              style={{ visibility: state === 'idle' ? 'hidden' : 'visible' }}
+              aria-hidden={!active || undefined}
+              mix={css({ display: 'flex', alignItems: 'center', inset: 0, position: 'absolute' })}
+              style={{ visibility: active ? 'visible' : 'hidden' }}
             >
-              {label}
+              {feedbackLabel}
             </span>
             <span
-              aria-hidden={state === 'idle' ? undefined : true}
-              style={{ visibility: state === 'idle' ? 'visible' : 'hidden' }}
+              aria-hidden={active || undefined}
+              style={{ visibility: active ? 'hidden' : 'visible' }}
             >
               {promptLabel}
             </span>
@@ -140,19 +102,6 @@ export const PromptButton = clientEntry(
     }
   },
 )
-
-function CopyIcon() {
-  return () => (
-    <svg viewBox="0 0 14 16.5" fill="none">
-      <path
-        d="M0.75 9.188L0.75 4.083C0.75 2.242 2.242 0.75 4.083 0.75L9.188 0.75M5.75 15.75L11.375 15.75C12.41 15.75 13.25 14.91 13.25 13.875L13.25 5.75C13.25 4.714 12.41 3.875 11.375 3.875L5.75 3.875C4.714 3.875 3.875 4.714 3.875 5.75L3.875 13.875C3.875 14.91 4.714 15.75 5.75 15.75Z"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-      />
-    </svg>
-  )
-}
 
 function wait(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms))

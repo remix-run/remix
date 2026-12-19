@@ -1,0 +1,196 @@
+{
+  "service": "Suno",
+  "model": "v6",
+  "plan": "Pro",
+  "clip": "30-second excerpt from just before the first chorus, 0.3s fade in and 0.6s fade out, 64 kbps stereo MP3, with the metadata Suno added to the download left in place",
+  "previews": [
+    {
+      "audio": "../public/audio/overpass-stereo-a-2.mp3",
+      "album": "overpass-stereo",
+      "track": "A2",
+      "title": "Driveway Radio",
+      "sunoId": "9b45c0be-a8aa-4c00-afa9-454c3ac6894e",
+      "sunoUrl": "https://suno.com/song/9b45c0be-a8aa-4c00-afa9-454c3ac6894e",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 53.648,
+      "prompt": "A 1994 American heartland rock song called \"Driveway Radio\" about sitting in a parked car in the driveway to hear the end of a song on the FM radio. Big bright guitar hooks, a road-worn rhythm section, warm male vocals, an anthemic sing-along chorus."
+    },
+    {
+      "audio": "../public/audio/shred-till-dawn-a-1.mp3",
+      "album": "shred-till-dawn",
+      "track": "A1",
+      "title": "Blown Fuse",
+      "sunoId": "ec3324af-ca91-4b94-bd01-ac318041d921",
+      "sunoUrl": "https://suno.com/song/ec3324af-ca91-4b94-bd01-ac318041d921",
+      "generated": "2026-12-09",
+      "clipStartSeconds": 82.4,
+      "variety": 3,
+      "prompt": "An early-90s heavy metal song called \"Blown Fuse\" about a band playing so loud at midnight that the power cuts out. Palm-muted riffs, twin-guitar harmonized leads, a blistering guitar solo, pounding double-kick drums, gritty high-energy male vocals, shout-along chorus."
+    },
+    {
+      "audio": "../public/audio/last-bell-first-kiss-a-1.mp3",
+      "album": "last-bell-first-kiss",
+      "track": "A1",
+      "title": "Call Me Again",
+      "sunoId": "12189bc6-4332-4f44-bba2-05bf5b395ab4",
+      "sunoUrl": "https://suno.com/song/12189bc6-4332-4f44-bba2-05bf5b395ab4",
+      "generated": "2026-12-09",
+      "clipStartSeconds": 67.6,
+      "prompt": "A late-90s teen pop song called \"Call Me Again\" about waiting by a pay phone after school for someone to call back. Five-part male vocal harmonies with lead vocals trading lines, bright strummed acoustic guitar, drum-machine handclaps, big stacked chorus, sweet and earnest."
+    },
+    {
+      "audio": "../public/audio/flannel-overdrive-b-3.mp3",
+      "album": "flannel-overdrive",
+      "track": "B3",
+      "title": "Water Damage",
+      "sunoId": "58dac165-dc75-4405-8e1a-aea0e0386a82",
+      "sunoUrl": "https://suno.com/song/58dac165-dc75-4405-8e1a-aea0e0386a82",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 78.2,
+      "prompt": "A 1993 Pacific Northwest grunge song called \"Water Damage\" about a leak spreading across a rented room's ceiling. Frayed distorted guitars, heavy drums, quiet verse and loud chorus, weary male vocals, a hook that sneaks up through the static."
+    },
+    {
+      "audio": "../public/audio/boom-bap-boulevard-a-4.mp3",
+      "album": "boom-bap-boulevard",
+      "track": "A4",
+      "title": "Milk Crate Break",
+      "sunoId": "78cdb688-7fae-49d7-afe8-6f2dfc24d924",
+      "sunoUrl": "https://suno.com/song/78cdb688-7fae-49d7-afe8-6f2dfc24d924",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 57.3,
+      "prompt": "A 1995 East Coast boom bap hip-hop song called \"Milk Crate Break\" about digging through milk crates of old records to find the perfect drum break after the last train. Dusty sampled drum breaks, chopped brass stabs, deep bass, sharp confident male rap verses, a scratched hook."
+    },
+    {
+      "audio": "../public/audio/mall-hair-forever-b-3.mp3",
+      "album": "mall-hair-forever",
+      "track": "B3",
+      "title": "Lip Gloss on the Payphone",
+      "sunoId": "0a36da62-8c03-4011-963b-d92ea2a7c4ee",
+      "sunoUrl": "https://suno.com/song/0a36da62-8c03-4011-963b-d92ea2a7c4ee",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 41.316,
+      "prompt": "A 1991 bubblegum synth-pop song called \"Lip Gloss on the Payphone\" about calling a crush from the mall payphone before the five o'clock bus. Fizzy synths, bright drum machine, big group girl-vocal choruses, upbeat and sweet."
+    },
+    {
+      "audio": "../public/audio/midnight-fax-b-3.mp3",
+      "album": "midnight-fax",
+      "track": "B3",
+      "title": "In Your Handwriting",
+      "sunoId": "3e6b4b2d-ce79-4863-a7a2-fa794efd7609",
+      "sunoUrl": "https://suno.com/song/3e6b4b2d-ce79-4863-a7a2-fa794efd7609",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 60.85,
+      "prompt": "A 1994 late-night R&B slow jam called \"In Your Handwriting\" about a note arriving by fax after midnight in a lover's handwriting. Unhurried bass line, soft drum-machine snaps, warm electric piano, close male vocal group harmonies, smooth and intimate."
+    },
+    {
+      "audio": "../public/audio/pick-it-up-again-b-1.mp3",
+      "album": "pick-it-up-again",
+      "track": "B1",
+      "title": "Dance Anyway",
+      "sunoId": "1451c54b-5098-4f3d-89ed-cbe46396c029",
+      "sunoUrl": "https://suno.com/song/1451c54b-5098-4f3d-89ed-cbe46396c029",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 47.6,
+      "prompt": "A 1997 third-wave ska song called \"Dance Anyway\" about missing the last bus home and dancing in the street anyway. Punchy three-piece horn section, wiry upstroke guitar, fast walking bass, energetic male vocals, a shout-along gang chorus."
+    },
+    {
+      "audio": "../public/audio/porchlight-mile-a-3.mp3",
+      "album": "porchlight-mile",
+      "track": "A3",
+      "title": "Two Dollars of Regular",
+      "sunoId": "acdd8fbe-854e-473a-800e-9094c7725286",
+      "sunoUrl": "https://suno.com/song/acdd8fbe-854e-473a-800e-9094c7725286",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 55.0,
+      "prompt": "A 1996 country song called \"Two Dollars of Regular\" about putting two dollars of gas in the tank to make it down a county road toward a porch light. Pedal steel, brushed drums, acoustic guitar, a small band, a clear female alto voice, warm and unhurried."
+    },
+    {
+      "audio": "../public/audio/dial-up-heartbreak-a-1.mp3",
+      "album": "dial-up-heartbreak",
+      "track": "A1",
+      "title": "Busy Signal",
+      "sunoId": "d5590696-4996-4989-82b9-78eb1b14f5a2",
+      "sunoUrl": "https://suno.com/song/d5590696-4996-4989-82b9-78eb1b14f5a2",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 37.499,
+      "prompt": "A 1996 dream-pop song called \"Busy Signal\" about calling long-distance late at night and only getting a busy signal. Shimmering chorus-drenched guitars, a simple drum machine, hazy four-track warmth, soft breathy vocals, wistful."
+    },
+    {
+      "audio": "../public/audio/half-a-basement-b-2.mp3",
+      "album": "half-a-basement",
+      "track": "B2",
+      "title": "Nobody Home",
+      "sunoId": "d585d477-61c4-4053-ab96-79541df8fdc9",
+      "sunoUrl": "https://suno.com/song/d585d477-61c4-4053-ab96-79541df8fdc9",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 47.017,
+      "prompt": "A 1991 grunge song called \"Nobody Home\" about knocking on a door when nobody is home. Slow heavy distorted chords in the verses, an unexpectedly bright melodic chorus, pounding drums, raw male vocals, a faint amp hum."
+    },
+    {
+      "audio": "../public/audio/brass-at-the-laundromat-a-1.mp3",
+      "album": "brass-at-the-laundromat",
+      "track": "A1",
+      "title": "Quarters Only",
+      "sunoId": "2346cd21-9fcc-4afe-867e-f20417ed9ca7",
+      "sunoUrl": "https://suno.com/song/2346cd21-9fcc-4afe-867e-f20417ed9ca7",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 53.257,
+      "prompt": "A 1996 third-wave ska song called \"Quarters Only\" about scraping together quarters for the laundromat machines. Two saxophones and a trombone, brisk offbeat guitar, bouncing bass, energetic male vocals, a shout-along chorus."
+    },
+    {
+      "audio": "../public/audio/the-bodega-ledger-a-1.mp3",
+      "album": "the-bodega-ledger",
+      "track": "A1",
+      "title": "Running Tab",
+      "sunoId": "3a27270f-865f-4c3f-b192-ea272cc19386",
+      "sunoUrl": "https://suno.com/song/3a27270f-865f-4c3f-b192-ea272cc19386",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 45.15,
+      "prompt": "A 1993 jazz-rap hip-hop song called \"Running Tab\" telling stories about the regulars who keep a running tab at the corner shop. Jazz guitar snippets, clipped snare rolls, upright bass, a relaxed storytelling female rap voice, a laid-back hook."
+    },
+    {
+      "audio": "../public/audio/county-line-receiver-b-1.mp3",
+      "album": "county-line-receiver",
+      "track": "B1",
+      "title": "Call Me Thursday",
+      "sunoId": "ef099253-3b02-44c8-838c-fc69bb8ad293",
+      "sunoUrl": "https://suno.com/song/ef099253-3b02-44c8-838c-fc69bb8ad293",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 52.426,
+      "prompt": "A 1992 country song called \"Call Me Thursday\" about a late-shift caller to a rural radio station asking someone to call back on Thursday. Fiddle and pedal steel, steady acoustic guitar, a strong female alto voice, heartfelt."
+    },
+    {
+      "audio": "../public/audio/saturn-at-the-food-court-a-2.mp3",
+      "album": "saturn-at-the-food-court",
+      "track": "A2",
+      "title": "Food Court Moon",
+      "sunoId": "f25d63d6-8b15-48f0-b588-a96660f7248f",
+      "sunoUrl": "https://suno.com/song/f25d63d6-8b15-48f0-b588-a96660f7248f",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 55.823,
+      "prompt": "A 1997 synth-pop song called \"Food Court Moon\" about daydreaming of space under the mall skylight after closing time. Bright synth hooks, rubbery bass, a crisp drum machine, a light dreamy female voice, a catchy chorus."
+    },
+    {
+      "audio": "../public/audio/meet-me-after-nine-a-2.mp3",
+      "album": "meet-me-after-nine",
+      "track": "A2",
+      "title": "After Nine",
+      "sunoId": "69b91497-be5e-4b80-981f-5ce9b2cb08d6",
+      "sunoUrl": "https://suno.com/song/69b91497-be5e-4b80-981f-5ce9b2cb08d6",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 62.206,
+      "prompt": "A 1998 boy-band pop song called \"After Nine\" about asking someone to meet up after nine o'clock. Five male voices handing off the verses and coming together in big harmonies, buoyant drums, bright acoustic guitar, upbeat and romantic."
+    },
+    {
+      "audio": "../public/audio/soft-hours-a-1.mp3",
+      "album": "soft-hours",
+      "track": "A1",
+      "title": "Soft Hours",
+      "sunoId": "02cf684c-893c-46b9-9bb7-9e56c2e81169",
+      "sunoUrl": "https://suno.com/song/02cf684c-893c-46b9-9bb7-9e56c2e81169",
+      "generated": "2026-12-10",
+      "clipStartSeconds": 68.043,
+      "prompt": "A 1995 R&B song called \"Soft Hours\" about the quiet hours of a slow evening together. Warm electric piano, clipped drums, sustained bass, a quietly confident female alto, unhurried and smooth."
+    }
+  ]
+}

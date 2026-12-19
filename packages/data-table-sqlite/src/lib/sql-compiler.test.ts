@@ -1,27 +1,29 @@
 import * as assert from '@remix-run/assert'
-import { beforeEach, describe, it } from '@remix-run/test'
+import { describe, it } from '@remix-run/test'
 import {
+  and,
   between,
   column,
-  table,
   eq,
   gt,
   gte,
   ilike,
   inList,
+  isNull,
   like,
   lt,
   lte,
   ne,
   notInList,
-  isNull,
   notNull,
   or,
-  and,
+  table,
 } from '@remix-run/data-table'
-import { type DataManipulationOperation } from '@remix-run/data-table'
+import type { DataManipulationOperation } from '@remix-run/data-table'
+
 import { createRecordingDriver, TestDatabase } from '../../../data-table/test/recording-driver.ts'
-import { compileSqliteOperation } from './sql-compiler.ts'
+
+import { compileSqliteOperation, quoteIdentifier } from './sql-compiler.ts'
 
 const accounts = table({
   name: 'accounts',
@@ -42,7 +44,17 @@ const tasks = table({
   },
 })
 
-let statements: DataManipulationOperation[] = []
+const memberships = table({
+  name: 'memberships',
+  columns: {
+    account_id: column.integer(),
+    team_id: column.integer(),
+    role: column.text(),
+  },
+  primaryKey: ['account_id', 'team_id'],
+})
+
+let operations: DataManipulationOperation[] = []
 
 const recording = createRecordingDriver({
   capabilities: {
@@ -50,620 +62,472 @@ const recording = createRecordingDriver({
     returning: true,
   },
   async execute(request) {
-    statements.push(request.operation)
-    // usefull for update
+    operations.push(request.operation)
+
     if (request.operation.kind === 'select') {
-      return {
-        rows: [{ id: 1 }],
-      }
+      return { rows: [{ id: 1 }] }
     }
 
-    // for insert with returning
     if (request.operation.kind === 'insert' && request.operation.returning) {
-      return {
-        rows: [{ id: 10 }],
-      }
+      return { rows: [{ id: 10 }] }
     }
+
     return {}
   },
 })
 
 const db = new TestDatabase(recording.driver)
 
+async function recordOperation(run: () => Promise<unknown>): Promise<DataManipulationOperation> {
+  operations = []
+  await run()
+  assert.equal(operations.length, 1)
+  return operations[0]
+}
+
+async function assertQuerySql(
+  run: () => Promise<unknown>,
+  text: string,
+  values: unknown[] = [],
+): Promise<void> {
+  assert.deepEqual(compileSqliteOperation(await recordOperation(run)), { text, values })
+}
+
 describe('sqlite sql-compiler', () => {
-  beforeEach(() => {
-    statements = []
+  it('quotes identifiers and escapes embedded double quotes', () => {
+    assert.equal(quoteIdentifier('accounts'), '"accounts"')
+    assert.equal(quoteIdentifier('bad"name'), '"bad""name"')
   })
 
   describe('select statement', () => {
-    it('compile wildcard selection', async () => {
-      await db.query(accounts).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts"',
-        values: [],
-      })
+    it('compiles wildcard, distinct, aliased selections, and joins', async () => {
+      await assertQuerySql(() => db.query(accounts).all(), 'select * from "accounts"')
+      await assertQuerySql(
+        () => db.query(accounts).distinct().all(),
+        'select distinct * from "accounts"',
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .select({ accountId: accounts.id, 'account.email': accounts.email })
+            .all(),
+        'select "accounts"."id" as "accountId", "accounts"."email" as "account.email" from "accounts"',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).join(tasks, eq(accounts.id, tasks.account_id)).all(),
+        'select * from "accounts" inner join "tasks" on "accounts"."id" = "tasks"."account_id"',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).leftJoin(tasks, eq(accounts.id, tasks.account_id)).all(),
+        'select * from "accounts" left join "tasks" on "accounts"."id" = "tasks"."account_id"',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).rightJoin(tasks, eq(accounts.id, tasks.account_id)).all(),
+        'select * from "accounts" right join "tasks" on "accounts"."id" = "tasks"."account_id"',
+      )
     })
 
-    it('compile selected', async () => {
-      await db
-        .query(accounts)
-        .select({
-          accountId: accounts.id,
-          accountEmail: accounts.email,
-        })
-        .all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select "accounts"."id" as "accountId", "accounts"."email" as "accountEmail" from "accounts"',
-        values: [],
-      })
+    it('compiles comparison and null predicates', async () => {
+      await assertQuerySql(
+        () => db.query(accounts).where({}).all(),
+        'select * from "accounts" where (1 = 1)',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where({ status: 'enabled' }).all(),
+        'select * from "accounts" where (("status" = ?))',
+        ['enabled'],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where({ status: null }).all(),
+        'select * from "accounts" where (("status" is null))',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where({ status: undefined }).all(),
+        'select * from "accounts" where (("status" is null))',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(ne('status', 'enabled')).all(),
+        'select * from "accounts" where ("status" <> ?)',
+        ['enabled'],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(ne('status', null)).all(),
+        'select * from "accounts" where ("status" is not null)',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(ne('status', undefined)).all(),
+        'select * from "accounts" where ("status" is not null)',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(gt('id', 100)).all(),
+        'select * from "accounts" where ("id" > ?)',
+        [100],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(gte('id', 100)).all(),
+        'select * from "accounts" where ("id" >= ?)',
+        [100],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(lt('id', 100)).all(),
+        'select * from "accounts" where ("id" < ?)',
+        [100],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(lte('id', 100)).all(),
+        'select * from "accounts" where ("id" <= ?)',
+        [100],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(isNull(accounts.status)).all(),
+        'select * from "accounts" where ("accounts"."status" is null)',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(notNull(accounts.status)).all(),
+        'select * from "accounts" where ("accounts"."status" is not null)',
+      )
     })
 
-    it('compile inner join', async () => {
-      await db.query(accounts).join(tasks, eq(accounts.id, tasks.account_id)).all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" inner join "tasks" on "accounts"."id" = "tasks"."account_id"',
-        values: [],
-      })
+    it('compiles list, range, pattern, and boolean predicates', async () => {
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(inList('id', [100, 101]))
+            .all(),
+        'select * from "accounts" where ("id" in (?, ?))',
+        [100, 101],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(inList('id', [])).all(),
+        'select * from "accounts" where (1 = 0)',
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(notInList('id', [100, 101]))
+            .all(),
+        'select * from "accounts" where ("id" not in (?, ?))',
+        [100, 101],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(notInList('id', [])).all(),
+        'select * from "accounts" where (1 = 1)',
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(like('status', 'ena')).all(),
+        'select * from "accounts" where ("status" like ?)',
+        ['ena'],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where(ilike('status', 'EnA')).all(),
+        'select * from "accounts" where (lower("status") like lower(?))',
+        ['EnA'],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(between(accounts.id, 20, 50))
+            .all(),
+        'select * from "accounts" where ("accounts"."id" between ? and ?)',
+        [20, 50],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where({ deleted: true }).all(),
+        'select * from "accounts" where (("deleted" = ?))',
+        [1],
+      )
+      await assertQuerySql(
+        () => db.query(accounts).where({ deleted: false }).all(),
+        'select * from "accounts" where (("deleted" = ?))',
+        [0],
+      )
     })
 
-    it('compile left join', async () => {
-      await db.query(accounts).leftJoin(tasks, eq(accounts.id, tasks.account_id)).all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" left join "tasks" on "accounts"."id" = "tasks"."account_id"',
-        values: [],
-      })
+    it('compiles logical predicate composition', async () => {
+      await assertQuerySql(
+        () => db.query(accounts).where({ status: 'enabled' }).where(gt(accounts.id, 10)).all(),
+        'select * from "accounts" where (("status" = ?)) and ("accounts"."id" > ?)',
+        ['enabled', 10],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')))
+            .all(),
+        'select * from "accounts" where (("accounts"."status" = ?) or ("accounts"."status" = ?))',
+        ['enabled', 'disabled'],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(or({ status: 'enabled' }, { email: 'admin@example.com' }))
+            .all(),
+        'select * from "accounts" where ((("status" = ?)) or (("email" = ?)))',
+        ['enabled', 'admin@example.com'],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .where(
+              and(
+                eq(accounts.id, 1),
+                or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')),
+              ),
+            )
+            .all(),
+        'select * from "accounts" where (("accounts"."id" = ?) and (("accounts"."status" = ?) or ("accounts"."status" = ?)))',
+        [1, 'enabled', 'disabled'],
+      )
     })
 
-    it('compile right join', async () => {
-      await db.query(accounts).rightJoin(tasks, eq(accounts.id, tasks.account_id)).all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" right join "tasks" on "accounts"."id" = "tasks"."account_id"',
-        values: [],
-      })
+    it('compiles groupBy, having, ordering, and pagination', async () => {
+      await assertQuerySql(
+        () => db.query(tasks).groupBy(tasks.account_id).having({ account_id: 20 }).all(),
+        'select * from "tasks" group by "tasks"."account_id" having (("account_id" = ?))',
+        [20],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .orderBy('email', 'asc')
+            .orderBy('id', 'desc')
+            .offset(5)
+            .limit(10)
+            .all(),
+        'select * from "accounts" order by "email" ASC, "id" DESC limit ? offset ?',
+        [10, 5],
+      )
     })
 
-    it('compile empty where', async () => {
-      await db.query(accounts).where({}).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (1 = 1)',
-        values: [],
-      })
-    })
+    it('rejects invalid order by directions', async () => {
+      let operation = await recordOperation(() =>
+        db
+          .query(accounts)
+          .orderBy('id', 'ascending' as 'asc')
+          .all(),
+      )
 
-    it('compile eq where - filled', async () => {
-      await db.query(accounts).where({ status: 'enabled' }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("status" = ?))',
-        values: ['enabled'],
-      })
-    })
-
-    it('compile eq where - null', async () => {
-      await db.query(accounts).where({ status: null }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("status" is null))',
-        values: [],
-      })
-    })
-
-    it('compile eq where - undefined', async () => {
-      await db.query(accounts).where({ status: undefined }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("status" is null))',
-        values: [],
-      })
-    })
-
-    it('compile ne where - filled', async () => {
-      await db.query(accounts).where(ne('status', 'enabled')).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("status" <> ?)',
-        values: ['enabled'],
-      })
-    })
-
-    it('compile ne where - null', async () => {
-      await db.query(accounts).where(ne('status', null)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("status" is not null)',
-        values: [],
-      })
-    })
-
-    it('compile ne where - undefined', async () => {
-      await db.query(accounts).where(ne('status', undefined)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("status" is not null)',
-        values: [],
-      })
-    })
-
-    it('compile gt where', async () => {
-      await db.query(accounts).where(gt('id', 100)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" > ?)',
-        values: [100],
-      })
-    })
-
-    it('compile gte where', async () => {
-      await db.query(accounts).where(gte('id', 100)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" >= ?)',
-        values: [100],
-      })
-    })
-
-    it('compile lt where', async () => {
-      await db.query(accounts).where(lt('id', 100)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" < ?)',
-        values: [100],
-      })
-    })
-
-    it('compile lte where', async () => {
-      await db.query(accounts).where(lte('id', 100)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" <= ?)',
-        values: [100],
-      })
-    })
-
-    it('compile in where', async () => {
-      await db
-        .query(accounts)
-        .where(inList('id', [100, 101]))
-        .all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" in (?, ?))',
-        values: [100, 101],
-      })
-    })
-
-    it('compile in where - empty', async () => {
-      await db.query(accounts).where(inList('id', [])).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (1 = 0)',
-        values: [],
-      })
-    })
-
-    it('compile not in where', async () => {
-      await db
-        .query(accounts)
-        .where(notInList('id', [100, 101]))
-        .all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("id" not in (?, ?))',
-        values: [100, 101],
-      })
-    })
-
-    it('compile not in where - empty', async () => {
-      await db.query(accounts).where(notInList('id', [])).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (1 = 1)',
-        values: [],
-      })
-    })
-
-    it('compile like where', async () => {
-      await db.query(accounts).where(like('status', 'ena')).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("status" like ?)',
-        values: ['ena'],
-      })
-    })
-
-    it('compile ilike where', async () => {
-      await db.query(accounts).where(ilike('status', 'EnA')).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (lower("status") like lower(?))',
-        values: ['EnA'],
-      })
-    })
-
-    it('compile between where', async () => {
-      await db
-        .query(accounts)
-        .where(between(accounts.id, 20, 50))
-        .all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("accounts"."id" between ? and ?)',
-        values: [20, 50],
-      })
-    })
-
-    it('compile isNull where', async () => {
-      await db.query(accounts).where(isNull(accounts.status)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("accounts"."status" is null)',
-        values: [],
-      })
-    })
-
-    it('compile notNull where', async () => {
-      await db.query(accounts).where(notNull(accounts.status)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ("accounts"."status" is not null)',
-        values: [],
-      })
-    })
-
-    it('compile logical and', async () => {
-      await db.query(accounts).where({ status: 'enabled' }).where(gt(accounts.id, 10)).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("status" = ?)) and ("accounts"."id" > ?)',
-        values: ['enabled', 10],
-      })
-    })
-
-    it('compile logical or', async () => {
-      await db
-        .query(accounts)
-        .where(or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')))
-        .all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("accounts"."status" = ?) or ("accounts"."status" = ?))',
-        values: ['enabled', 'disabled'],
-      })
-    })
-
-    it('compile logical or with object filters', async () => {
-      await db
-        .query(accounts)
-        .where(or({ status: 'enabled' }, { email: 'admin@example.com' }))
-        .all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where ((("status" = ?)) or (("email" = ?)))',
-        values: ['enabled', 'admin@example.com'],
-      })
-    })
-
-    it('compile nested predicates', async () => {
-      await db
-        .query(accounts)
-        .where(
-          and(
-            eq(accounts.id, 1),
-            or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')),
-          ),
-        )
-        .all()
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("accounts"."id" = ?) and (("accounts"."status" = ?) or ("accounts"."status" = ?)))',
-        values: [1, 'enabled', 'disabled'],
-      })
-    })
-
-    it('compile groupBy', async () => {
-      await db.query(tasks).groupBy(tasks.account_id).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "tasks" group by "tasks"."account_id"',
-        values: [],
-      })
-    })
-
-    it('compile having', async () => {
-      await db.query(tasks).having({ account_id: 20 }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "tasks" having (("account_id" = ?))',
-        values: [20],
-      })
-    })
-
-    it('compile pagination', async () => {
-      await db.query(accounts).offset(5).limit(10).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" limit ? offset ?',
-        values: [10, 5],
-      })
-    })
-
-    it('compile ordering', async () => {
-      await db.query(accounts).orderBy('email', 'asc').orderBy('id', 'desc').all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" order by "email" ASC, "id" DESC',
-        values: [],
-      })
-    })
-
-    it('reject invalid order by directions', async () => {
-      await db
-        .query(accounts)
-        .orderBy('id', 'ascending' as 'asc')
-        .all()
-
-      assert.throws(() => compileSqliteOperation(statements[0]), {
+      assert.throws(() => compileSqliteOperation(operation), {
         name: 'TypeError',
         message: 'Invalid order by direction: expected "asc" or "desc"',
       })
     })
-
-    it('compile with normalized boolean - true', async () => {
-      await db.query(accounts).where({ deleted: true }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("deleted" = ?))',
-        values: [1],
-      })
-    })
-
-    it('compile with normalized boolean - false', async () => {
-      await db.query(accounts).where({ deleted: false }).all()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from "accounts" where (("deleted" = ?))',
-        values: [0],
-      })
-    })
   })
 
-  describe('count - exists statement', () => {
-    it('compile count', async () => {
-      await db.query(tasks).where({ account_id: 1 }).count()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select count(*) as "count" from (select 1 from "tasks" where (("account_id" = ?))) as "__dt_count"',
-        values: [1],
-      })
-    })
-
-    it('compile exists', async () => {
-      await db.query(tasks).where({ account_id: 1 }).exists()
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select count(*) as "count" from (select 1 from "tasks" where (("account_id" = ?))) as "__dt_count"',
-        values: [1],
-      })
+  describe('count and exists statements', () => {
+    it('compiles count and exists wrapped in a subquery', async () => {
+      await assertQuerySql(
+        () =>
+          db
+            .query(tasks)
+            .join(accounts, eq(tasks.account_id, accounts.id))
+            .where({ account_id: 1 })
+            .groupBy(tasks.account_id)
+            .having({ account_id: 1 })
+            .count(),
+        'select count(*) as "count" from (select 1 from "tasks" inner join "accounts" on "tasks"."account_id" = "accounts"."id" where (("account_id" = ?)) group by "tasks"."account_id" having (("account_id" = ?))) as "__dt_count"',
+        [1, 1],
+      )
+      await assertQuerySql(
+        () => db.query(tasks).where({ account_id: 1 }).exists(),
+        'select count(*) as "count" from (select 1 from "tasks" where (("account_id" = ?))) as "__dt_count"',
+        [1],
+      )
     })
   })
 
   describe('insert statement', () => {
-    it('compile for one', async () => {
-      await db.create(accounts, {
-        id: 1,
-        email: 'info@remix.run',
-        status: 'enabled',
-      })
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" ("id", "email", "status") values (?, ?, ?)',
-        values: [1, 'info@remix.run', 'enabled'],
-      })
-    })
-
-    it('compile for one and return values', async () => {
-      await db.create(
-        accounts,
-        {
-          id: 1,
-          email: 'info@remix.run',
-          status: 'enabled',
-        },
-        { returnRow: true },
+    it('compiles single-row inserts with values, returning, and default values', async () => {
+      await assertQuerySql(
+        () => db.create(accounts, { id: 1, email: 'info@remix.run', status: 'enabled' }),
+        'insert into "accounts" ("id", "email", "status") values (?, ?, ?)',
+        [1, 'info@remix.run', 'enabled'],
       )
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" ("id", "email", "status") values (?, ?, ?) returning *',
-        values: [1, 'info@remix.run', 'enabled'],
-      })
+      await assertQuerySql(
+        () =>
+          db.create(
+            accounts,
+            { id: 1, email: 'info@remix.run', status: 'enabled' },
+            { returnRow: true },
+          ),
+        'insert into "accounts" ("id", "email", "status") values (?, ?, ?) returning *',
+        [1, 'info@remix.run', 'enabled'],
+      )
+      await assertQuerySql(() => db.create(accounts, {}), 'insert into "accounts" default values')
+      assert.deepEqual(
+        compileSqliteOperation({ kind: 'insert', table: accounts, values: {}, returning: ['id'] }),
+        { text: 'insert into "accounts" default values returning "id"', values: [] },
+      )
     })
 
-    it('compile for one with default values', async () => {
-      await db.create(accounts, {})
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" default values',
-        values: [],
-      })
-    })
-
-    it('compile for many', async () => {
-      await db.createMany(accounts, [
+    it('compiles multi-row inserts, missing columns, default values, and empty lists', async () => {
+      await assertQuerySql(
+        () =>
+          db.createMany(accounts, [
+            { id: 1, email: 'info@remix.run', status: 'enabled' },
+            { id: 2, email: 'contact@remix.run', status: 'draft' },
+          ]),
+        'insert into "accounts" ("id", "email", "status") values (?, ?, ?), (?, ?, ?)',
+        [1, 'info@remix.run', 'enabled', 2, 'contact@remix.run', 'draft'],
+      )
+      assert.deepEqual(
+        compileSqliteOperation({
+          kind: 'insertMany',
+          table: accounts,
+          values: [{ id: 1, email: 'info@remix.run' }, { id: 2 }],
+        }),
         {
-          id: 1,
-          email: 'info@remix.run',
-          status: 'enabled',
+          text: 'insert into "accounts" ("id", "email") values (?, ?), (?, ?)',
+          values: [1, 'info@remix.run', 2, null],
         },
-        {
-          id: 2,
-          email: 'contact@remix.run',
-          status: 'draft',
-        },
-      ])
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" ("id", "email", "status") values (?, ?, ?), (?, ?, ?)',
-        values: [1, 'info@remix.run', 'enabled', 2, 'contact@remix.run', 'draft'],
-      })
-    })
-
-    it('compile for many with default values', () => {
-      let compiled = compileSqliteOperation({
-        kind: 'insertMany',
-        table: accounts,
-        values: [{}, {}],
-      })
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" default values',
-        values: [],
-      })
-    })
-
-    it('compile for many without data', async () => {
-      await db.createMany(accounts, [])
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select 0 where 1 = 0',
-        values: [],
-      })
+      )
+      assert.deepEqual(
+        compileSqliteOperation({ kind: 'insertMany', table: accounts, values: [{}, {}] }),
+        { text: 'insert into "accounts" default values', values: [] },
+      )
+      await assertQuerySql(() => db.createMany(accounts, []), 'select 0 where 1 = 0')
     })
   })
 
-  describe('update statement', () => {
-    it('compile for one', async () => {
-      await db.query(accounts).where({ id: 1 }).update({
-        email: 'info@remix.run',
-        status: 'enabled',
-      })
-
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'update "accounts" set "email" = ?, "status" = ? where (("id" = ?))',
-        values: ['info@remix.run', 'enabled', 1],
-      })
-    })
-
-    it('compile for many', async () => {
-      await db.updateMany(
-        accounts,
+  describe('update and delete statements', () => {
+    it('compiles updates with where and returning clauses', async () => {
+      await assertQuerySql(
+        () =>
+          db.query(accounts).where({ id: 1 }).update({
+            email: 'info@remix.run',
+            status: 'enabled',
+          }),
+        'update "accounts" set "email" = ?, "status" = ? where (("id" = ?))',
+        ['info@remix.run', 'enabled', 1],
+      )
+      await assertQuerySql(
+        () =>
+          db.updateMany(
+            accounts,
+            { email: 'info@remix.run', status: 'enabled' },
+            { where: { status: 'disabled' } },
+          ),
+        'update "accounts" set "email" = ?, "status" = ? where (("status" = ?))',
+        ['info@remix.run', 'enabled', 'disabled'],
+      )
+      assert.deepEqual(
+        compileSqliteOperation({
+          kind: 'update',
+          table: accounts,
+          changes: { status: 'inactive' },
+          where: [],
+          returning: ['id', 'status'],
+        }),
         {
-          email: 'info@remix.run',
-          status: 'enabled',
-        },
-        {
-          where: {
-            status: 'disabled',
-          },
+          text: 'update "accounts" set "status" = ? returning "id", "status"',
+          values: ['inactive'],
         },
       )
+    })
 
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'update "accounts" set "email" = ?, "status" = ? where (("status" = ?))',
-        values: ['info@remix.run', 'enabled', 'disabled'],
-      })
+    it('compiles deletes with where and returning clauses', async () => {
+      await assertQuerySql(
+        () => db.delete(accounts, 10),
+        'delete from "accounts" where (("id" = ?))',
+        [10],
+      )
+      await assertQuerySql(
+        () => db.deleteMany(accounts, { where: { status: 'enabled' } }),
+        'delete from "accounts" where (("status" = ?))',
+        ['enabled'],
+      )
+      assert.deepEqual(
+        compileSqliteOperation({ kind: 'delete', table: accounts, where: [], returning: '*' }),
+        { text: 'delete from "accounts" returning *', values: [] },
+      )
     })
   })
 
   describe('upsert statement', () => {
-    it('should throw without value', async () => {
-      await db.query(accounts).upsert(
-        {},
+    it('compiles default conflict target, explicit updates, do nothing, and returning', async () => {
+      assert.deepEqual(
+        compileSqliteOperation({
+          kind: 'upsert',
+          table: accounts,
+          values: { id: 1, email: 'info@remix.run' },
+        }),
         {
-          conflictTarget: ['id'],
+          text: 'insert into "accounts" ("id", "email") values (?, ?) on conflict ("id") do update set "id" = ?, "email" = ?',
+          values: [1, 'info@remix.run', 1, 'info@remix.run'],
         },
       )
-      assert.throws(() => compileSqliteOperation(statements[0]))
+      assert.deepEqual(
+        compileSqliteOperation({
+          kind: 'upsert',
+          table: memberships,
+          values: { account_id: 1, team_id: 2, role: 'admin' },
+          returning: ['role'],
+        }),
+        {
+          text: 'insert into "memberships" ("account_id", "team_id", "role") values (?, ?, ?) on conflict ("account_id", "team_id") do update set "account_id" = ?, "team_id" = ?, "role" = ? returning "role"',
+          values: [1, 2, 'admin', 1, 2, 'admin'],
+        },
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .upsert(
+              { status: 'enabled', email: 'info@remix.run' },
+              { conflictTarget: ['id'], update: { email: 'contact@remix.run' } },
+            ),
+        'insert into "accounts" ("status", "email") values (?, ?) on conflict ("id") do update set "email" = ?',
+        ['enabled', 'info@remix.run', 'contact@remix.run'],
+      )
+      await assertQuerySql(
+        () =>
+          db
+            .query(accounts)
+            .upsert(
+              { status: 'enabled', email: 'info@remix.run' },
+              { conflictTarget: ['id'], update: {} },
+            ),
+        'insert into "accounts" ("status", "email") values (?, ?) on conflict ("id") do nothing',
+        ['enabled', 'info@remix.run'],
+      )
     })
 
-    it('compile with update columns', async () => {
-      await db.query(accounts).upsert(
-        {
-          status: 'enabled',
-          email: 'info@remix.run',
-        },
-        {
-          conflictTarget: ['id'],
-          update: {
-            email: 'contact@remix.run',
-          },
-        },
+    it('throws when upsert has no values', async () => {
+      let operation = await recordOperation(() =>
+        db.query(accounts).upsert({}, { conflictTarget: ['id'] }),
       )
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" ("status", "email") values (?, ?) on conflict ("id") do update set "email" = ?',
-        values: ['enabled', 'info@remix.run', 'contact@remix.run'],
-      })
-    })
 
-    it('compile without update columns', async () => {
-      await db.query(accounts).upsert(
-        {
-          status: 'enabled',
-          email: 'info@remix.run',
-        },
-        {
-          conflictTarget: ['id'],
-          update: {},
-        },
-      )
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into "accounts" ("status", "email") values (?, ?) on conflict ("id") do nothing',
-        values: ['enabled', 'info@remix.run'],
+      assert.throws(() => compileSqliteOperation(operation), {
+        message: 'upsert requires at least one value',
       })
     })
   })
 
-  describe('delete statement', () => {
-    it('compile for one', async () => {
-      await db.delete(accounts, 10)
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'delete from "accounts" where (("id" = ?))',
-        values: [10],
-      })
-    })
-
-    it('compile for many', async () => {
-      await db.deleteMany(accounts, {
-        where: {
-          status: 'enabled',
-        },
-      })
-      let compiled = compileSqliteOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'delete from "accounts" where (("status" = ?))',
-        values: ['enabled'],
-      })
-    })
-  })
-
-  describe('raw statement', () => {
-    it('compile', () => {
+  describe('raw and unsupported statements', () => {
+    it('passes raw statements through and clones the values array', () => {
+      let values = [10]
       let compiled = compileSqliteOperation({
         kind: 'raw',
-        sql: {
-          text: 'select * from accounts where id = ?',
-          values: [10],
-        },
+        sql: { text: 'select * from accounts where id = ?', values },
       })
-      assert.deepEqual(compiled, {
-        text: 'select * from accounts where id = ?',
-        values: [10],
-      })
+
+      assert.deepEqual(compiled, { text: 'select * from accounts where id = ?', values: [10] })
+      assert.notEqual(compiled.values, values)
+    })
+
+    it('throws for unsupported operation kinds', () => {
+      assert.throws(
+        () => compileSqliteOperation({ kind: 'unknown' } as unknown as DataManipulationOperation),
+        { message: 'Unsupported operation kind' },
+      )
     })
   })
 })

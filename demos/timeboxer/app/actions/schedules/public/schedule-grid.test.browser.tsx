@@ -1,5 +1,5 @@
-import { deepEqual, equal, ok } from 'remix/assert'
-import { describe as suite, it as test } from 'remix/test'
+import * as assert from 'remix/assert'
+import { describe, it, type TestContext } from 'remix/test'
 import { render as renderComponent } from 'remix/component/test'
 
 import { ScheduleGrid, type GridScheduleDocument } from './schedule-grid.tsx'
@@ -23,12 +23,11 @@ type SaveRecorder = SaveCall[] & {
   next: () => Promise<SaveCall>
 }
 
-suite('ScheduleGrid', () => {
-  test('renders a weekly grid with time cells and scheduled blocks', (t) => {
-    let { cleanup, container } = renderScheduleGrid()
-    t.after(cleanup)
+describe('ScheduleGrid', () => {
+  it('renders a weekly grid with time cells and scheduled blocks', (t) => {
+    let { container } = renderScheduleGrid(t)
 
-    ok(container.textContent?.includes('Family Week'))
+    assert.ok(container.textContent?.includes('Family Week'))
     for (let day of [
       'Monday',
       'Tuesday',
@@ -38,44 +37,36 @@ suite('ScheduleGrid', () => {
       'Saturday',
       'Sunday',
     ]) {
-      ok(container.textContent?.includes(day))
+      assert.ok(container.textContent?.includes(day))
     }
 
-    ok(getByLabel(container, 'Monday 9:00am'))
-    ok(getByLabel(container, 'Sunday 11:45pm'))
-    equal(getByLabel(container, 'Morning focus').dataset.scheduleBlock, 'true')
+    assert.ok(getByLabel(container, 'Monday 9:00am'))
+    assert.ok(getByLabel(container, 'Sunday 11:45pm'))
+    assert.equal(getByLabel(container, 'Morning focus').dataset.scheduleBlock, 'true')
   })
 
-  test('starts a focused draft when an empty time cell is clicked', async (t) => {
-    let { act, cleanup, container } = renderScheduleGrid(scheduleDocument([]))
-    t.after(cleanup)
+  it('starts a focused draft on an empty cell and cancels it with Escape', async (t) => {
+    let { act, container } = renderScheduleGrid(t, scheduleDocument([]))
 
     await act(() => getByLabel(container, 'Tuesday 9:00am').click())
 
     let input = getInputByLabel(container, 'New block name')
-    equal(document.activeElement, input)
-    equal(input.readOnly, false)
-    equal(input.value, '')
-    equal(container.querySelectorAll('[data-schedule-block="true"]').length, 1)
-  })
+    assert.equal(document.activeElement, input)
+    assert.equal(input.readOnly, false)
+    assert.equal(input.value, '')
+    assert.equal(container.querySelectorAll('[data-schedule-block="true"]').length, 1)
 
-  test('cancels a draft with Escape', async (t) => {
-    let { act, cleanup, container } = renderScheduleGrid(scheduleDocument([]))
-    t.after(cleanup)
-
-    await act(() => getByLabel(container, 'Tuesday 9:00am').click())
     await act(() => {
-      getInputByLabel(container, 'New block name').dispatchEvent(keydown('Escape'))
+      input.dispatchEvent(keydown('Escape'))
     })
 
-    equal(queryByLabel(container, 'New block name'), null)
-    equal(container.querySelectorAll('[data-schedule-block="true"]').length, 0)
+    assert.equal(queryByLabel(container, 'New block name'), null)
+    assert.equal(container.querySelectorAll('[data-schedule-block="true"]').length, 0)
   })
 
-  test('commits a named draft with Enter and saves the schedule', async (t) => {
+  it('commits a named draft with Enter and saves the schedule', async (t) => {
     let saves = captureScheduleSaves(t)
-    let { act, cleanup, container } = renderScheduleGrid(scheduleDocument([]))
-    t.after(cleanup)
+    let { act, container } = renderScheduleGrid(t, scheduleDocument([]))
 
     await act(() => getByLabel(container, 'Wednesday 10:00am').click())
     await act(async () => {
@@ -86,11 +77,12 @@ suite('ScheduleGrid', () => {
       await saves.next()
     })
 
-    equal(saves.length, 1)
-    equal(saves[0]!.url, '/schedules/7')
-    equal(saves[0]!.method, 'PUT')
-    equal(saves[0]!.headers.get('X-Csrf-Token'), 'csrf-token')
-    deepEqual(blockSummaries(saves[0]!.body.blocks), [
+    assert.equal(saves.length, 1)
+    assert.equal(saves[0]!.url, '/schedules/7')
+    assert.equal(saves[0]!.method, 'PUT')
+    assert.equal(saves[0]!.headers.get('X-Csrf-Token'), 'csrf-token')
+    assert.equal(saves[0]!.body.baseRevision, 3)
+    assert.deepEqual(blockSummaries(saves[0]!.body.blocks), [
       {
         dayOfWeek: 2,
         endMinute: 615,
@@ -98,35 +90,33 @@ suite('ScheduleGrid', () => {
         startMinute: 600,
       },
     ])
-    equal(document.activeElement, getByLabel(container, 'Deep work'))
+    assert.equal(document.activeElement, getByLabel(container, 'Deep work'))
   })
 
-  test('deletes the selected block with the Delete key and saves the schedule', async (t) => {
+  it('deletes the selected block with the Delete key and saves the schedule', async (t) => {
     let saves = captureScheduleSaves(t)
-    let { act, cleanup, container } = renderScheduleGrid()
-    t.after(cleanup)
+    let { act, container } = renderScheduleGrid(t)
 
     await act(() => getByLabel(container, 'Morning focus').click())
-    equal(getByLabel(container, 'Morning focus').dataset.selected, 'true')
+    assert.equal(getByLabel(container, 'Morning focus').dataset.selected, 'true')
 
     await act(async () => {
       getByLabel(container, 'Morning focus').dispatchEvent(keydown('Delete'))
       await saves.next()
     })
 
-    equal(queryByLabel(container, 'Morning focus'), null)
-    ok(getByLabel(container, 'Lunch'))
-    equal(saves.length, 1)
-    deepEqual(
+    assert.equal(queryByLabel(container, 'Morning focus'), null)
+    assert.ok(getByLabel(container, 'Lunch'))
+    assert.equal(saves.length, 1)
+    assert.deepEqual(
       saves[0]!.body.blocks.map((block) => block.id),
       ['lunch'],
     )
   })
 
-  test('renames an existing block on blur and saves the schedule', async (t) => {
+  it('renames an existing block on blur and saves the schedule', async (t) => {
     let saves = captureScheduleSaves(t)
-    let { act, cleanup, container } = renderScheduleGrid()
-    t.after(cleanup)
+    let { act, container } = renderScheduleGrid(t)
 
     await act(() => {
       getByLabel(container, 'Morning focus').dispatchEvent(
@@ -135,8 +125,8 @@ suite('ScheduleGrid', () => {
     })
 
     let input = getInputByLabel(container, 'Morning focus name')
-    equal(document.activeElement, input)
-    equal(input.readOnly, false)
+    assert.equal(document.activeElement, input)
+    assert.equal(input.readOnly, false)
 
     await act(async () => {
       input.value = 'Planning'
@@ -145,10 +135,10 @@ suite('ScheduleGrid', () => {
       await saves.next()
     })
 
-    equal(queryByLabel(container, 'Morning focus'), null)
-    ok(getByLabel(container, 'Planning'))
-    equal(saves.length, 1)
-    deepEqual(blockSummaries(saves[0]!.body.blocks), [
+    assert.equal(queryByLabel(container, 'Morning focus'), null)
+    assert.ok(getByLabel(container, 'Planning'))
+    assert.equal(saves.length, 1)
+    assert.deepEqual(blockSummaries(saves[0]!.body.blocks), [
       {
         dayOfWeek: 0,
         endMinute: 570,
@@ -165,14 +155,15 @@ suite('ScheduleGrid', () => {
   })
 })
 
-function renderScheduleGrid(schedule = scheduleDocument()) {
-  return renderComponent(
+function renderScheduleGrid(t: TestContext, schedule = scheduleDocument()) {
+  let rendered = renderComponent(
     <ScheduleGrid csrfToken="csrf-token" downloadIcsHref="/schedules/7.ics" schedule={schedule} />,
   )
+  t.after(rendered.cleanup)
+  return rendered
 }
 
-function captureScheduleSaves(t: { after(cleanup: () => void): void }): SaveRecorder {
-  let originalFetch = globalThis.fetch
+function captureScheduleSaves(t: TestContext): SaveRecorder {
   let calls: SaveCall[] = []
   let nextCallIndex = 0
   let pendingNextCalls: Array<(call: SaveCall) => void> = []
@@ -192,7 +183,7 @@ function captureScheduleSaves(t: { after(cleanup: () => void): void }): SaveReco
     },
   })
 
-  globalThis.fetch = (async (input, init) => {
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     let body = parseSaveBody(init?.body)
     let call = {
       body,
@@ -211,7 +202,7 @@ function captureScheduleSaves(t: { after(cleanup: () => void): void }): SaveReco
           id: scheduleId,
           name: body.name,
           revision: body.baseRevision + 1,
-          updatedAt: Date.now(),
+          updatedAt: 2000,
         },
       }),
       {
@@ -221,10 +212,6 @@ function captureScheduleSaves(t: { after(cleanup: () => void): void }): SaveReco
         status: 200,
       },
     )
-  }) as typeof fetch
-
-  t.after(() => {
-    globalThis.fetch = originalFetch
   })
 
   return recorder
@@ -266,7 +253,7 @@ function block(
 
 function getByLabel(container: HTMLElement, label: string) {
   let element = queryByLabel(container, label)
-  ok(element, `Expected an element labelled "${label}"`)
+  assert.ok(element, `Expected an element labelled "${label}"`)
   return element
 }
 
@@ -280,7 +267,7 @@ function queryByLabel(container: HTMLElement, label: string) {
 
 function getInputByLabel(container: HTMLElement, label: string) {
   let element = getByLabel(container, label)
-  ok(element instanceof HTMLInputElement, `Expected "${label}" to label an input`)
+  assert.ok(element instanceof HTMLInputElement, `Expected "${label}" to label an input`)
   return element
 }
 

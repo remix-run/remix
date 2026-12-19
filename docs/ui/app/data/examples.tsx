@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { format } from 'oxfmt'
 import { clientEntry } from 'remix/component'
 import type { Handle, RemixNode } from 'remix/component'
@@ -9,13 +9,17 @@ type DemoComponent = (handle: Handle) => () => RemixNode
 
 export interface LoadedExample {
   Component: DemoComponent
+  Outlet?: DemoComponent
   Preview: DemoComponent
   sourceHtml: string
 }
 
 const examplesUrl = new URL('../examples/', import.meta.url)
 
-export async function loadExample(name: string): Promise<LoadedExample> {
+export async function loadExample(
+  name: string,
+  options: { outlet?: string } = {},
+): Promise<LoadedExample> {
   if (!/^[\w-]+(?:\/[\w-]+)+$/.test(name)) {
     throw new Error(`Invalid UI example name: ${name}`)
   }
@@ -30,12 +34,41 @@ export async function loadExample(name: string): Promise<LoadedExample> {
     throw new Error(`Example must default export a Remix component: ${module}`)
   }
   let Example = mod.default
+  let Outlet: DemoComponent | undefined
+  if (options.outlet !== undefined) {
+    let outlet = Reflect.get(mod, options.outlet)
+    if (!isDemoComponent(outlet)) throw new Error(`Missing example outlet: ${options.outlet}`)
+    Outlet = clientEntry(`${module.href}#${options.outlet}`, function ExampleOutlet(handle) {
+      return outlet(handle)
+    })
+  }
   let source = await readFile(module, 'utf8')
+  // A sibling `.controls.tsx` module wraps the example with docs-only controls, so the
+  // page runs the wrapper while the source panel shows only the example.
+  let controlsModule = new URL(`${name}.controls.tsx`, examplesUrl)
+  let Interactive = Example
+  let interactiveModule = module
+  if (await fileExists(controlsModule)) {
+    let controlsMod: unknown = await import(controlsModule.href)
+    let Controls =
+      controlsMod === null || typeof controlsMod !== 'object'
+        ? undefined
+        : Reflect.get(controlsMod, 'default')
+    if (!isDemoComponent(Controls)) {
+      throw new Error(`Example controls must default export a Remix component: ${controlsModule}`)
+    }
+    Interactive = Controls
+    interactiveModule = controlsModule
+  }
   return {
     Preview: Example,
-    Component: clientEntry(`${module.href}#default`, function InteractiveExample(handle) {
-      return Example(handle)
-    }),
+    Outlet,
+    Component: clientEntry(
+      `${interactiveModule.href}#default`,
+      function InteractiveExample(handle) {
+        return Interactive(handle)
+      },
+    ),
     sourceHtml: await highlightSource(source),
   }
 }
@@ -92,6 +125,16 @@ const snippetExtensions = new Map([
   ['css', 'css'],
   ['html', 'html'],
 ])
+
+async function fileExists(url: URL) {
+  try {
+    await access(url)
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false
+    throw error
+  }
+}
 
 function isDemoComponent(value: unknown): value is DemoComponent {
   return typeof value === 'function'

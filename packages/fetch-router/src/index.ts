@@ -3,6 +3,7 @@ export { createContextKey, RequestContext } from './lib/request-context.ts'
 export type {
   AnyParams,
   ContextEntry,
+  ContextKey,
   ContextValue,
   GetContextValue,
   ContextEntries,

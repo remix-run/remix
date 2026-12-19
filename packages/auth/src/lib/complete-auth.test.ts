@@ -40,6 +40,14 @@ describe('completeAuth()', () => {
       })
     })
 
+    router.get('/me', ({ get }) => {
+      let session = get(Session)
+      return Response.json({
+        sessionId: session.id,
+        auth: session.get('auth') ?? null,
+      })
+    })
+
     let prepareResponse = await router.fetch('https://app.example.com/prepare')
     let response = await router.fetch(
       createRequest('https://app.example.com/login', prepareResponse, {
@@ -54,5 +62,34 @@ describe('completeAuth()', () => {
     assert.deepEqual(body.auth, {
       userId: 'u1',
     })
+    assert.equal(response.headers.getSetCookie().length, 1)
+
+    let newSessionResponse = await router.fetch(
+      createRequest('https://app.example.com/me', response),
+    )
+    assert.deepEqual(await newSessionResponse.json(), {
+      sessionId: body.afterId,
+      auth: { userId: 'u1' },
+    })
+
+    let oldSessionResponse = await router.fetch(
+      createRequest('https://app.example.com/me', prepareResponse),
+    )
+    let oldSessionBody = await oldSessionResponse.json()
+    assert.notEqual(oldSessionBody.sessionId, body.beforeId)
+    assert.equal(oldSessionBody.auth, null)
+  })
+
+  it('throws when session middleware has not run', async () => {
+    let router = createRouter()
+    router.post('/login', (context) => {
+      completeAuth(context)
+      return new Response('ok')
+    })
+
+    await assert.rejects(
+      () => router.fetch('https://app.example.com/login', { method: 'POST' }),
+      new Error('Session not found. Make sure session() middleware runs before completeAuth().'),
+    )
   })
 })

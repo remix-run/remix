@@ -1,4 +1,6 @@
 import * as fs from 'node:fs/promises'
+import * as http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import * as path from 'node:path'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -8,15 +10,30 @@ import { promisify } from 'node:util'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { createHmrSupervisor, getSupervisorChokidarWatcher } from './lib/runner.ts'
+import { run } from './index.ts'
+import {
+  createHmrSupervisor,
+  getSupervisorWatchedDirectories,
+  getSupervisorWatchEvents,
+} from './lib/runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
 const nodeTsxImportUrl = import.meta.resolve('@remix-run/node-tsx')
 const isWindows = process.platform === 'win32'
-const waitForTimeout = 5_000
-const fixtureServerReadyTimeout = isWindows ? 15_000 : waitForTimeout
+// Failure bounds for awaited signals. Tests resolve as soon as the signal arrives.
+const failureTimeout = 5_000
+const fixtureServerReadyTimeout = isWindows ? 15_000 : failureTimeout
 
 describe('node-hmr', () => {
+  it('validates browserHmrChannel.port before starting', () => {
+    for (let port of [-1, 65_536, 1.5]) {
+      assert.throws(() => run('server.ts', { browserHmrChannel: { port } }), {
+        name: 'TypeError',
+        message: `Invalid browser HMR channel port: ${port}`,
+      })
+    }
+  })
+
   it('stops the fixture child server during cleanup', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
@@ -39,19 +56,7 @@ describe('node-hmr', () => {
   it('hot updates self-accepting modules without restarting the server', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': [
-        `export let message = 'one'`,
-        `export function getMessage() {`,
-        `  return message`,
-        `}`,
-        `if (import.meta.hot) {`,
-        `  import.meta.hot.accept((module) => {`,
-        `    if (module && typeof module === 'object' && 'message' in module) {`,
-        `      message = String(module.message)`,
-        `    }`,
-        `  })`,
-        `}`,
-      ].join('\n'),
+      'message.ts': getSelfAcceptingMessageSource('one'),
     })
     let server = startFixtureServer(fixture.path)
 
@@ -61,24 +66,55 @@ describe('node-hmr', () => {
 
       await writeFileAtomically(
         path.join(fixture.path, 'message.ts'),
-        [
-          `export let message = 'two'`,
-          `export function getMessage() {`,
-          `  return message`,
-          `}`,
-          `if (import.meta.hot) {`,
-          `  import.meta.hot.accept((module) => {`,
-          `    if (module && typeof module === 'object' && 'message' in module) {`,
-          `      message = String(module.message)`,
-          `    }`,
-          `  })`,
-          `}`,
-        ].join('\n'),
+        getSelfAcceptingMessageSource('two'),
       )
 
-      await waitForResponse(ready.port, 'two')
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update message\.ts/)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('keeps watching and preserving unchanged dependencies of a hot updated module', async () => {
+    let getMessageSource = (prefix: string) =>
+      [
+        `import { marker, suffix } from './suffix.ts'`,
+        `export let initialMarker = marker`,
+        `export let message = ${JSON.stringify(prefix)} + suffix`,
+        `export function getMessage() {`,
+        `  return message`,
+        `}`,
+        `if (import.meta.hot) {`,
+        `  import.meta.hot.accept((module) => {`,
+        `    message = String(module.message) + (module.initialMarker === initialMarker ? ':same' : ':new')`,
+        `  })`,
+        `}`,
+      ].join('\n')
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./message.ts', 'getMessage()'),
+      'message.ts': getMessageSource('one'),
+      'suffix.ts': `export const marker = {}\nexport const suffix = '-a'`,
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'one-a')
+
+      await writeFileAtomically(path.join(fixture.path, 'message.ts'), getMessageSource('two'))
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'two-a:same')
+
+      // Node does not load the unchanged dependency again when the updated module imports it.
+      await writeFileAtomically(
+        path.join(fixture.path, 'suffix.ts'),
+        `export const marker = {}\nexport const suffix = '-b'`,
+      )
+      await waitForHotUpdate(server, /suffix\.ts/)
+      assert.equal(await fetchText(ready.port), 'two-b:new')
+      assert.equal(server.readyCount, 1)
     } finally {
       await server.stop()
     }
@@ -176,30 +212,65 @@ describe('node-hmr', () => {
     }
   })
 
-  it('coalesces rapid restart-causing file changes', async () => {
+  it('resolves pending ready() calls after an accept handler requests a restart', async () => {
     await using fixture = await createFixture({
-      'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': [`export function getMessage() {`, `  return 'one'`, `}`].join('\n'),
-      'unused.ts': `export const unused = 'one'`,
+      'server.ts': [
+        `import { getMessage } from './message.ts'`,
+        `// The test holds this request open until it releases the replacement child.`,
+        `if (getMessage() !== 'one') await fetch(process.env.GATE_URL + '/replacement')`,
+        getIdleHmrServerSource(),
+      ].join('\n'),
+      'message.ts': getSelfAcceptingMessageSource('one', { requestRestart: true }),
     })
-    let server = startFixtureServer(fixture.path)
+    await using gates = await createFixtureGateServer()
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      env: { ...process.env, GATE_URL: gates.url },
+    })
+    let closed = supervisor.start()
 
     try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'one')
+      await supervisor.ready()
 
+      let replacement = gates.hold('replacement')
       await writeFileAtomically(
         path.join(fixture.path, 'message.ts'),
-        [`export function getMessage() {`, `  return 'two'`, `}`].join('\n'),
+        getSelfAcceptingMessageSource('two', { requestRestart: true }),
       )
-      await writeFileAtomically(path.join(fixture.path, 'unused.ts'), `export const unused = 'two'`)
+      // The old child accepted the update after requesting the restart, and the replacement is
+      // held before it reports ready, so this call must wait for the replacement.
+      await replacement.arrived
+      let ready = supervisor.ready()
 
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      await waitForResponse(restarted.port, 'two', () => server.output)
-      await assertNoReadyEvent(server, 2)
+      replacement.release()
+      await withFailureBound(ready, () => 'Timed out waiting for runner.ready()')
     } finally {
-      await server.stop()
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('coalesces rapid restart-causing file changes', async () => {
+    await using fixture = await createFixture({
+      'server.ts': [`import './message.ts'`, getIdleHmrServerSource()].join('\n'),
+      'message.ts': `export const message = 'one'`,
+    })
+    let supervisor = createFixtureSupervisor(fixture.path)
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      let watcher = getSupervisorWatchEvents(supervisor)!
+      let entryStats = await fs.stat(path.join(fixture.path, 'server.ts'))
+      let messageStats = await fs.stat(path.join(fixture.path, 'message.ts'))
+      watcher.emit('all', 'change', 'message.ts', messageStats)
+      watcher.emit('all', 'change', 'server.ts', entryStats)
+
+      // ready() waits for every scheduled restart, so a second restart would bump the generation.
+      await supervisor.ready()
+      assert.equal(supervisor.generation, 1)
+    } finally {
+      await supervisor.stop()
+      await closed
     }
   })
 
@@ -207,20 +278,12 @@ describe('node-hmr', () => {
     await using fixture = await createFixture({
       'server.ts': getIdleHmrServerSource(),
     })
-    let supervisor = createHmrSupervisor({
-      browserHmrChannel: null,
-      cwd: fixture.path,
-      entry: 'server.ts',
-      entryArgs: [],
-      env: process.env,
-      nodeArgs: ['--import', nodeTsxImportUrl],
-      registerPath: path.join(packageRoot, 'src/register.ts'),
-    })
+    let supervisor = createFixtureSupervisor(fixture.path)
     let closed = supervisor.start()
 
     try {
       await supervisor.ready()
-      let watcher = getSupervisorChokidarWatcher(supervisor)
+      let watcher = getSupervisorWatchEvents(supervisor)
       assert.ok(watcher)
 
       let entryPath = path.join(fixture.path, 'server.ts')
@@ -230,7 +293,7 @@ describe('node-hmr', () => {
       await supervisor.ready()
       assert.equal(supervisor.generation, 1)
 
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      // A relevant change schedules its flush synchronously, so ready() would wait for a restart.
       watcher.emit('all', 'change', 'server.ts', entryStats)
 
       await supervisor.ready()
@@ -264,21 +327,28 @@ describe('node-hmr', () => {
 
   it('waits for entry hot updates before proxying requests', async () => {
     await using fixture = await createHmrProxyFixture({
-      'server.ts': getHmrProxyHotChildServerSource('one', { listenDelayMs: 0 }),
+      'server.ts': getHmrProxyHotChildServerSource('one'),
     })
-    let server = startFixtureServer(fixture.path)
+    await using gates = await createFixtureGateServer()
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
 
     try {
       let ready = await server.waitForReady(0)
       assert.equal(await fetchText(ready.port), 'one')
 
+      let listen = gates.hold('listen-two')
       await writeFileAtomically(
         fixture.entryPath,
-        getHmrProxyHotChildServerSource('two', { listenDelayMs: 250 }),
+        getHmrProxyHotChildServerSource('two', { gate: 'listen-two' }),
       )
-      await waitForOutput(server, /"type":"entry-scheduled","message":"two"/)
+      await listen.arrived
 
-      let response = await fetch(`http://127.0.0.1:${ready.port}`)
+      // The request reaches the proxy while the updated entry is not listening yet.
+      let responsePromise = fetch(`http://127.0.0.1:${ready.port}/during-entry-update`)
+      await waitForOutput(server, /"type":"proxy-request","path":"\/during-entry-update"/)
+      listen.release()
+
+      let response = await responsePromise
       assert.equal(response.status, 200)
       assert.equal(await response.text(), 'two')
       await waitForOutput(server, /"type":"child-ready","message":"two"/)
@@ -294,31 +364,19 @@ describe('node-hmr', () => {
       'server.ts': getOverlappingBrowserHmrServerSource(),
       'signals/.gitkeep': '',
     })
+    await using gates = await createFixtureGateServer()
     let watchFileA = path.join(fixture.path, 'browser/a.css')
     let watchFileB = path.join(fixture.path, 'browser/b.css')
-    let startedFileA = path.join(fixture.path, 'signals/a-started')
-    let startedFileB = path.join(fixture.path, 'signals/b-started')
-    let releaseFileA = path.join(fixture.path, 'signals/a-release')
-    let releaseFileB = path.join(fixture.path, 'signals/b-release')
     let hmrUrlFile = path.join(fixture.path, 'signals/hmr-url')
-    let supervisor = createHmrSupervisor({
+    let supervisor = createFixtureSupervisor(fixture.path, {
       browserHmrChannel: { port: 0 },
-      cwd: fixture.path,
-      entry: 'server.ts',
-      entryArgs: [],
       env: {
         ...process.env,
+        GATE_URL: gates.url,
         HMR_URL_FILE: hmrUrlFile,
-        RELEASE_FILE_A: releaseFileA,
-        RELEASE_FILE_B: releaseFileB,
-        STARTED_FILE_A: startedFileA,
-        STARTED_FILE_B: startedFileB,
         WATCH_FILE_A: watchFileA,
         WATCH_FILE_B: watchFileB,
       },
-      nodeArgs: ['--import', nodeTsxImportUrl],
-      registerPath: path.join(packageRoot, 'src/register.ts'),
-      watch: { poll: true, pollInterval: 10 },
     })
     let closed = supervisor.start()
     let events: Awaited<ReturnType<typeof connectHmrEvents>> | undefined
@@ -327,17 +385,19 @@ describe('node-hmr', () => {
       await supervisor.ready()
       events = await connectHmrEvents(await fs.readFile(hmrUrlFile, 'utf-8'))
 
+      let handlerA = gates.hold('a')
+      let handlerB = gates.hold('b')
       await writeFileAtomically(watchFileA, 'two')
-      await waitForFile(startedFileA)
+      await handlerA.arrived
       await writeFileAtomically(watchFileB, 'two')
-      await waitForFile(startedFileB)
+      await handlerB.arrived
 
       let readyResolved = false
       let ready = supervisor.ready().then(() => {
         readyResolved = true
       })
 
-      await fs.writeFile(releaseFileA, '')
+      handlerA.release()
       assert.deepEqual(await events.read(), {
         data: {
           'test/browser@1': { path: '/a.css', timestamp: 1 },
@@ -346,11 +406,10 @@ describe('node-hmr', () => {
       })
       assert.equal(readyResolved, false)
 
-      await fs.writeFile(releaseFileB, '')
+      handlerB.release()
       await ready
       assert.equal(readyResolved, true)
     } finally {
-      await Promise.all([fs.writeFile(releaseFileA, ''), fs.writeFile(releaseFileB, '')])
       await events?.close()
       await supervisor.stop()
       await closed
@@ -360,24 +419,21 @@ describe('node-hmr', () => {
   it('ignores a repeated browser change event after the first update completes', async () => {
     await using fixture = await createFixture({
       'browser/entry.ts': 'one',
+      'browser/other.ts': 'one',
       'server.ts': getBrowserHmrServerSource(),
       'signals/.gitkeep': '',
     })
     let watchFile = path.join(fixture.path, 'browser/entry.ts')
+    let otherWatchFile = path.join(fixture.path, 'browser/other.ts')
     let hmrUrlFile = path.join(fixture.path, 'signals/hmr-url')
-    let supervisor = createHmrSupervisor({
+    let supervisor = createFixtureSupervisor(fixture.path, {
       browserHmrChannel: { port: 0 },
-      cwd: fixture.path,
-      entry: 'server.ts',
-      entryArgs: [],
       env: {
         ...process.env,
         HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: otherWatchFile,
         WATCH_FILE: watchFile,
       },
-      nodeArgs: ['--import', nodeTsxImportUrl],
-      registerPath: path.join(packageRoot, 'src/register.ts'),
-      watch: { poll: true, pollInterval: 10 },
     })
     let closed = supervisor.start()
     let events: Awaited<ReturnType<typeof connectHmrEvents>> | undefined
@@ -385,7 +441,7 @@ describe('node-hmr', () => {
     try {
       await supervisor.ready()
       events = await connectHmrEvents(await fs.readFile(hmrUrlFile, 'utf-8'))
-      let watcher = getSupervisorChokidarWatcher(supervisor)
+      let watcher = getSupervisorWatchEvents(supervisor)
       assert.ok(watcher)
 
       let watchFileStats = await fs.stat(watchFile)
@@ -402,11 +458,21 @@ describe('node-hmr', () => {
         type: 'browser:update',
       })
 
-      await new Promise((resolve) => setTimeout(resolve, 250))
       watcher.emit('all', 'change', 'browser/entry.ts', watchFileStats)
-
       await supervisor.ready()
-      await assertNoHmrEvent(events)
+
+      // A later, distinct change must produce the next event if the repeated one was ignored.
+      watcher.emit('all', 'change', 'browser/other.ts', await fs.stat(otherWatchFile))
+      assert.deepEqual(await events.read(), {
+        data: {
+          'test/browser@1': {
+            details: [null, true, { version: 2 }],
+            path: '/other.ts',
+            timestamp: 2,
+          },
+        },
+        type: 'browser:update',
+      })
     } finally {
       await events?.close()
       await supervisor.stop()
@@ -418,15 +484,19 @@ describe('node-hmr', () => {
     await using fixture = await createHmrProxyFixture({
       'server.ts': getHmrProxyChildServerSource('one'),
     })
-    let server = startFixtureServer(fixture.path)
+    await using gates = await createFixtureGateServer()
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
 
     try {
       let ready = await server.waitForReady(0)
       assert.equal(await fetchText(ready.port), 'one')
 
+      let staleResponse = gates.hold('retry-during-restart')
       let responsePromise = fetch(`http://127.0.0.1:${ready.port}/retry-during-restart`)
-      await waitForOutput(server, /retry-during-restart/)
+      await staleResponse.arrived
       await writeFileAtomically(fixture.entryPath, getHmrProxyChildServerSource('two'))
+      await waitForOutput(server, /restart server\.ts/)
+      staleResponse.release()
 
       let response = await responsePromise
       assert.equal(response.status, 200)
@@ -467,9 +537,9 @@ describe('node-hmr', () => {
 
       await writeFileAtomically(path.join(fixture.path, 'value.ts'), `export const message = 'two'`)
 
-      await waitForResponse(ready.port, 'two')
+      await waitForHotUpdate(server, /value\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update value\.ts/)
     } finally {
       await server.stop()
     }
@@ -509,8 +579,9 @@ describe('node-hmr', () => {
         getDisposeOnlyValueSource('two'),
       )
 
-      await waitForResponse(
-        ready.port,
+      await waitForHotUpdate(server, /value\.ts/)
+      assert.equal(
+        await fetchText(ready.port),
         [
           'two',
           'message eval: one',
@@ -519,10 +590,8 @@ describe('node-hmr', () => {
           'message eval: two',
           'parent accept: two',
         ].join('|'),
-        () => server.output,
       )
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update value\.ts/)
     } finally {
       await server.stop()
     }
@@ -583,10 +652,10 @@ describe('node-hmr', () => {
         ].join('\n'),
       )
 
-      await waitForResponse(ready.port, 'two', () => server.output)
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
       assert.match(server.output, /message boundary declined update/)
-      await waitForOutput(server, /hmr update message\.ts/)
       assert.doesNotMatch(server.output, /restart message boundary declined update/)
     } finally {
       await server.stop()
@@ -681,15 +750,16 @@ describe('node-hmr', () => {
     try {
       let ready = await server.waitForReady(0)
       assert.equal(await fetchText(ready.port), 'one')
+      await server.waitForRunnerReady()
 
       await writeFileAtomically(
         path.join(fixture.path, 'packages/fixture-message/index.ts'),
         `export const message = 'two'`,
       )
 
-      await waitForResponse(ready.port, 'two')
+      await waitForHotUpdate(server, /packages\/fixture-message\/index\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update packages\/fixture-message\/index\.ts/)
     } finally {
       await server.stop()
     }
@@ -745,19 +815,25 @@ describe('node-hmr', () => {
         ].join('\n'),
       )
 
-      await waitForResponse(ready.port, 'two', () => server.output)
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update message\.ts/)
 
+      let outputBeforeStaleChange = server.output.length
       await writeFileAtomically(
         path.join(fixture.path, 'value.ts'),
         `export const message = 'stale'`,
       )
+      // A later change to the current dependency proves the watcher has moved past the stale one.
+      await writeFileAtomically(
+        path.join(fixture.path, 'other.ts'),
+        `export const message = 'three'`,
+      )
 
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      await waitForHotUpdate(server, /other\.ts/)
+      assert.equal(await fetchText(ready.port), 'three')
       assert.equal(server.readyCount, 1)
-      assert.doesNotMatch(server.output, /restart value\.ts/)
-      assert.equal(await fetchText(ready.port), 'two')
+      assert.doesNotMatch(server.output.slice(outputBeforeStaleChange), /value\.ts/)
     } finally {
       await server.stop()
     }
@@ -766,7 +842,7 @@ describe('node-hmr', () => {
   it('ignores file changes outside the imported module graph', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
-      'message.ts': [`export function getMessage() {`, `  return 'one'`, `}`].join('\n'),
+      'message.ts': getSelfAcceptingMessageSource('one'),
     })
     let server = startFixtureServer(fixture.path)
 
@@ -777,11 +853,16 @@ describe('node-hmr', () => {
       let sessionPath = path.join(fixture.path, 'tmp/sessions/session-id')
       await fs.mkdir(path.dirname(sessionPath), { recursive: true })
       await fs.writeFile(sessionPath, 'session data')
+      // A later change inside the module graph proves the watcher has moved past the session file.
+      await writeFileAtomically(
+        path.join(fixture.path, 'message.ts'),
+        getSelfAcceptingMessageSource('two'),
+      )
 
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      await waitForHotUpdate(server, /message\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      assert.doesNotMatch(server.output, /restart tmp/)
-      assert.equal(await fetchText(ready.port), 'one')
+      assert.doesNotMatch(server.output, /tmp[\\/]sessions/)
     } finally {
       await server.stop()
     }
@@ -823,7 +904,8 @@ describe('node-hmr', () => {
 
       let restarted = await server.waitForReady(1)
       assert.notEqual(restarted.pid, ready.pid)
-      await waitForResponse(restarted.port, 'two', () => server.output)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(restarted.port), 'two')
       assert.match(server.output, /restart value\.ts/)
     } finally {
       await server.stop()
@@ -861,9 +943,9 @@ describe('node-hmr', () => {
 
       await writeFileAtomically(path.join(fixture.path, 'value.ts'), `export const message = 'two'`)
 
-      await waitForResponse(ready.port, 'two', () => server.output)
+      await waitForHotUpdate(server, /value\.ts/)
+      assert.equal(await fetchText(ready.port), 'two')
       assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update value\.ts/)
     } finally {
       await server.stop()
     }
@@ -887,43 +969,20 @@ describe('node-hmr', () => {
 
       let restarted = await server.waitForReady(1)
       assert.notEqual(restarted.pid, ready.pid)
-      await waitForResponse(restarted.port, 'two', () => server.output)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(restarted.port), 'two')
       assert.match(server.output, /restart message\.ts/)
     } finally {
       await server.stop()
     }
   })
 
-  it('hot updates self-accepted modules with mutable exports without restarting the server', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'Hello from generic boundary')
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({ message: 'Updated from generic boundary' }),
-      )
-
-      await waitForResponse(ready.port, 'Updated from generic boundary', () => server.output)
-      assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update greeting\.tsx/)
-    } finally {
-      await server.stop()
-    }
-  })
-
   it('keeps active server exports current across repeated updates', async () => {
-    let initialSource = getGenericGreetingSource({ message: 'initial' })
-    let updatedSource = getGenericGreetingSource({ message: 'updated' })
+    let initialSource = getSelfAcceptingMessageSource('initial')
+    let updatedSource = getSelfAcceptingMessageSource('updated')
     await using fixture = await createFixture({
-      'server.ts': getEventChannelGreetingServerSource(),
-      'greeting.tsx': initialSource,
+      'server.ts': getEventChannelMessageServerSource(),
+      'message.ts': initialSource,
     })
     let server = startFixtureServer(fixture.path)
 
@@ -934,19 +993,19 @@ describe('node-hmr', () => {
         let ready = await server.waitForReady(0)
         assert.equal(await fetchText(ready.port), `${ready.pid}:initial`)
 
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), updatedSource)
-        await waitForResponse(ready.port, `${ready.pid}:updated`, () => server.output)
-        assert.deepEqual(await events.read(), { type: 'server:update' })
-
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), updatedSource)
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), updatedSource)
         assert.deepEqual(await events.read(), { type: 'server:update' })
         assert.equal(await fetchText(ready.port), `${ready.pid}:updated`)
-        assert.equal(server.output.match(/hmr update greeting\.tsx/g)?.length, 2)
 
-        await writeFileAtomically(path.join(fixture.path, 'greeting.tsx'), initialSource)
-        await waitForResponse(ready.port, `${ready.pid}:initial`, () => server.output)
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), updatedSource)
         assert.deepEqual(await events.read(), { type: 'server:update' })
-        assert.equal(server.output.match(/hmr update greeting\.tsx/g)?.length, 3)
+        assert.equal(await fetchText(ready.port), `${ready.pid}:updated`)
+        assert.equal(server.output.match(/hmr update message\.ts/g)?.length, 2)
+
+        await writeFileAtomically(path.join(fixture.path, 'message.ts'), initialSource)
+        assert.deepEqual(await events.read(), { type: 'server:update' })
+        assert.equal(await fetchText(ready.port), `${ready.pid}:initial`)
+        assert.equal(server.output.match(/hmr update message\.ts/g)?.length, 3)
       } finally {
         await events.close()
       }
@@ -955,211 +1014,21 @@ describe('node-hmr', () => {
     }
   })
 
-  it('restarts once when an accepted module export is added', async () => {
+  it('sends one readiness-gated server update when an accept handler invalidates', async () => {
+    let getInvalidatingSource = (message: string) =>
+      [
+        `export function getMessage() {`,
+        `  return ${JSON.stringify(message)}`,
+        `}`,
+        `if (import.meta.hot) {`,
+        `  import.meta.hot.accept(() => {`,
+        `    import.meta.hot.invalidate('Forced restart from accept')`,
+        `  })`,
+        `}`,
+      ].join('\n')
     await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export function addedExport() {`, `  return 'added'`, `}`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'addedExport'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module added export "addedExport"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module adds a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = true`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module added export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module removes a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = true`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({ message: 'Updated after restart' }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module removed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module changes a runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = true`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = false`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module changed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('hot updates accepted modules when runtime exports are strictly equal', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`import { foo } from './stable.ts'`, `export { foo }`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-      'stable.ts': `export const foo = {}`,
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`import { foo } from './stable.ts'`, `export { foo }`],
-          message: 'Updated from generic boundary',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      await waitForResponse(
-        ready.port,
-        `${ready.pid}:Updated from generic boundary`,
-        () => server.output,
-      )
-      assert.equal(server.readyCount, 1)
-      await waitForOutput(server, /hmr update greeting\.tsx/)
-      assert.doesNotMatch(server.output, /restart/)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('restarts once when an accepted module recreates an object runtime export', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getPidServerSource('./greeting.tsx', 'Greeting()()'),
-      'greeting.tsx': getGenericGreetingSource({
-        extraExports: [`export const foo = {}`],
-        message: 'Hello from generic boundary',
-        runtimeExportNames: ['Greeting', 'foo'],
-      }),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
-
-      await writeFileAtomically(
-        path.join(fixture.path, 'greeting.tsx'),
-        getGenericGreetingSource({
-          extraExports: [`export const foo = {}`],
-          message: 'Updated after restart',
-          runtimeExportNames: ['Greeting', 'foo'],
-        }),
-      )
-
-      let restarted = await server.waitForReady(1)
-      assert.notEqual(restarted.pid, ready.pid)
-      assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
-      assert.match(server.output, /restart Updated module changed export "foo"/)
-      assert.doesNotMatch(server.output, /Failed to hot update/)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server.stop()
-    }
-  })
-
-  it('sends one readiness-gated server update when accepted module exports change', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getEventChannelGreetingServerSource(),
-      'greeting.tsx': getGenericGreetingSource({ message: 'Hello from generic boundary' }),
+      'server.ts': getEventChannelMessageServerSource(),
+      'message.ts': getInvalidatingSource('one'),
     })
     let server = startFixtureServer(fixture.path)
 
@@ -1168,24 +1037,23 @@ describe('node-hmr', () => {
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), `${ready.pid}:Hello from generic boundary`)
+        assert.equal(await fetchText(ready.port), `${ready.pid}:one`)
 
         await writeFileAtomically(
-          path.join(fixture.path, 'greeting.tsx'),
-          getGenericGreetingSource({
-            extraExports: [`export function addedExport() {`, `  return 'added'`, `}`],
-            message: 'Updated after restart',
-            runtimeExportNames: ['Greeting', 'addedExport'],
-          }),
+          path.join(fixture.path, 'message.ts'),
+          getInvalidatingSource('two'),
         )
 
         let restarted = await server.waitForReady(1)
         assert.notEqual(restarted.pid, ready.pid)
-        assert.equal(await fetchText(restarted.port), `${restarted.pid}:Updated after restart`)
+        assert.equal(await fetchText(restarted.port), `${restarted.pid}:two`)
 
         let payload = await events.read()
         assert.deepEqual(payload, { type: 'server:update' })
-        await assertNoHmrEvent(events)
+
+        // The next event must be the marker if only one server update was sent.
+        assert.equal(await fetchText(restarted.port, '/marker'), 'marker')
+        assert.deepEqual(await events.read(), { type: 'test:marker' })
       } finally {
         await events.close()
       }
@@ -1203,13 +1071,15 @@ describe('node-hmr', () => {
       },
       { watch: { poll: true } },
     )
-    let server = startFixtureServer(fixture.path)
+    await using gates = await createFixtureGateServer()
+    let server = startFixtureServer(fixture.path, { env: { GATE_URL: gates.url } })
 
     try {
       let hmrUrl = await server.waitForHmrUrl(0)
       let events = await connectHmrEvents(hmrUrl.url)
       try {
         let ready = await server.waitForReady(0)
+        let replacement = gates.hold('replacement')
         let browserEvent: HmrEventPayload | undefined
         let browserEventPromise = events.read().then((event) => {
           browserEvent = event
@@ -1222,10 +1092,10 @@ describe('node-hmr', () => {
 
         let staleReady = await server.waitForReady(1)
         assert.equal(staleReady.pid, ready.pid)
-        await waitForFile(path.join(fixture.path, 'replacement-started'))
+        await replacement.arrived
         assert.equal(browserEvent, undefined)
 
-        await fs.writeFile(path.join(fixture.path, 'release-replacement'), '')
+        replacement.release()
         let restarted = await server.waitForReady(2)
         assert.notEqual(restarted.pid, ready.pid)
         await browserEventPromise
@@ -1256,6 +1126,28 @@ describe('node-hmr', () => {
       let ready = await server.waitForReady(0)
       assert.equal(await fetchText(ready.port), 'fixed')
       assert.match(server.output, /restart .*server\.ts/)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a subdirectory module during startup', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': `export function getMessage( {\n`,
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'fixed'`, `}`].join('\n'),
+      )
+
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'fixed')
     } finally {
       await server.stop()
     }
@@ -1292,6 +1184,114 @@ describe('node-hmr', () => {
     }
   })
 
+  it('waits for file changes after a syntax error in a subdirectory module during restart', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': [`export function getMessage() {`, `  return 'one'`, `}`].join('\n'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'two'`, `}`].join('\n'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a self-accepting subdirectory module', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': getSelfAcceptingMessageSource('one'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        getSelfAcceptingMessageSource('two'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('unwatches retained subdirectory watchers after recovery and ignores caught dynamic load failures', async () => {
+    await using fixture = await createFixture({
+      'server.ts': [`import './sub/message.tsx'`, getIdleHmrServerSource()].join('\n'),
+      'sub/message.tsx': `export const message = 'one'`,
+      'other/message.tsx': `export const message = 'two'`,
+      'optional/broken.tsx': `export function broken( {\n`,
+    })
+    let supervisor = createFixtureSupervisor(fixture.path)
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      let watcher = getSupervisorWatchEvents(supervisor)
+      assert.ok(watcher)
+      let subDir = path.join(fixture.path, 'sub')
+      let otherDir = path.join(fixture.path, 'other')
+      let optionalDir = path.join(fixture.path, 'optional')
+      assert.equal(getSupervisorWatchedDirectories(supervisor)?.has(subDir), true)
+
+      // Replace the entry with one that drops `sub/` and catches a failing dynamic import.
+      await writeFileAtomically(
+        fixture.entryPath,
+        [
+          `import './other/message.tsx'`,
+          `try {`,
+          `  await import('./optional/broken.tsx')`,
+          `} catch {}`,
+          getIdleHmrServerSource(),
+        ].join('\n'),
+      )
+      watcher.emit('all', 'change', 'server.ts', await fs.stat(fixture.entryPath))
+
+      await withFailureBound(supervisor.ready(), () => 'Timed out waiting for replacement child')
+      assert.equal(supervisor.generation, 1)
+      let watchedDirectories = getSupervisorWatchedDirectories(supervisor)
+      assert.equal(watchedDirectories?.has(otherDir), true)
+      assert.equal(watchedDirectories?.has(subDir), false)
+      assert.equal(watchedDirectories?.has(optionalDir), false)
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
+
   it('keeps the HMR event endpoint alive while the child process crashes and recovers', async () => {
     await using fixture = await createFixture({
       'server.ts': getEventChannelServerSource('one'),
@@ -1323,44 +1323,12 @@ describe('node-hmr', () => {
     }
   })
 
-  it('signals server restart recovery after fresh content can be fetched', async () => {
-    await using fixture = await createFixture({
-      'server.ts': getEventChannelServerSource('one'),
-    })
-    let server = startFixtureServer(fixture.path)
-
-    try {
-      let hmrUrl = await server.waitForHmrUrl(0)
-      let events = await connectHmrEvents(hmrUrl.url)
-      try {
-        let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), 'one')
-
-        await writeFileAtomically(fixture.entryPath, `export function broken( {\n`)
-        await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
-
-        await writeFileAtomically(fixture.entryPath, getEventChannelServerSource('two!!!'))
-
-        let restarted = await server.waitForReady(1)
-        assert.notEqual(restarted.pid, ready.pid)
-        assert.equal(await fetchText(restarted.port), 'two!!!')
-
-        let payload = await events.read()
-        assert.deepEqual(payload, { type: 'server:update' })
-      } finally {
-        await events.close()
-      }
-    } finally {
-      await server.stop()
-    }
-  })
-
   it(
     'waits for child process exit before restarting',
     { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
     async () => {
       await using fixture = await createFixture({
-        'server.ts': getSlowShutdownServerSource('one'),
+        'server.ts': getSlowShutdownServerSource('one', { ignoredSigterms: 1 }),
       })
       let server = startFixtureServer(fixture.path)
 
@@ -1368,10 +1336,21 @@ describe('node-hmr', () => {
         let ready = await server.waitForReady(0)
         assert.equal(await fetchText(ready.port), 'one')
 
+        // The replacement exits on its first SIGTERM so cleanup does not wait for a force kill.
         await writeFileAtomically(fixture.entryPath, getSlowShutdownServerSource('two'))
 
         await waitForOutput(server, /"type":"child-sigterm","count":1/)
-        await assertNoReadyEvent(server, 1, 5_250)
+        // The old child ignores the first SIGTERM, so the restart must stay blocked on its exit.
+        // The runner spawns synchronously after signaling, so a replacement would already exist.
+        let { stdout } = await promisify(execFile)('pgrep', ['-P', String(server.pid)])
+        assert.deepEqual(stdout.trim().split('\n'), [String(ready.pid)])
+
+        // A second SIGTERM releases the old child. The replacement must only start after it exits.
+        process.kill(ready.pid, 'SIGTERM')
+        let restarted = await server.waitForReady(1)
+        assert.notEqual(restarted.pid, ready.pid)
+        assert.equal(await fetchText(restarted.port), 'two')
+        assert.throws(() => process.kill(ready.pid, 0), { code: 'ESRCH' })
       } finally {
         await server.stop()
       }
@@ -1383,7 +1362,7 @@ describe('node-hmr', () => {
     { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
     async () => {
       await using fixture = await createFixture({
-        'server.ts': getDelayedShutdownServerSource('one'),
+        'server.ts': getSlowShutdownServerSource('one', { ignoredSigterms: 1 }),
       })
       let server = startFixtureServer(fixture.path)
 
@@ -1391,13 +1370,157 @@ describe('node-hmr', () => {
         let ready = await server.waitForReady(0)
         assert.equal(await fetchText(ready.port), 'one')
 
-        await writeFileAtomically(fixture.entryPath, getDelayedShutdownServerSource('two'))
-        await waitForOutput(server, /"type":"child-sigterm"/)
-        await writeFileAtomically(fixture.entryPath, getDelayedShutdownServerSource('three'))
+        await writeFileAtomically(fixture.entryPath, getSlowShutdownServerSource('two'))
+        await waitForOutput(server, /"type":"child-sigterm","count":1/)
+        // The old child ignores the first SIGTERM, so this change arrives while it is exiting.
+        await writeFileAtomically(fixture.entryPath, getSlowShutdownServerSource('three'))
+        await waitForOutput(server, /restart server\.ts[\s\S]*restart server\.ts/)
+        process.kill(ready.pid, 'SIGTERM')
 
         ready = await server.waitForReady(1)
         assert.equal(await fetchText(ready.port), 'three')
-        await assertNoReadyEvent(server, 2, 1_500)
+        // runner.ready() waits for any scheduled restart, so a second replacement would show here.
+        await server.waitForRunnerReady()
+        assert.equal(server.readyCount, 2)
+      } finally {
+        await server.stop()
+      }
+    },
+  )
+
+  it(
+    'restarts and shuts down cleanly when the child closes its own handles on SIGTERM',
+    { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
+    async () => {
+      let getGracefulServerSource = (message: string) => {
+        let nodeHmrRuntimeUrl = pathToFileURL(
+          path.join(packageRoot, 'src/runtime.node-hmr.ts'),
+        ).href
+
+        return [
+          `import { appendFileSync } from 'node:fs'`,
+          `import { createServer } from 'node:http'`,
+          `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+          ``,
+          `let channel = await createBrowserHmrChannel()`,
+          `channel.updateWatchedFiles({ add: ['client.ts'], remove: [] })`,
+          ``,
+          `let server = createServer((_request, response) => {`,
+          `  response.end(${JSON.stringify(message)})`,
+          `})`,
+          ``,
+          `process.on('exit', (code) => {`,
+          `  appendFileSync('exits.log', \`\${process.pid}:\${code}\\n\`)`,
+          `})`,
+          ``,
+          `process.on('SIGTERM', () => {`,
+          `  server.closeAllConnections()`,
+          `  server.close(() => {`,
+          `    channel.close()`,
+          `  })`,
+          `})`,
+          ``,
+          `server.listen(0, '127.0.0.1', () => {`,
+          `  let address = server.address()`,
+          `  if (address && typeof address === 'object') {`,
+          `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
+          `  }`,
+          `  emitServerReady()`,
+          `})`,
+        ].join('\n')
+      }
+
+      await using fixture = await createFixture({
+        'server.ts': getGracefulServerSource('one'),
+      })
+      let server = startFixtureServer(fixture.path)
+
+      try {
+        let ready = await server.waitForReady(0)
+        assert.equal(await fetchText(ready.port), 'one')
+
+        await writeFileAtomically(fixture.entryPath, getGracefulServerSource('two'))
+
+        let restarted = await server.waitForReady(1)
+        assert.notEqual(restarted.pid, ready.pid)
+        assert.equal(await fetchText(restarted.port), 'two')
+        assert.throws(() => process.kill(ready.pid, 0), { code: 'ESRCH' })
+
+        await server.stop()
+
+        let exitLog = (await fs.readFile(path.join(fixture.path, 'exits.log'), 'utf-8'))
+          .trim()
+          .split('\n')
+        assert.deepEqual(exitLog, [`${ready.pid}:0`, `${restarted.pid}:0`])
+        assert.doesNotMatch(server.output, /ERR_IPC_CHANNEL_CLOSED/)
+      } finally {
+        await server.stop()
+      }
+    },
+  )
+
+  it(
+    'allows a process.once SIGTERM handler to finish async cleanup before exiting',
+    { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
+    async () => {
+      let getOnceShutdownServerSource = (message: string) => {
+        let nodeHmrRuntimeUrl = pathToFileURL(
+          path.join(packageRoot, 'src/runtime.node-hmr.ts'),
+        ).href
+
+        return [
+          `import { appendFileSync } from 'node:fs'`,
+          `import { writeFile } from 'node:fs/promises'`,
+          `import { createServer } from 'node:http'`,
+          `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+          ``,
+          `let server = createServer((_request, response) => {`,
+          `  response.end(${JSON.stringify(message)})`,
+          `})`,
+          ``,
+          `process.on('exit', (code) => {`,
+          `  appendFileSync('exits.log', \`\${process.pid}:\${code}\\n\`)`,
+          `})`,
+          ``,
+          `process.once('SIGTERM', () => {`,
+          `  server.closeAllConnections()`,
+          `  server.close(() => {`,
+          `    void writeFile('cleaned-up.txt', String(process.pid))`,
+          `  })`,
+          `})`,
+          ``,
+          `server.listen(0, '127.0.0.1', () => {`,
+          `  let address = server.address()`,
+          `  if (address && typeof address === 'object') {`,
+          `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
+          `  }`,
+          `  emitServerReady()`,
+          `})`,
+        ].join('\n')
+      }
+
+      await using fixture = await createFixture({
+        'server.ts': getOnceShutdownServerSource('one'),
+      })
+      let server = startFixtureServer(fixture.path)
+
+      try {
+        let ready = await server.waitForReady(0)
+        assert.equal(await fetchText(ready.port), 'one')
+
+        await writeFileAtomically(fixture.entryPath, getOnceShutdownServerSource('two'))
+
+        let restarted = await server.waitForReady(1)
+        assert.notEqual(restarted.pid, ready.pid)
+        assert.equal(await fetchText(restarted.port), 'two')
+        assert.equal(
+          await fs.readFile(path.join(fixture.path, 'cleaned-up.txt'), 'utf-8'),
+          String(ready.pid),
+        )
+        let exitLog = (await fs.readFile(path.join(fixture.path, 'exits.log'), 'utf-8'))
+          .trim()
+          .split('\n')
+        assert.deepEqual(exitLog, [`${ready.pid}:0`])
       } finally {
         await server.stop()
       }
@@ -1408,72 +1531,147 @@ describe('node-hmr', () => {
     'waits for a force-killed child process before completing shutdown',
     { skip: isWindows && 'Windows terminates child processes without delivering SIGTERM handlers' },
     async () => {
-      let fixture = await createFixture({
+      await using fixture = await createFixture({
         'server.ts': [
-          `import { createServer } from 'node:http'`,
-          ``,
-          `let server = createServer((_request, response) => {`,
-          `  response.end('ok')`,
-          `})`,
-          ``,
-          `process.on('SIGTERM', () => {`,
-          `  console.log(JSON.stringify({ type: 'child-sigterm', pid: process.pid }))`,
-          `})`,
-          ``,
-          `server.listen(0, '127.0.0.1', () => {`,
-          `  let address = server.address()`,
-          `  if (address && typeof address === 'object') {`,
-          `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
-          `  }`,
-          `})`,
-          ``,
-          `setInterval(() => {}, 1_000)`,
+          `import { writeFileSync } from 'node:fs'`,
+          `process.on('SIGTERM', () => {})`,
+          `writeFileSync('child.pid', String(process.pid))`,
+          getIdleHmrServerSource(),
         ].join('\n'),
       })
-      let server = startFixtureServer(fixture.path)
+      let supervisor = createFixtureSupervisor(fixture.path, {
+        shutdownTimeoutMs: 0,
+      })
+      let closed = supervisor.start()
+      await supervisor.ready()
+      let pid = Number(await fs.readFile(path.join(fixture.path, 'child.pid'), 'utf-8'))
 
-      try {
-        let ready = await server.waitForReady(0)
-        assert.equal(await fetchText(ready.port), 'ok')
-
-        let stopped = server.stop()
-        await waitForOutput(server, /"type":"child-sigterm"/)
-        await stopped
-
-        await fs.rm(fixture.path, { force: true, recursive: true })
-      } finally {
-        await removeFixture(fixture.path)
-      }
+      await supervisor.stop()
+      await closed
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
     },
   )
 
-  it('removes fixture files after shutdown', async () => {
-    let fixture = await createFixture({
-      'server.ts': [
-        `import { createServer } from 'node:http'`,
-        ``,
-        `let server = createServer((_request, response) => {`,
-        `  response.end('ok')`,
-        `})`,
-        ``,
-        `server.listen(0, '127.0.0.1', () => {`,
-        `  let address = server.address()`,
-        `  if (address && typeof address === 'object') {`,
-        `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
-        `  }`,
-        `})`,
-        ``,
-        `setInterval(() => {}, 1_000)`,
-      ].join('\n'),
+  it('serves same-origin browser HMR events via supervisor.fetch when mode is fetch', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
     })
-    let server = startFixtureServer(fixture.path)
+    let watchFile = path.join(fixture.path, 'app.css')
+    let otherWatchFile = path.join(fixture.path, 'other.css')
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: otherWatchFile,
+        WATCH_FILE: watchFile,
+      },
+    })
+    let closed = supervisor.start()
+
+    assert.ok(supervisor.fetch)
+    let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
+    assert.ok(response)
+    assert.equal(supervisor.fetch(new Request('https://remix.run/')), null)
+    let reader = response.body!.getReader()
+    let decoder = new TextDecoder()
+    let buffer = ''
+
+    async function readNextDataEvent(label: string): Promise<Record<string, unknown>> {
+      return await withFailureBound(
+        (async () => {
+          while (true) {
+            let end = buffer.indexOf('\n\n')
+            if (end !== -1) {
+              let frame = buffer.slice(0, end)
+              buffer = buffer.slice(end + 2)
+              if (frame.startsWith('data: ')) {
+                return JSON.parse(frame.slice('data: '.length))
+              }
+              continue
+            }
+            let { done, value } = await reader.read()
+            if (done) throw new Error('Browser HMR stream closed unexpectedly')
+            buffer += decoder.decode(value, { stream: true })
+          }
+        })(),
+        () => `Timed out waiting for browser HMR event (${label})`,
+      )
+    }
 
     try {
-      let ready = await server.waitForReady(0)
-      assert.equal(await fetchText(ready.port), 'ok')
+      await supervisor.ready()
+      let channelUrl = await fs.readFile(hmrUrlFile, 'utf-8')
+      assert.equal(channelUrl, '/__hmr')
+
+      await writeFileAtomically(watchFile, 'body { color: green; }')
+      let browserUpdate = await readNextDataEvent('browser:update')
+      assert.deepEqual(browserUpdate, {
+        data: {
+          'test/browser@1': {
+            details: [null, true, { version: 1 }],
+            path: '/app.css',
+            timestamp: 1,
+          },
+        },
+        type: 'browser:update',
+      })
+
+      await writeFileAtomically(
+        fixture.entryPath,
+        `${getBrowserHmrServerSource()}\n// trigger restart\n`,
+      )
+      let serverUpdate = await readNextDataEvent('server:update')
+      assert.deepEqual(serverUpdate, { type: 'server:update' })
+
+      await supervisor.stop()
+      await closed
+      let done = await reader.read()
+      assert.equal(done.done, true)
     } finally {
-      await server.stop()
-      await removeFixture(fixture.path)
+      await reader.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('advertises publicUrl for standalone browser HMR channels and rejects blank publicUrl', async () => {
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { pathname: 'hmr' } }),
+      /Invalid browser HMR channel pathname/,
+    )
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { publicUrl: '   ' } }),
+      /Invalid browser HMR channel publicUrl/,
+    )
+
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
+    })
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { port: 0, publicUrl: '/public-hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: path.join(fixture.path, 'other.css'),
+        WATCH_FILE: path.join(fixture.path, 'app.css'),
+      },
+    })
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      assert.equal(await fs.readFile(hmrUrlFile, 'utf-8'), '/public-hmr')
+      assert.equal(supervisor.fetch, undefined)
+    } finally {
+      await supervisor.stop()
+      await closed
     }
   })
 })
@@ -1489,9 +1687,35 @@ function getPidServerSource(importSpecifier: string, responseExpression: string)
   )
 }
 
-function getSlowShutdownServerSource(message: string): string {
+function getSelfAcceptingMessageSource(
+  message: string,
+  options: { requestRestart?: boolean } = {},
+): string {
+  return [
+    `export let message = ${JSON.stringify(message)}`,
+    `export function getMessage() {`,
+    `  return message`,
+    `}`,
+    `if (import.meta.hot) {`,
+    `  import.meta.hot.accept((module) => {`,
+    // Spoofs the runtime's internal restart request from a handler that then finishes accepting.
+    ...(options.requestRestart
+      ? [`    process.send?.({ type: 'node-hmr:child:restart-requested' })`]
+      : []),
+    `    if (module && typeof module === 'object' && 'message' in module) {`,
+    `      message = String(module.message)`,
+    `    }`,
+    `  })`,
+    `}`,
+  ].join('\n')
+}
+
+function getSlowShutdownServerSource(message: string, options = { ignoredSigterms: 0 }): string {
+  let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
+
   return [
     `import { createServer } from 'node:http'`,
+    `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
     ``,
     `let sigtermCount = 0`,
     `let server = createServer((_request, response) => {`,
@@ -1501,7 +1725,7 @@ function getSlowShutdownServerSource(message: string): string {
     `process.on('SIGTERM', () => {`,
     `  sigtermCount += 1`,
     `  console.log(JSON.stringify({ type: 'child-sigterm', count: sigtermCount, pid: process.pid }))`,
-    `  if (sigtermCount > 1) process.exit(0)`,
+    `  if (sigtermCount > ${options.ignoredSigterms}) process.exit(0)`,
     `})`,
     ``,
     `server.listen(0, '127.0.0.1', () => {`,
@@ -1509,30 +1733,7 @@ function getSlowShutdownServerSource(message: string): string {
     `  if (address && typeof address === 'object') {`,
     `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
     `  }`,
-    `})`,
-    ``,
-    `setInterval(() => {}, 1_000)`,
-  ].join('\n')
-}
-
-function getDelayedShutdownServerSource(message: string): string {
-  return [
-    `import { createServer } from 'node:http'`,
-    ``,
-    `let server = createServer((_request, response) => {`,
-    `  response.end(${JSON.stringify(message)})`,
-    `})`,
-    ``,
-    `process.on('SIGTERM', () => {`,
-    `  console.log(JSON.stringify({ type: 'child-sigterm', pid: process.pid }))`,
-    `  setTimeout(() => process.exit(0), 1_000)`,
-    `})`,
-    ``,
-    `server.listen(0, '127.0.0.1', () => {`,
-    `  let address = server.address()`,
-    `  if (address && typeof address === 'object') {`,
-    `    console.log(JSON.stringify({ type: 'ready', port: address.port, pid: process.pid }))`,
-    `  }`,
+    `  emitServerReady()`,
     `})`,
     ``,
     `setInterval(() => {}, 1_000)`,
@@ -1564,9 +1765,7 @@ function getFixtureServerSource(importSpecifier: string, responseExpression: str
   return [
     `import { createServer } from 'node:http'`,
     `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
-    `import { ${importSpecifier.includes('greeting') ? 'Greeting' : 'getMessage'} } from ${JSON.stringify(
-      importSpecifier,
-    )}`,
+    `import { getMessage } from ${JSON.stringify(importSpecifier)}`,
     ``,
     `let server = createServer((_request, response) => {`,
     `  response.end(${responseExpression})`,
@@ -1606,19 +1805,26 @@ function getEventChannelServerSource(message: string): string {
   ].join('\n')
 }
 
-function getEventChannelGreetingServerSource(): string {
+function getEventChannelMessageServerSource(): string {
   let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
 
   return [
     `import { createServer } from 'node:http'`,
     `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
-    `import { Greeting } from './greeting.tsx'`,
+    `import { getMessage } from './message.ts'`,
     ``,
     `let browserHmrChannel = await createBrowserHmrChannel()`,
     `console.log(JSON.stringify({ type: 'hmr-url', url: browserHmrChannel.url, pid: process.pid }))`,
     ``,
-    `let server = createServer((_request, response) => {`,
-    `  response.end(String(process.pid) + ':' + Greeting()())`,
+    `let server = createServer((request, response) => {`,
+    `  if (request.url === '/marker') {`,
+    `    // Spoofs the runtime's internal browser-event IPC message so the test can append a known`,
+    `    // event to the parent's HMR stream and prove no other event was sent before it.`,
+    `    process.send?.({ type: 'node-hmr:child:browser-event-emitted', payload: { type: 'test:marker' } })`,
+    `    response.end('marker')`,
+    `    return`,
+    `  }`,
+    `  response.end(String(process.pid) + ':' + getMessage())`,
     `})`,
     ``,
     `server.listen(0, '127.0.0.1', () => {`,
@@ -1643,17 +1849,12 @@ function getOverlappingServerUpdateSource(): string {
     `import * as shared from './shared.ts'`,
     ``,
     `let initialStartedFile = fileURLToPath(new URL('./initial-started', import.meta.url))`,
-    `let invalidationStartedFile = fileURLToPath(new URL('./invalidation-started', import.meta.url))`,
-    `let releaseReplacementFile = fileURLToPath(new URL('./release-replacement', import.meta.url))`,
-    `let replacementStartedFile = fileURLToPath(new URL('./replacement-started', import.meta.url))`,
     `let watchFile = fileURLToPath(new URL('./shared.ts', import.meta.url))`,
     ``,
     `let isReplacement = await exists(initialStartedFile)`,
     `if (isReplacement) {`,
-    `  await writeFile(replacementStartedFile, '')`,
-    `  while (!(await exists(releaseReplacementFile))) {`,
-    `    await new Promise((resolve) => setTimeout(resolve, 10))`,
-    `  }`,
+    `  // The test holds this request open until it releases the replacement child.`,
+    `  await fetch(process.env.GATE_URL + '/replacement')`,
     `} else {`,
     `  await writeFile(initialStartedFile, '')`,
     `}`,
@@ -1669,9 +1870,8 @@ function getOverlappingServerUpdateSource(): string {
     ``,
     `if (import.meta.hot) {`,
     `  import.meta.hot.accept('./shared.ts', async (updatedModule) => {`,
-    `    while (!(await exists(invalidationStartedFile))) {`,
-    `      await new Promise((resolve) => setTimeout(resolve, 10))`,
-    `    }`,
+    `    // Keep this update in flight until rejecting.ts has started invalidating the same change.`,
+    `    await globalThis.__invalidationStarted.promise`,
     `    if (updatedModule && typeof updatedModule.message === 'string') {`,
     `      currentMessage = updatedModule.message`,
     `    }`,
@@ -1706,15 +1906,13 @@ function getOverlappingServerUpdateSource(): string {
 
 function getRejectingServerUpdateSource(): string {
   return [
-    `import { writeFile } from 'node:fs/promises'`,
-    `import { fileURLToPath } from 'node:url'`,
     `import './shared.ts'`,
     ``,
-    `let invalidationStartedFile = fileURLToPath(new URL('./invalidation-started', import.meta.url))`,
+    `globalThis.__invalidationStarted = Promise.withResolvers()`,
     ``,
     `if (import.meta.hot) {`,
     `  import.meta.hot.accept('./shared.ts', async () => {`,
-    `    await writeFile(invalidationStartedFile, '')`,
+    `    globalThis.__invalidationStarted.resolve()`,
     `    import.meta.hot.invalidate('Rejected shared server update')`,
     `  })`,
     `}`,
@@ -1743,17 +1941,8 @@ function getOverlappingBrowserHmrServerSource(): string {
     `channel.onFileEvents(async (events) => {`,
     `  let filePath = events[0]?.filePath`,
     `  let isFileA = filePath === process.env.WATCH_FILE_A`,
-    `  let startedFile = isFileA ? process.env.STARTED_FILE_A : process.env.STARTED_FILE_B`,
-    `  let releaseFile = isFileA ? process.env.RELEASE_FILE_A : process.env.RELEASE_FILE_B`,
-    `  await fs.writeFile(startedFile, '')`,
-    `  while (true) {`,
-    `    try {`,
-    `      await fs.access(releaseFile)`,
-    `      break`,
-    `    } catch {`,
-    `      await new Promise((resolve) => setTimeout(resolve, 10))`,
-    `    }`,
-    `  }`,
+    `  // The test holds this request open until it releases the handler.`,
+    `  await fetch(process.env.GATE_URL + (isFileA ? '/a' : '/b'))`,
     `  return [{`,
     `    data: {`,
     `      'test/browser@1': {`,
@@ -1778,17 +1967,25 @@ function getBrowserHmrServerSource(): string {
     `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
     ``,
     `let channel = await createBrowserHmrChannel()`,
-    `channel.updateWatchedFiles({ add: [process.env.WATCH_FILE], remove: [] })`,
-    `channel.onFileEvents(() => [{`,
-    `  data: {`,
-    `    'test/browser@1': {`,
-    `      details: [null, true, { version: 1 }],`,
-    `      path: '/entry.ts',`,
-    `      timestamp: 1,`,
+    `channel.updateWatchedFiles({`,
+    `  add: [process.env.WATCH_FILE, process.env.OTHER_WATCH_FILE],`,
+    `  remove: [],`,
+    `})`,
+    `let version = 0`,
+    `channel.onFileEvents((events) => {`,
+    `  version += 1`,
+    `  let fileName = events[0].filePath.split(/[\\\\/]/).pop()`,
+    `  return [{`,
+    `    data: {`,
+    `      'test/browser@1': {`,
+    `        details: [null, true, { version }],`,
+    `        path: '/' + fileName,`,
+    `        timestamp: version,`,
+    `      },`,
     `    },`,
-    `  },`,
-    `  type: 'update',`,
-    `}])`,
+    `    type: 'update',`,
+    `  }]`,
+    `})`,
     `await fs.writeFile(process.env.HMR_URL_FILE, channel.url)`,
     `emitServerReady()`,
     `setInterval(() => {}, 1_000)`,
@@ -1805,71 +2002,22 @@ function getIdleHmrServerSource(): string {
   ].join('\n')
 }
 
-function getGenericGreetingSource(options: {
-  extraExports?: Array<string>
-  message: string
-  runtimeExportNames?: Array<string>
-}): string {
-  let { extraExports = [], message, runtimeExportNames = ['Greeting'] } = options
-  let runtimeExports = `{ ${runtimeExportNames.join(', ')} }`
-
-  return [
-    `export let Greeting = () => () => ${JSON.stringify(message)}`,
-    ...extraExports,
-    ``,
-    `if (import.meta.hot) {`,
-    `  let runtimeExports = ${runtimeExports}`,
-    ``,
-    `  import.meta.hot.accept((module) => {`,
-    `    if (!module || typeof module !== 'object') return`,
-    ``,
-    `    for (let name of Object.keys(module)) {`,
-    `      if (!Object.prototype.hasOwnProperty.call(runtimeExports, name)) {`,
-    `        import.meta.hot.invalidate('Updated module added export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `    }`,
-    ``,
-    `    for (let name of Object.keys(runtimeExports)) {`,
-    `      if (!Object.prototype.hasOwnProperty.call(module, name)) {`,
-    `        import.meta.hot.invalidate('Updated module removed export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `      if (name !== 'Greeting' && runtimeExports[name] !== module[name]) {`,
-    `        import.meta.hot.invalidate('Updated module changed export "' + name + '"')`,
-    `        return`,
-    `      }`,
-    `    }`,
-    ``,
-    `    Greeting = module.Greeting`,
-    `  })`,
-    `}`,
-  ].join('\n')
-}
-
 function getHmrProxyChildServerSource(message: string): string {
   let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
-  let nodeFetchServerImportUrl = pathToFileURL(
-    path.join(packageRoot, '../node-fetch-server/src/index.ts'),
-  ).href
 
   return [
     `import * as http from 'node:http'`,
-    `import { writeFile } from 'node:fs/promises'`,
     ``,
     `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
-    `import { createRequestListener } from ${JSON.stringify(nodeFetchServerImportUrl)}`,
     ``,
-    `const server = http.createServer(`,
-    `  createRequestListener(() => new Response(${JSON.stringify(message)})),`,
-    `)`,
+    `const server = http.createServer((_request, response) => {`,
+    `  response.end(${JSON.stringify(message)})`,
+    `})`,
     ``,
-    `const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 0`,
-    ``,
-    `server.listen(port, '127.0.0.1', async () => {`,
+    `server.listen(0, '127.0.0.1', async () => {`,
     `  let address = server.address()`,
     `  if (address && typeof address === 'object') {`,
-    `    await writeFile(process.env.CHILD_PORT_FILE, String(address.port))`,
+    `    await fetch(process.env.CHILD_PORT_URL, { method: 'POST', body: String(address.port) })`,
     `    emitServerReady()`,
     `    console.log(JSON.stringify({ type: 'child-ready', message: ${JSON.stringify(message)}, port: address.port, pid: process.pid }))`,
     `  }`,
@@ -1877,38 +2025,33 @@ function getHmrProxyChildServerSource(message: string): string {
   ].join('\n')
 }
 
-function getHmrProxyHotChildServerSource(
-  message: string,
-  options: { listenDelayMs: number },
-): string {
+function getHmrProxyHotChildServerSource(message: string, options: { gate?: string } = {}): string {
+  let listenGate =
+    options.gate === undefined
+      ? 'Promise.resolve()'
+      : `fetch(process.env.GATE_URL + ${JSON.stringify(`/${options.gate}`)})`
   let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
-  let nodeFetchServerImportUrl = pathToFileURL(
-    path.join(packageRoot, '../node-fetch-server/src/index.ts'),
-  ).href
 
   return [
     `import * as http from 'node:http'`,
-    `import { writeFile } from 'node:fs/promises'`,
     ``,
     `import { emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
-    `import { createRequestListener } from ${JSON.stringify(nodeFetchServerImportUrl)}`,
     ``,
-    `const server = http.createServer(`,
-    `  createRequestListener(() => new Response(${JSON.stringify(message)})),`,
-    `)`,
+    `const server = http.createServer((_request, response) => {`,
+    `  response.end(${JSON.stringify(message)})`,
+    `})`,
     ``,
-    `const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 0`,
-    ``,
-    `setTimeout(() => {`,
-    `  server.listen(port, '127.0.0.1', async () => {`,
+    `// The test can hold the gate request open to keep an entry update from listening yet.`,
+    `${listenGate}.then(() => {`,
+    `  server.listen(0, '127.0.0.1', async () => {`,
     `    let address = server.address()`,
     `    if (address && typeof address === 'object') {`,
-    `      await writeFile(process.env.CHILD_PORT_FILE, String(address.port))`,
+    `      await fetch(process.env.CHILD_PORT_URL, { method: 'POST', body: String(address.port) })`,
     `      emitServerReady()`,
     `      console.log(JSON.stringify({ type: 'child-ready', message: ${JSON.stringify(message)}, port: address.port, pid: process.pid }))`,
     `    }`,
     `  })`,
-    `}, ${JSON.stringify(options.listenDelayMs)})`,
+    `})`,
     `console.log(JSON.stringify({ type: 'entry-scheduled', message: ${JSON.stringify(message)} }))`,
     ``,
     `if (import.meta.hot) {`,
@@ -1920,6 +2063,23 @@ function getHmrProxyHotChildServerSource(
     `  })`,
     `}`,
   ].join('\n')
+}
+
+function createFixtureSupervisor(
+  cwd: string,
+  options: Partial<Parameters<typeof createHmrSupervisor>[0]> = {},
+) {
+  return createHmrSupervisor({
+    browserHmrChannel: null,
+    cwd,
+    entry: 'server.ts',
+    entryArgs: [],
+    env: process.env,
+    nodeArgs: ['--import', nodeTsxImportUrl],
+    registerPath: path.join(packageRoot, 'src/register.ts'),
+    watch: { poll: true, pollInterval: 10 },
+    ...options,
+  })
 }
 
 async function createFixture(
@@ -1935,11 +2095,25 @@ async function createFixture(
   await writeFixtureFiles(fixturePath, {
     ...files,
     'dev.ts': [
+      `import { createServer } from 'node:http'`,
       `import { run } from ${JSON.stringify(nodeHmrImportUrl)}`,
       ``,
-      `run('server.ts', {`,
+      `let runner = run('server.ts', {`,
       `  nodeArgs: ${JSON.stringify(nodeArgs)},`,
       ...(options.watch === undefined ? [] : [`  watch: ${JSON.stringify(options.watch)},`]),
+      `})`,
+      ``,
+      `// Each request waits for the runner to settle before responding. This uses HTTP rather`,
+      `// than stdin because the runner's child inherits stdin, and on Windows a pending read on`,
+      `// an inherited pipe blocks the child from starting.`,
+      `let readyServer = createServer(async (_request, response) => {`,
+      `  await runner.ready()`,
+      `  response.end('ready')`,
+      `})`,
+      `readyServer.unref()`,
+      `readyServer.listen(0, '127.0.0.1', () => {`,
+      `  let address = readyServer.address()`,
+      `  console.log(JSON.stringify({ type: 'runner-ready-url', url: \`http://127.0.0.1:\${address.port}/\`, pid: process.pid }))`,
       `})`,
     ].join('\n'),
   })
@@ -1961,82 +2135,67 @@ async function createHmrProxyFixture(
 
   let fixturePath = await fs.mkdtemp(path.join(fixtureRoot, 'node-hmr-'))
   let nodeHmrImportUrl = pathToFileURL(path.join(packageRoot, 'src/index.ts')).href
-  let fetchProxyImportUrl = pathToFileURL(
-    path.join(packageRoot, '../fetch-proxy/src/index.ts'),
-  ).href
-  let nodeFetchServerImportUrl = pathToFileURL(
-    path.join(packageRoot, '../node-fetch-server/src/index.ts'),
-  ).href
   await writeFixtureFiles(fixturePath, {
     ...files,
     'dev.ts': [
       `import * as http from 'node:http'`,
-      `import { readFile } from 'node:fs/promises'`,
-      `import { fileURLToPath } from 'node:url'`,
       ``,
-      `import { createFetchProxy } from ${JSON.stringify(fetchProxyImportUrl)}`,
       `import { createHmrReadyFetch, run } from ${JSON.stringify(nodeHmrImportUrl)}`,
-      `import { createRequestListener } from ${JSON.stringify(nodeFetchServerImportUrl)}`,
       ``,
-      `const originPort = 0`,
       `let childPort = 0`,
-      ``,
       `let returnedStaleGateway = false`,
+      ``,
+      `// Child servers POST their port here before emitServerReady(), so the port is current`,
+      `// whenever createHmrReadyFetch() lets a request through.`,
+      `const portRegistry = http.createServer(async (request, response) => {`,
+      `  let body = ''`,
+      `  for await (let chunk of request) body += chunk`,
+      `  childPort = Number(body)`,
+      `  response.end()`,
+      `})`,
+      `await new Promise((resolve) => portRegistry.listen(0, '127.0.0.1', resolve))`,
       ``,
       `const hmrRunner = run('server.ts', {`,
       `  env: {`,
       `    ...process.env,`,
-      `    CHILD_PORT_FILE: fileURLToPath(new URL('./child-port.txt', import.meta.url)),`,
-      `    PORT: String(childPort),`,
+      `    CHILD_PORT_URL: 'http://127.0.0.1:' + portRegistry.address().port,`,
       `  },`,
       `  nodeArgs: ['--import', ${JSON.stringify(nodeTsxImportUrl)}],`,
       `})`,
       ``,
-      `const server = http.createServer(`,
-      `  createRequestListener(`,
-      `    createHmrReadyFetch(`,
-      `      hmrRunner,`,
-      `      createFetchProxy('http://127.0.0.1:0', {`,
-      `        xForwardedHeaders: true,`,
-      `        async fetch(input, init) {`,
-      `          let childPort = await waitForPort(fileURLToPath(new URL('./child-port.txt', import.meta.url)))`,
-      `          let targetUrl = new URL(String(input))`,
-      `          if (targetUrl.pathname === '/retry-during-restart' && !returnedStaleGateway) {`,
-      `            returnedStaleGateway = true`,
-      `            console.log('retry-during-restart')`,
-      `            await new Promise((resolve) => setTimeout(resolve, 500))`,
-      `            return new Response('stale gateway', { status: 503 })`,
-      `          }`,
-      `          targetUrl.port = String(childPort)`,
-      `          return await fetch(targetUrl, init)`,
-      `        },`,
-      `      }),`,
-      `    ),`,
-      `  ),`,
-      `)`,
+      `const readyFetch = createHmrReadyFetch(hmrRunner, async (request) => {`,
+      `  let targetUrl = new URL(request.url)`,
+      `  if (targetUrl.pathname === '/retry-during-restart' && !returnedStaleGateway) {`,
+      `    returnedStaleGateway = true`,
+      `    // The test releases this stale response once its entry change has started a restart.`,
+      `    await fetch(process.env.GATE_URL + '/retry-during-restart')`,
+      `    return new Response('stale gateway', { status: 503 })`,
+      `  }`,
+      `  targetUrl.port = String(childPort)`,
+      `  return await fetch(targetUrl, { method: request.method })`,
+      `})`,
       ``,
-      `server.listen(originPort, '127.0.0.1', () => {`,
+      `const server = http.createServer(async (request, response) => {`,
+      `  let url = new URL(request.url ?? '/', 'http://127.0.0.1')`,
+      `  console.log(JSON.stringify({ type: 'proxy-request', path: url.pathname }))`,
+      `  let proxied = await readyFetch(new Request(url, { method: request.method }))`,
+      `  response.writeHead(proxied.status)`,
+      `  response.end(await proxied.text())`,
+      `})`,
+      ``,
+      `server.listen(0, '127.0.0.1', () => {`,
       `  let address = server.address()`,
       `  if (address && typeof address === 'object') {`,
       `    console.log(JSON.stringify({ type: 'proxy-ready', port: address.port, pid: process.pid }))`,
       `  }`,
       `})`,
       ``,
-      `async function waitForPort(filePath) {`,
-      `  while (true) {`,
-      `    try {`,
-      `      let port = Number(await readFile(filePath, 'utf8'))`,
-      `      if (port > 0) return port`,
-      `    } catch {}`,
-      `    await new Promise((resolve) => setTimeout(resolve, 25))`,
-      `  }`,
-      `}`,
-      ``,
       `let shuttingDown = false`,
       ``,
       `function shutdown() {`,
       `  if (shuttingDown) return`,
       `  shuttingDown = true`,
+      `  portRegistry.close()`,
       `  server.close(() => hmrRunner.close().finally(() => process.exit(0)))`,
       `  server.closeAllConnections()`,
       `}`,
@@ -2072,24 +2231,82 @@ async function writeFileAtomically(filePath: string, contents: string): Promise<
 }
 
 async function waitForOutput(server: ReturnType<typeof startFixtureServer>, pattern: RegExp) {
-  await waitFor(
+  await server.waitUntil(
     () => pattern.test(server.output),
     () => `Timed out waiting for output ${pattern}.\n${server.output}`,
   )
 }
 
-async function waitForFile(filePath: string): Promise<void> {
-  await waitFor(
-    async () => {
-      try {
-        await fs.access(filePath)
-        return true
-      } catch {
-        return false
-      }
+// Waits for the runner's hot update log for a file, then for the runner to report that every
+// pending update was accepted. Callers can then fetch once and assert the exact response.
+async function waitForHotUpdate(server: ReturnType<typeof startFixtureServer>, file: RegExp) {
+  await waitForOutput(server, new RegExp(`hmr update ${file.source}`))
+  await server.waitForRunnerReady()
+}
+
+// Fixture processes fetch `${url}/<name>` to report that they reached a point. The request is
+// held open until the test calls `release()`, so the fixture can await it as an explicit gate.
+async function createFixtureGateServer() {
+  let gates = new Map<
+    string,
+    { arrived: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> }
+  >()
+  let getGate = (name: string) => {
+    let gate = gates.get(name) ?? {
+      arrived: Promise.withResolvers(),
+      released: Promise.withResolvers(),
+    }
+    gates.set(name, gate)
+    return gate
+  }
+
+  let server = http.createServer(async (request, response) => {
+    let gate = getGate(request.url!.slice(1))
+    gate.arrived.resolve()
+    await gate.released.promise
+    response.writeHead(204, { Connection: 'close' })
+    response.end()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let { port } = server.address() as AddressInfo
+
+  return {
+    url: `http://127.0.0.1:${port}`,
+    hold(name: string) {
+      let gate = getGate(name)
+      let arrived = withFailureBound(
+        gate.arrived.promise,
+        () => `Timed out waiting for gate ${name}`,
+      )
+      // A test that fails before awaiting a gate must not crash the worker with this rejection.
+      arrived.catch(() => {})
+      return { arrived, release: gate.released.resolve }
     },
-    () => `Timed out waiting for file ${filePath}`,
-  )
+    async [Symbol.asyncDispose]() {
+      // Destroys requests that are still held, so fixtures do not wait on them during cleanup.
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+async function withFailureBound<value>(
+  promise: Promise<value>,
+  getMessage: () => string,
+  timeoutMs = failureTimeout,
+): Promise<value> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error(getMessage())), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 async function removeFixture(fixturePath: string): Promise<void> {
@@ -2101,7 +2318,7 @@ async function removeFixture(fixturePath: string): Promise<void> {
   })
 }
 
-function startFixtureServer(cwd: string) {
+function startFixtureServer(cwd: string, options: { env?: Record<string, string> } = {}) {
   // pnpm's binary shims set NODE_PATH to the workspace virtual store, which lets
   // CJS resolution find workspace packages that the fixture app cannot import via ESM.
   let { NODE_PATH: _nodePath, ...env } = process.env
@@ -2109,14 +2326,15 @@ function startFixtureServer(cwd: string) {
     cwd,
     env: {
       ...env,
+      ...options.env,
       NODE_ENV: 'development',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let readyEvents: Array<{ pid: number; port: number }> = []
+  let runnerReadyUrl: string | undefined
   let hmrUrlEvents: Array<{ pid: number; url: string }> = []
-  let readyWaiters: Array<() => void> = []
-  let hmrUrlWaiters: Array<() => void> = []
+  let outputListeners = new Set<() => void>()
   let lineBuffer = ''
   let processOutput = ''
   let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null
@@ -2133,34 +2351,51 @@ function startFixtureServer(cwd: string) {
       let event = parseReadyEvent(line)
       if (event !== null) {
         readyEvents.push(event)
-        for (let waiter of readyWaiters) {
-          waiter()
-        }
-        readyWaiters = []
         continue
       }
 
-      let hmrUrlEvent = parseHmrUrlEvent(line)
+      let hmrUrlEvent = parseUrlEvent(line, 'hmr-url')
       if (hmrUrlEvent !== null) {
         hmrUrlEvents.push(hmrUrlEvent)
-        for (let waiter of hmrUrlWaiters) {
-          waiter()
-        }
-        hmrUrlWaiters = []
+        continue
       }
+
+      runnerReadyUrl ??= parseUrlEvent(line, 'runner-ready-url')?.url
     }
+
+    notifyOutputListeners()
   })
 
   child.stderr?.setEncoding('utf-8')
   child.stderr?.on('data', (chunk: string) => {
     processOutput += chunk
+    notifyOutputListeners()
   })
 
   child.once('exit', (code, signal) => {
     exit = { code, signal }
+    notifyOutputListeners()
   })
 
+  function notifyOutputListeners() {
+    for (let listener of outputListeners) listener()
+  }
+
+  // Resolves as soon as the fixture's output satisfies `check`.
+  function waitUntil(check: () => boolean, getTimeoutMessage: () => string, timeoutMs?: number) {
+    let { promise, resolve } = Promise.withResolvers<void>()
+    let listener = () => check() && resolve()
+    outputListeners.add(listener)
+    listener()
+    return withFailureBound(promise, getTimeoutMessage, timeoutMs).finally(() =>
+      outputListeners.delete(listener),
+    )
+  }
+
   return {
+    pid: child.pid,
+    waitUntil,
+
     get readyCount() {
       return readyEvents.length
     },
@@ -2170,7 +2405,7 @@ function startFixtureServer(cwd: string) {
     },
 
     async waitForReady(index: number) {
-      await waitFor(
+      await waitUntil(
         () => readyEvents[index] !== undefined,
         () => {
           let exitText = exit
@@ -2184,7 +2419,7 @@ function startFixtureServer(cwd: string) {
     },
 
     async waitForHmrUrl(index: number) {
-      await waitFor(
+      await waitUntil(
         () => hmrUrlEvents[index] !== undefined,
         () => {
           let exitText = exit
@@ -2197,27 +2432,23 @@ function startFixtureServer(cwd: string) {
       return hmrUrlEvents[index]
     },
 
+    // Asks the fixture's dev process to await `runner.ready()`, which it does before responding.
+    async waitForRunnerReady() {
+      await waitUntil(
+        () => runnerReadyUrl !== undefined,
+        () => `Timed out waiting for the runner readiness URL.\n${processOutput}`,
+      )
+      let response = await withFailureBound(
+        fetch(runnerReadyUrl!, { headers: { Connection: 'close' } }),
+        () => `Timed out waiting for runner.ready().\n${processOutput}`,
+      )
+      assert.equal(await response.text(), 'ready')
+    },
+
     async stop() {
       await stopProcess(child)
     },
   }
-}
-
-async function waitForResponse(
-  port: number,
-  expected: string,
-  getOutput: () => string = () => '',
-): Promise<void> {
-  await waitFor(
-    async () => {
-      try {
-        return (await fetchText(port)) === expected
-      } catch {
-        return false
-      }
-    },
-    () => `Timed out waiting for response ${JSON.stringify(expected)}.\n${getOutput()}`,
-  )
 }
 
 async function fetchText(port: number, pathname = '/'): Promise<string> {
@@ -2270,24 +2501,6 @@ async function connectHmrEvents(url: string): Promise<{
   }
 }
 
-async function assertNoHmrEvent(events: { read(): Promise<HmrEventPayload> }): Promise<void> {
-  let timeout = Symbol('timeout')
-  let result = await Promise.race([
-    events.read(),
-    new Promise<typeof timeout>((resolve) => setTimeout(() => resolve(timeout), 100)),
-  ])
-  assert.equal(result, timeout)
-}
-
-async function assertNoReadyEvent(
-  server: ReturnType<typeof startFixtureServer>,
-  index: number,
-  timeoutMs = 250,
-): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, timeoutMs))
-  assert.equal(server.readyCount <= index, true)
-}
-
 function parseHmrEventPayload(eventText: string): HmrEventPayload {
   let dataPrefix = 'data: '
   assert.ok(eventText.startsWith(dataPrefix), eventText)
@@ -2302,21 +2515,6 @@ function isHmrEventPayload(value: unknown): value is HmrEventPayload {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
-}
-
-async function waitFor(
-  check: () => boolean | Promise<boolean>,
-  getTimeoutMessage: () => string = () => 'Timed out waiting for condition',
-  timeoutMs = waitForTimeout,
-): Promise<void> {
-  let start = Date.now()
-
-  while (Date.now() - start < timeoutMs) {
-    if (await check()) return
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-
-  throw new Error(getTimeoutMessage())
 }
 
 function parseReadyEvent(line: string): { pid: number; port: number } | null {
@@ -2344,23 +2542,19 @@ function parseReadyEvent(line: string): { pid: number; port: number } | null {
   return null
 }
 
-function parseHmrUrlEvent(line: string): { pid: number; url: string } | null {
+function parseUrlEvent(
+  line: string,
+  type: 'hmr-url' | 'runner-ready-url',
+): { pid: number; url: string } | null {
   try {
     let event: unknown = JSON.parse(line)
     if (
-      typeof event === 'object' &&
-      event !== null &&
-      'type' in event &&
-      event.type === 'hmr-url' &&
-      'url' in event &&
+      isRecord(event) &&
+      event.type === type &&
       typeof event.url === 'string' &&
-      'pid' in event &&
       typeof event.pid === 'number'
     ) {
-      return {
-        pid: event.pid,
-        url: event.url,
-      }
+      return { pid: event.pid, url: event.url }
     }
   } catch {
     // Ignore non-JSON process output.

@@ -44,84 +44,47 @@ describe('schedule input validation', () => {
   it('rejects invalid integer schedule ids', async () => {
     let client = await createAuthenticatedClient()
 
-    let response = await client.fetchJson(
-      routes.schedules.update.href({ scheduleId: 'not-an-int' }),
-      {
+    for (let scheduleId of ['not-an-int', '1abc']) {
+      let response = await client.fetchJson(routes.schedules.update.href({ scheduleId }), {
         method: 'PUT',
         body: {
           name: 'integer validation schedule',
           baseRevision: 0,
           blocks: [],
         },
-      },
-    )
+      })
 
-    assert.equal(response.status, 400)
-    assert.deepEqual(await response.json(), {
-      error: 'scheduleId must be an integer.',
-    })
+      assert.equal(response.status, 400)
+      assert.deepEqual(await response.json(), {
+        error: 'scheduleId must be an integer.',
+      })
+    }
   })
 
-  it('rejects invalid day and time bounds without changing the schedule', async () => {
+  it('rejects invalid day, time, and duration bounds without changing the schedule', async () => {
     let client = await createAuthenticatedClient()
     let schedule = await createSchedule(client, 'bounds validation schedule')
 
-    let negativeDayResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ dayOfWeek: -1 })],
-    })
-    assert.equal(negativeDayResponse.status, 400)
-    assert.deepEqual(await negativeDayResponse.json(), {
-      error: 'Scheduled blocks must have valid dayOfWeek, startMinute, and endMinute values.',
-    })
+    let invalidBlocks = [
+      block({ dayOfWeek: -1 }),
+      block({ dayOfWeek: 7 }),
+      block({ startMinute: -1 }),
+      block({ endMinute: 1441 }),
+      block({ endMinute: 480 }),
+      block({ startMinute: 500, endMinute: 480 }),
+    ]
 
-    let overflowDayResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ dayOfWeek: 7 })],
-    })
-    assert.equal(overflowDayResponse.status, 400)
-
-    let negativeStartResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ startMinute: -1 })],
-    })
-    assert.equal(negativeStartResponse.status, 400)
-
-    let overflowEndResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ endMinute: 1441 })],
-    })
-    assert.equal(overflowEndResponse.status, 400)
-
-    let persistedSchedule = await getSchedule(client, schedule.id)
-    assert.equal(persistedSchedule.revision, 0)
-    assert.deepEqual(persistedSchedule.blocks, [])
-  })
-
-  it('rejects zero and negative duration blocks', async () => {
-    let client = await createAuthenticatedClient()
-    let schedule = await createSchedule(client, 'duration validation schedule')
-
-    let zeroDurationResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ endMinute: 480 })],
-    })
-    assert.equal(zeroDurationResponse.status, 400)
-    assert.deepEqual(await zeroDurationResponse.json(), {
-      error: 'Scheduled blocks must have valid dayOfWeek, startMinute, and endMinute values.',
-    })
-
-    let negativeDurationResponse = await replaceSchedule(client, schedule.id, {
-      name: schedule.name,
-      baseRevision: schedule.revision,
-      blocks: [block({ startMinute: 500, endMinute: 480 })],
-    })
-    assert.equal(negativeDurationResponse.status, 400)
+    for (let invalidBlock of invalidBlocks) {
+      let response = await replaceSchedule(client, schedule.id, {
+        name: schedule.name,
+        baseRevision: schedule.revision,
+        blocks: [invalidBlock],
+      })
+      assert.equal(response.status, 400)
+      assert.deepEqual(await response.json(), {
+        error: 'Scheduled blocks must have valid dayOfWeek, startMinute, and endMinute values.',
+      })
+    }
 
     let persistedSchedule = await getSchedule(client, schedule.id)
     assert.equal(persistedSchedule.revision, 0)
@@ -171,26 +134,21 @@ describe('schedule input validation', () => {
     let longScheduleNameJson = await longScheduleNameResponse.json()
     assert.equal(longScheduleNameJson.fieldErrors.name, 'Name must be 80 characters or fewer.')
 
-    let longBlockIdResponse = await replaceSchedule(client, schedule.id, {
-      name: maxScheduleName,
-      baseRevision: acceptedSchedule.revision,
-      blocks: [block({ id: 'i'.repeat(81) })],
-    })
-    assert.equal(longBlockIdResponse.status, 400)
-
-    let longBlockNameResponse = await replaceSchedule(client, schedule.id, {
-      name: maxScheduleName,
-      baseRevision: acceptedSchedule.revision,
-      blocks: [block({ name: 'n'.repeat(81) })],
-    })
-    assert.equal(longBlockNameResponse.status, 400)
-
-    let longColorResponse = await replaceSchedule(client, schedule.id, {
-      name: maxScheduleName,
-      baseRevision: acceptedSchedule.revision,
-      blocks: [block({ color: 'c'.repeat(65) })],
-    })
-    assert.equal(longColorResponse.status, 400)
+    for (let invalidBlock of [
+      block({ id: 'i'.repeat(81) }),
+      block({ name: 'n'.repeat(81) }),
+      block({ color: 'c'.repeat(65) }),
+    ]) {
+      let response = await replaceSchedule(client, schedule.id, {
+        name: maxScheduleName,
+        baseRevision: acceptedSchedule.revision,
+        blocks: [invalidBlock],
+      })
+      assert.equal(response.status, 400)
+      let json = await response.json()
+      assert.equal(json.error, 'Validation failed.')
+      assert.ok(json.issues.length > 0)
+    }
 
     let persistedSchedule = await getSchedule(client, schedule.id)
     assert.equal(persistedSchedule.revision, acceptedSchedule.revision)

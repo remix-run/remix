@@ -107,4 +107,46 @@ describe('form schemas', () => {
     assert.equal(Schema.entries.name, descriptor)
     assert.equal(Reflect.set(Schema, 'entries', {}), false)
   })
+
+  it('maps missing values to value.required in field errorMap and falls back to parse errorMap', () => {
+    let seenCodes: string[] = []
+    let Signup = fd.object({
+      name: fd.text(s.string(), {
+        errorMap(context) {
+          seenCodes.push(context.code)
+          return context.code === 'value.required' ? 'Name is required' : undefined
+        },
+      }),
+      terms: fd.checkbox(s.literal(true), {
+        errorMap(context) {
+          seenCodes.push(context.code)
+          return undefined
+        },
+      }),
+    })
+
+    let result = fd.parseSafe(Signup, new FormData(), {
+      errorMap: (context) =>
+        context.code === 'literal.invalid_value' ? 'Please accept terms' : undefined,
+    })
+
+    if (result.success) throw new Error('Expected failure')
+    assert.deepEqual(seenCodes, ['value.required', 'value.required'])
+    assert.deepEqual(result.issues, [
+      { message: 'Name is required', path: ['name'] },
+      { message: 'Please accept terms', path: ['terms'] },
+    ])
+  })
+
+  it('distinguishes scalar form fields with isFormField and validates via validateField', () => {
+    let textEntry = fd.text(s.string().pipe(minLength(2)))
+    let fileEntry = fd.file(s.instanceof_(Blob))
+
+    assert.equal(fd.isFormField(textEntry), true)
+    assert.equal(fd.isFormField(fileEntry), false)
+    assert.deepEqual(fd.validateField(textEntry, 'Ada', ['name']), { value: 'Ada' })
+    assert.deepEqual(fd.validateField(textEntry, 'A', ['name']), {
+      issues: [{ message: 'Expected at least 2 characters', path: ['name'] }],
+    })
+  })
 })

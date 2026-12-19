@@ -1,4 +1,5 @@
 import * as assert from '@remix-run/assert'
+import { RoutePattern } from '@remix-run/route-pattern'
 import { describe, it } from '@remix-run/test'
 
 import type { Assert, IsEqual } from './type-utils.ts'
@@ -93,6 +94,20 @@ describe('createRoutes', () => {
       ),
       '../users/123?tab=profile&tab=security',
     )
+  })
+
+  it('accepts RoutePattern and method/pattern object definitions', () => {
+    let routes = route(RoutePattern.parse('/api'), {
+      status: RoutePattern.parse('/status'),
+      create: { method: 'POST', pattern: '/items' },
+      update: { method: 'PUT', pattern: RoutePattern.parse('/items/:id') },
+      anyMethod: { pattern: '/ping' },
+    })
+
+    assert.deepEqual(routes.status, new Route('ANY', '/api/status'))
+    assert.deepEqual(routes.create, new Route('POST', '/api/items'))
+    assert.deepEqual(routes.update, new Route('PUT', '/api/items/:id'))
+    assert.deepEqual(routes.anyMethod, new Route('ANY', '/api/ping'))
   })
 })
 

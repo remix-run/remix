@@ -1,7 +1,7 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { createRouter, type MiddlewareContext } from '@remix-run/fetch-router'
+import { createRouter, type Middleware, type MiddlewareContext } from '@remix-run/fetch-router'
 import { csp, getCspNonce } from '@remix-run/csp-middleware'
 import { jsx } from '@remix-run/component/jsx-runtime'
 import {
@@ -23,7 +23,7 @@ type IsEqual<left, right> =
 function expectTypeEquality<_check extends true>() {}
 
 describe('render', () => {
-  it('adds a typed Remix component renderer to request context', async () => {
+  it('adds a typed Remix component renderer to request context and preserves custom response init', async () => {
     let middleware = render()
     type AppContext = MiddlewareContext<[typeof middleware]>
     let router = createRouter<AppContext>({ middleware: [middleware] })
@@ -38,13 +38,37 @@ describe('render', () => {
         headers: { 'X-Test': 'render' },
       })
     })
+    router.get('/status-only', (context) =>
+      context.render(createElement('p', {}, 'Missing'), { status: 404 }),
+    )
+    router.get('/custom-type', (context) =>
+      context.render(createElement('p', {}, 'XHTML'), {
+        headers: { 'Content-Type': 'application/xhtml+xml; charset=utf-8' },
+      }),
+    )
+    router.get(
+      '/plain',
+      () => new Response('plain text', { status: 202, headers: { 'Content-Type': 'text/plain' } }),
+    )
 
     let response = await router.fetch('https://remix.run/')
-
     assert.equal(response.status, 201)
     assert.equal(response.headers.get('Content-Type'), 'text/html; charset=UTF-8')
     assert.equal(response.headers.get('X-Test'), 'render')
     assert.match(await response.text(), /^<!DOCTYPE html><h1>Hello<\/h1>/)
+
+    let statusOnly = await router.fetch('https://remix.run/status-only')
+    assert.equal(statusOnly.status, 404)
+    assert.equal(statusOnly.headers.get('Content-Type'), 'text/html; charset=UTF-8')
+
+    let customType = await router.fetch('https://remix.run/custom-type')
+    assert.equal(customType.status, 200)
+    assert.equal(customType.headers.get('Content-Type'), 'application/xhtml+xml; charset=utf-8')
+
+    let plain = await router.fetch('https://remix.run/plain')
+    assert.equal(plain.status, 202)
+    assert.equal(plain.headers.get('Content-Type'), 'text/plain')
+    assert.equal(await plain.text(), 'plain text')
   })
 
   it('makes the inherited nonce available to children outside the CSP middleware scope', async () => {
@@ -215,10 +239,15 @@ describe('render', () => {
           {},
           createElement(FrameLocation),
           createElement(Frame, { name: 'inner', src: './second' }),
+          createElement(Frame, { src: './unnamed' }),
         ),
       )
     })
     router.get('/frames/second', (context) => {
+      frameRequestHeaders.push(context.request.headers)
+      return context.render(createElement(FrameLocation))
+    })
+    router.get('/frames/unnamed', (context) => {
       frameRequestHeaders.push(context.request.headers)
       return context.render(createElement(FrameLocation))
     })
@@ -233,10 +262,13 @@ describe('render', () => {
           'Content-Length': '2',
           'Content-Type': 'application/json',
           Cookie: 'session=abc',
+          'If-None-Match': '"v1"',
+          Range: 'bytes=0-10',
           'Sec-Fetch-Dest': 'document',
           'Sec-Fetch-Mode': 'navigate',
           'Sec-Fetch-Site': 'same-origin',
           'Sec-Fetch-User': '?1',
+          'X-Remix-Top-Frame-Src': 'https://evil.example/spoofed',
           'X-Session-Token': 'token',
         },
         body: '{}',
@@ -244,9 +276,10 @@ describe('render', () => {
     )
     let html = await response.text()
 
+    // Non-frame requests ignore a spoofed X-Remix-Top-Frame-Src header
     assert.match(html, /https:\/\/remix\.run\/frames\/first \(top: https:\/\/remix\.run\/start\)/)
     assert.match(html, /https:\/\/remix\.run\/frames\/second \(top: https:\/\/remix\.run\/start\)/)
-    assert.equal(frameRequestHeaders.length, 2)
+    assert.equal(frameRequestHeaders.length, 3)
     assert.equal(frameRequestHeaders[0]?.get('Accept'), 'text/html')
     assert.equal(frameRequestHeaders[0]?.get('Accept-Encoding'), 'identity')
     assert.equal(frameRequestHeaders[0]?.get('Authorization'), 'Bearer secret')
@@ -254,19 +287,37 @@ describe('render', () => {
     assert.equal(frameRequestHeaders[0]?.get('X-Session-Token'), 'token')
     assert.equal(frameRequestHeaders[0]?.get('X-Remix-Frame'), 'true')
     assert.equal(frameRequestHeaders[0]?.get('X-Remix-Target'), 'outer')
+    assert.equal(frameRequestHeaders[0]?.get('X-Remix-Top-Frame-Src'), 'https://remix.run/start')
     assert.equal(frameRequestHeaders[0]?.get('Content-Length'), null)
     assert.equal(frameRequestHeaders[0]?.get('Content-Type'), null)
+    assert.equal(frameRequestHeaders[0]?.get('If-None-Match'), null)
+    assert.equal(frameRequestHeaders[0]?.get('Range'), null)
     assert.equal(frameRequestHeaders[0]?.get('Sec-Fetch-Dest'), null)
     assert.equal(frameRequestHeaders[0]?.get('Sec-Fetch-Mode'), null)
     assert.equal(frameRequestHeaders[0]?.get('Sec-Fetch-Site'), null)
     assert.equal(frameRequestHeaders[0]?.get('Sec-Fetch-User'), null)
     assert.equal(frameRequestHeaders[1]?.get('X-Remix-Target'), 'inner')
+    // Unnamed child inside a targeted frame does not inherit X-Remix-Target
+    assert.equal(frameRequestHeaders[2]?.get('X-Remix-Target'), null)
+
+    // Browser-initiated frame requests preserve X-Remix-Top-Frame-Src
+    let browserFrameResponse = await router.fetch('https://remix.run/frames/unnamed', {
+      headers: {
+        'X-Remix-Frame': 'true',
+        'X-Remix-Top-Frame-Src': 'https://remix.run/dashboard',
+      },
+    })
+    assert.match(
+      await browserFrameResponse.text(),
+      /https:\/\/remix\.run\/frames\/unnamed \(top: https:\/\/remix\.run\/dashboard\)/,
+    )
   })
 
-  it('follows frame redirects and preserves non-successful HTML response content', async () => {
+  it('follows frame redirects, strips headers on cross-origin hops, and preserves non-2xx HTML', async () => {
     let middleware = render()
     let router = createRouter({ middleware: [middleware] as const })
-    let crossOriginHeaders: Headers | undefined
+    let directCrossOriginHeaders: Headers | undefined
+    let redirectedCrossOriginHeaders: Headers | undefined
 
     router.get('/redirect-frame', (context) =>
       context.render(
@@ -276,7 +327,9 @@ describe('render', () => {
           createElement(Frame, { src: '/redirect' }),
           createElement(Frame, { src: '/invalid' }),
           createElement(Frame, { src: '/not-a-redirect' }),
+          createElement(Frame, { src: '/empty-ok' }),
           createElement(Frame, { src: 'https://other.example/cross-origin' }),
+          createElement(Frame, { name: 'ext', src: '/redirect-to-cross-origin' }),
         ),
       ),
     )
@@ -302,9 +355,27 @@ describe('render', () => {
           headers: { 'Content-Type': 'text/html', Location: '/ok' },
         }),
     )
+    router.get(
+      '/empty-ok',
+      () => new Response(null, { status: 200, headers: { 'Content-Type': 'text/html' } }),
+    )
     router.get('/cross-origin', (context) => {
-      crossOriginHeaders = context.request.headers
+      directCrossOriginHeaders = context.request.headers
       return new Response('<span>Cross origin</span>', {
+        headers: { 'Content-Type': 'text/html' },
+      })
+    })
+    router.get(
+      '/redirect-to-cross-origin',
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://other.example/redirected-cross-origin' },
+        }),
+    )
+    router.get('/redirected-cross-origin', (context) => {
+      redirectedCrossOriginHeaders = context.request.headers
+      return new Response('<span>Redirected cross origin</span>', {
         headers: { 'Content-Type': 'text/html' },
       })
     })
@@ -325,12 +396,33 @@ describe('render', () => {
     assert.match(html, /<p>Validation failed<\/p>/)
     assert.match(html, /<p>Multiple choices<\/p>/)
     assert.match(html, /<span>Cross origin<\/span>/)
-    assert.equal(crossOriginHeaders?.get('Authorization'), null)
-    assert.equal(crossOriginHeaders?.get('Cookie'), null)
-    assert.equal(crossOriginHeaders?.get('X-Api-Key'), null)
-    assert.equal(crossOriginHeaders?.get('X-Session-Token'), null)
-    assert.equal(crossOriginHeaders?.get('X-Remix-Top-Frame-Src'), null)
-    assert.equal(crossOriginHeaders?.get('X-Remix-Frame'), 'true')
+    assert.match(html, /<span>Redirected cross origin<\/span>/)
+    for (let headers of [directCrossOriginHeaders, redirectedCrossOriginHeaders]) {
+      assert.equal(headers?.get('Authorization'), null)
+      assert.equal(headers?.get('Cookie'), null)
+      assert.equal(headers?.get('X-Api-Key'), null)
+      assert.equal(headers?.get('X-Session-Token'), null)
+      assert.equal(headers?.get('X-Remix-Top-Frame-Src'), null)
+      assert.equal(headers?.get('X-Remix-Frame'), 'true')
+    }
+    assert.equal(redirectedCrossOriginHeaders?.get('X-Remix-Target'), 'ext')
+  })
+
+  it('rejects when frame redirects exceed the maximum limit', async () => {
+    let errors: unknown[] = []
+    let router = createRouter({
+      middleware: [render({ onError: (error) => errors.push(error) })] as const,
+    })
+
+    router.get('/', (context) => context.render(createElement(Frame, { src: '/loop' })))
+    router.get('/loop', () => new Response(null, { status: 302, headers: { Location: '/loop' } }))
+
+    await assert.rejects(
+      router.fetch('https://remix.run/'),
+      /Too many frame redirects while resolving https:\/\/remix\.run\/loop/,
+    )
+    assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /Too many frame redirects/)
   })
 
   it('rejects non-HTML frame responses', async () => {
@@ -341,10 +433,9 @@ describe('render', () => {
     router.get('/', (context) => context.render(createElement(Frame, { src: '/text' })))
     router.get('/text', () => new Response('Not UI'))
 
-    let response = await router.fetch('https://remix.run/')
-
-    await assert.rejects(response.text(), /Frame response must be HTML/)
+    await assert.rejects(router.fetch('https://remix.run/'), /Frame response must be HTML/)
     assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /Frame response must be HTML/)
   })
 
   it('rejects failed frame responses without UI', async () => {
@@ -363,10 +454,12 @@ describe('render', () => {
         }),
     )
 
-    let response = await router.fetch('https://remix.run/')
-
-    await assert.rejects(response.text(), /Failed to resolve frame: 404 Not Found/)
+    await assert.rejects(
+      router.fetch('https://remix.run/'),
+      /Failed to resolve frame: 404 Not Found/,
+    )
     assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /Failed to resolve frame: 404 Not Found/)
   })
 
   it('renders frame bodies from context.render() in place without a leaked doctype', async () => {
@@ -468,12 +561,12 @@ describe('render', () => {
     assert.match(html, /\/public\/widget\.js/)
     assert.match(html, /https:\/\/cdn\.example\/widget\.js/)
 
-    let missingExportResponse = await router.fetch('https://remix.run/missing-export')
     await assert.rejects(
-      missingExportResponse.text(),
+      router.fetch('https://remix.run/missing-export'),
       /entry ID \(e\.g\., import\.meta\.url \+ "#ExportName"\)/,
     )
     assert.equal(errors.length, 1)
+    assert.match(String(errors[0]), /import\.meta\.url \+ "#ExportName"/)
   })
 
   it('uses the UI renderer client entry rules when no asset server is configured', async () => {
@@ -502,73 +595,150 @@ describe('render', () => {
     assert.match(html, /\/assets\/public\.js/)
     assert.match(html, /"exportName":"PublicEntry"/)
 
-    let missingPublicExportResponse = await router.fetch('https://remix.run/missing-public-export')
     await assert.rejects(
-      missingPublicExportResponse.text(),
+      router.fetch('https://remix.run/missing-public-export'),
       /entry ID \(e\.g\., "\/js\/module\.js#ExportName"\)/,
     )
     assert.doesNotMatch(String(errors[0]), /import\.meta\.url/)
 
-    let sourceResponse = await router.fetch('https://remix.run/source')
     await assert.rejects(
-      sourceResponse.text(),
+      router.fetch('https://remix.run/source'),
       /file: source entry ID without an asset server.*render\(\{ assets \}\)/,
     )
     assert.doesNotMatch(String(errors[1]), /Users\/alice/)
   })
 
-  it('emits generated styles and reports rendering errors', async () => {
+  it('rejects GET, HEAD, and rebuilt responses when shell rendering fails', async () => {
     let errors: unknown[] = []
     let middleware = render({ onError: (error) => errors.push(error) })
     let router = createRouter({ middleware: [middleware] as const })
     let renderError = new Error('Broken component')
 
     function Broken() {
-      throw renderError
+      return () => {
+        throw renderError
+      }
     }
 
-    router.get('/styles', (context) =>
+    let rebuildResponse: Middleware = async (_context, next) => {
+      let response = await next()
+      return new Response(response.body, response)
+    }
+
+    router.get('/', (context) => context.render(createElement('main', {}, createElement(Broken))))
+    router.get('/rebuilt', {
+      middleware: [rebuildResponse],
+      handler: (context) => context.render(createElement('main', {}, createElement(Broken))),
+    })
+
+    await assert.rejects(router.fetch('https://remix.run/'), renderError)
+    await assert.rejects(router.fetch('https://remix.run/', { method: 'HEAD' }), renderError)
+    await assert.rejects(router.fetch('https://remix.run/rebuilt'), renderError)
+    assert.deepEqual(errors, [renderError, renderError, renderError])
+  })
+
+  it('reports shell errors without rejecting when inner middleware replaces the body', async () => {
+    let errors: unknown[] = []
+    let reported = Promise.withResolvers<void>()
+    let middleware = render({
+      onError(error) {
+        errors.push(error)
+        reported.resolve()
+      },
+    })
+    let router = createRouter({ middleware: [middleware] as const })
+    let renderError = new Error('Broken component')
+
+    function Broken() {
+      return () => {
+        throw renderError
+      }
+    }
+
+    let replaceBody: Middleware = async (_context, next) => {
+      let response = await next()
+      await response.body?.cancel()
+      return new Response('Replaced', response)
+    }
+
+    router.get('/', {
+      middleware: [replaceBody],
+      handler: (context) => context.render(createElement(Broken)),
+    })
+
+    let response = await router.fetch('https://remix.run/')
+    await reported.promise
+
+    assert.equal(await response.text(), 'Replaced')
+    assert.deepEqual(errors, [renderError])
+  })
+
+  it('returns the shell before non-blocking frame content resolves', async () => {
+    let router = createRouter({ middleware: [render()] as const })
+    let releaseFrame: (() => void) | undefined
+    let frameReleased = new Promise<void>((resolve) => {
+      releaseFrame = resolve
+    })
+
+    router.get('/', (context) =>
       context.render(
-        createElement(
-          'html',
-          {},
-          createElement('head'),
-          createElement('body', {}, createElement('p', { mix: css({ color: 'red' }) }, 'Styled')),
-        ),
+        createElement(Frame, { src: '/pending', fallback: createElement('p', {}, 'Loading') }),
       ),
     )
-    router.get('/error', (context) => context.render(createElement(Broken)))
+    router.get('/pending', async (context) => {
+      await frameReleased
+      return context.render(createElement('p', {}, 'Loaded'))
+    })
 
-    let styleResponse = await router.fetch('https://remix.run/styles')
-    let styleHtml = await styleResponse.text()
-    assert.match(styleHtml, /<style\b/)
-    assert.match(styleHtml, /color: red/)
+    let response = await router.fetch('https://remix.run/')
+    assert.equal(response.status, 200)
 
-    let errorResponse = await router.fetch('https://remix.run/error')
-    await errorResponse.text().catch(() => '')
+    releaseFrame?.()
+    let html = await response.text()
+    assert.match(html, /<p>Loading<\/p>/)
+    assert.match(html, /Loaded/)
+  })
+
+  it('keeps the shell response when streamed frame content throws', async () => {
+    let errors: unknown[] = []
+    let middleware = render({ onError: (error) => errors.push(error) })
+    let router = createRouter({ middleware: [middleware] as const })
+    let renderError = new Error('Broken frame component')
+
+    function Broken() {
+      return () => {
+        throw renderError
+      }
+    }
+
+    router.get('/', (context) =>
+      context.render(
+        createElement(Frame, { src: '/broken', fallback: createElement('p', {}, 'Loading') }),
+      ),
+    )
+    router.get('/broken', (context) => context.render(createElement(Broken)))
+
+    let response = await router.fetch('https://remix.run/')
+
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /<p>Loading<\/p>/)
     assert.deepEqual(errors, [renderError])
   })
 
   it('cancels internal frame requests with the original request', async () => {
     let middleware = render()
     let router = createRouter({ middleware: [middleware] as const })
-    let frameStartedResolve: (() => void) | undefined
-    let frameStarted = new Promise<void>((resolve) => {
-      frameStartedResolve = resolve
-    })
-    let frameAbortedResolve: (() => void) | undefined
-    let frameAborted = new Promise<void>((resolve) => {
-      frameAbortedResolve = resolve
-    })
+    let frameStarted = Promise.withResolvers<void>()
+    let frameAborted = Promise.withResolvers<unknown>()
 
     router.get('/', (context) => context.render(createElement(Frame, { src: '/slow' })))
     router.get('/slow', ({ request }) => {
-      frameStartedResolve?.()
+      frameStarted.resolve()
       return new Promise<Response>((_resolve, reject) => {
         request.signal.addEventListener(
           'abort',
           () => {
-            frameAbortedResolve?.()
+            frameAborted.resolve(request.signal.reason)
             reject(request.signal.reason)
           },
           { once: true },
@@ -577,14 +747,15 @@ describe('render', () => {
     })
 
     let controller = new AbortController()
-    let response = await router.fetch(
-      new Request('https://remix.run/', { signal: controller.signal }),
-    )
-    let body = response.text().catch(() => '')
+    let reason = new Error('Request cancelled')
+    let body = router
+      .fetch(new Request('https://remix.run/', { signal: controller.signal }))
+      .then((response) => response.text())
+      .catch(() => '')
 
-    await frameStarted
-    controller.abort(new Error('Request cancelled'))
-    await frameAborted
+    await frameStarted.promise
+    controller.abort(reason)
+    assert.equal(await frameAborted.promise, reason)
     await body
   })
 
@@ -618,10 +789,10 @@ describe('render', () => {
     )
 
     let controller = new AbortController()
-    let response = await router.fetch(
-      new Request('https://remix.run/', { signal: controller.signal }),
-    )
-    let body = response.text().catch(() => '')
+    let body = router
+      .fetch(new Request('https://remix.run/', { signal: controller.signal }))
+      .then((response) => response.text())
+      .catch(() => '')
     let reason = new Error('Request cancelled')
 
     await frameStreamStarted
@@ -631,47 +802,40 @@ describe('render', () => {
     await body
   })
 
-  it('reports rendering errors for browser-initiated frame requests', async () => {
+  it('reports rendering errors for browser-initiated frame requests via onError or console.error', async (t) => {
     let errors: unknown[] = []
-    let middleware = render({ onError: (error) => errors.push(error) })
-    let router = createRouter({ middleware: [middleware] as const })
-    let renderError = new Error('Broken frame component')
-
-    function Broken() {
-      throw renderError
-    }
-
-    router.get('/frame', (context) => context.render(createElement(Broken)))
-
-    let response = await router.fetch('https://remix.run/frame', {
-      headers: { 'X-Remix-Frame': 'true', 'X-Remix-Target': 'details' },
-    })
-    await assert.rejects(response.text(), /Broken frame component/)
-
-    assert.deepEqual(errors, [renderError])
-  })
-
-  it('uses default error reporting for browser-initiated frame requests', async (t) => {
     let reportError = t.mock.method(console, 'error', () => {})
-    let router = createRouter({ middleware: [render()] as const })
     let renderError = new Error('Broken frame component')
 
     function Broken() {
       throw renderError
     }
 
-    router.get('/frame', (context) => context.render(createElement(Broken)))
-
-    let response = await router.fetch('https://remix.run/frame', {
-      headers: { 'X-Remix-Frame': 'true' },
+    let customRouter = createRouter({
+      middleware: [render({ onError: (error) => errors.push(error) })] as const,
     })
-    await assert.rejects(response.text(), /Broken frame component/)
+    customRouter.get('/frame', (context) => context.render(createElement(Broken)))
 
+    await assert.rejects(
+      customRouter.fetch('https://remix.run/frame', {
+        headers: { 'X-Remix-Frame': 'true', 'X-Remix-Target': 'details' },
+      }),
+      renderError,
+    )
+    assert.deepEqual(errors, [renderError])
+
+    let defaultRouter = createRouter({ middleware: [render()] as const })
+    defaultRouter.get('/frame', (context) => context.render(createElement(Broken)))
+
+    await assert.rejects(
+      defaultRouter.fetch('https://remix.run/frame', { headers: { 'X-Remix-Frame': 'true' } }),
+      renderError,
+    )
     assert.equal(reportError.mock.calls.length, 1)
     assert.deepEqual(reportError.mock.calls[0].arguments, [renderError])
   })
 
-  it('reports redirected nested errors once for browser-initiated frame requests', async () => {
+  it('reports nested and redirected internal frame render errors once', async () => {
     let errors: unknown[] = []
     let childErrors: unknown[] = []
     let router = createRouter({
@@ -683,38 +847,59 @@ describe('render', () => {
       throw renderError
     }
 
-    router.get('/', (context) => context.render(createElement(Frame, { src: '/redirect' })))
+    router.get('/direct', (context) => context.render(createElement(Frame, { src: '/child' })))
+    router.get('/redirected', (context) =>
+      context.render(createElement(Frame, { src: '/redirect' })),
+    )
     router.get('/redirect', () => Response.redirect('https://remix.run/child'))
     router.get('/child', {
       middleware: [render({ onError: (error) => childErrors.push(error) })],
       handler: (context) => context.render(createElement(Broken)),
     })
 
-    let response = await router.fetch('https://remix.run/', {
-      headers: { 'X-Remix-Frame': 'true' },
-    })
-    await assert.rejects(response.text(), /Broken child component/)
+    await assert.rejects(router.fetch('https://remix.run/direct'), renderError)
+    assert.deepEqual(errors, [renderError])
+    assert.deepEqual(childErrors, [])
 
+    errors.length = 0
+    await assert.rejects(
+      router.fetch('https://remix.run/redirected', { headers: { 'X-Remix-Frame': 'true' } }),
+      renderError,
+    )
     assert.deepEqual(errors, [renderError])
     assert.deepEqual(childErrors, [])
   })
 
-  it('reports nested frame render errors once', async () => {
-    let errors: unknown[] = []
-    let middleware = render({ onError: (error) => errors.push(error) })
-    let router = createRouter({ middleware: [middleware] as const })
-    let renderError = new Error('Broken child component')
+  it('prepends a single DOCTYPE for synchronous and streamed frame responses', async () => {
+    let router = createRouter({ middleware: [render()] as const })
 
-    function Broken() {
-      throw renderError
-    }
+    router.get('/sync', (context) =>
+      context.render(createElement('html', {}, createElement('body', {}, 'Sync'))),
+    )
+    router.get('/streamed', (context) =>
+      context.render(
+        createElement(
+          'html',
+          {},
+          createElement(
+            'body',
+            {},
+            createElement(Frame, { src: '/panel', fallback: createElement('p', {}, 'Loading') }),
+          ),
+        ),
+      ),
+    )
+    router.get('/panel', (context) => context.render(createElement('p', {}, 'Loaded')))
 
-    router.get('/', (context) => context.render(createElement(Frame, { src: '/child' })))
-    router.get('/child', (context) => context.render(createElement(Broken)))
+    let syncHtml = await (await router.fetch('https://remix.run/sync')).text()
+    assert.equal(
+      syncHtml,
+      '<!DOCTYPE html><html><body>Sync</body></html><!-- rmx:flush document -->',
+    )
 
-    let response = await router.fetch('https://remix.run/')
-    await response.text().catch(() => '')
-
-    assert.deepEqual(errors, [renderError])
+    let streamedHtml = await (await router.fetch('https://remix.run/streamed')).text()
+    assert.equal(streamedHtml.startsWith('<!DOCTYPE html><html><body>'), true)
+    assert.equal(streamedHtml.match(/<!doctype html>/gi)?.length, 1)
+    assert.match(streamedHtml, /Loaded/)
   })
 })

@@ -14,83 +14,75 @@ import {
 } from './npm.ts'
 
 describe('parsePackagePath', () => {
-  it('parses simple package name', () => {
-    let result = parsePackagePath('lodash')
-    assert.deepEqual(result, { name: 'lodash', version: 'latest', filePath: '' })
+  it('parses unscoped package names, versions, and file paths', () => {
+    assert.deepEqual(parsePackagePath('lodash'), {
+      name: 'lodash',
+      version: 'latest',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('lodash@4.17.21'), {
+      name: 'lodash',
+      version: '4.17.21',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('react@18'), { name: 'react', version: '18', filePath: '' })
+    assert.deepEqual(parsePackagePath('lodash/package.json'), {
+      name: 'lodash',
+      version: 'latest',
+      filePath: 'package.json',
+    })
+    assert.deepEqual(parsePackagePath('lodash@4/lib/utils.js'), {
+      name: 'lodash',
+      version: '4',
+      filePath: 'lib/utils.js',
+    })
   })
 
-  it('parses package name with version', () => {
-    let result = parsePackagePath('lodash@4.17.21')
-    assert.deepEqual(result, { name: 'lodash', version: '4.17.21', filePath: '' })
-  })
-
-  it('parses package name with partial version', () => {
-    let result = parsePackagePath('react@18')
-    assert.deepEqual(result, { name: 'react', version: '18', filePath: '' })
-  })
-
-  it('parses package with file path', () => {
-    let result = parsePackagePath('lodash/package.json')
-    assert.deepEqual(result, { name: 'lodash', version: 'latest', filePath: 'package.json' })
-  })
-
-  it('parses package with version and file path', () => {
-    let result = parsePackagePath('lodash@4.17.21/package.json')
-    assert.deepEqual(result, { name: 'lodash', version: '4.17.21', filePath: 'package.json' })
-  })
-
-  it('parses package with nested file path', () => {
-    let result = parsePackagePath('lodash@4/lib/utils.js')
-    assert.deepEqual(result, { name: 'lodash', version: '4', filePath: 'lib/utils.js' })
-  })
-
-  it('parses scoped package name', () => {
-    let result = parsePackagePath('@remix-run/cookie')
-    assert.deepEqual(result, { name: '@remix-run/cookie', version: 'latest', filePath: '' })
-  })
-
-  it('parses scoped package with version', () => {
-    let result = parsePackagePath('@remix-run/cookie@1.0.0')
-    assert.deepEqual(result, { name: '@remix-run/cookie', version: '1.0.0', filePath: '' })
-  })
-
-  it('parses scoped package with file path', () => {
-    let result = parsePackagePath('@remix-run/cookie/src/index.ts')
-    assert.deepEqual(result, {
+  it('parses scoped packages with versions and file paths', () => {
+    assert.deepEqual(parsePackagePath('@remix-run/cookie'), {
+      name: '@remix-run/cookie',
+      version: 'latest',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('@remix-run/cookie@1.0.0'), {
+      name: '@remix-run/cookie',
+      version: '1.0.0',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('@remix-run/cookie/src/index.ts'), {
       name: '@remix-run/cookie',
       version: 'latest',
       filePath: 'src/index.ts',
     })
-  })
-
-  it('parses scoped package with version and file path', () => {
-    let result = parsePackagePath('@remix-run/cookie@1.0.0/src/lib/cookie.ts')
-    assert.deepEqual(result, {
+    assert.deepEqual(parsePackagePath('@remix-run/cookie@1.0.0/src/lib/cookie.ts'), {
       name: '@remix-run/cookie',
       version: '1.0.0',
       filePath: 'src/lib/cookie.ts',
     })
   })
 
-  it('throws for invalid scoped package path', () => {
-    assert.throws(() => parsePackagePath('@remix-run'), {
-      name: 'InvalidPathError',
+  it('parses encoded and unencoded semver ranges', () => {
+    assert.deepEqual(parsePackagePath('react@%5E18.2'), {
+      name: 'react',
+      version: '^18.2',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('lodash@%7E4.17'), {
+      name: 'lodash',
+      version: '~4.17',
+      filePath: '',
+    })
+    assert.deepEqual(parsePackagePath('react@^18.2'), {
+      name: 'react',
+      version: '^18.2',
+      filePath: '',
     })
   })
 
-  it('parses URL-encoded caret semver range', () => {
-    let result = parsePackagePath('react@%5E18.2')
-    assert.deepEqual(result, { name: 'react', version: '^18.2', filePath: '' })
-  })
-
-  it('parses URL-encoded tilde semver range', () => {
-    let result = parsePackagePath('lodash@%7E4.17')
-    assert.deepEqual(result, { name: 'lodash', version: '~4.17', filePath: '' })
-  })
-
-  it('parses unencoded semver range', () => {
-    let result = parsePackagePath('react@^18.2')
-    assert.deepEqual(result, { name: 'react', version: '^18.2', filePath: '' })
+  it('throws InvalidPathError for incomplete scoped package paths', () => {
+    assert.throws(() => parsePackagePath('@remix-run'), {
+      name: 'InvalidPathError',
+    })
   })
 })
 
@@ -136,57 +128,27 @@ describe('resolveVersion', () => {
     },
   }
 
-  it('resolves dist-tag to version', () => {
+  it('resolves dist-tags and exact versions', () => {
     assert.equal(resolveVersion(mockMetadata, 'latest'), '2.0.0')
     assert.equal(resolveVersion(mockMetadata, 'beta'), '3.0.0-beta.1')
     assert.equal(resolveVersion(mockMetadata, 'next'), '2.1.0-alpha.1')
-  })
-
-  it('resolves exact version', () => {
     assert.equal(resolveVersion(mockMetadata, '1.0.0'), '1.0.0')
     assert.equal(resolveVersion(mockMetadata, '2.0.0'), '2.0.0')
   })
 
-  it('resolves partial major version to highest match', () => {
+  it('resolves partial versions and semver ranges to highest matching version', () => {
     assert.equal(resolveVersion(mockMetadata, '1'), '1.1.0')
-  })
-
-  it('resolves partial major.minor version to highest match', () => {
     assert.equal(resolveVersion(mockMetadata, '1.0'), '1.0.1')
-  })
-
-  it('throws for non-existent version', () => {
-    assert.throws(() => resolveVersion(mockMetadata, '5.0.0'), {
-      name: 'VersionNotFoundError',
-    })
-  })
-
-  it('throws for non-existent partial version', () => {
-    assert.throws(() => resolveVersion(mockMetadata, '4'), {
-      name: 'VersionNotFoundError',
-    })
-  })
-
-  it('resolves caret range to highest matching version', () => {
     assert.equal(resolveVersion(mockMetadata, '^1.0.0'), '1.1.0')
-  })
-
-  it('resolves tilde range to highest matching version', () => {
     assert.equal(resolveVersion(mockMetadata, '~1.0.0'), '1.0.1')
-  })
-
-  it('resolves greater-than-or-equal range', () => {
     assert.equal(resolveVersion(mockMetadata, '>=1.0.0'), '2.0.0')
-  })
-
-  it('resolves complex semver range', () => {
     assert.equal(resolveVersion(mockMetadata, '>=1.0.0 <2.0.0'), '1.1.0')
   })
 
-  it('throws for semver range with no matching version', () => {
-    assert.throws(() => resolveVersion(mockMetadata, '^5.0.0'), {
-      name: 'VersionNotFoundError',
-    })
+  it('throws VersionNotFoundError when no version matches', () => {
+    assert.throws(() => resolveVersion(mockMetadata, '5.0.0'), { name: 'VersionNotFoundError' })
+    assert.throws(() => resolveVersion(mockMetadata, '4'), { name: 'VersionNotFoundError' })
+    assert.throws(() => resolveVersion(mockMetadata, '^5.0.0'), { name: 'VersionNotFoundError' })
   })
 })
 
@@ -210,27 +172,15 @@ describe('isFullyResolvedVersion', () => {
     },
   }
 
-  it('returns true for exact version in versions', () => {
+  it('returns true only for exact published versions', () => {
     assert.equal(isFullyResolvedVersion(mockMetadata, '1.0.0'), true)
     assert.equal(isFullyResolvedVersion(mockMetadata, '2.0.0'), true)
-  })
-
-  it('returns false for dist-tag', () => {
     assert.equal(isFullyResolvedVersion(mockMetadata, 'latest'), false)
-  })
-
-  it('returns false for partial version', () => {
     assert.equal(isFullyResolvedVersion(mockMetadata, '1'), false)
     assert.equal(isFullyResolvedVersion(mockMetadata, '1.0'), false)
-  })
-
-  it('returns false for semver range', () => {
     assert.equal(isFullyResolvedVersion(mockMetadata, '^1.0.0'), false)
     assert.equal(isFullyResolvedVersion(mockMetadata, '~1.0.0'), false)
     assert.equal(isFullyResolvedVersion(mockMetadata, '>=1.0.0'), false)
-  })
-
-  it('returns false for non-existent version', () => {
     assert.equal(isFullyResolvedVersion(mockMetadata, '3.0.0'), false)
   })
 })
@@ -249,87 +199,60 @@ describe('getFilesAtPath', () => {
     ['dist/index.d.ts', { name: 'index.d.ts', path: 'dist/index.d.ts', size: 192, type: 'file' }],
   ])
 
-  it('lists root level files and directories', () => {
-    let files = getFilesAtPath(mockFiles, '')
-    assert.equal(files.length, 5)
-    // Directories first, then alphabetically
+  it('lists root and nested directories with directories sorted before files', () => {
     assert.deepEqual(
-      files.map((f) => f.name),
-      ['dist', 'src', 'LICENSE', 'package.json', 'README.md'],
+      getFilesAtPath(mockFiles, '').map((f) => [f.name, f.type]),
+      [
+        ['dist', 'directory'],
+        ['src', 'directory'],
+        ['LICENSE', 'file'],
+        ['package.json', 'file'],
+        ['README.md', 'file'],
+      ],
     )
-  })
-
-  it('lists files in src directory', () => {
-    let files = getFilesAtPath(mockFiles, 'src')
-    assert.equal(files.length, 2)
     assert.deepEqual(
-      files.map((f) => f.name),
+      getFilesAtPath(mockFiles, 'src').map((f) => f.name),
       ['lib', 'index.ts'],
     )
-  })
-
-  it('lists files in nested directory', () => {
-    let files = getFilesAtPath(mockFiles, 'src/lib')
-    assert.equal(files.length, 1)
-    assert.equal(files[0].name, 'utils.ts')
-  })
-
-  it('lists files in dist directory', () => {
-    let files = getFilesAtPath(mockFiles, 'dist')
-    assert.equal(files.length, 2)
     assert.deepEqual(
-      files.map((f) => f.name),
+      getFilesAtPath(mockFiles, 'src/lib').map((f) => f.name),
+      ['utils.ts'],
+    )
+    assert.deepEqual(
+      getFilesAtPath(mockFiles, 'dist').map((f) => f.name),
       ['index.d.ts', 'index.js'],
     )
   })
 
-  it('returns empty for non-existent directory', () => {
-    let files = getFilesAtPath(mockFiles, 'nonexistent')
-    assert.equal(files.length, 0)
-  })
-
-  it('handles trailing slash in path', () => {
-    let files = getFilesAtPath(mockFiles, 'src/')
-    assert.equal(files.length, 2)
-  })
-
-  it('handles leading slash in path', () => {
-    let files = getFilesAtPath(mockFiles, '/src')
-    assert.equal(files.length, 2)
-  })
-
-  it('sorts directories before files', () => {
-    let files = getFilesAtPath(mockFiles, '')
-    let dirCount = files.filter((f) => f.type === 'directory').length
-    assert.equal(dirCount, 2)
-    // First 2 should be directories
-    assert.equal(files[0].type, 'directory')
-    assert.equal(files[1].type, 'directory')
-    // Rest should be files
-    assert.equal(files[2].type, 'file')
+  it('normalizes leading and trailing slashes and returns empty for missing paths', () => {
+    assert.deepEqual(
+      getFilesAtPath(mockFiles, 'src/').map((f) => f.name),
+      ['lib', 'index.ts'],
+    )
+    assert.deepEqual(
+      getFilesAtPath(mockFiles, '/src').map((f) => f.name),
+      ['lib', 'index.ts'],
+    )
+    assert.deepEqual(getFilesAtPath(mockFiles, 'nonexistent'), [])
   })
 })
 
 describe('Error classes', () => {
-  it('PackageNotFoundError has correct properties', () => {
-    let error = new PackageNotFoundError('my-package')
-    assert.equal(error.name, 'PackageNotFoundError')
-    assert.equal(error.packageName, 'my-package')
-    assert.equal(error.message, 'Package not found: my-package')
-  })
+  it('sets name, metadata properties, and message on each error type', () => {
+    let packageError = new PackageNotFoundError('my-package')
+    assert.equal(packageError.name, 'PackageNotFoundError')
+    assert.equal(packageError.packageName, 'my-package')
+    assert.equal(packageError.message, 'Package not found: my-package')
 
-  it('VersionNotFoundError has correct properties', () => {
-    let error = new VersionNotFoundError('my-package', '5.0.0')
-    assert.equal(error.name, 'VersionNotFoundError')
-    assert.equal(error.packageName, 'my-package')
-    assert.equal(error.version, '5.0.0')
-    assert.equal(error.message, 'Version not found: my-package@5.0.0')
-  })
+    let versionError = new VersionNotFoundError('my-package', '5.0.0')
+    assert.equal(versionError.name, 'VersionNotFoundError')
+    assert.equal(versionError.packageName, 'my-package')
+    assert.equal(versionError.version, '5.0.0')
+    assert.equal(versionError.message, 'Version not found: my-package@5.0.0')
 
-  it('InvalidPathError has correct properties', () => {
-    let error = new InvalidPathError('@incomplete')
-    assert.equal(error.name, 'InvalidPathError')
-    assert.equal(error.path, '@incomplete')
-    assert.equal(error.message, 'Invalid package path: @incomplete')
+    let pathError = new InvalidPathError('@incomplete')
+    assert.equal(pathError.name, 'InvalidPathError')
+    assert.equal(pathError.path, '@incomplete')
+    assert.equal(pathError.message, 'Invalid package path: @incomplete')
   })
 })

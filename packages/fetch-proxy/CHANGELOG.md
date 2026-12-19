@@ -2,6 +2,22 @@
 
 This is the changelog for [`fetch-proxy`](https://github.com/remix-run/remix/tree/main/packages/fetch-proxy). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.4
+
+### Patch Changes
+
+- `createFetchProxy()` now removes connection-specific headers from upstream responses, including fields named by `Connection`. It ignores malformed field names in `Connection` on requests and responses. ([#12484](https://github.com/remix-run/remix/pull/12484))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.2`](https://github.com/remix-run/remix/releases/tag/headers@1.1.2)
+
+## v1.0.3
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`headers@1.1.1`](https://github.com/remix-run/remix/releases/tag/headers@1.1.1)
+
 ## v1.0.2
 
 ### Patch Changes

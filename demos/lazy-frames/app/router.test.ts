@@ -2,6 +2,7 @@ import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 
 import { motionArtifact } from './data/exhibits.ts'
+import { latency } from './middleware/demo-latency.ts'
 import { router } from './router.ts'
 import { routes } from './routes.ts'
 import { themeCookieName } from './ui/public/theme.ts'
@@ -25,7 +26,8 @@ describe('lazy frame routes', () => {
     assert.match(await response.text(), /<html[^>]+data-theme="dark"/)
   })
 
-  it('applies the latency cookie to subsequent requests', async () => {
+  it('applies the latency cookie to subsequent requests', async (t) => {
+    t.mock.method(latency, 'wait', async () => {})
     let toggleResponse = await router.fetch(
       new Request(`http://localhost${routes.latency.href()}`, {
         method: 'POST',
@@ -34,9 +36,11 @@ describe('lazy frame routes', () => {
     )
     let setCookie = toggleResponse.headers.get('Set-Cookie')
 
+    assert.equal(toggleResponse.status, 303)
+    assert.equal(toggleResponse.headers.get('Location'), routes.home.href())
     assert.ok(setCookie)
 
-    let headers = { Cookie: setCookie.slice(0, setCookie.indexOf(';')) }
+    let headers = { Cookie: setCookie.split(';', 1)[0] }
     let homeResponse = await router.fetch(
       new Request(`http://localhost${routes.home.href()}`, { headers }),
     )
@@ -46,8 +50,8 @@ describe('lazy frame routes', () => {
       }),
     )
 
-    assert.equal(homeResponse.headers.get('Server-Timing'), 'demo-latency;dur=20')
-    assert.equal(frameResponse.headers.get('Server-Timing'), 'demo-latency;dur=20')
+    assert.equal(homeResponse.headers.get('Server-Timing'), 'demo-latency;dur=520')
+    assert.equal(frameResponse.headers.get('Server-Timing'), 'demo-latency;dur=520')
   })
 
   it('serves each Frame response type as HTML', async () => {
