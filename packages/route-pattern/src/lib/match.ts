@@ -1,6 +1,6 @@
 import type { RoutePattern } from './route-pattern.ts'
 
-import { Trie } from './match/trie.ts'
+import { searchTrieAll, Trie } from './match/trie.ts'
 import type { Match } from './match/types.ts'
 import type { MatcherLimits } from './match/limits.ts'
 
@@ -39,12 +39,12 @@ export function createMatcher<source extends string>(
   pattern: source | RoutePattern<source>,
   options?: MatcherOptions,
 ): Matcher<source> {
-  let matcher = createMultiMatcher<undefined>(options)
-  matcher.add(pattern, undefined)
+  let trie = new Trie<undefined>(options)
+  trie.insert(pattern, undefined)
 
   return {
     match: (url, matchOptions) =>
-      matcher.match(url, matchOptions) as Match<source, undefined> | null,
+      trie.matchBest(resolveURL(url, matchOptions)) as Match<source, undefined> | null,
   }
 }
 
@@ -91,7 +91,7 @@ class TrieMatcher<data = unknown> implements MultiMatcher<data> {
   }
 
   matchAll(url: string | URL, options?: MatchOptions): Array<Match<string, data>> {
-    return this.#trie.searchAll(resolveURL(url, options))
+    return searchTrieAll(this.#trie, resolveURL(url, options))
   }
 }
 
