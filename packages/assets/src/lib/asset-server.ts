@@ -15,7 +15,7 @@ import type {
   ResolvedAssetServerFilesOptions,
 } from './files/config.ts'
 import { getFingerprintRequestCacheControl, parseFingerprintSuffix } from './fingerprint.ts'
-import { createHmrClientSource } from './hmr.ts'
+import { createHmrClientSource, formatAssetErrorPayload } from './hmr.ts'
 import type { HmrPayload } from './hmr.ts'
 import { getInjectedPackageMountConfigs } from './injected-packages.ts'
 import type { ModuleLoader } from './loaders.ts'
@@ -102,6 +102,11 @@ export interface BrowserHmrOptions {
    * The module and its dependencies must be allowed and reachable through configured mounts.
    */
   moduleImporter?: string
+  /**
+   * Displays a dismissible error overlay in the browser when a server crash, client
+   * compilation error, or HMR update error occurs. (`true`)
+   */
+  errorOverlay?: boolean
 }
 
 /**
@@ -361,6 +366,7 @@ type ResolvedAssetServerOptions<transforms extends AssetRequestTransformMap> = {
   files: ResolvedAssetServerFilesOptions
   fingerprintAssets: boolean
   hmr: BrowserHmrChannelFactory | null
+  hmrErrorOverlay: boolean
   hmrModuleImporter: string | null
   minify: boolean
   loaders: readonly ModuleLoader[]
@@ -616,6 +622,37 @@ export function createAssetServer<const transforms extends AssetRequestTransform
 
       let styleUpdates = await styleCompiler.classifyHmrFileEvent(normalizedFilePath, event.event)
       for (let styleUpdate of styleUpdates) {
+        if (resolvedOptions.hmrErrorOverlay && event.event === 'change') {
+          let styleCheckPath =
+            resolvedOptions.routes.resolveUrlPathname(styleUpdate.path) ?? styleUpdate.filePath
+          try {
+            await styleCompiler.getStyle(styleCheckPath, {
+              ifNoneMatch: null,
+              isSourceMapRequest: false,
+              requestedFingerprint: null,
+            })
+          } catch (error) {
+            if (!isAssetServerCompilationError(error)) throw error
+            if (error.code !== 'FILE_NOT_FOUND' && error.code !== 'FILE_NOT_ALLOWED') {
+              browserHmrEvents.push(
+                createBrowserHmrEvent(
+                  {
+                    error: formatAssetErrorPayload(
+                      error,
+                      resolvedOptions.rootDir,
+                      styleUpdate.filePath,
+                    ),
+                    path: styleUpdate.path,
+                    type: 'browser:error',
+                  },
+                  [styleUpdate.filePath],
+                  hmrDataKey,
+                ),
+              )
+              continue
+            }
+          }
+        }
         browserHmrEvents.push(
           createBrowserHmrEvent(
             {
@@ -641,21 +678,65 @@ export function createAssetServer<const transforms extends AssetRequestTransform
 
     async function createScriptHmrPayloadWithImportMaps(
       updates: ScriptHmrUpdate[],
-    ): Promise<Extract<HmrPayload, { type: 'browser:reload' | 'browser:update' }> | null> {
+    ): Promise<Extract<
+      HmrPayload,
+      { type: 'browser:error' | 'browser:reload' | 'browser:update' }
+    > | null> {
       let payload = createScriptHmrPayload(updates)
-      if (!payload || payload.type === 'browser:reload') return payload
+      if (!payload) return null
+
+      if (resolvedOptions.hmrErrorOverlay) {
+        let failedUpdate = updates.find((update) => update.error !== undefined)
+        if (failedUpdate) {
+          return {
+            ...(failedUpdate.accepted
+              ? { acceptedPath: failedUpdate.acceptedUrlPathname }
+              : undefined),
+            error: formatAssetErrorPayload(
+              failedUpdate.error,
+              resolvedOptions.rootDir,
+              failedUpdate.filePath,
+            ),
+            path: failedUpdate.path,
+            type: 'browser:error',
+          }
+        }
+      }
+
+      if (payload.type === 'browser:reload') return payload
 
       let acceptedUpdates = updates.filter((update) => update.accepted)
+      let compilationError:
+        | { acceptedPath: string; error: unknown; filePath: string; path: string }
+        | undefined
       let importMaps = await Promise.all(
         acceptedUpdates.map(async (update) => {
           try {
             return await scriptCompiler.getImportMap(update.acceptedFilePath)
           } catch (error) {
             if (!isAssetServerCompilationError(error)) throw error
+            compilationError ??= {
+              acceptedPath: update.acceptedUrlPathname,
+              error,
+              filePath: update.filePath,
+              path: update.path,
+            }
             return undefined
           }
         }),
       )
+      if (resolvedOptions.hmrErrorOverlay && compilationError !== undefined) {
+        return {
+          acceptedPath: compilationError.acceptedPath,
+          error: formatAssetErrorPayload(
+            compilationError.error,
+            resolvedOptions.rootDir,
+            compilationError.filePath,
+          ),
+          path: compilationError.path,
+          type: 'browser:error',
+        }
+      }
       return {
         ...payload,
         updates: payload.updates.map((update, index) => ({
@@ -697,6 +778,7 @@ export function createAssetServer<const transforms extends AssetRequestTransform
           browserHmrChannel.url,
           hmrDataKey,
           resolvedOptions.hmrModuleImporter,
+          resolvedOptions.hmrErrorOverlay,
           request.method,
           scriptCompiler,
         )
@@ -1084,6 +1166,7 @@ async function createHmrClientResponse(
   eventPathname: string,
   dataKey: string,
   moduleImporter: string | null,
+  errorOverlay: boolean,
   method: string,
   scriptCompiler: ReturnType<typeof createScriptCompiler>,
 ): Promise<Response> {
@@ -1093,7 +1176,12 @@ async function createHmrClientResponse(
   return new Response(
     method === 'HEAD'
       ? null
-      : createHmrClientSource({ dataKey, eventPathname, moduleImporter: moduleImporterHref }),
+      : createHmrClientSource({
+          dataKey,
+          errorOverlay,
+          eventPathname,
+          moduleImporter: moduleImporterHref,
+        }),
     {
       headers: {
         'Cache-Control': 'no-cache',
@@ -1104,7 +1192,7 @@ async function createHmrClientResponse(
 }
 
 function createBrowserHmrEvent(
-  payload: Extract<HmrPayload, { type: 'browser:reload' | 'browser:update' }>,
+  payload: Extract<HmrPayload, { type: 'browser:error' | 'browser:reload' | 'browser:update' }>,
   files: readonly string[],
   dataKey: string,
 ): BrowserHmrEvent {
@@ -1112,6 +1200,49 @@ function createBrowserHmrEvent(
     return {
       ...(files.length === 0 ? {} : { files: [...files] }),
       type: 'reload',
+    }
+  }
+
+  if (payload.type === 'browser:error') {
+    let serializedError: Record<string, BrowserHmrData> = {
+      message: payload.error.message,
+    }
+    if (payload.error.name !== undefined) serializedError.name = payload.error.name
+    if (payload.error.loc !== undefined) {
+      serializedError.loc = {
+        file: payload.error.loc.file,
+        ...(payload.error.loc.line !== undefined ? { line: payload.error.loc.line } : undefined),
+        ...(payload.error.loc.column !== undefined
+          ? { column: payload.error.loc.column }
+          : undefined),
+      }
+    }
+    if (payload.error.frame !== undefined) {
+      serializedError.frame = {
+        line: payload.error.frame.line,
+        ...(payload.error.frame.column !== undefined
+          ? { column: payload.error.frame.column }
+          : undefined),
+        lines: payload.error.frame.lines.map((line) => ({
+          number: line.number,
+          text: line.text,
+        })),
+      }
+    }
+    if (payload.error.stack !== undefined) serializedError.stack = payload.error.stack
+    return {
+      data: {
+        [dataKey]: {
+          ...(payload.acceptedPath !== undefined
+            ? { acceptedPath: payload.acceptedPath }
+            : undefined),
+          error: serializedError,
+          ...(payload.path !== undefined ? { path: payload.path } : undefined),
+          type: 'browser:error',
+        },
+      },
+      ...(files.length === 0 ? {} : { files: [...files] }),
+      type: 'update',
     }
   }
 
@@ -1231,6 +1362,7 @@ function resolveAssetServerOptions<transforms extends AssetRequestTransformMap>(
     files: normalizeFilesOptions(options.files),
     fingerprintAssets,
     hmr: hmr.channel,
+    hmrErrorOverlay: hmr.errorOverlay,
     hmrModuleImporter: hmr.moduleImporter,
     minify: options.minify ?? false,
     mounts,
@@ -1255,10 +1387,13 @@ function resolveAssetServerOptions<transforms extends AssetRequestTransformMap>(
 
 function normalizeHmrOptions(options: AssetServerOptions['hmr']): {
   channel: BrowserHmrChannelFactory | null
+  errorOverlay: boolean
   moduleImporter: string | null
 } {
-  if (options === undefined) return { channel: null, moduleImporter: null }
-  if (typeof options === 'function') return { channel: options, moduleImporter: null }
+  if (options === undefined) return { channel: null, errorOverlay: false, moduleImporter: null }
+  if (typeof options === 'function') {
+    return { channel: options, errorOverlay: true, moduleImporter: null }
+  }
   if (!options || typeof options !== 'object' || typeof options.channel !== 'function') {
     throw new TypeError('hmr must be a function or an object with a channel function')
   }
@@ -1268,7 +1403,14 @@ function normalizeHmrOptions(options: AssetServerOptions['hmr']): {
   ) {
     throw new TypeError('hmr.moduleImporter must be a non-empty string')
   }
-  return { channel: options.channel, moduleImporter: options.moduleImporter ?? null }
+  if (options.errorOverlay !== undefined && typeof options.errorOverlay !== 'boolean') {
+    throw new TypeError('hmr.errorOverlay must be a boolean')
+  }
+  return {
+    channel: options.channel,
+    errorOverlay: options.errorOverlay ?? true,
+    moduleImporter: options.moduleImporter ?? null,
+  }
 }
 
 function createBrowserHmrChannel(

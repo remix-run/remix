@@ -426,7 +426,11 @@ async function analyzeModuleSource(
   },
 ) {
   let maskedSourceText = maskAuthoredInjectedPackageImports(sourceText, resolvedPath)
-  let transformResult: { code: string; errors?: Array<{ message?: string }>; map?: unknown }
+  let transformResult: {
+    code: string
+    errors?: Array<{ codeframe?: string | null; message?: string }>
+    map?: unknown
+  }
   try {
     transformResult = await oxcTransform(
       resolvedPath,
@@ -766,15 +770,23 @@ function getStringOption(
 }
 
 function assertNoCompilerErrors(
-  errors: Array<{ message?: string }> | undefined,
+  errors: Array<{ codeframe?: string | null; message?: string }> | undefined,
   resolvedPath: string,
   operation: 'transform' | 'minify',
 ) {
   if (!errors || errors.length === 0) return
 
+  let first = errors[0]
+  let detail = first.message ?? 'Unknown error'
+  let cause = new SyntaxError(detail)
+  if (typeof first.codeframe === 'string') {
+    cause.stack = `${first.codeframe.trimEnd()}\n\nSyntaxError: ${detail}`
+  }
+
   throw createAssetServerCompilationError(
-    `Failed to ${operation} script ${resolvedPath}. ${errors[0].message ?? 'Unknown error'}`,
+    `Failed to ${operation} script ${resolvedPath}. ${detail}`,
     {
+      cause,
       code: 'TRANSFORM_FAILED',
     },
   )

@@ -852,6 +852,8 @@ let assetServer = createAssetServer({
 })
 ```
 
+When `hmr` is enabled, a dismissible error overlay is shown in the browser when a client script or stylesheet fails to compile, an HMR update throws at runtime, or the dev server crashes. The overlay displays the error message, source code frame, and stack trace without discarding page state, and dismisses automatically once the error is fixed. Pass `errorOverlay: false` in `hmr` to disable it.
+
 ### `import.meta.hot`
 
 The `import.meta.hot` API provided by `assets` is a small runtime contract for modules that can handle updates without reloading the page. It is primarily intended for browser modules compiled by `assets`, but it can also be used directly.

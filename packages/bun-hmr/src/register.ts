@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url'
+import { inspect } from 'node:util'
 import { plugin, resolveSync } from 'bun'
 import { createBunModuleLoader } from './lib/bun-loader.ts'
 import { loadTransforms, transformSource } from './lib/transforms.ts'
@@ -40,6 +41,7 @@ const runtime = installBunHmrRuntime({
   importModule: (url) => loader.importModule(url),
 })
 let updateQueue = Promise.resolve()
+let reportedFatalError = false
 
 process.on('message', (message: unknown) => {
   if (isBrowserEvents(message)) {
@@ -76,7 +78,21 @@ process.channel?.unref()
 
 process.once('SIGINT', () => dispose('SIGINT'))
 process.once('SIGTERM', () => dispose('SIGTERM'))
-await loader.importModule(pathToFileURL(entry).href)
+process.on('uncaughtExceptionMonitor', (error: unknown) => {
+  if (process.listenerCount('uncaughtException') > 0) return
+  reportFatalError(error)
+})
+process.on('unhandledRejection', (reason: unknown) => {
+  if (process.listenerCount('unhandledRejection') > 1) return
+  console.error(reason)
+  reportFatalError(reason, () => process.exit(1))
+})
+try {
+  await loader.importModule(pathToFileURL(entry).href)
+} catch (error) {
+  reportFatalError(error)
+  throw error
+}
 
 async function dispose(signal: NodeJS.Signals): Promise<void> {
   // Check synchronously before `process.once` listeners registered by the app run and remove
@@ -102,6 +118,147 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false
   }
+}
+
+interface SerializedFatalError {
+  cause?: SerializedFatalError
+  message: string
+  name: string
+  stack?: string
+}
+
+function reportFatalError(error: unknown, onSent?: () => void): void {
+  if (reportedFatalError || !process.connected || !process.send) {
+    onSent?.()
+    return
+  }
+  reportedFatalError = true
+
+  let payload = {
+    type: 'bun-hmr:child:fatal-error',
+    error: serializeFatalError(error),
+  }
+  if (onSent) {
+    process.send(payload, undefined, undefined, () => onSent())
+  } else {
+    process.send(payload)
+  }
+}
+
+function serializeFatalError(
+  error: unknown,
+  depth = 0,
+  seen = new WeakSet<object>(),
+): SerializedFatalError {
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    let formatted = error.errors.map(formatBuildMessage).filter((item) => item !== undefined)
+    if (formatted.length > 0) {
+      return {
+        name: 'SyntaxError',
+        message: error.message,
+        stack: formatted.join('\n\n'),
+      }
+    }
+  }
+
+  let buildMessage = formatBuildMessage(error)
+  if (buildMessage !== undefined) {
+    let message =
+      typeof error === 'object' &&
+      error !== null &&
+      'message' in error &&
+      typeof error.message === 'string'
+        ? error.message
+        : buildMessage
+    return {
+      name: 'SyntaxError',
+      message,
+      stack: buildMessage,
+    }
+  }
+
+  if (error instanceof Error) {
+    seen.add(error)
+    let serializedCause: SerializedFatalError | undefined
+    if (error.cause !== undefined && depth < 4) {
+      if (typeof error.cause !== 'object' || error.cause === null || !seen.has(error.cause)) {
+        serializedCause = serializeFatalError(error.cause, depth + 1, seen)
+      }
+    }
+    return {
+      name: error.name || 'Error',
+      message: error.message,
+      ...(typeof error.stack === 'string' ? { stack: error.stack } : undefined),
+      ...(serializedCause ? { cause: serializedCause } : undefined),
+    }
+  }
+
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
+    let name =
+      'name' in error && typeof error.name === 'string' && error.name ? error.name : 'Error'
+    let stack = 'stack' in error && typeof error.stack === 'string' ? error.stack : undefined
+    return {
+      name,
+      message: error.message,
+      ...(stack ? { stack } : undefined),
+    }
+  }
+
+  let message: string
+  if (typeof error === 'string') {
+    message = error
+  } else {
+    try {
+      message = inspect(error, { depth: 2, maxStringLength: 1000 })
+    } catch {
+      message = 'Unknown error'
+    }
+  }
+
+  return {
+    name: 'Error',
+    message,
+  }
+}
+
+function formatBuildMessage(error: unknown): string | undefined {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('message' in error) ||
+    typeof error.message !== 'string' ||
+    !('position' in error) ||
+    typeof error.position !== 'object' ||
+    error.position === null
+  ) {
+    return undefined
+  }
+
+  let position = error.position as {
+    column?: unknown
+    file?: unknown
+    line?: unknown
+    lineText?: unknown
+  }
+  let location =
+    typeof position.file === 'string'
+      ? `${position.file}${typeof position.line === 'number' ? `:${position.line}${typeof position.column === 'number' ? `:${position.column}` : ''}` : ''}`
+      : undefined
+  let lines: string[] = [`SyntaxError: ${error.message}`]
+  if (location) lines.push(`  at ${location}`)
+  if (typeof position.lineText === 'string') {
+    let linePrefix = typeof position.line === 'number' ? `${position.line} | ` : '  | '
+    lines.push(`${linePrefix}${position.lineText}`)
+    if (typeof position.column === 'number' && position.column > 0) {
+      lines.push(`${' '.repeat(linePrefix.length + position.column - 1)}^`)
+    }
+  }
+  return lines.join('\n')
 }
 
 function isUpdate(value: unknown): value is BunHmrUpdate {

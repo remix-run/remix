@@ -118,7 +118,13 @@ export function createBunModuleLoader(options: { entry: string; transform?: HmrT
     let source = (result?.code ?? original).replace(/^#![^\n]*/, '')
     let transformMap = result?.map ?? extractInlineSourceMap(source)
     let parsed = parseSync(file, source, { sourceType: 'module' })
-    if (parsed.errors.length > 0) throw new SyntaxError(`${file}: ${parsed.errors[0].message}`)
+    if (parsed.errors.length > 0) {
+      let syntaxError = new SyntaxError(`${file}: ${parsed.errors[0].message}`)
+      if (parsed.errors[0].codeframe) {
+        syntaxError.stack = `${parsed.errors[0].codeframe.trimEnd()}\n\nSyntaxError: ${parsed.errors[0].message}`
+      }
+      throw syntaxError
+    }
     let analysis = analyzeBunHmrSource(file, source, { language: 'tsx' })
     let url = pathToFileURL(file).href
     process.send?.({

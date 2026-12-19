@@ -95,7 +95,7 @@ export const Counter = (handle: Handle) => {
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello arrow')
   })
 
-  it('keeps working children mountable after a throwing edit and recovers after reload', async (t) => {
+  it('keeps working children mountable after a throwing edit and recovers in place', async (t) => {
     let fixture = await createHmrFixture()
     t.after(fixture.close)
     let source = `import { on } from '@remix-run/component'
@@ -131,17 +131,22 @@ export function Counter(handle) {
       `${source.replace('working', 'rejected')}\nthrow new Error('rejected edit')`,
     )
     await failed
+    await page.waitForSelector('remix-hmr-error-overlay[data-remix-hmr-overlay="browser"]')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('remix-hmr-error-overlay'))
     // This callback and its Child reference were captured by the original setup.
     await page.getByRole('button', { name: 'Toggle child' }).click()
     await waitForText(page, 'output', 'working')
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'retained')
 
-    // The assets host drops its accept handler after an evaluation failure and reloads on recovery.
-    let recovered = waitForNavigation(page)
+    let accepted = waitForConsoleMessage(
+      page,
+      '[remix] HMR accepted update /assets/app/Counter.tsx',
+    )
     await write(fixture.rootDir, 'app/Counter.tsx', source.replace('working', 'recovered'))
-    await recovered
-    await page.getByRole('button', { name: 'Toggle child' }).click()
+    await accepted
     await waitForText(page, 'output', 'recovered')
+    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'retained')
   })
 
   it('updates a component when an optimized barrel import is retargeted', async (t) => {
