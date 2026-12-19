@@ -1,5 +1,7 @@
+import * as vm from 'node:vm'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
+import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { minLength } from './checks.ts'
 import { number, object, parse, parseSafe, string, ValidationError } from './schema.ts'
@@ -44,6 +46,45 @@ describe('parse', () => {
       },
     )
   })
+
+  it('throws a TypeError for async schemas', () => {
+    let schema: StandardSchemaV1<unknown, string> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: async (value) => ({ value: String(value) }),
+      },
+    }
+
+    assert.throws(
+      () => parse(schema, 'a'),
+      new TypeError('parse() and parseSafe() do not support async schemas'),
+    )
+  })
+
+  it('does not leave an unhandled rejection when an async schema rejects', async () => {
+    let schema: StandardSchemaV1<unknown, string> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: async () => {
+          throw new Error('Validation service unavailable')
+        },
+      },
+    }
+    let unhandled: unknown[] = []
+    let onUnhandledRejection = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandledRejection)
+
+    try {
+      assert.throws(() => parse(schema, 'a'), TypeError)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+    }
+
+    assert.deepEqual(unhandled, [])
+  })
 })
 
 describe('parseSafe', () => {
@@ -64,6 +105,36 @@ describe('parseSafe', () => {
       { message: 'Expected string', path: ['name'] },
       { message: 'Expected number', path: ['age'] },
     ])
+  })
+
+  it('throws a TypeError for async schemas', () => {
+    let schema: StandardSchemaV1<unknown, string> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: async () => ({ issues: [{ message: 'Invalid' }] }),
+      },
+    }
+
+    assert.throws(
+      () => parseSafe(schema, 'a'),
+      new TypeError('parse() and parseSafe() do not support async schemas'),
+    )
+  })
+
+  it('throws a TypeError for promises from another realm', () => {
+    let schema: StandardSchemaV1<unknown, string> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: () => vm.runInNewContext('Promise.resolve({ value: "a" })'),
+      },
+    }
+
+    assert.throws(
+      () => parseSafe(schema, 'a'),
+      new TypeError('parse() and parseSafe() do not support async schemas'),
+    )
   })
 
   it('supports abortEarly option', () => {
