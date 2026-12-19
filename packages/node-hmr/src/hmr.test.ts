@@ -1674,7 +1674,181 @@ describe('node-hmr', () => {
       await closed
     }
   })
+
+  it('preserves browser HMR session data across child process restarts', async () => {
+    let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
+    let stateLogFileName = 'state-log.jsonl'
+    let makeServerSource = (step: string) =>
+      [
+        `import * as fs from 'node:fs/promises'`,
+        `import * as path from 'node:path'`,
+        `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+        `let channel = await createBrowserHmrChannel()`,
+        `let key = 'remix/assets@1:/assets'`,
+        `let previous = channel.sessionData?.get(key)`,
+        `await fs.appendFile(path.join(import.meta.dirname, ${JSON.stringify(stateLogFileName)}), JSON.stringify({ pid: process.pid, previous: previous ?? null, step: ${JSON.stringify(step)} }) + '\\n')`,
+        ...(step === 'write'
+          ? [
+              `channel.sessionData?.set(key, { styles: ['/app/styles.css'], scripts: ['/app/entry.ts'] })`,
+            ]
+          : step === 'clear'
+            ? [`channel.sessionData?.delete(key)`]
+            : []),
+        `emitServerReady()`,
+        `let keepAlive = setInterval(() => {}, 10_000)`,
+        `process.once('SIGTERM', () => {`,
+        `  channel.close()`,
+        `  clearInterval(keepAlive)`,
+        `  process.exit(0)`,
+        `})`,
+        ``,
+      ].join('\n')
+
+    await using fixture = await createFixture({
+      'server.ts': makeServerSource('write'),
+    })
+    let stateLogPath = path.join(fixture.path, stateLogFileName)
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+    })
+    let closed = supervisor.start()
+    assert.ok(supervisor.fetch)
+    let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
+    assert.ok(response)
+    let events = createSseDataEventReader(response)
+
+    async function readLog(): Promise<Array<{ pid: number; previous: unknown; step: string }>> {
+      let text = await fs.readFile(stateLogPath, 'utf-8')
+      return text
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    }
+
+    try {
+      await supervisor.ready()
+
+      await writeFileAtomically(fixture.entryPath, makeServerSource('clear'))
+      assert.deepEqual(await events.read('after write'), { type: 'server:update' })
+      await supervisor.ready()
+
+      await writeFileAtomically(fixture.entryPath, makeServerSource('verify-cleared'))
+      assert.deepEqual(await events.read('after clear'), { type: 'server:update' })
+      await supervisor.ready()
+
+      let entries = await readLog()
+      assert.equal(entries.length, 3)
+      assert.equal(entries[0].previous, null)
+      assert.deepEqual(entries[1].previous, {
+        scripts: ['/app/entry.ts'],
+        styles: ['/app/styles.css'],
+      })
+      assert.equal(entries[2].previous, null)
+      assert.notEqual(entries[0].pid, entries[1].pid)
+      assert.notEqual(entries[1].pid, entries[2].pid)
+    } finally {
+      await events.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('keeps subdirectory browser files watched across restarts when emitServerReady runs before createBrowserHmrChannel resolves', async () => {
+    let nodeHmrRuntimeUrl = pathToFileURL(path.join(packageRoot, 'src/runtime.node-hmr.ts')).href
+    let makeServerSource = (version: number) =>
+      [
+        `import * as path from 'node:path'`,
+        `import { createBrowserHmrChannel, emitServerReady } from ${JSON.stringify(nodeHmrRuntimeUrl)}`,
+        `let themeFile = path.join(import.meta.dirname, 'sub', 'theme.css')`,
+        `let key = 'test/watch@1'`,
+        `let channelPromise = createBrowserHmrChannel()`,
+        `channelPromise.then((channel) => {`,
+        `  let restored = channel.sessionData?.get(key)`,
+        `  let files = Array.isArray(restored) ? restored : [themeFile]`,
+        `  channel.sessionData?.set(key, files)`,
+        `  channel.updateWatchedFiles({ add: files, remove: [] })`,
+        `  channel.onFileEvents(async (events) => events.map((event) => ({`,
+        `    data: { [key]: { filePath: event.filePath, version: ${version} } },`,
+        `    type: 'update',`,
+        `  })))`,
+        `  process.once('SIGTERM', () => {`,
+        `    channel.close()`,
+        `    process.exit(0)`,
+        `  })`,
+        `})`,
+        `emitServerReady()`,
+        `let keepAlive = setInterval(() => {}, 10_000)`,
+        `process.once('SIGTERM', () => clearInterval(keepAlive))`,
+        ``,
+      ].join('\n')
+
+    await using fixture = await createFixture({
+      'server.ts': makeServerSource(1),
+      'sub/theme.css': 'body { color: red; }\n',
+    })
+    let themePath = path.join(fixture.path, 'sub/theme.css')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+    })
+    let closed = supervisor.start()
+    assert.ok(supervisor.fetch)
+    let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
+    assert.ok(response)
+    let events = createSseDataEventReader(response)
+
+    try {
+      await supervisor.ready()
+
+      await writeFileAtomically(fixture.entryPath, makeServerSource(2))
+      assert.deepEqual(await events.read('server:update'), { type: 'server:update' })
+
+      // Write immediately after server:update without waiting for supervisor.ready().
+      await writeFileAtomically(themePath, 'body { color: green; }\n')
+      assert.deepEqual(await events.read('browser:update'), {
+        data: { 'test/watch@1': { filePath: themePath, version: 2 } },
+        type: 'browser:update',
+      })
+    } finally {
+      await events.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
 })
+
+function createSseDataEventReader(response: Response) {
+  let reader = response.body!.getReader()
+  let decoder = new TextDecoder()
+  let buffer = ''
+
+  return {
+    cancel() {
+      return reader.cancel()
+    },
+    read(label: string): Promise<Record<string, unknown>> {
+      return withFailureBound(
+        (async () => {
+          while (true) {
+            let end = buffer.indexOf('\n\n')
+            if (end !== -1) {
+              let frame = buffer.slice(0, end)
+              buffer = buffer.slice(end + 2)
+              if (frame.startsWith('data: ')) {
+                return JSON.parse(frame.slice('data: '.length))
+              }
+              continue
+            }
+            let { done, value } = await reader.read()
+            if (done) throw new Error('Browser HMR stream closed unexpectedly')
+            buffer += decoder.decode(value, { stream: true })
+          }
+        })(),
+        () => `Timed out waiting for browser HMR event (${label})`,
+      )
+    },
+  }
+}
 
 function getServerSource(importSpecifier: string, responseExpression: string): string {
   return getFixtureServerSource(importSpecifier, `String(${responseExpression})`)
