@@ -254,7 +254,7 @@ export class RequestContext<
   request: Request
 
   #contextMap: Map<object, unknown> | undefined
-  #contextProperties: Map<string, object> | undefined
+  #contextProperties: Record<string, object> | undefined
   #contextPropertyKeys: Map<object, string> | undefined
   #get:
     | (<key extends object>(key: key) => GetContextValue<RequestContext<params, entries>, key>)
@@ -323,7 +323,12 @@ export class RequestContext<
       options?: { property: string },
     ): void => {
       if (options != null) {
-        this.#installContextProperty(key, options.property)
+        this.#installContextProperty(key, options.property, value)
+      } else if (this.#contextPropertyKeys !== undefined) {
+        let property = this.#contextPropertyKeys.get(key)
+        if (property !== undefined) {
+          Object.defineProperty(this, property, { value, configurable: true, writable: false })
+        }
       }
 
       let map = this.#contextMap
@@ -336,7 +341,7 @@ export class RequestContext<
     })
   }
 
-  #installContextProperty(key: object, property: string): void {
+  #installContextProperty(key: object, property: string, value: unknown): void {
     if (typeof property !== 'string') {
       throw new Error('Context property name must be a string.')
     }
@@ -345,39 +350,44 @@ export class RequestContext<
       throw new Error('Cannot install an empty context property name.')
     }
 
-    let formattedProperty = JSON.stringify(property)
     let contextPropertyKeys = (this.#contextPropertyKeys ??= new Map())
-    let contextProperties = (this.#contextProperties ??= new Map())
+    let contextProperties = (this.#contextProperties ??= Object.create(null) as Record<
+      string,
+      object
+    >)
 
     let existingProperty = contextPropertyKeys.get(key)
-    if (existingProperty != null && existingProperty !== property) {
+    if (existingProperty !== undefined && existingProperty !== property) {
       throw new Error(
-        `Cannot install context property ${formattedProperty} because this context key already uses ${JSON.stringify(existingProperty)}.`,
+        `Cannot install context property ${JSON.stringify(property)} because this context key already uses ${JSON.stringify(existingProperty)}.`,
       )
     }
 
-    let existingKey = contextProperties.get(property)
-    if (existingKey != null) {
+    let existingKey = contextProperties[property]
+    if (existingKey !== undefined) {
       if (existingKey !== key) {
         throw new Error(
-          `Cannot install context property ${formattedProperty} because another context key already uses it.`,
+          `Cannot install context property ${JSON.stringify(property)} because another context key already uses it.`,
         )
       }
 
+      Object.defineProperty(this, property, { value, configurable: true, writable: false })
       return
     }
 
     if (property in this) {
       throw new Error(
-        `Cannot install context property ${formattedProperty} because it already exists on RequestContext.`,
+        `Cannot install context property ${JSON.stringify(property)} because it already exists on RequestContext.`,
       )
     }
 
-    contextProperties.set(property, key)
+    contextProperties[property] = key
     contextPropertyKeys.set(key, property)
 
     Object.defineProperty(this, property, {
-      get: () => this.get(key),
+      value,
+      configurable: true,
+      writable: false,
     })
   }
 

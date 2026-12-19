@@ -9,10 +9,9 @@ import type { AnyMiddleware, MiddlewareContext } from './middleware.ts'
 import { getRejectionReason, throwIfRequestAborted } from './request-abort.ts'
 import { getMatchUrl, RequestContext } from './request-context.ts'
 import type { ContextWithParams, requestContextTypes } from './request-context.ts'
-import { RequestMethods } from './request-methods.ts'
+import { RequestMethods, routeBrand } from './request-methods.ts'
 import type { RequestMethod } from './request-methods.ts'
-import { Route } from './route-map.ts'
-import type { RouteMap } from './route-map.ts'
+import type { Route, RouteMap } from './route-map.ts'
 import { isRequestHandler, isActionObject, isController } from './controller.ts'
 import type {
   RequestHandler,
@@ -311,8 +310,12 @@ function mergeMiddleware(
   return upstream.concat(downstream)
 }
 
+function isRoute(value: unknown): value is Route<RequestMethod | 'ANY', string> {
+  return typeof value === 'object' && value !== null && Object.hasOwn(value, routeBrand)
+}
+
 function isRouteTarget(target: MapTarget): target is RouteTarget {
-  return typeof target === 'string' || target instanceof Route || target instanceof RoutePattern
+  return typeof target === 'string' || isRoute(target) || target instanceof RoutePattern
 }
 
 function createRequestContext(input: string | URL | Request, init?: RequestInit): RequestContext {
@@ -322,7 +325,7 @@ function createRequestContext(input: string | URL | Request, init?: RequestInit)
 }
 
 function getRoutePattern(target: RouteTarget): RoutePattern {
-  if (target instanceof Route) {
+  if (isRoute(target)) {
     return target.pattern
   }
 
@@ -334,7 +337,7 @@ function getRoutePattern(target: RouteTarget): RoutePattern {
 }
 
 function getMappedRouteMethod(target: RouteTarget): RequestMethod | 'ANY' {
-  return target instanceof Route ? target.method : 'ANY'
+  return isRoute(target) ? target.method : 'ANY'
 }
 
 type BuilderState = {
@@ -702,6 +705,8 @@ export function createRouter<
     let staticPath = canUseStaticMap ? classifyStaticRoute(pattern) : null
     if (staticPath === false) {
       canUseStaticMap = false
+      staticByMethod = Object.create(null)
+      anyStaticMap = null
     }
 
     if (method === 'ANY') {
@@ -790,7 +795,7 @@ export function createRouter<
         throw new TypeError(`Unknown action \`${key}\` in controller`)
       }
 
-      if (!(routes[key] instanceof Route)) {
+      if (!isRoute(routes[key])) {
         throw new TypeError(
           `Cannot map nested route map key \`${key}\` in controller actions; call router.map() for that route map separately`,
         )
@@ -800,7 +805,7 @@ export function createRouter<
     for (let key in routes) {
       let route = routes[key]
 
-      if (route instanceof Route) {
+      if (isRoute(route)) {
         if (!Object.hasOwn(controller.actions, key)) {
           throw new TypeError(`Missing action \`${key}\` in controller`)
         }

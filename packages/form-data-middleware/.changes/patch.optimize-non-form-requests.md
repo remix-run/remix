@@ -1,0 +1,1 @@
+`formData()` (including `@remix-run/form-data-middleware/future`) reduces per-request async overhead on `GET`, `HEAD`, and non-form requests by passing through synchronously and skipping `Content-Type` parsing when no `Content-Type` header is present.
