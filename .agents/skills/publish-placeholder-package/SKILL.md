@@ -75,7 +75,7 @@ npm whoami
 npm login
 ```
 
-- Expect npm to require a fresh login and/or one-time password. If prompted for OTP, request it from the user and continue.
+- Expect npm to require a fresh login and/or one-time password. Do not ask the user to share an OTP code in chat; ask them to complete the interactive `npm login` / 2FA prompt directly in their own terminal or browser and confirm when authenticated.
 
 4. Publish the placeholder.
 
@@ -85,11 +85,7 @@ npm login
 npm publish --access public
 ```
 
-- If the account enforces 2FA for writes, publish with OTP:
-
-```sh
-npm publish --access public --otp <code>
-```
+- If the account enforces 2FA for writes, let npm prompt for the OTP interactively in the user's terminal (or complete browser-based 2FA) instead of passing `--otp` as a CLI argument, which can expose the code in shell history, process listings, and chat transcripts.
 
 5. Wait for the placeholder to appear on npm, then configure trusted publishing.
 
@@ -120,7 +116,7 @@ npm trust github <package-name> --repo=remix-run/remix --file=publish.yaml --all
 ```
 
 - `--allow-publish` is required: npm 12 rejects `npm trust` without a permission flag, and the publish workflow runs `pnpm publish` directly rather than staged publishing.
-- This is an account change, so npm asks for a one-time password. Pass it as `--otp=<code>`; `npm trust` treats a space-separated `--otp <code>` value as an unknown positional argument.
+- This is an account change, so npm asks for a one-time password. Let npm prompt interactively in the user's terminal (or complete browser-based 2FA) rather than asking for the code in chat or passing `--otp=<code>` on the command line.
 
 - This follow-up should be done immediately after placeholder publish while local npm auth is already available.
 
