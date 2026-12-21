@@ -113,7 +113,7 @@ export const router = createRouter({
 
 The router doesn't log errors it passes to `errorHandler`, and a `try`/`catch` around `next()` in router middleware doesn't see them, so log or report them there. The response passes back through router middleware like any other, so sessions are still saved and compression still applies.
 
-When the server renders a page with a `<Frame>` whose action throws, the error response renders inside that frame and the rest of the page is unaffected, which is why the example returns a fragment for frame requests. 
+When the server renders a page with a `<Frame>` whose action throws, the error response renders inside that frame and the rest of the page is unaffected, which is why the example returns a fragment for frame requests.
 The error page shows on full page loads, but not when someone follows a link or submits a form inside a running app. The browser runtime loads those as frame requests too, and `defaultResolveFrame()` rejects `5xx` responses instead of rendering them. The current page stays on screen and the app dispatches an `error` event, so [listen for it](#browser-runtime-errors) to tell the user something went wrong. See [frame-resolution failures](#frame-resolution-errors).
 
 `errorHandler` does not run when router middleware throws, when a component throws while `context.render()` renders the initial HTML, or when the request was aborted. Those errors, and any error thrown by `errorHandler` itself, reach the server.
