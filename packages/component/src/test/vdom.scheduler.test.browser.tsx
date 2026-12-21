@@ -2,7 +2,7 @@ import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createRoot, createScheduler } from '../runtime/vdom.ts'
 import { createStyleManager } from '../style/stylesheet.ts'
-import type { Handle, RemixNode } from '../runtime/component.ts'
+import type { FrameHandle, Handle, RemixNode } from '../runtime/component.ts'
 
 describe('vnode rendering', () => {
   describe('scheduling', () => {
@@ -129,6 +129,49 @@ describe('vnode rendering', () => {
 
       expect(beginBatchCalls).toBe(callsAfterDispose)
       root2.dispose()
+      styleManager.dispose()
+    })
+
+    it('keeps scheduler frame batching accurate across repeated dispose() and post-dispose render()', () => {
+      let scheduler = createScheduler(document, new EventTarget())
+      let styleManager = createStyleManager()
+      let beginBatchCalls = 0
+      let origBeginBatch = styleManager.beginBatch?.bind(styleManager)
+      if (origBeginBatch) {
+        styleManager.beginBatch = () => {
+          beginBatchCalls++
+          origBeginBatch()
+        }
+      }
+      let sharedFrame = { $runtime: { styleManager } } as unknown as FrameHandle
+
+      let el1 = document.createElement('div')
+      let el2 = document.createElement('div')
+      let root1 = createRoot(el1, { scheduler, frame: sharedFrame, styleManager })
+      let root2 = createRoot(el2, { scheduler, frame: sharedFrame, styleManager })
+
+      root1.render(<div>One</div>)
+      root2.render(<div>Two</div>)
+      root1.flush()
+
+      // Calling dispose() twice on root1 must not unregister root2's shared frame reference.
+      root1.dispose()
+      root1.dispose()
+      let callsBeforeRoot2Update = beginBatchCalls
+
+      root2.render(<div>Two updated</div>)
+      root2.flush()
+      expect(beginBatchCalls).toBeGreaterThan(callsBeforeRoot2Update)
+
+      root2.dispose()
+      let callsAfterBothDisposed = beginBatchCalls
+
+      // Re-rendering a disposed root must re-register it for scheduler style batching.
+      root1.render(<div>One again</div>)
+      root1.flush()
+      expect(beginBatchCalls).toBeGreaterThan(callsAfterBothDisposed)
+
+      root1.dispose()
       styleManager.dispose()
     })
   })

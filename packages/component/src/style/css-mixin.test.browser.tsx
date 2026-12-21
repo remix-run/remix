@@ -1,5 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
+import type { Handle } from '../runtime/component.ts'
 import { createRoot } from '../runtime/vdom.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { createMixin } from '../runtime/mixins/mixin.ts'
@@ -501,6 +502,55 @@ describe('css mixin', () => {
 
     expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
     expect(getComputedStyle(span).color).toBe('rgb(30, 140, 50)')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('restores direct css class tracking when a child throws before host props patch', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let errors: unknown[] = []
+    root.addEventListener('error', (event) => errors.push(event.error))
+
+    function Child(handle: Handle<{ fail: boolean }>) {
+      return () => {
+        if (handle.props.fail) throw new Error('child failed')
+        return <span>ok</span>
+      }
+    }
+
+    root.render(
+      <div mix={css({ color: 'rgb(200, 10, 20)' })}>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(errors).toHaveLength(0)
+    expect(getComputedStyle(div).color).toBe('rgb(200, 10, 20)')
+
+    // Update the host style on the same render a child throws before patchHostProps runs.
+    root.render(
+      <div mix={css({ color: 'rgb(20, 10, 200)' })}>
+        <Child fail={true} />
+      </div>,
+    )
+    root.flush()
+    expect(errors).toHaveLength(1)
+
+    // Retrying with the new style must still patch the DOM class to the new selector.
+    root.render(
+      <div mix={css({ color: 'rgb(20, 10, 200)' })}>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+
+    expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
 
     root.dispose()
     container.remove()

@@ -515,6 +515,7 @@ function createVirtualRoot(
   let frameStub =
     options.frame ??
     createRootFrameHandle(options.frameInit, eventTarget, scheduler, styles, styleRoot)
+  let schedulerRegistered = true
   registerSchedulerFrame(scheduler, frameStub)
   let context: ReconcileContext = {
     frame: frameStub,
@@ -531,6 +532,11 @@ function createVirtualRoot(
 
   let root = Object.assign(eventTarget, {
     render(element: RemixNode) {
+      if (!schedulerRegistered) {
+        registerSchedulerFrame(scheduler, frameStub)
+        registerRoot(root)
+        schedulerRegistered = true
+      }
       if (!parentListening) {
         parent.addEventListener('error', forwardDomError)
         parentListening = true
@@ -582,6 +588,8 @@ function createVirtualRoot(
     },
 
     dispose() {
+      if (!schedulerRegistered) return
+      schedulerRegistered = false
       parent.removeEventListener('error', forwardDomError)
       parentListening = false
       unregisterRoot(root)
@@ -1655,6 +1663,9 @@ function resolveWithDriver(
 ): RuntimeHostProps {
   let prevState = aux?.mix
   let prevCss = aux?.css
+  driver ??= defaultMixinDriver as MixinDriver | undefined
+  invariant(driver, 'Invalid mix prop')
+  let result = driver.resolve(node, parent, frame, scheduler, prevState)
   if (aux) {
     aux.css = undefined
     aux.cssClass = undefined
@@ -1663,9 +1674,6 @@ function resolveWithDriver(
       aux.evOwned = false
     }
   }
-  driver ??= defaultMixinDriver as MixinDriver | undefined
-  invariant(driver, 'Invalid mix prop')
-  let result = driver.resolve(node, parent, frame, scheduler, prevState)
   // Tear down prior direct css AFTER driver.resolve() so shared selectors keep their refcount
   // and position in @layer rmx instead of being dropped and re-inserted.
   prevCss?.teardown()
@@ -2492,6 +2500,7 @@ function reconcileRawHost(
       curr._mp = prevProps
       curr._svg = prevSvg!
       curr._ctx = prevCtx
+      if (curr._aux) curr._aux.cssClass = currExtraClass
     }
     throw error
   } finally {
