@@ -214,10 +214,7 @@ Use a browser component test when the behavior depends on an event, a DOM proper
 
 Browser and end-to-end tests require [Playwright](https://playwright.dev/), a library that launches and controls real browsers such as Chromium and Firefox, plus its browser binaries:
 
-```sh
-npm i -D playwright
-npx playwright install
-```
+::frame{src="/examples/15-testing/install-command/"}
 
 Take a small client component that tracks whether an album is a favorite:
 

@@ -14,9 +14,7 @@ in a keyed list, the [mixins](/interactivity/#the-mix-prop) and timing helpers i
 
 Install it separately:
 
-```sh
-npm i remix @remix-run/ui
-```
+::frame{src="/examples/08-animation/install-command/"}
 
 ## CSS-first visual states {#css-first-visual-states}
 

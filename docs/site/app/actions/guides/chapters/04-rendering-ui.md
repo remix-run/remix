@@ -469,9 +469,7 @@ popovers, selects, tabs, or toggles:
 > [!WARNING]
 > [`@remix-run/ui`](/api/ui/) is experimental, versioned independently from `remix`, and subject to breaking changes. It is not included in the `remix` package.
 
-```sh
-npm i @remix-run/ui
-```
+::frame{src="/examples/04-rendering-ui/install-command/"}
 
 Import each primitive from its package subpath. For example:
 

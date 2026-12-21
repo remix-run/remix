@@ -31,18 +31,9 @@ The fastest way to understand Remix is to build one feature across the stack: de
 
 The quickest way to start a Remix app is with the `remix` CLI. It creates a small full-stack application with a Node server, typed routes, render middleware, a server-rendered home page, source-served assets, and one hydrated component.
 
-First run:
+First, scaffold the project and install its dependencies:
 
-```sh
-npx remix new my-remix-app
-```
-
-Next, install the project dependencies:
-
-```sh
-cd my-remix-app
-npm i
-```
+::frame{src="/examples/01-start-here/install-command/"}
 
 Open `package.json` and you will see one runtime dependency, `remix`. Your app uses this single package for the server adapter, router, middleware, UI, assets, and client entry.
 

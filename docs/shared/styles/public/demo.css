@@ -96,12 +96,22 @@
 
 /* A code block that fills a tab panel inside a bordered container. */
 .docs-code-tabs-panel [data-code-block] {
+  position: static;
   margin: 0;
 }
 
 .docs-code-tabs-panel [data-code-block] pre {
-  border: 0;
-  border-radius: 0;
+  padding-right: var(--rmx-space-lg);
+  border-top: 0;
+  border-radius: 0 0 var(--rmx-radius-md) var(--rmx-radius-md);
+}
+
+.docs-code-tabs-panel [data-code-block-copy] {
+  top: var(--rmx-space-md);
+}
+
+.docs-code-tabs:hover .docs-code-tabs-panel:not([hidden]) [data-code-block-copy] {
+  opacity: 1;
 }
 
 @media (width >= 640px) {
