@@ -901,10 +901,14 @@ Keep error details out of the response body. Log or report the error instead.
 The error handler does not run for:
 
 - errors thrown by router middleware, including render errors that the `render()` middleware rethrows after the action returns
-- errors from aborted requests
 - errors thrown by the error handler itself
+- errors from aborted requests, which reject with the abort reason
 
-These reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `serve()` from [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server), and return a static `500` response that does not depend on the failing app.
+Errors thrown while a custom `matcher` matches a request are also passed to the error handler. Because it turns errors into responses, a `try`/`catch` around `next()` in router middleware does not see the errors it handles. Report them in the error handler.
+
+In browsers, `remix/component` loads links and form submissions as frame requests and rejects `5xx` responses, so the error page is shown for full page loads but not for in-app navigation. See the [Errors and Cancellation guide](https://github.com/remix-run/remix/blob/main/packages/remix/guides/14-errors-and-cancellation.md).
+
+Errors that are not handled reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `serve()` from [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server), and return a static `500` response that does not depend on the failing app. The Node.js server does not call `onError` for client disconnects.
 
 ### Additional Topics
 

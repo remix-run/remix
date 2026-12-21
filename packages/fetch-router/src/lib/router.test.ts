@@ -1443,6 +1443,66 @@ describe('errorHandler', () => {
     assert.equal(errorHandlerCalls, 0)
   })
 
+  it('does not handle errors from aborted requests when middleware replaces the request', async () => {
+    let errorHandlerCalls = 0
+    let controller = new AbortController()
+    let abortReason = new Error('Client disconnected')
+    let router = createRouter({
+      middleware: [
+        (context, next) => {
+          context.request = new Request(context.request.url)
+          return next()
+        },
+      ],
+      errorHandler() {
+        errorHandlerCalls++
+        return new Response('Something went wrong', { status: 500 })
+      },
+    })
+    router.get('/', () => {
+      controller.abort(abortReason)
+      throw new Error('Action error')
+    })
+
+    await assert.rejects(
+      router.fetch('https://remix.run/', { signal: controller.signal }),
+      abortReason,
+    )
+    assert.equal(errorHandlerCalls, 0)
+  })
+
+  it('receives the params of the matched route', async () => {
+    let router = createRouter({
+      errorHandler(_, { params }) {
+        return Response.json(params, { status: 500 })
+      },
+    })
+    router.get('/albums/:albumId', () => {
+      throw new Error('Action error')
+    })
+
+    let response = await router.fetch('https://remix.run/albums/42')
+
+    assert.deepEqual(await response.json(), { albumId: '42' })
+  })
+
+  it('handles errors thrown by a custom matcher', async () => {
+    let matcher = createMultiMatcher<MatchData>()
+    matcher.matchAll = () => {
+      throw new Error('Matcher error')
+    }
+    let router = createRouter({
+      matcher,
+      errorHandler(error) {
+        return new Response(`Caught: ${(error as Error).message}`, { status: 500 })
+      },
+    })
+
+    let response = await router.fetch('https://remix.run/')
+
+    assert.equal(await response.text(), 'Caught: Matcher error')
+  })
+
   it('rejects with the abort reason when the request aborts in the error handler', async () => {
     let controller = new AbortController()
     let abortReason = new Error('Client disconnected')

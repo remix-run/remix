@@ -212,11 +212,12 @@ export interface RouterOptions<
    * The default request handler that runs when no route matches.
    * Defaults to a 404 `Not Found` response.
    */
-  defaultHandler?: RequestHandler<MiddlewareContext<middleware, context>>
+  defaultHandler?: RequestHandler<NoInfer<MiddlewareContext<middleware, context>>>
   /**
    * The error handler that runs when a route action, action middleware, or the default handler
-   * throws. It runs inside the router middleware, so it receives the same context as an action and
-   * its response passes back through the router middleware like any other response.
+   * throws, or when a custom `matcher` throws while matching. It runs inside the router middleware,
+   * so it receives the same context as an action and its response passes back through the router
+   * middleware like any other response. Router middleware does not see the errors it handles.
    *
    * Errors thrown by router middleware, errors from aborted requests, and errors thrown by the
    * error handler itself are not handled and reject `router.fetch()`.
@@ -229,7 +230,7 @@ export interface RouterOptions<
    */
   errorHandler?: (
     error: unknown,
-    context: MiddlewareContext<middleware, context>,
+    context: NoInfer<MiddlewareContext<middleware, context>>,
   ) => Response | Promise<Response>
   /**
    * The matcher to use for matching routes.
@@ -457,9 +458,10 @@ function dispatchWithErrorHandler(
   context: RequestContext,
   dispatch: RequestHandler<any>,
   errorHandler: ErrorHandler,
+  signal: AbortSignal,
 ): Response | Promise<Response> {
   function handleError(error: unknown): Response | Promise<Response> {
-    throwIfRequestAborted(context.request.signal)
+    throwIfRequestAborted(signal)
     return errorHandler(error, context)
   }
 
@@ -677,6 +679,8 @@ export function createRouter<
   ): Promise<Response> {
     let headFallback = false
     let routeResolved = false
+    // Middleware may replace `context.request`, but aborts always follow the original request
+    let signal = context.request.signal
 
     function dispatchRoute(ctx: RequestContext): Response | Promise<Response> {
       routeResolved = true
@@ -703,9 +707,9 @@ export function createRouter<
     let promise = runMiddleware(
       middleware,
       context,
-      errorHandler === undefined
+      errorHandler == null
         ? dispatchRoute
-        : (ctx) => dispatchWithErrorHandler(ctx, dispatchRoute, errorHandler),
+        : (ctx) => dispatchWithErrorHandler(ctx, dispatchRoute, errorHandler, signal),
     )
 
     // Strip the body after router middleware so it sees the same response as for GET.
@@ -937,7 +941,7 @@ export function createRouter<
       }
       context.router = router
 
-      return routerMiddleware === undefined && errorHandler === undefined
+      return routerMiddleware === undefined && errorHandler == null
         ? dispatchDirect(context)
         : dispatchWithRouterMiddleware(context, routerMiddleware ?? [])
     },
