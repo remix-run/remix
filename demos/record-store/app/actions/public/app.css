@@ -148,7 +148,7 @@
 
   ::view-transition-group(album-cover) {
     z-index: 1;
-    animation-duration: 200ms;
+    animation-duration: 300ms;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     border-radius: 8px;
     overflow: clip;
