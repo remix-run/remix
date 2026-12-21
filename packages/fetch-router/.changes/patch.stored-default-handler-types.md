@@ -1,0 +1,1 @@
+Fix the types of `defaultHandler` functions declared outside `createRouter()`. A handler typed with exactly the context the router's middleware provides was rejected, and a handler that needs context no middleware provides was accepted and could fail at runtime. The second case is now a type error.

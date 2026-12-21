@@ -876,15 +876,48 @@ type AppContext = MiddlewareContext<typeof middleware>
 // context.get(CurrentUser)
 ```
 
+### Not Found and Error Pages
+
+Use `defaultHandler` to respond when no route matches, and `errorHandler` to respond when a route action, action middleware, or the default handler throws. Both run inside the router middleware, so they receive the same context as an action, including values like `context.render`, and their responses pass back through the router middleware like any other response.
+
+```tsx
+import { render } from 'remix/middleware/render'
+import { createRouter } from 'remix/router'
+
+let router = createRouter({
+  middleware: [render()],
+  defaultHandler({ render }) {
+    return render(<NotFoundPage />, { status: 404 })
+  },
+  errorHandler(error, { render }) {
+    console.error(error)
+    return render(<ErrorPage />, { status: 500 })
+  },
+})
+```
+
+Keep error details out of the response body. Log or report the error instead.
+
+The error handler does not run for:
+
+- errors thrown by router middleware, including render errors that the `render()` middleware rethrows after the action returns
+- errors thrown by the error handler itself
+- errors from aborted requests, which reject with the abort reason
+
+Errors thrown while a custom `matcher` matches a request are also passed to the error handler. Because it turns errors into responses, a `try`/`catch` around `next()` in router middleware does not see the errors it handles. Report them in the error handler.
+
+In browsers, `remix/component` loads links and form submissions as frame requests and rejects `5xx` responses, so the error page is shown for full page loads but not for in-app navigation. See the [Errors and Cancellation guide](https://github.com/remix-run/remix/blob/main/packages/remix/guides/14-errors-and-cancellation.md).
+
+Errors that are not handled reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `serve()` from [`node-fetch-server`](../node-fetch-server/README.md), and return a static `500` response that does not depend on the failing app. The Node.js server does not call `onError` for client disconnects.
+
 ### Additional Topics
 
 #### Scaling Your Application
 
 - how to spread controllers across multiple files
 
-#### Error Handling and Aborted Requests
+#### Aborted Requests
 
-- wrap `router.fetch()` in a try/catch to handle errors
 - when `request.signal` aborts, the router stops running middleware and handlers and rejects with the abort reason once work already in progress settles, even if that work fails with its own error
 - pass `context.request.signal` to `fetch()`, database queries, and other work that should stop when the client disconnects
 

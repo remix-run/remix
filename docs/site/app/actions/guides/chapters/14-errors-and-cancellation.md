@@ -37,11 +37,12 @@ Keep internal identifiers, SQL errors, and stack traces out of public response b
 For URLs that do not match any route in `app/routes.ts`, [`createRouter()`](/api/router/) returns a plain-text `404` response by default. (A URL that matches under a different HTTP method returns `405 Method Not Allowed` with an `Allow` header instead.) Pass `defaultHandler` to render a custom app-wide `404` page, keeping JSX in a `.tsx` module:
 
 ```tsx filename=app/actions/not-found.tsx
-import type { AppContext } from "../router.ts";
+import type { RenderFunction } from "remix/middleware/render";
+
 import { Document } from "./document.tsx";
 
-export function notFound(context: AppContext) {
-  return context.render(
+export function notFound({ render }: { render: RenderFunction }) {
+  return render(
     <Document title="Not found">
       <h1>Page not found</h1>
       <p>Check the URL or head back to the catalog.</p>
@@ -64,9 +65,62 @@ export const router = createRouter({
 });
 ```
 
-## Handle unexpected server errors {#uncaught-server-errors}
+Type the handler with only the context values it uses. `AppContext` is derived from the router, so using it for a handler passed to `createRouter()` makes the types circular.
 
-When an action or middleware throws an unexpected error, `router.fetch()` from [`remix/router`](/api/router/) rejects with that error. Without an `onError` option, `serve()` from [`remix/node-fetch-server`](/api/node-fetch-server/) logs the error with `console.error` and sends a plain-text `500` response (or `400` for an invalid `Host` header or literal backslash in the request path).
+## Render an error page when an action throws {#router-error-handler}
+
+Pass `errorHandler` to `createRouter()` to render your own `500` page when an action, its middleware, or the `defaultHandler` throws an unexpected error. It receives the thrown value and the same context as an action, so the page can use `context.render()` and your app's document:
+
+```tsx filename=app/actions/server-error.tsx
+import type { RenderFunction } from "remix/middleware/render";
+
+import { Document } from "./document.tsx";
+
+export function serverError(
+  error: unknown,
+  { headers, render }: { headers: Headers; render: RenderFunction },
+) {
+  console.error(error);
+
+  if (headers.get("X-Remix-Frame") === "true") {
+    return render(<p>This section could not be loaded.</p>, { status: 500 });
+  }
+
+  return render(
+    <Document title="Something went wrong">
+      <h1>Something went wrong</h1>
+      <p>Try again in a few minutes.</p>
+    </Document>,
+    { status: 500 },
+  );
+}
+```
+
+```ts filename=app/router.ts
+import { createRouter } from "remix/router";
+import { render } from "remix/middleware/render";
+
+import { notFound } from "./actions/not-found.tsx";
+import { serverError } from "./actions/server-error.tsx";
+import { assets } from "./assets.ts";
+
+export const router = createRouter({
+  middleware: [render({ assets })],
+  defaultHandler: notFound,
+  errorHandler: serverError,
+});
+```
+
+The router doesn't log errors it passes to `errorHandler`, and a `try`/`catch` around `next()` in router middleware doesn't see them, so log or report them there. The response passes back through router middleware like any other, so sessions are still saved and compression still applies.
+
+When the server renders a page with a `<Frame>` whose action throws, the error response renders inside that frame and the rest of the page is unaffected, which is why the example returns a fragment for frame requests.
+The error page shows on full page loads, but not when someone follows a link or submits a form inside a running app. The browser runtime loads those as frame requests too, and `defaultResolveFrame()` rejects `5xx` responses instead of rendering them. The current page stays on screen and the app dispatches an `error` event, so [listen for it](#browser-runtime-errors) to tell the user something went wrong. See [frame-resolution failures](#frame-resolution-errors).
+
+`errorHandler` does not run when router middleware throws, when a component throws while `context.render()` renders the initial HTML, or when the request was aborted. Those errors, and any error thrown by `errorHandler` itself, reach the server.
+
+## Handle errors that reach the server {#uncaught-server-errors}
+
+When an error isn't handled by `errorHandler`, `router.fetch()` from [`remix/router`](/api/router/) rejects with that error. Without an `onError` option, `serve()` from [`remix/node-fetch-server`](/api/node-fetch-server/) logs the error with `console.error` and sends a plain-text `500` response (or `400` for an invalid `Host` header or literal backslash in the request path).
 
 Pass `onError` to `serve()` (or `createRequestListener(handler, { onError })` with an existing `node:http` server) to forward errors to your logging service or return a custom error response:
 
@@ -163,7 +217,7 @@ let app = run({
 
 Because `defaultResolveFrame()` already rejects non-HTML `4xx` responses before returning, the `response.status === 401` branch above handles HTML `401` responses. Pass a custom `fetch` option to `defaultResolveFrame()` if a `401` endpoint returns JSON or plain text.
 
-## Handle browser runtime errors with run()
+## Handle browser runtime errors with run() {#browser-runtime-errors}
 
 The app runtime returned by `run()` from [`remix/component`](/api/component/) is an [`EventTarget`](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) that dispatches `error` events for hydration, component render, scheduler, and frame failures. Attach one listener to your `app` instance in `app/actions/public/entry.ts` to report `event.error`:
 
@@ -195,7 +249,7 @@ let upstream = await fetch(`https://catalog.example/albums/${context.params.albu
 });
 ```
 
-[`remix/node-fetch-server`](/api/node-fetch-server/) recognizes request-abort rejections and closes out the request without calling `onError`, so normal client disconnects are not logged as `500` errors. If you write logging middleware around `await next()`, mount it before `render()` and check `context.request.signal.aborted` before reporting the error (remembering that internal `<Frame>` subrequests also pass through router middleware):
+[`remix/node-fetch-server`](/api/node-fetch-server/) recognizes request-abort rejections and closes out the request without calling `onError`, so normal client disconnects are not logged as `500` errors. If you write logging middleware around `await next()`, mount it before `render()` and check `context.request.signal.aborted` before reporting the error (remembering that internal `<Frame>` subrequests also pass through router middleware). It only sees errors that [`errorHandler`](#router-error-handler) doesn't handle:
 
 ```ts filename=app/middleware/error-logger.ts
 import type { Middleware } from "remix/router";
