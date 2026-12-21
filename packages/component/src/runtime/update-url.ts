@@ -47,16 +47,28 @@ export async function updateUrl(href: string, options?: UpdateUrlOptions): Promi
   let waitingSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
   let dispatching = false
   let updateEvent: NavigateEvent | undefined
+  let committedEntry: NavigationHistoryEntry | null | undefined
+  let otherNavigation = false
   function observeNavigation(event: NavigateEvent) {
     if (dispatching && !updateEvent) updateEvent = event
-    else abortUrlUpdate(controller)
+    else {
+      otherNavigation = true
+      abortUrlUpdate(controller)
+    }
+  }
+  function observeCurrentEntryChange() {
+    if (!committedEntry) committedEntry = navigation?.currentEntry
   }
   function updateHistory(): NavigateEvent | undefined {
     dispatching = true
+    navigation?.addEventListener('currententrychange', observeCurrentEntryChange, { capture: true })
     try {
       if (options?.history === 'push') window.history.pushState(window.history.state, '', href)
       else window.history.replaceState(window.history.state, '', href)
     } finally {
+      navigation?.removeEventListener('currententrychange', observeCurrentEntryChange, {
+        capture: true,
+      })
       dispatching = false
     }
     return updateEvent
@@ -91,7 +103,13 @@ export async function updateUrl(href: string, options?: UpdateUrlOptions): Promi
       )
     }
     let updatedEntry = navigation?.currentEntry
-    if (entry && (updatedEntry?.id === entry.id || updatedEntry?.url !== destinationUrl)) {
+    if (
+      otherNavigation ||
+      (entry &&
+        (updatedEntry?.id === entry.id ||
+          (committedEntry && updatedEntry?.id !== committedEntry.id) ||
+          updatedEntry?.url !== destinationUrl))
+    ) {
       waitingSignal.throwIfAborted()
       return abortUrlUpdate(controller)
     }
@@ -111,8 +129,8 @@ export async function updateUrl(href: string, options?: UpdateUrlOptions): Promi
     return controller.signal
   } catch (error) {
     if (
-      (controller.signal.aborted && error === controller.signal.reason) ||
-      (signal?.aborted && error === signal.reason)
+      (controller.signal.aborted && Object.is(error, controller.signal.reason)) ||
+      (signal?.aborted && Object.is(error, signal.reason))
     ) {
       return AbortSignal.abort(error)
     }

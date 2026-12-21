@@ -546,4 +546,68 @@ describe('updateUrl', () => {
     })
     expect(app.frames.top.src).toBe(destination.href)
   })
+
+  it('does not overwrite a newer same-URL native history replacement during commit', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        window.history.replaceState({ guard: true }, '', window.location.href)
+      },
+      { once: true, signal: t.signal },
+    )
+
+    await expectAbortedUpdate(updateUrl(destination.search))
+    expect(window.location.href).toBe(destination.href)
+    expect(window.history.state).toEqual({ guard: true })
+    expect(window.navigation.currentEntry?.getState()).toBeUndefined()
+    expect(app.frames.top.src).toBe(originalHref)
+  })
+
+  it('does not clobber a same-URL succeeding reentrant update with custom state', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'outer' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    let reentrant: Promise<AbortSignal> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        window.navigation.updateCurrentEntry({ state: { custom: 'inner' } })
+        reentrant = updateUrl(destination.search)
+      },
+      { once: true, signal: t.signal },
+    )
+
+    let updating = updateUrl(destination.search)
+
+    if (!reentrant) throw new Error('Expected reentrant updateUrl call')
+    expect((await reentrant).aborted).toBe(false)
+    await expectAbortedUpdate(updating)
+    expect(window.location.href).toBe(destination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({ custom: 'inner' })
+    expect(app.frames.top.src).toBe(destination.href)
+  })
+
+  it('resolves with an aborted signal when synchronously canceled with NaN', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    let destination = new URL('?variant=blue', window.location.href)
+    let controller = new AbortController()
+    window.navigation.addEventListener('currententrychange', () => controller.abort(Number.NaN), {
+      once: true,
+      signal: t.signal,
+    })
+
+    let signal = await updateUrl(destination.search, { signal: controller.signal })
+    expect(signal.aborted).toBe(true)
+    expect(Number.isNaN(signal.reason)).toBe(true)
+  })
 })
