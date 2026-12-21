@@ -1,6 +1,7 @@
 import type { Component, Context, FrameHandle } from '../component.ts'
 import {
   activeSchedulerUpdateParents,
+  DIRECT_EVENT,
   flattenMixInput,
   sharedAbortError,
   invariant,
@@ -16,6 +17,7 @@ import {
   type toMixin,
   type TypedEventTarget,
 } from '../vnode.ts'
+import type { DirectEventState, OnBinding } from './on-mixin.ts'
 import {
   findContextFromAncestry,
   HostAux,
@@ -672,7 +674,7 @@ export interface MixinRuntime {
     parent?: ParentNode,
   ): void
   cancelRemoval(): void
-  teardown(): void
+  teardown(removingHost?: boolean): void
   deferRemoval(
     node: CommittedHostNode,
     domParent: ParentNode,
@@ -701,9 +703,18 @@ export interface MixinDriver {
     frame: FrameHandle,
     scheduler: Scheduler,
     prevState?: MixinRuntime,
+    prevMix?: MixinRuntimeValue,
+    prevEvState?: DirectEventState,
   ): RuntimeHostProps
   shouldDispatchInline(node: Node): boolean
 }
+
+type AdoptableEventMixinType = (
+  handle: AnyMixinHandle,
+  hostType: string,
+  adoptedNode?: Element,
+  adoptedBinding?: OnBinding,
+) => AnyMixinSetupResult
 
 let persistedRemovalToken = 0
 const persistedMixinNodes = new Set<CommittedHostNode>()
@@ -727,14 +738,51 @@ const mixinDriver: MixinDriver = {
     }
     return null
   },
-  resolve(node, parent, frame, scheduler, state) {
+  resolve(node, parent, frame, scheduler, state, prevMix, prevEvState) {
     if (state) {
       ;(state as HostMixinRuntime).setParent(parent)
-    } else {
-      state = new HostMixinRuntime(node.type, frame, scheduler, parent)
+      ;(node._aux ??= new HostAux()).mix = state
+      return state.resolve(node.type, node.props)
     }
-    ;(node._aux ??= new HostAux()).mix = state
-    return state.resolve(node.type, node.props)
+    let runtime = new HostMixinRuntime(node.type, frame, scheduler, parent)
+    ;(node._aux ??= new HostAux()).mix = runtime
+    if (!prevEvState || !('_dom' in node)) {
+      return runtime.resolve(node.type, node.props)
+    }
+    let dom = node._dom
+    let bindings = Array.isArray(prevEvState) ? prevEvState : [prevEvState]
+    let adopted: Array<OnBinding | undefined> | undefined
+    let evIdx = 0
+    if (prevMix) {
+      let list = Array.isArray(prevMix) ? prevMix : [prevMix]
+      adopted = new Array<OnBinding | undefined>(list.length)
+      for (let i = 0; i < list.length && evIdx < bindings.length; i++) {
+        let item = list[i]
+        if (
+          isMixinDescriptor(item) &&
+          DIRECT_EVENT in (item.type as unknown as Record<PropertyKey, unknown>)
+        ) {
+          adopted[i] = bindings[evIdx++]
+        }
+      }
+    }
+    try {
+      return runtime.resolve(node.type, node.props, dom, adopted)
+    } finally {
+      if (adopted) {
+        for (let i = 0; i < adopted.length; i++) {
+          let binding = adopted[i]
+          if (binding) {
+            binding.detach(dom)
+            binding.abort()
+          }
+        }
+      }
+      for (let i = evIdx; i < bindings.length; i++) {
+        bindings[i].detach(dom)
+        bindings[i].abort()
+      }
+    }
   },
   shouldDispatchInline(node) {
     return (
@@ -1047,7 +1095,12 @@ class HostMixinRuntime implements MixinRuntime {
     return promise
   }
 
-  resolve(type: string, props: ElementProps): ElementProps {
+  resolve(
+    type: string,
+    props: ElementProps,
+    adoptedNode?: Element,
+    adoptedEvents?: Array<OnBinding | undefined>,
+  ): ElementProps {
     let count = 0
     let mixed = composeMixedProps(type, props, (descriptor, index, mixinProps) => {
       count = index + 1
@@ -1064,10 +1117,19 @@ class HostMixinRuntime implements MixinRuntime {
         this.#active = slot
         this.#activeCount++
         try {
-          let setup = descriptor.type(
-            this as unknown as AnyMixinHandle,
-            type,
-          ) as AnyMixinSetupResult
+          let adopted = adoptedEvents?.[index]
+          let setup: AnyMixinSetupResult
+          if (adopted && DIRECT_EVENT in descriptor.type) {
+            adoptedEvents![index] = undefined
+            setup = (descriptor.type as AdoptableEventMixinType)(
+              this as unknown as AnyMixinHandle,
+              type,
+              adoptedNode,
+              adopted,
+            )
+          } else {
+            setup = descriptor.type(this as unknown as AnyMixinHandle, type) as AnyMixinSetupResult
+          }
           slot.runner =
             typeof setup === 'function' && !isMixinElementFunction(setup)
               ? (setup as AnyMixinRunner)
@@ -1137,12 +1199,16 @@ class HostMixinRuntime implements MixinRuntime {
     this.#removal = 'active'
   }
 
-  teardown(): void {
+  teardown(removingHost = true): void {
     this.#boundNode = this.#boundParent = this.#boundTarget = undefined
     this.#pendingUpdate = undefined
-    this.#prepareRemoval()
-    if (typeof this.#removal === 'object') {
-      this.#removal.controller.abort(sharedAbortError)
+    if (removingHost) {
+      this.#prepareRemoval()
+      if (typeof this.#removal === 'object') {
+        this.#removal.controller.abort(sharedAbortError)
+        this.#removal = 'removing'
+      }
+    } else if (this.#removal === 'active') {
       this.#removal = 'removing'
     }
     enqueueMixinCommit(this.#scheduler, COMMIT_TEARDOWN, this)

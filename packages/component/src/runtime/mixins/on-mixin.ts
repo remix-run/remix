@@ -131,10 +131,16 @@ function syncDirectEvents(
   return bindings
 }
 
-const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => {
-  let node: Element | undefined
-  let binding = new OnBinding(['', () => {}])
+const onMixinSetup = (
+  handle: Parameters<MixinType<Element, OnArguments, ElementProps>>[0],
+  _hostType: string,
+  adoptedNode?: Element,
+  adoptedBinding?: OnBinding,
+) => {
+  let node = adoptedNode
+  let binding = adoptedBinding ?? new OnBinding(['', () => {}])
   handle.addEventListener('insert', (event) => {
+    if (node === event.node) return
     node = event.node
     binding.attach(node)
   })
@@ -143,7 +149,7 @@ const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => 
     binding.abort()
     node = undefined
   })
-  return (type, handler, capture = false) => {
+  return (type: string, handler: SignaledListener<Event>, capture = false) => {
     binding.update(node, [type, handler, capture])
     return handle.element
   }
