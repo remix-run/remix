@@ -2271,6 +2271,50 @@ describe('navigate', () => {
     }
   })
 
+  it('replaces a failed replace entry without precommit support', async (t) => {
+    stubGlobalField(t, 'NavigationPrecommitController', undefined)
+
+    let originalUrl = window.location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-replace-no-precommit')
+    let recoveryUrl = new URL(originalUrl)
+    recoveryUrl.searchParams.set('frame-navigation', 'recovery-after-failed-replace-no-precommit')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: (frame) => {
+        if (frame.src === failedUrl.href) {
+          return createReloadTransition(Promise.reject(new Error('Reload failed')))
+        }
+        return createReloadTransition({ signal: new AbortController().signal })
+      },
+    })
+
+    let entryIndexBeforeNavigation = window.navigation.currentEntry!.index
+    let entryKeyBeforeNavigation = window.navigation.currentEntry?.key
+    try {
+      await expect(navigate(failedUrl.href, { history: 'replace' })).rejects.toThrow(
+        'Reload failed',
+      )
+
+      let navigationSucceeded = waitForNavigationSuccess()
+      await navigate(recoveryUrl.href).catch(() => {})
+      await navigationSucceeded
+
+      expect(window.navigation.currentEntry?.url).toBe(recoveryUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(entryKeyBeforeNavigation)
+      expect(window.navigation.currentEntry?.index).toBe(entryIndexBeforeNavigation)
+      expect(topFrame.src).toBe(recoveryUrl.href)
+    } finally {
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' }).catch(() => {})
+      }
+      controller.abort()
+    }
+  })
+
   it('does not reload a navigation superseded while updating its history state', async () => {
     let originalUrl = window.location.href
     let interruptedUrl = new URL(originalUrl)

@@ -13,7 +13,7 @@ import { trackUnhandledRejections } from './utils.ts'
 
 // Formal model of client-side navigation interception in packages/component/src/runtime/run.ts:
 //   - push / replace / traverse (Back) / same-document #hash navigations
-//   - unrenderedEntry replacement upgrade (preventing duplicate broken history entries)
+//   - unrenderedEntries replacement upgrade (preventing duplicate broken history entries)
 //   - needsFrameReload gating of #hash navigations
 //   - server redirects (same-origin path redirects and same-path #hash redirects)
 //   - earlier navigate listener calling event.preventDefault() while idle (portable across engines)
@@ -26,6 +26,7 @@ type NavKind = 'push' | 'replace' | 'traverse' | 'hash'
 
 interface HistoryEntryModel {
   key: string
+  id: string
   path: string
 }
 
@@ -46,7 +47,7 @@ interface NavigationModelState {
   nextEntryId: number
   nextNavId: number
   opsLeft: number
-  unrenderedKey: string | null
+  unrenderedIds: ReadonlyArray<string>
   needsFrameReload: boolean
   activeNavId: number | null
   navs: Readonly<Record<number, NavRecord>>
@@ -89,8 +90,25 @@ function replaceAtIndex(
   history: ReadonlyArray<HistoryEntryModel>,
   index: number,
   path: string,
+  id: string,
 ): ReadonlyArray<HistoryEntryModel> {
-  return history.map((entry, idx) => (idx === index ? { ...entry, path } : entry))
+  return history.map((entry, idx) => (idx === index ? { ...entry, id, path } : entry))
+}
+
+function pruneUnrendered(
+  history: ReadonlyArray<HistoryEntryModel>,
+  unrenderedIds: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  return unrenderedIds.filter((id) => history.some((entry) => entry.id === id))
+}
+
+function addUnrendered(
+  history: ReadonlyArray<HistoryEntryModel>,
+  unrenderedIds: ReadonlyArray<string>,
+  id: string,
+): ReadonlyArray<string> {
+  let pruned = pruneUnrendered(history, unrenderedIds)
+  return pruned.includes(id) ? pruned : [...pruned, id]
 }
 
 function stripHash(path: string): string {
@@ -102,12 +120,12 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
   init(): NavigationModelState {
     return {
       disposed: false,
-      history: [{ key: 'e0', path: '/p0' }],
+      history: [{ key: 'e0', id: 'id0', path: '/p0' }],
       currentIndex: 0,
       nextEntryId: 1,
       nextNavId: 1,
       opsLeft: 2,
-      unrenderedKey: null,
+      unrenderedIds: [],
       needsFrameReload: false,
       activeNavId: null,
       navs: {},
@@ -127,29 +145,26 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
         for (let kind of ['push', 'replace'] as const) {
           let target: '/p1' | '/p2' = current.path === '/p1' ? '/p2' : '/p1'
           let id = state.nextNavId
-          let replacesUnrendered =
-            kind === 'push' && state.unrenderedKey !== null && current.key === state.unrenderedKey
+          let replacesUnrendered = kind === 'push' && state.unrenderedIds.includes(current.id)
           let replacedHistory = kind === 'replace' || replacesUnrendered
 
           let nextHistory: ReadonlyArray<HistoryEntryModel>
           let nextIndex: number
-          let nextEntryId = state.nextEntryId
-          let nextUnrenderedKey = state.unrenderedKey
+          let nextEntryId = state.nextEntryId + 1
+          let newEntryId = `id${state.nextEntryId}`
 
           if (replacedHistory) {
-            nextHistory = replaceAtIndex(state.history, state.currentIndex, target)
+            nextHistory = replaceAtIndex(state.history, state.currentIndex, target, newEntryId)
             nextIndex = state.currentIndex
-            nextUnrenderedKey = current.key
           } else {
-            let newKey = `e${nextEntryId}`
-            nextEntryId++
+            let newKey = `e${state.nextEntryId}`
             nextHistory = [
               ...state.history.slice(0, state.currentIndex + 1),
-              { key: newKey, path: target },
+              { key: newKey, id: newEntryId, path: target },
             ]
             nextIndex = state.currentIndex + 1
-            nextUnrenderedKey = newKey
           }
+          let nextUnrenderedIds = addUnrendered(nextHistory, state.unrenderedIds, newEntryId)
 
           let nextNavs = setNav(abortActiveNav(state.navs, state.activeNavId), id, {
             phase: 'in_flight',
@@ -170,7 +185,7 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
               nextEntryId,
               nextNavId: id + 1,
               opsLeft: state.opsLeft - 1,
-              unrenderedKey: nextUnrenderedKey,
+              unrenderedIds: nextUnrenderedIds,
               needsFrameReload: true,
               activeNavId: id,
               navs: nextNavs,
@@ -226,11 +241,12 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
         if (!current.path.includes('#')) {
           let hashTarget = `${current.path}#h`
           let newKey = `e${state.nextEntryId}`
+          let newEntryId = `id${state.nextEntryId}`
 
           if (!state.needsFrameReload) {
             let nextHistory = [
               ...state.history.slice(0, state.currentIndex + 1),
-              { key: newKey, path: hashTarget },
+              { key: newKey, id: newEntryId, path: hashTarget },
             ]
             transitions.push({
               action: { type: 'navigateHash' },
@@ -240,24 +256,20 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
                 currentIndex: state.currentIndex + 1,
                 nextEntryId: state.nextEntryId + 1,
                 opsLeft: state.opsLeft - 1,
-                unrenderedKey: nextHistory.some((e) => e.key === state.unrenderedKey)
-                  ? state.unrenderedKey
-                  : null,
+                unrenderedIds: pruneUnrendered(nextHistory, state.unrenderedIds),
               },
             })
           } else {
             let id = state.nextNavId
-            let replacesUnrendered =
-              state.unrenderedKey !== null && current.key === state.unrenderedKey
+            let replacesUnrendered = state.unrenderedIds.includes(current.id)
             let nextHistory = replacesUnrendered
-              ? replaceAtIndex(state.history, state.currentIndex, hashTarget)
+              ? replaceAtIndex(state.history, state.currentIndex, hashTarget, newEntryId)
               : [
                   ...state.history.slice(0, state.currentIndex + 1),
-                  { key: newKey, path: hashTarget },
+                  { key: newKey, id: newEntryId, path: hashTarget },
                 ]
             let nextIndex = replacesUnrendered ? state.currentIndex : state.currentIndex + 1
-            let nextEntryId = replacesUnrendered ? state.nextEntryId : state.nextEntryId + 1
-            let nextUnrenderedKey = replacesUnrendered ? state.unrenderedKey : newKey
+            let nextUnrenderedIds = addUnrendered(nextHistory, state.unrenderedIds, newEntryId)
 
             let nextNavs = setNav(abortActiveNav(state.navs, state.activeNavId), id, {
               phase: 'in_flight',
@@ -275,10 +287,10 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
                 ...state,
                 history: nextHistory,
                 currentIndex: nextIndex,
-                nextEntryId,
+                nextEntryId: state.nextEntryId + 1,
                 nextNavId: id + 1,
                 opsLeft: state.opsLeft - 1,
-                unrenderedKey: nextUnrenderedKey,
+                unrenderedIds: nextUnrenderedIds,
                 needsFrameReload: true,
                 activeNavId: id,
                 navs: nextNavs,
@@ -309,18 +321,21 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
           let id2 = id1 + 1
           let target1 = current.path === '/p1' ? '/p2' : '/p1'
           let target2 = target1 === '/p1' ? '/p2' : '/p1'
-          let replaces1 = state.unrenderedKey !== null && current.key === state.unrenderedKey
+          let replaces1 = state.unrenderedIds.includes(current.id)
 
           // Because nav1 has not committed yet, its push was not committed when nav2 fires synchronously
           // inside rmx:navigation (which runs during nav1's navigate event before nav1 commits); nav2
           // replaces/pushes from the original entry.
           let key2 = replaces1 ? current.key : `e${state.nextEntryId}`
+          let entryId2 = `id${state.nextEntryId}`
           let finalHistory = replaces1
-            ? replaceAtIndex(state.history, state.currentIndex, target2)
-            : [...state.history.slice(0, state.currentIndex + 1), { key: key2, path: target2 }]
+            ? replaceAtIndex(state.history, state.currentIndex, target2, entryId2)
+            : [
+                ...state.history.slice(0, state.currentIndex + 1),
+                { key: key2, id: entryId2, path: target2 },
+              ]
           let finalIndex = replaces1 ? state.currentIndex : state.currentIndex + 1
-          let finalEntryId = replaces1 ? state.nextEntryId : state.nextEntryId + 1
-          let finalUnrenderedKey = replaces1 ? state.unrenderedKey : key2
+          let finalUnrenderedIds = addUnrendered(finalHistory, state.unrenderedIds, entryId2)
 
           let afterFirst = setNav(state.navs, id1, {
             phase: 'aborted',
@@ -347,10 +362,10 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
               ...state,
               history: finalHistory,
               currentIndex: finalIndex,
-              nextEntryId: finalEntryId,
+              nextEntryId: state.nextEntryId + 1,
               nextNavId: id2 + 1,
               opsLeft: state.opsLeft - 1,
-              unrenderedKey: finalUnrenderedKey,
+              unrenderedIds: finalUnrenderedIds,
               needsFrameReload: true,
               activeNavId: id2,
               navs: afterSecond,
@@ -376,15 +391,25 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
             let nextHistory =
               redirect === 'none'
                 ? state.history
-                : replaceAtIndex(state.history, state.currentIndex, finalPath)
-            let nextUnrenderedKey = state.unrenderedKey === current.key ? null : state.unrenderedKey
+                : replaceAtIndex(
+                    state.history,
+                    state.currentIndex,
+                    finalPath,
+                    `id${state.nextEntryId}`,
+                  )
+            let nextEntryId = redirect === 'none' ? state.nextEntryId : state.nextEntryId + 1
+            let nextUnrenderedIds = pruneUnrendered(
+              nextHistory,
+              state.unrenderedIds.filter((entryId) => entryId !== current.id),
+            )
 
             transitions.push({
               action: { type: 'resolveActive', id, redirect },
               next: {
                 ...state,
                 history: nextHistory,
-                unrenderedKey: nextUnrenderedKey,
+                nextEntryId,
+                unrenderedIds: nextUnrenderedIds,
                 needsFrameReload: false,
                 activeNavId: null,
                 navs: setNav(state.navs, id, {
@@ -462,13 +487,11 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
           nav.phase === 'resolved' && (nav.redirectedTo ?? nav.targetPath) === state.renderedPath,
       ),
 
-    unrenderedKeyInHistory: (state) =>
-      state.unrenderedKey === null ||
-      state.history.some((entry) => entry.key === state.unrenderedKey),
+    unrenderedIdsInHistory: (state) =>
+      state.unrenderedIds.every((id) => state.history.some((entry) => entry.id === id)),
 
     needsReloadWhenCurrentUnrendered: (state) =>
-      state.unrenderedKey === null ||
-      state.history[state.currentIndex].key !== state.unrenderedKey ||
+      !state.unrenderedIds.includes(state.history[state.currentIndex].id) ||
       state.needsFrameReload === true,
 
     disposedHasNoActiveNav: (state) => !state.disposed || state.activeNavId === null,
@@ -938,10 +961,9 @@ function classifyTransition(
 
   let prevActive = prev.activeNavId !== null ? 'active' : 'idle'
   let prevReload = prev.needsFrameReload ? 'dirty' : 'clean'
-  let prevUnrendered =
-    prev.unrenderedKey !== null && prev.history[prev.currentIndex].key === prev.unrenderedKey
-      ? 'unrendered'
-      : 'rendered'
+  let prevUnrendered = prev.unrenderedIds.includes(prev.history[prev.currentIndex].id)
+    ? 'unrendered'
+    : 'rendered'
 
   return {
     actionClass,
