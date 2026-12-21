@@ -89,8 +89,40 @@ export type DirectCssSync = (
 
 const flatKeys: string[] = []
 
+function snapshotFlatStyle(styles: CSSProps, depth = 0): CSSProps | undefined {
+  if (depth === 0 && styleObjectCache.has(styles)) return styles
+  if (typeof styles !== 'object' || styles === null) return undefined
+  let proto = Object.getPrototypeOf(styles)
+  if (proto !== Object.prototype && proto !== null) return undefined
+  if (typeof (styles as { toJSON?: unknown }).toJSON === 'function') return undefined
+  let count = 0
+  for (let k in styles) {
+    if (styles[k] !== undefined && ++count > 8) return undefined
+  }
+  let copy: CSSProps = {}
+  for (let k in styles) {
+    let v = styles[k]
+    if (v === undefined) continue
+    if (isStyleObject(v)) {
+      if (depth > 0) return undefined
+      let nested = isDeeplyImmutableStyle(v) ? (v as CSSProps) : snapshotFlatStyle(v as CSSProps, 1)
+      if (!nested) return undefined
+      copy[k] = nested
+    } else {
+      copy[k] = v
+    }
+  }
+  return copy
+}
+
 function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
-  if (a === b) return depth === 0 && styleObjectCache.has(a)
+  // `a` is either a deeply immutable cached style or an owned snapshot, so `a === b` only holds
+  // for deeply immutable styles.
+  if (a === b) return true
+  if (typeof b !== 'object' || b === null) return false
+  let proto = Object.getPrototypeOf(b)
+  if (proto !== Object.prototype && proto !== null) return false
+  if (typeof (b as { toJSON?: unknown }).toJSON === 'function') return false
   let base = depth << 3
   let n = 0
   for (let k in a) {
@@ -104,17 +136,17 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
     if (bv === undefined) continue
     if (m === n || k !== flatKeys[base + m]) return false
     let av = a[k]
-    if (av === bv) {
-      if (isStyleObject(av) && !isDeeplyImmutableStyle(av)) return false
-    } else if (
-      !(
-        depth === 0 &&
-        isStyleObject(av) &&
-        isStyleObject(bv) &&
-        flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
-      )
-    ) {
-      return false
+    if (av !== bv) {
+      if (
+        !(
+          depth === 0 &&
+          isStyleObject(av) &&
+          isStyleObject(bv) &&
+          flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
+        )
+      ) {
+        return false
+      }
     }
     m++
   }
@@ -125,17 +157,28 @@ function applyStyleSlot(
   styles: CSSProps,
   prevSelector: string,
   prevGen: number,
+  prevManager: StyleManagerLike | undefined,
   styleManager: StyleManagerLike | undefined,
   styleCache: StyleCache | undefined,
   styleGeneration: number,
 ): string {
   let entry = processStyleClass(styles, styleCache)
   let selector = entry.selector
-  if (styleManager) {
-    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
-    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
-      styleManager.insert(selector, entry.css)
-    }
+  let managerChanged = prevManager !== styleManager
+  if (
+    prevManager &&
+    prevSelector &&
+    (managerChanged || prevSelector !== selector) &&
+    prevGen === (prevManager.getGeneration?.() ?? 0)
+  ) {
+    prevManager.remove(prevSelector)
+  }
+  if (
+    styleManager &&
+    selector &&
+    (managerChanged || prevSelector !== selector || prevGen !== styleGeneration)
+  ) {
+    styleManager.insert(selector, entry.css)
   }
   return selector
 }
@@ -154,26 +197,28 @@ export class DirectCssState {
     styleCache: StyleCache | undefined,
     styleGeneration: number,
   ): string {
+    let prevManager = this.styleManager
     this.styleManager = styleManager
     if (
+      prevManager === styleManager &&
       this.#style !== undefined &&
       this.#generation === styleGeneration &&
       flatStyleEqual(this.#style, nextStyles)
     ) {
-      this.#style = nextStyles
       return this.#selector
     }
     let selector = applyStyleSlot(
       nextStyles,
       this.#selector,
       this.#generation,
+      prevManager,
       styleManager,
       styleCache,
       styleGeneration,
     )
     this.#selector = selector
     this.#generation = selector ? styleGeneration : -1
-    this.#style = nextStyles
+    this.#style = snapshotFlatStyle(nextStyles)
     return selector
   }
 
@@ -244,12 +289,16 @@ function syncDirectCss(
 export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> = (handle) => {
   let activeSelector = ''
   let activeGeneration = -1
+  let activeManager: StyleManagerLike | undefined
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    getFrameStyleRuntime(handle.frame).styleManager?.remove(activeSelector)
+    if (activeManager && activeGeneration === (activeManager.getGeneration?.() ?? 0)) {
+      activeManager.remove(activeSelector)
+    }
     activeSelector = ''
     activeGeneration = -1
+    activeManager = undefined
   })
 
   return (styles, props) => {
@@ -259,6 +308,7 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
       styles,
       activeSelector,
       activeGeneration,
+      activeManager,
       styleManager,
       styleCache,
       styleGeneration,
@@ -266,6 +316,11 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
     if (styleManager) {
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
+      activeManager = styleManager
+    } else {
+      activeSelector = ''
+      activeGeneration = -1
+      activeManager = undefined
     }
 
     if (!selector) {

@@ -515,6 +515,8 @@ function createVirtualRoot(
   let frameStub =
     options.frame ??
     createRootFrameHandle(options.frameInit, eventTarget, scheduler, styles, styleRoot)
+  let active = true
+  let renderEpoch = 0
   registerSchedulerFrame(scheduler, frameStub)
   let context: ReconcileContext = {
     frame: frameStub,
@@ -523,7 +525,6 @@ function createVirtualRoot(
     rootTarget: eventTarget,
   }
 
-  let parentListening = true
   function forwardDomError(event: Event) {
     eventTarget.dispatchEvent(createComponentErrorEvent(getComponentError(event)))
   }
@@ -531,11 +532,14 @@ function createVirtualRoot(
 
   let root = Object.assign(eventTarget, {
     render(element: RemixNode) {
-      if (!parentListening) {
+      if (!active) {
+        registerSchedulerFrame(scheduler, frameStub)
+        registerRoot(root)
         parent.addEventListener('error', forwardDomError)
-        parentListening = true
+        active = true
       }
       currentElement = element
+      let epoch = renderEpoch
 
       let nonceManager = (frameStub.$runtime as { nonceManager?: NonceManager } | undefined)
         ?.nonceManager
@@ -553,6 +557,7 @@ function createVirtualRoot(
       }
       scheduler.enqueueWork([
         () => {
+          if (epoch !== renderEpoch) return
           let cursor = hydrationStart === null ? undefined : acquireCursor(hydrationStart)
           try {
             let committed = diffRawNodes(
@@ -582,13 +587,17 @@ function createVirtualRoot(
     },
 
     dispose() {
-      parent.removeEventListener('error', forwardDomError)
-      parentListening = false
-      unregisterRoot(root)
+      renderEpoch++
+      let wasActive = active
+      if (wasActive) {
+        active = false
+        parent.removeEventListener('error', forwardDomError)
+        unregisterRoot(root)
+      }
       currentElement = undefined
 
       if (!vroot) {
-        unregisterSchedulerFrame(scheduler, frameStub)
+        if (wasActive) unregisterSchedulerFrame(scheduler, frameStub)
         return
       }
       let current = vroot
@@ -599,7 +608,7 @@ function createVirtualRoot(
             remove(current, parent, context)
             restoreAncestorSelect(parent)
           } finally {
-            unregisterSchedulerFrame(scheduler, frameStub)
+            if (wasActive) unregisterSchedulerFrame(scheduler, frameStub)
           }
         },
       ])
@@ -1613,9 +1622,11 @@ function clearAuxSlots(
     aux.mix.teardown()
     aux.mix = undefined
   }
-  if (clearCss && aux.css) {
-    aux.css.teardown()
-    aux.css = undefined
+  if (clearCss) {
+    if (aux.css) {
+      aux.css.teardown()
+      aux.css = undefined
+    }
     aux.cssClass = undefined
   }
   if (clearEv !== 'none' && aux.evSync) {
@@ -1655,6 +1666,9 @@ function resolveWithDriver(
 ): RuntimeHostProps {
   let prevState = aux?.mix
   let prevCss = aux?.css
+  driver ??= defaultMixinDriver as MixinDriver | undefined
+  invariant(driver, 'Invalid mix prop')
+  let result = driver.resolve(node, parent, frame, scheduler, prevState)
   if (aux) {
     aux.css = undefined
     aux.cssClass = undefined
@@ -1663,9 +1677,6 @@ function resolveWithDriver(
       aux.evOwned = false
     }
   }
-  driver ??= defaultMixinDriver as MixinDriver | undefined
-  invariant(driver, 'Invalid mix prop')
-  let result = driver.resolve(node, parent, frame, scheduler, prevState)
   // Tear down prior direct css AFTER driver.resolve() so shared selectors keep their refcount
   // and position in @layer rmx instead of being dropped and re-inserted.
   prevCss?.teardown()
@@ -1683,7 +1694,7 @@ function resolveNodeMixProps(
   let props = node.props
   let aux = curr?._aux
 
-  if (mix || aux?.mix || aux?.evSync || aux?.css) {
+  if (mix || aux?.mix || aux?.evSync || aux?.css || aux?.cssClass) {
     if (mix === undefined) {
       clearAuxSlots(aux, true, true, 'empty')
     } else if (!Array.isArray(mix) || mix.length === 1) {
@@ -2492,6 +2503,7 @@ function reconcileRawHost(
       curr._mp = prevProps
       curr._svg = prevSvg!
       curr._ctx = prevCtx
+      if (curr._aux) curr._aux.cssClass = currExtraClass
     }
     throw error
   } finally {
