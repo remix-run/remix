@@ -964,6 +964,273 @@ describe('vnode mixins', () => {
     root.dispose()
   })
 
+  it('does not dispatch beforeRemove when a retained host drops custom mixins for undefined or direct mixins', () => {
+    let beforeRemoveCalls = 0
+    let persistCalls = 0
+    let removeCalls = 0
+    let signals: AbortSignal[] = []
+
+    let withBeforeRemove = createMixin((handle) => {
+      signals.push(handle.signal)
+      handle.addEventListener('beforeRemove', (event) => {
+        beforeRemoveCalls++
+        event.persistNode(() => {
+          persistCalls++
+        })
+      })
+      handle.addEventListener('remove', () => {
+        removeCalls++
+      })
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    try {
+      // Custom -> mix={undefined}
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+
+      root.render(<button mix={undefined}>ok</button>)
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(1)
+      expect(signals[0].aborted).toBe(true)
+
+      // Custom -> direct on()
+      let clicks = 0
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(
+        <button
+          mix={on('click', () => {
+            clicks++
+          })}
+        >
+          ok
+        </button>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(2)
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(1)
+
+      // Custom -> direct css()
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(<button mix={css({ color: 'rgb(12, 34, 56)' })}>ok</button>)
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(3)
+      expect(signals[2].aborted).toBe(true)
+      expect(getComputedStyle(button).color).toBe('rgb(12, 34, 56)')
+
+      // Actual host removal still dispatches beforeRemove
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(null)
+      root.flush()
+      expect(beforeRemoveCalls).toBe(1)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+
+  it('preserves in-flight on() AbortSignal and single listener across direct and custom mixin transitions', () => {
+    let signals: AbortSignal[] = []
+    let clicks = 0
+    let refNodes: Element[] = []
+    let refSignals: AbortSignal[] = []
+
+    let recordClick = (signal: AbortSignal) => {
+      clicks++
+      signals.push(signal)
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      // Start in direct on() fast path
+      let button: HTMLButtonElement | null = null
+      let clickDuringRender = false
+      function Sibling() {
+        return () => {
+          if (clickDuringRender) {
+            clickDuringRender = false
+            button?.click()
+          }
+          return null
+        }
+      }
+
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      button = container.querySelector('button')
+      invariant(button)
+
+      button.click()
+      expect(clicks).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Direct -> driver: adding ref() at slot 1 keeps slot 0 on() alive
+      root.render(
+        <>
+          <button
+            mix={[
+              on('click', (_event, signal) => recordClick(signal)),
+              ref((node, signal) => {
+                refNodes.push(node)
+                refSignals.push(signal)
+              }),
+            ]}
+          >
+            ok
+          </button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[0].aborted).toBe(false)
+      expect(refNodes).toEqual([button])
+      expect(refSignals[0].aborted).toBe(false)
+
+      // Driver -> direct-only: removing ref() at slot 1 keeps slot 0 on() alive
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[0].aborted).toBe(false)
+      expect(refSignals[0].aborted).toBe(true)
+
+      // Toggling ref() back on then off never leaves two listeners attached before commit phase
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), ref(() => {})]}>
+            ok
+          </button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(signals[0].aborted).toBe(false)
+
+      clickDuringRender = true
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      // Only the reentry click aborted signals[0]; handler fired once (not twice)
+      expect(clicks).toBe(2)
+      expect(signals[0].aborted).toBe(true)
+      expect(signals[1].aborted).toBe(false)
+
+      // Removing on() completely aborts the in-flight signal and detaches the listener
+      root.render(
+        <>
+          <button mix={undefined}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(2)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('preserves on() at non-zero slot index and aborts when on() changes slot index across direct -> driver', () => {
+    let signals: AbortSignal[] = []
+    let clicks = 0
+
+    let recordClick = (signal: AbortSignal) => {
+      clicks++
+      signals.push(signal)
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      // Slot 0 = css, Slot 1 = on (direct mode)
+      root.render(
+        <button mix={[css({ color: 'rgb(10, 20, 30)' }), on('click', (_e, s) => recordClick(s))]}>
+          ok
+        </button>,
+      )
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+
+      button.click()
+      expect(clicks).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Direct -> driver with on() still at slot 1: signal preserved
+      root.render(
+        <button
+          mix={[
+            css({ color: 'rgb(10, 20, 30)' }),
+            on('click', (_e, s) => recordClick(s)),
+            ref(() => {}),
+          ]}
+        >
+          ok
+        </button>,
+      )
+      root.flush()
+      expect(signals[0].aborted).toBe(false)
+
+      // Reset to direct mode with on() at slot 0
+      root.render(<button mix={undefined}>ok</button>)
+      root.flush()
+      expect(signals[0].aborted).toBe(true)
+
+      root.render(<button mix={[on('click', (_e, s) => recordClick(s))]}>ok</button>)
+      root.flush()
+      button.click()
+      expect(clicks).toBe(2)
+      expect(signals[1].aborted).toBe(false)
+
+      // Direct -> driver with on() shifted from slot 0 to slot 1: old slot 0 aborted & detached
+      root.render(<button mix={[ref(() => {}), on('click', (_e, s) => recordClick(s))]}>ok</button>)
+      root.flush()
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(3)
+      expect(signals[2].aborted).toBe(false)
+    } finally {
+      root.dispose()
+    }
+  })
+
   it('runs beforeRemove persistence after a child component enables it via handle.update()', async () => {
     let container = document.createElement('div')
     document.body.appendChild(container)
@@ -2100,6 +2367,53 @@ describe('vnode mixins', () => {
       }).toThrow('Invalid mix prop')
     } finally {
       root.dispose()
+    }
+  })
+
+  it('detaches and aborts unadopted direct on() bindings when a custom mixin throws during upgrade', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let errors: unknown[] = []
+    root.addEventListener('error', (event) => errors.push((event as ErrorEvent).error))
+
+    let clicks = 0
+    let activeSignal: AbortSignal | undefined
+    let handler = (_event: Event, signal: AbortSignal) => {
+      clicks++
+      activeSignal = signal
+    }
+    let throwingMixin = createMixin<HTMLElement>(() => {
+      throw new Error('upgrade setup failed')
+    })
+
+    try {
+      root.render(<button mix={on<HTMLButtonElement, 'click'>('click', handler)}>Go</button>)
+      root.flush()
+
+      let button = container.querySelector('button')
+      invariant(button)
+      button.click()
+      expect(clicks).toBe(1)
+      invariant(activeSignal)
+      expect(activeSignal.aborted).toBe(false)
+
+      // Slot 0 throws before slot 1 can adopt the direct on() binding.
+      root.render(
+        <button mix={[throwingMixin(), on<HTMLButtonElement, 'click'>('click', handler)]}>
+          Go
+        </button>,
+      )
+      root.flush()
+
+      expect(errors).toHaveLength(1)
+      expect(activeSignal.aborted).toBe(true)
+
+      button.click()
+      expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+      container.remove()
     }
   })
 })

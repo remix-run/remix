@@ -1591,17 +1591,8 @@ function validateRawRoot(node: unknown, hostChild = false): void {
 
 const scratchCssList: CssMixinRuntimeDescriptor[] = []
 
-function clearAuxSlots(
-  aux: HostAux | undefined,
-  clearMix: boolean,
-  clearCss: boolean,
-  clearEv: boolean,
-): void {
+function clearAuxSlots(aux: HostAux | undefined, clearCss: boolean, clearEv: boolean): void {
   if (!aux) return
-  if (clearMix && aux.mix) {
-    aux.mix.teardown()
-    aux.mix = undefined
-  }
   if (clearCss) {
     if (aux.css) {
       aux.css.teardown()
@@ -1643,19 +1634,23 @@ function resolveWithDriver(
   scheduler: Scheduler,
   aux: HostAux | undefined,
   driver: MixinDriver | undefined,
+  prevMix?: MixinRuntimeValue,
 ): RuntimeHostProps {
   let prevState = aux?.mix
   let prevCss = aux?.css
+  let prevEvState = aux?.evState
   driver ??= defaultMixinDriver as MixinDriver | undefined
   invariant(driver, 'Invalid mix prop')
-  let result = driver.resolve(node, parent, frame, scheduler, prevState)
+  if (aux?.evSync) {
+    aux.evSync = undefined
+    aux.evState = undefined
+    aux.evList = undefined
+    aux.evOwned = false
+  }
+  let result = driver.resolve(node, parent, frame, scheduler, prevState, prevMix, prevEvState)
   if (aux) {
     aux.css = undefined
     aux.cssClass = undefined
-    if (aux.evSync) {
-      aux.evList = undefined
-      aux.evOwned = false
-    }
   }
   // Tear down prior direct css AFTER driver.resolve() so shared selectors keep their refcount
   // and position in @layer rmx instead of being dropped and re-inserted.
@@ -1669,23 +1664,36 @@ function resolveNodeMixProps(
   frame: FrameHandle,
   scheduler: Scheduler,
   curr?: CommittedHostNode | null,
+  prevMix?: MixinRuntimeValue,
 ): RuntimeHostProps {
   let mix = node.props.mix
   let props = node.props
   let aux = curr?._aux
 
   if (mix || aux?.mix || aux?.evSync || aux?.css || aux?.cssClass) {
-    if (mix === undefined) {
-      clearAuxSlots(aux, true, true, true)
+    if (mix === undefined || (Array.isArray(mix) && mix.length === 0)) {
+      if (aux?.mix) {
+        aux.mix.teardown(false)
+        aux.mix = undefined
+      }
+      clearAuxSlots(aux, true, true)
+    } else if (aux?.mix) {
+      if (Array.isArray(mix)) {
+        for (let i = 0; i < mix.length; i++)
+          invariant(isMixinDescriptor(mix[i]), 'Invalid mix prop')
+      } else {
+        invariant(isMixinDescriptor(mix), 'Invalid mix prop')
+      }
+      props = resolveWithDriver(node, parent, frame, scheduler, aux, aux.mix.driver, prevMix)
     } else if (!Array.isArray(mix) || mix.length === 1) {
       let single = Array.isArray(mix) ? mix[0] : mix
       invariant(isMixinDescriptor(single), 'Invalid mix prop')
       let type = single.type as unknown as Record<PropertyKey, unknown>
       if (DIRECT_EVENT in type) {
-        if (aux?.mix || aux?.css) clearAuxSlots(aux, true, true, false)
+        if (aux?.css || aux?.cssClass) clearAuxSlots(aux, true, false)
         setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
       } else if (DIRECT_CSS in type) {
-        if (aux?.mix || aux?.evSync) clearAuxSlots(aux, true, false, true)
+        if (aux?.evSync) clearAuxSlots(aux, false, true)
         setDirectCss(
           node,
           aux,
@@ -1701,6 +1709,7 @@ function resolveNodeMixProps(
           scheduler,
           aux,
           type[MIXIN_RUNTIME] as MixinDriver | undefined,
+          prevMix,
         )
       }
     } else {
@@ -1730,7 +1739,7 @@ function resolveNodeMixProps(
       }
 
       if (allDirect) {
-        clearAuxSlots(aux, true, cssCount === 0, evCount === 0)
+        clearAuxSlots(aux, cssCount === 0, evCount === 0)
         if (evCount === len) {
           setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
         } else if (cssCount === len) {
@@ -1773,7 +1782,7 @@ function resolveNodeMixProps(
           }
         }
       } else {
-        props = resolveWithDriver(node, parent, frame, scheduler, aux, driver)
+        props = resolveWithDriver(node, parent, frame, scheduler, aux, driver, prevMix)
       }
     }
   }
@@ -2304,7 +2313,7 @@ function reconcileRawHost(
       curr?._aux !== undefined ||
       (frame.$runtime as OptionalFrameRuntime | undefined)?.nonceManager !== undefined
     ) {
-      resolved = resolveNodeMixProps(committed, vParent, frame, scheduler, curr)
+      resolved = resolveNodeMixProps(committed, vParent, frame, scheduler, curr, prevRawProps?.mix)
       nextExtraClass = committed._aux?.cssClass
     } else {
       resolved = hostProps
