@@ -468,6 +468,43 @@ describe('css mixin', () => {
     root.dispose()
     container.remove()
   })
+
+  it('updates styles when an unfrozen style object is mutated in place and cloned on re-render', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let nested = { color: 'rgb(10, 20, 30)' }
+    let style = { color: 'rgb(200, 10, 20)', '& span': nested }
+
+    root.render(
+      <div mix={css(style)}>
+        <span>hi</span>
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    let span = container.querySelector('span')
+    invariant(div && span)
+    expect(getComputedStyle(div).color).toBe('rgb(200, 10, 20)')
+    expect(getComputedStyle(span).color).toBe('rgb(10, 20, 30)')
+
+    // Mutate in place, then pass a fresh clone with the mutated values.
+    style.color = 'rgb(20, 10, 200)'
+    nested.color = 'rgb(30, 140, 50)'
+    root.render(
+      <div mix={css({ ...style, '& span': { ...nested } })}>
+        <span>hi</span>
+      </div>,
+    )
+    root.flush()
+
+    expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
+    expect(getComputedStyle(span).color).toBe('rgb(30, 140, 50)')
+
+    root.dispose()
+    container.remove()
+  })
 })
 
 function countAdoptedRules(): number {
