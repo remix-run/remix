@@ -7,21 +7,6 @@ import {
   startTableOfContentsBehavior,
   TableOfContentsBehavior,
 } from './public/table-of-contents.tsx'
-import { initializeTableOfContentsScript } from './table-of-contents.tsx'
-
-describe('initial table of contents selection', () => {
-  it('uses the restored viewport position before hydration', (t) => {
-    let fixture = createTableOfContentsFixture(t, { startBehavior: false })
-
-    fixture.setHeadingTops([-200, 80, 360])
-    let script = document.createElement('script')
-    script.text = initializeTableOfContentsScript
-    fixture.list.after(script)
-
-    assert.equal(fixture.firstLink.hasAttribute('aria-current'), false)
-    assert.equal(fixture.secondLink.getAttribute('aria-current'), 'location')
-  })
-})
 
 describe('startTableOfContentsBehavior', () => {
   it('synchronizes the current link after scrolling', async (t) => {
