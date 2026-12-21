@@ -608,8 +608,8 @@ function AddToCartButton() {
         fontWeight: "700",
         padding: "0.7rem 1rem",
         transition: "background-color 180ms ease, transform 120ms ease",
-        // The button sets its own background, so it reacts to the hovered card itself. A rule in
-        // the card's style can't override a property this style sets.
+        // Keep the button's hover background with the rest of its own styles instead of splitting
+        // it into a descendant selector on the card.
         ":where(article:hover) &": {
           backgroundColor: "#b8324d",
         },
