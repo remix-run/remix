@@ -275,7 +275,7 @@ function ErrorSummary(handle: Handle<{ error?: string }>) {
 }
 ```
 
-A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
+A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async work meant to survive a re-render (such as work using `handle.signal` or a setup-scope `AbortController`), because a re-render aborts the task's render signal and suppresses any later rejection from that task; see [Abort Signals](#abort-signals).
 
 ### Abort Signals
 
@@ -288,7 +288,13 @@ Pass the signal with the narrowest lifetime to `fetch()` and other cancellable w
 | The signal resolved by `handle.update()` | The component renders again, or is removed             |
 | `handle.signal`                          | The component is removed                               |
 
-Remix doesn't handle a rejected async event handler or queued task, and aborting a `fetch()` rejects it. Catch errors inside async work, and check `signal.aborted` before using a result.
+Remix observes promises returned by async `on()` handlers and `queueTask()` callbacks, checking each callback's own cancellation signal when a rejection is observed:
+
+- **`on()` handlers:** checked against the handler's own signal (not a signal returned by `await handle.update()`).
+- **Component `handle.queueTask()` callbacks:** checked against the task's render signal (even when the callback omits the parameter), so catch failures inside async work meant to survive a re-render or continue after `await handle.update()`.
+- **Mixin `handle.queueTask()` callbacks:** checked against the host runtime's lifetime signal (not the mixin slot's `handle.signal`).
+
+If that signal has aborted by the time a rejection is observed, Remix ignores the rejection regardless of its reason. Otherwise, Remix reports it through a new unhandled promise rejection; synchronous task errors still dispatch the root's `error` event. To handle a failure, catch it inside the callback or return the handled chain, such as `return save().catch(showToast)`—attaching a separate `.catch()` and returning the original promise still reports its rejection. `ref()` callbacks are not observed, so catch aborted `fetch()` rejections there. Check `signal.aborted` before using a result.
 
 ### Context
 

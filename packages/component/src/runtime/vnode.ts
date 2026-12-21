@@ -183,6 +183,27 @@ const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
 // Initialized at module scope so its stack never retains a teardown call frame.
 export const sharedAbortError = new DOMException('', 'AbortError')
 
+/**
+ * Ignores a rejection from async runtime work if its signal has aborted by the
+ * time the rejection is observed. Rejections from work whose signal is still
+ * live are re-thrown so they continue to surface as unhandled rejections.
+ *
+ * @param result The value returned by an event handler or task.
+ * @param signal The work's cancellation signal.
+ */
+export function ignoreAbortedRejection(result: unknown, signal: AbortSignal): void {
+  if (result === null || (typeof result !== 'object' && typeof result !== 'function')) return
+  // Assimilate inside a fresh promise boundary rather than calling `result.then` or
+  // `Promise.resolve(result)` synchronously, so throwing `then` or `constructor` getters
+  // surface as async rejections instead of synchronous throws.
+  void Promise.resolve()
+    .then(() => result)
+    .catch((error: unknown) => {
+      if (signal.aborted) return
+      throw error
+    })
+}
+
 export function flattenMixInput(value: unknown, output: unknown[], depth = 0): void {
   if (!value) return
   if (Array.isArray(value)) {
