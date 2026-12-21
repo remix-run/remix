@@ -191,7 +191,7 @@
 
   ::view-transition-new(record-store-page) {
     animation-name: record-store-page-fade-in;
-    animation-duration: 150ms;
+    animation-duration: 100ms;
     /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
     animation-delay: 100ms;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
