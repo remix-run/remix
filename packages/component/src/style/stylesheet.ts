@@ -159,13 +159,16 @@ export function createStyleManager(): StyleManager {
     layerBlock = null
   }
 
-  function insertLayerCss(className: string, css: string, count: number) {
+  function insertLayerCss(className: string, css: string, count: number, minInserted = 0) {
     let layer = getLayerBlock()
     let start = layer.cssRules.length
     try {
       layer.insertRule(css, start)
-      ruleMap.set(className, { count, start, length: 1, inLayer: true })
-      return
+      if (1 >= minInserted) {
+        ruleMap.set(className, { count, start, length: 1, inLayer: true })
+        return
+      }
+      layer.deleteRule(start)
     } catch {
       // Fall through to split multi-rule blocks and preserve block-level error recovery for
       // unrecognized sibling at-rules (e.g. @starting-style or vendor @keyframes).
@@ -184,6 +187,9 @@ export function createStyleManager(): StyleManager {
           }
           throw error
         }
+      }
+      if (inserted < minInserted) {
+        throw new Error('Failed to adopt all parsed server style rules')
       }
     } catch (error) {
       for (let j = inserted - 1; j >= 0; j--) layer.deleteRule(start + j)
@@ -221,15 +227,15 @@ export function createStyleManager(): StyleManager {
       try {
         let parsedRules = styleEl.sheet.cssRules
         let singleRule = parsedRules.length === 1 ? parsedRules[0] : undefined
-        let layerBody =
-          singleRule &&
-          'cssRules' in singleRule &&
-          'name' in singleRule &&
-          (singleRule as { name: unknown }).name === REMIX_UI_STYLE_LAYER
-            ? unwrapLayerBody(css)
+        let layerRule =
+          typeof CSSLayerBlockRule === 'function' &&
+          singleRule instanceof CSSLayerBlockRule &&
+          singleRule.name === REMIX_UI_STYLE_LAYER
+            ? singleRule
             : undefined
-        if (layerBody !== undefined) {
-          insertLayerCss(selector, layerBody, Infinity)
+        let layerBody = layerRule ? unwrapLayerBody(css) : undefined
+        if (layerRule && layerBody !== undefined) {
+          insertLayerCss(selector, layerBody, Infinity, layerRule.cssRules.length)
         } else {
           addSheetRule(selector, css, Infinity)
         }
@@ -260,30 +266,53 @@ export function createStyleManager(): StyleManager {
     }
   }
 
-  function deleteEntriesFromTarget(
-    target: CSSStyleSheet | CSSGroupingRule | null,
-    removals: RuleEntry[],
-  ) {
-    if (!target || removals.length === 0) return
-    removals.sort((a, b) => a.start - b.start)
-    for (let i = removals.length - 1; i >= 0; i--) {
-      let entry = removals[i]
-      for (let j = entry.length - 1; j >= 0; j--) {
-        target.deleteRule(entry.start + j)
+  function applyRemovalShifts(deleted: RuleEntry[], inLayer: boolean) {
+    if (ruleMap.size === 0 || deleted.length === 0) return
+    for (let data of ruleMap.values()) {
+      if (data.inLayer !== inLayer) continue
+      let shift = 0
+      for (let i = 0; i < deleted.length && deleted[i].start < data.start; i++) {
+        shift += deleted[i].length
       }
+      if (shift > 0) data.start -= shift
     }
   }
 
-  function applyRemovalShifts(layerRemovals: RuleEntry[], sheetRemovals: RuleEntry[]) {
-    if (ruleMap.size === 0) return
-    for (let data of ruleMap.values()) {
-      let list = data.inLayer ? layerRemovals : sheetRemovals
-      if (list.length === 0) continue
-      let shift = 0
-      for (let i = 0; i < list.length && list[i].start < data.start; i++) {
-        shift += list[i].length
+  function deleteEntriesFromTarget(
+    target: CSSStyleSheet | CSSGroupingRule | null,
+    removals: RuleEntry[],
+    inLayer: boolean,
+  ) {
+    if (!target || removals.length === 0) return
+    removals.sort((a, b) => a.start - b.start)
+    let deleted: RuleEntry[] = []
+    try {
+      for (let i = removals.length - 1; i >= 0; i--) {
+        let entry = removals[i]
+        let removedCount = 0
+        try {
+          for (let j = entry.length - 1; j >= 0; j--) {
+            target.deleteRule(entry.start + j)
+            removedCount++
+          }
+        } finally {
+          if (removedCount === entry.length) {
+            deleted.push(entry)
+          } else if (removedCount > 0) {
+            deleted.push({
+              count: 0,
+              start: entry.start + entry.length - removedCount,
+              length: removedCount,
+              inLayer,
+            })
+          }
+        }
       }
-      if (shift > 0) data.start -= shift
+    } finally {
+      if (deleted.length > 0) {
+        deleted.reverse()
+        applyRemovalShifts(deleted, inLayer)
+      }
     }
   }
 
@@ -317,18 +346,14 @@ export function createStyleManager(): StyleManager {
       return
     }
 
-    try {
-      deleteEntriesFromTarget(layerBlock, layerRemovals)
-      deleteEntriesFromTarget(stylesheet, sheetRemovals)
-    } finally {
-      applyRemovalShifts(layerRemovals, sheetRemovals)
-    }
+    deleteEntriesFromTarget(layerBlock, layerRemovals, true)
+    deleteEntriesFromTarget(stylesheet, sheetRemovals, false)
   }
 
   function remove(className: string) {
     let entry = ruleMap.get(className)
     // Server-adopted rules have an infinite reference count.
-    if (!entry || --entry.count > 0) return
+    if (!entry || entry.count <= 0 || --entry.count > 0) return
     if (batchDepth > 0) {
       pendingRemovals.add(className)
       return

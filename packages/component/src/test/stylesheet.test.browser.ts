@@ -624,6 +624,36 @@ describe('createStyleManager', () => {
     expect(mgr.has('rmx-c')).toBe(false)
     expect(mgr.has('rmx-b')).toBe(true)
 
+    // Duplicate remove() in a batch must not drive count negative before re-insertion.
+    mgr.beginBatch?.()
+    mgr.remove('rmx-b')
+    mgr.remove('rmx-b')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    mgr.endBatch?.()
+    expect(mgr.has('rmx-b')).toBe(true)
+
+    mgr.dispose()
+  })
+
+  it('does not mistake @keyframes rmx for @layer rmx during server style adoption', () => {
+    let host = document.createElement('div')
+    let serverStyle = document.createElement('style')
+    serverStyle.setAttribute('data-rmx-style', 'rmxc-kf')
+    serverStyle.textContent = '@keyframes rmx { from { opacity: 0; } to { opacity: 1; } }'
+    host.append(serverStyle)
+    document.body.append(host)
+
+    let mgr = createStyleManager()
+    let adopted = mgr.adoptServerStyles([host])
+
+    expect(adopted.has('rmxc-kf')).toBe(true)
+    expect(serverStyle.isConnected).toBe(false)
+
+    let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
+    expect(sheet.cssRules.length).toBe(1)
+    expect(sheet.cssRules[0]).toBeInstanceOf(CSSKeyframesRule)
+
+    host.remove()
     mgr.dispose()
   })
 
