@@ -12,7 +12,7 @@ Existing JavaScript routers tend to force a tradeoff between expressiveness, col
 - **Simple & deterministic ranking** - Predictable left-to-right priority for static, variable, and wildcard patterns
 - **Fast** - Indexed, bounded-state matching without variant expansion or regex backtracking
 - **Modular** - Import only the features you need to for smaller bundles
-- **Runtime agnostic** - Works across Node.js, Bun, Deno, Cloudflare Workers, and browsers
+- **Runtime agnostic** - Works across Node.js, Bun, Cloudflare Workers, and browsers
 
 ## Installation
 

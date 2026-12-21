@@ -4,7 +4,7 @@ Response helper utilities for the web Fetch API. `response` provides focused hel
 
 ## Features
 
-- **Web Standards Compliant:** Built on the standard `Response` API, works in any JavaScript runtime (Node.js, Bun, Deno, Cloudflare Workers)
+- **Web Standards Compliant:** Built on the standard `Response` API, works in any JavaScript runtime (Node.js, Bun, Cloudflare Workers)
 - [**File Responses:**](#file-responses) Full HTTP semantics including ETags, Last-Modified, conditional requests, and Range support
 - [**HTML Responses:**](#html-responses) Automatic DOCTYPE prepending and proper Content-Type headers
 - [**Redirect Responses:**](#redirect-responses) Simple redirect creation with customizable status codes

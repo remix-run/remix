@@ -4,7 +4,7 @@ A minimal, composable router built on the [web Fetch API](https://developer.mozi
 
 ## Features
 
-- **Fetch API**: Built on standard web APIs that work everywhere - Node.js, Bun, Deno, Cloudflare Workers, and browsers
+- **Fetch API**: Built on standard web APIs that work everywhere - Node.js, Bun, Cloudflare Workers, and browsers
 - **Type-Safe Routing**: Leverage TypeScript for compile-time route validation and parameter inference
 - **Typed Request Context**: Carry request-scoped context through routers, controllers, and actions
 - **Declarative Route Maps**: Define your route structure upfront with type-safe route names and request methods
