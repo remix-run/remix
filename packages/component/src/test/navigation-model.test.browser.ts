@@ -139,6 +139,7 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
           if (replacedHistory) {
             nextHistory = replaceAtIndex(state.history, state.currentIndex, target)
             nextIndex = state.currentIndex
+            nextUnrenderedKey = current.key
           } else {
             let newKey = `e${nextEntryId}`
             nextEntryId++
@@ -464,6 +465,10 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
     unrenderedKeyInHistory: (state) =>
       state.unrenderedKey === null ||
       state.history.some((entry) => entry.key === state.unrenderedKey),
+
+    noUnrenderedEntryBehindCurrent: (state) =>
+      state.unrenderedKey === null ||
+      state.history.findIndex((entry) => entry.key === state.unrenderedKey) >= state.currentIndex,
 
     needsReloadWhenCurrentUnrendered: (state) =>
       state.unrenderedKey === null ||
