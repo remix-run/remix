@@ -25,10 +25,7 @@ describe('docs responses', () => {
   it('shows unfinished chapters with links to package READMEs', async () => {
     let response = await router.fetch(
       new Request(
-        new URL(
-          routes.guides.chapter.href({ chapter: 'errors-and-cancellation' }),
-          'http://localhost',
-        ),
+        new URL(routes.guides.chapter.href({ chapter: 'production' }), 'http://localhost'),
       ),
     )
     let html = await response.text()
@@ -37,7 +34,7 @@ describe('docs responses', () => {
     assert.match(html, /This chapter is unfinished\./)
     assert.match(
       html,
-      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/fetch-router\/README\.md/,
+      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/node-fetch-server\/README\.md/,
     )
   })
 
