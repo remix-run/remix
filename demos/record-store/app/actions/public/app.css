@@ -194,7 +194,7 @@
     animation-duration: 150ms;
     /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
     animation-delay: 150ms;
-    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
     animation-fill-mode: both;
     mix-blend-mode: normal;
   }
