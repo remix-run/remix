@@ -229,15 +229,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   #dequeueTasks(signal?: AbortSignal): Array<() => void> {
     let tasks = this.#tasks
     if (!tasks || tasks.length === 0) return EMPTY_TASKS
-    if (signal === undefined) {
-      for (let i = 0; i < tasks.length; i++) {
-        if (tasks[i].length >= 1) {
-          this.#renderController ??= new AbortController()
-          break
-        }
-      }
-    }
-    let resolved = signal ?? this.#renderController?.signal ?? getSharedAbortedSignal()
+    let resolved = signal ?? (this.#renderController ??= new AbortController()).signal
     let out = new Array<() => void>(tasks.length)
     for (let i = 0; i < tasks.length; i++) {
       let task = tasks[i]
@@ -283,7 +275,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
   }
 
   flushTasks(): Array<() => void> {
-    return this.#dequeueTasks()
+    return this.#removed ? EMPTY_TASKS : this.#dequeueTasks()
   }
 
   render(nextProps: ElementProps): [RemixNode, Array<() => void>] {

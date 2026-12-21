@@ -54,6 +54,68 @@ describe('vnode rendering', () => {
       expect(signals[0].aborted).toBe(true)
     })
 
+    it('provides a live render signal to queueTask callbacks with length 0', () => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+
+      let restSignal: AbortSignal | undefined
+      let defaultSignal: AbortSignal | undefined
+      let fallback = new AbortController().signal
+
+      function App(handle: Handle) {
+        handle.queueTask((...args) => {
+          restSignal = args[0]
+        })
+        handle.queueTask((signal = fallback) => {
+          defaultSignal = signal
+        })
+        return () => null
+      }
+
+      root.render(<App />)
+      root.flush()
+
+      invariant(restSignal)
+      invariant(defaultSignal)
+      expect(restSignal).toBeInstanceOf(AbortSignal)
+      expect(restSignal.aborted).toBe(false)
+      expect(defaultSignal).toBe(restSignal)
+      expect(defaultSignal).not.toBe(fallback)
+
+      root.render(<App />)
+      root.flush()
+      expect(restSignal.aborted).toBe(true)
+    })
+
+    it('aborts render signal for zero-arity queueTask callbacks on removal', () => {
+      let container = document.createElement('div')
+      let root = createRoot(container)
+
+      let capturedSignal: AbortSignal | undefined
+      function spy(signal: AbortSignal) {
+        capturedSignal = signal
+      }
+      function wrapper(...args: [AbortSignal]) {
+        spy(...args)
+      }
+
+      function App(handle: Handle) {
+        handle.queueTask(wrapper)
+        return () => null
+      }
+
+      root.render(<App />)
+      root.flush()
+
+      invariant(capturedSignal)
+      expect(capturedSignal).toBeInstanceOf(AbortSignal)
+      expect(capturedSignal.aborted).toBe(false)
+
+      root.render(null)
+      root.flush()
+      expect(capturedSignal.aborted).toBe(true)
+    })
+
     it('aborts handle.update() signal on next update', async () => {
       let container = document.createElement('div')
       let root = createRoot(container)
