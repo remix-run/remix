@@ -309,8 +309,13 @@ describe('compressResponse()', () => {
     let request = new Request('https://remix.run', {
       headers: { 'Accept-Encoding': 'gzip' },
     })
-    // Use a large, repetitive string where compression level makes a difference
-    let content = 'Hello, World!'.repeat(1000)
+    // Use varied, deterministic content so compression level makes a measurable difference across
+    // zlib implementations (trivially periodic strings compress to the same size at level 1 and 9
+    // in implementations like zlib-ng)
+    let content = Array.from(
+      { length: 500 },
+      (_, i) => `item-${i}: Hello, World! ${(i * 17) % 97} value=${i % 23} section=${i % 7}\n`,
+    ).join('')
 
     // Compress with level 1 (fast, less compression)
     let level1 = await compressResponse(new Response(content), request, {
