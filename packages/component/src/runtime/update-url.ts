@@ -79,9 +79,12 @@ export async function updateUrl(href: string, options?: UpdateUrlOptions): Promi
     destination.href = href
     let destinationUrl = href === '' ? window.location.href : destination.href
     let event = updateHistory()
-    controller.signal.throwIfAborted()
-    if (event?.defaultPrevented || event?.signal.aborted) return abortUrlUpdate(controller)
+    if (event?.defaultPrevented) {
+      waitingSignal.throwIfAborted()
+      return abortUrlUpdate(controller)
+    }
     if (navigation?.transition) {
+      waitingSignal.throwIfAborted()
       throw new DOMException(
         'Native interception of URL updates is not supported',
         'NotSupportedError',
@@ -89,17 +92,22 @@ export async function updateUrl(href: string, options?: UpdateUrlOptions): Promi
     }
     let updatedEntry = navigation?.currentEntry
     if (entry && (updatedEntry?.id === entry.id || updatedEntry?.url !== destinationUrl)) {
+      waitingSignal.throwIfAborted()
       return abortUrlUpdate(controller)
     }
     let src = window.location.href
-    if (navigation && state !== undefined) {
+    if (navigation && state !== undefined && updatedEntry?.getState() === undefined) {
       navigation.updateCurrentEntry({
         state: isRuntimeNavigation(state) ? { ...state, target: undefined, src } : state,
       })
     }
-    controller.signal.throwIfAborted()
-    if (navigation?.currentEntry?.id !== updatedEntry?.id) return abortUrlUpdate(controller)
+    if (navigation?.currentEntry?.id !== updatedEntry?.id) {
+      waitingSignal.throwIfAborted()
+      return abortUrlUpdate(controller)
+    }
     if (appFrames) appFrames.top.src = src
+    waitingSignal.throwIfAborted()
+    if (event?.signal.aborted) return abortUrlUpdate(controller)
     return controller.signal
   } catch (error) {
     if (
