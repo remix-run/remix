@@ -115,9 +115,9 @@ const server = await serve({
 
 When integrating with an existing `node:http`, `node:https`, or `node:http2` server, [`remix/node-fetch-server`](../src/node-fetch-server/README.md) also exports `createRequestListener(...)`, `createRequest(...)`, and `sendResponse(...)`.
 
-## Alternate runtimes: Bun, Deno, Workers {#alternate-runtimes-bun-deno-workers}
+## Alternate runtimes: Bun and Workers
 
-Bun, Deno, and edge worker runtimes already accept Fetch handlers, so they do not need the Node adapter. Their entrypoints can call the same router directly.
+Bun and edge worker runtimes already accept Fetch handlers, so they do not need the Node adapter. Their entrypoints can call the same router directly.
 
 Bun uses the handler in `Bun.serve(...)`:
 
@@ -130,14 +130,6 @@ Bun.serve({
     return router.fetch(request);
   },
 });
-```
-
-Deno uses the handler in `Deno.serve(...)`:
-
-```ts filename=server.ts
-import { router } from "./app/router.ts";
-
-Deno.serve({ port: 44100 }, router.fetch);
 ```
 
 A Cloudflare Worker exports an object with a `fetch` method:

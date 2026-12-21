@@ -99,7 +99,7 @@ console.log(`Server listening on http://localhost:${server.port}`);
 
 `server.ts` is the runtime entrypoint. In our Node-based example, `serve()` creates an HTTP server, adapts each Node request into a Web `Request`, and passes it to `router.fetch(request)`.
 
-Later you can read more about [`serve()`](/request-handling/#serve), [running on Bun, Deno, or Workers](/request-handling/#alternate-runtimes-bun-deno-workers), and [middleware ordering](/request-handling/#middleware-ordering).
+Later you can read more about [`serve()`](/request-handling/#serve), [running on Bun or Workers](/request-handling/#alternate-runtimes-bun-and-workers), and [middleware ordering](/request-handling/#middleware-ordering).
 
 ## Define your first route {#define-your-first-route}
 
