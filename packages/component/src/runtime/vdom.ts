@@ -515,7 +515,8 @@ function createVirtualRoot(
   let frameStub =
     options.frame ??
     createRootFrameHandle(options.frameInit, eventTarget, scheduler, styles, styleRoot)
-  let schedulerRegistered = true
+  let active = true
+  let renderEpoch = 0
   registerSchedulerFrame(scheduler, frameStub)
   let context: ReconcileContext = {
     frame: frameStub,
@@ -524,7 +525,6 @@ function createVirtualRoot(
     rootTarget: eventTarget,
   }
 
-  let parentListening = true
   function forwardDomError(event: Event) {
     eventTarget.dispatchEvent(createComponentErrorEvent(getComponentError(event)))
   }
@@ -532,16 +532,14 @@ function createVirtualRoot(
 
   let root = Object.assign(eventTarget, {
     render(element: RemixNode) {
-      if (!schedulerRegistered) {
+      if (!active) {
         registerSchedulerFrame(scheduler, frameStub)
         registerRoot(root)
-        schedulerRegistered = true
-      }
-      if (!parentListening) {
         parent.addEventListener('error', forwardDomError)
-        parentListening = true
+        active = true
       }
       currentElement = element
+      let epoch = renderEpoch
 
       let nonceManager = (frameStub.$runtime as { nonceManager?: NonceManager } | undefined)
         ?.nonceManager
@@ -559,6 +557,7 @@ function createVirtualRoot(
       }
       scheduler.enqueueWork([
         () => {
+          if (epoch !== renderEpoch) return
           let cursor = hydrationStart === null ? undefined : acquireCursor(hydrationStart)
           try {
             let committed = diffRawNodes(
@@ -588,15 +587,17 @@ function createVirtualRoot(
     },
 
     dispose() {
-      if (!schedulerRegistered) return
-      schedulerRegistered = false
-      parent.removeEventListener('error', forwardDomError)
-      parentListening = false
-      unregisterRoot(root)
+      renderEpoch++
+      let wasActive = active
+      if (wasActive) {
+        active = false
+        parent.removeEventListener('error', forwardDomError)
+        unregisterRoot(root)
+      }
       currentElement = undefined
 
       if (!vroot) {
-        unregisterSchedulerFrame(scheduler, frameStub)
+        if (wasActive) unregisterSchedulerFrame(scheduler, frameStub)
         return
       }
       let current = vroot
@@ -607,7 +608,7 @@ function createVirtualRoot(
             remove(current, parent, context)
             restoreAncestorSelect(parent)
           } finally {
-            unregisterSchedulerFrame(scheduler, frameStub)
+            if (wasActive) unregisterSchedulerFrame(scheduler, frameStub)
           }
         },
       ])
@@ -1621,9 +1622,11 @@ function clearAuxSlots(
     aux.mix.teardown()
     aux.mix = undefined
   }
-  if (clearCss && aux.css) {
-    aux.css.teardown()
-    aux.css = undefined
+  if (clearCss) {
+    if (aux.css) {
+      aux.css.teardown()
+      aux.css = undefined
+    }
     aux.cssClass = undefined
   }
   if (clearEv !== 'none' && aux.evSync) {
@@ -1691,7 +1694,7 @@ function resolveNodeMixProps(
   let props = node.props
   let aux = curr?._aux
 
-  if (mix || aux?.mix || aux?.evSync || aux?.css) {
+  if (mix || aux?.mix || aux?.evSync || aux?.css || aux?.cssClass) {
     if (mix === undefined) {
       clearAuxSlots(aux, true, true, 'empty')
     } else if (!Array.isArray(mix) || mix.length === 1) {

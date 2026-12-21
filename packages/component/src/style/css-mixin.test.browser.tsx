@@ -552,6 +552,43 @@ describe('css mixin', () => {
 
     expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
 
+    // Removing css() on a render where a child throws must still clear the DOM class on retry.
+    root.render(
+      <div>
+        <Child fail={true} />
+      </div>,
+    )
+    root.flush()
+    expect(errors).toHaveLength(2)
+
+    root.render(
+      <div>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+    expect(div.className).toBe('')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('tolerates null or undefined style objects after a non-empty style', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    root.render(<div mix={css({ color: 'rgb(200, 10, 20)' })} />)
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(div.className).toMatch(/rmxc-/)
+
+    root.render(<div mix={css(null as never)} />)
+    root.flush()
+    expect(div.className).toBe('')
+
     root.dispose()
     container.remove()
   })

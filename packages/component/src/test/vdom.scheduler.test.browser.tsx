@@ -174,5 +174,27 @@ describe('vnode rendering', () => {
       root1.dispose()
       styleManager.dispose()
     })
+
+    it('cancels queued render work when dispose() is called during a scheduler flush', () => {
+      let scheduler = createScheduler(document, new EventTarget())
+      let outerEl = document.createElement('div')
+      let innerEl = document.createElement('div')
+      let innerRoot = createRoot(innerEl, { scheduler })
+
+      function Outer() {
+        return () => {
+          innerRoot.render(<p>inner</p>)
+          innerRoot.dispose()
+          return <div>outer</div>
+        }
+      }
+
+      let outerRoot = createRoot(outerEl, { scheduler })
+      outerRoot.render(<Outer />)
+      outerRoot.flush()
+
+      expect(innerEl.textContent).toBe('')
+      outerRoot.dispose()
+    })
   })
 })

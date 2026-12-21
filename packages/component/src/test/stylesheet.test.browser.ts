@@ -703,6 +703,12 @@ describe('createStyleManager', () => {
     expect(adopted.has('rmxc-var-shorthand-ssr')).toBe(true)
     expect(serverStyle.isConnected).toBe(false)
 
+    let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
+    expect(sheet.cssRules.length).toBe(1)
+    expect(sheet.cssRules[0]).toBeInstanceOf(CSSLayerBlockRule)
+    expect((sheet.cssRules[0] as CSSLayerBlockRule).name).toBe('rmx')
+    expect((sheet.cssRules[0] as CSSLayerBlockRule).cssRules.length).toBe(2)
+
     let after = getComputedStyle(ssrEl)
     expect([after.paddingTop, after.paddingRight, after.paddingBottom, after.paddingLeft]).toEqual([
       '44px',

@@ -82,8 +82,10 @@ function splitCssRules(css: string): string[] {
       }
     } else if (token === ';' && depth === 0) {
       let rule = css.slice(start, CSS_TOKEN.lastIndex).trim()
-      if (rule) rules.push(rule)
-      start = CSS_TOKEN.lastIndex
+      if (rule.startsWith('@')) {
+        rules.push(rule)
+        start = CSS_TOKEN.lastIndex
+      }
     } else if (depth === 0 && token.startsWith('/*') && !css.slice(start, match.index).trim()) {
       start = CSS_TOKEN.lastIndex
     }
@@ -162,16 +164,15 @@ export function createStyleManager(): StyleManager {
   function insertLayerCss(className: string, css: string, count: number, minInserted = 0) {
     let layer = getLayerBlock()
     let start = layer.cssRules.length
-    try {
-      layer.insertRule(css, start)
-      if (1 >= minInserted) {
+    if (minInserted <= 1) {
+      try {
+        layer.insertRule(css, start)
         ruleMap.set(className, { count, start, length: 1, inLayer: true })
         return
+      } catch {
+        // Fall through to split multi-rule blocks and preserve block-level error recovery for
+        // unrecognized sibling at-rules (e.g. @starting-style or vendor @keyframes).
       }
-      layer.deleteRule(start)
-    } catch {
-      // Fall through to split multi-rule blocks and preserve block-level error recovery for
-      // unrecognized sibling at-rules (e.g. @starting-style or vendor @keyframes).
     }
 
     let rules = splitCssRules(css)
@@ -280,15 +281,15 @@ export function createStyleManager(): StyleManager {
 
   function deleteEntriesFromTarget(
     target: CSSStyleSheet | CSSGroupingRule | null,
-    removals: RuleEntry[],
+    removals: Array<[className: string, entry: RuleEntry]>,
     inLayer: boolean,
   ) {
     if (!target || removals.length === 0) return
-    removals.sort((a, b) => a.start - b.start)
+    removals.sort((a, b) => a[1].start - b[1].start)
     let deleted: RuleEntry[] = []
     try {
       for (let i = removals.length - 1; i >= 0; i--) {
-        let entry = removals[i]
+        let [className, entry] = removals[i]
         let removedCount = 0
         try {
           for (let j = entry.length - 1; j >= 0; j--) {
@@ -297,11 +298,13 @@ export function createStyleManager(): StyleManager {
           }
         } finally {
           if (removedCount === entry.length) {
+            ruleMap.delete(className)
             deleted.push(entry)
           } else if (removedCount > 0) {
+            entry.length -= removedCount
             deleted.push({
               count: 0,
-              start: entry.start + entry.length - removedCount,
+              start: entry.start + entry.length,
               length: removedCount,
               inLayer,
             })
@@ -318,29 +321,33 @@ export function createStyleManager(): StyleManager {
 
   function flushPendingRemovals() {
     if (pendingRemovals.size === 0) return
-    let layerRemovals: RuleEntry[] = []
-    let sheetRemovals: RuleEntry[] = []
+    let layerRemovals: Array<[string, RuleEntry]> = []
+    let sheetRemovals: Array<[string, RuleEntry]> = []
     for (let className of pendingRemovals) {
       let entry = ruleMap.get(className)
       if (!entry || entry.count > 0) continue
-      ruleMap.delete(className)
-      if (entry.length > 0) {
-        if (entry.inLayer) layerRemovals.push(entry)
-        else sheetRemovals.push(entry)
+      if (entry.length === 0) {
+        ruleMap.delete(className)
+      } else if (entry.inLayer) {
+        layerRemovals.push([className, entry])
+      } else {
+        sheetRemovals.push([className, entry])
       }
     }
     pendingRemovals.clear()
-    if (layerRemovals.length === 0 && sheetRemovals.length === 0) return
+    let totalRemovals = layerRemovals.length + sheetRemovals.length
+    if (totalRemovals === 0) return
 
     // If every tracked rule in the stylesheet was released and no foreign rules exist,
     // clear in one CSSOM call.
     if (
-      ruleMap.size === 0 &&
+      totalRemovals === ruleMap.size &&
       stylesheet &&
       (!layerBlock
         ? stylesheet.cssRules.length === 0
         : stylesheet.cssRules.length === 1 && stylesheet.cssRules[0] === layerBlock)
     ) {
+      ruleMap.clear()
       stylesheet.replaceSync('')
       layerBlock = null
       return

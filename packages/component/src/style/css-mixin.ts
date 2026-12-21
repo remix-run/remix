@@ -95,13 +95,14 @@ function snapshotFlatStyle(styles: CSSProps, depth = 0): CSSProps | undefined {
   let proto = Object.getPrototypeOf(styles)
   if (proto !== Object.prototype && proto !== null) return undefined
   if (typeof (styles as { toJSON?: unknown }).toJSON === 'function') return undefined
-  let copy: CSSProps = {}
-  let n = 0
+  let count = 0
   for (let k in styles) {
-    if (!Object.hasOwn(styles, k)) continue
+    if (styles[k] !== undefined && ++count > 8) return undefined
+  }
+  let copy: CSSProps = {}
+  for (let k in styles) {
     let v = styles[k]
     if (v === undefined) continue
-    if (++n > 8) return undefined
     if (isStyleObject(v)) {
       if (depth > 0) return undefined
       let nested = isDeeplyImmutableStyle(v) ? (v as CSSProps) : snapshotFlatStyle(v as CSSProps, 1)
@@ -118,6 +119,9 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
   // `a` is either a deeply immutable cached style or an owned snapshot, so `a === b` only holds
   // for deeply immutable styles.
   if (a === b) return true
+  if (typeof b !== 'object' || b === null) return false
+  let proto = Object.getPrototypeOf(b)
+  if (proto !== Object.prototype && proto !== null) return false
   if (typeof (b as { toJSON?: unknown }).toJSON === 'function') return false
   let base = depth << 3
   let n = 0
@@ -128,7 +132,6 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
   }
   let m = 0
   for (let k in b) {
-    if (!Object.hasOwn(b, k)) continue
     let bv = b[k]
     if (bv === undefined) continue
     if (m === n || k !== flatKeys[base + m]) return false
@@ -162,7 +165,12 @@ function applyStyleSlot(
   let entry = processStyleClass(styles, styleCache)
   let selector = entry.selector
   let managerChanged = prevManager !== styleManager
-  if (prevManager && prevSelector && (managerChanged || prevSelector !== selector)) {
+  if (
+    prevManager &&
+    prevSelector &&
+    (managerChanged || prevSelector !== selector) &&
+    prevGen === (prevManager.getGeneration?.() ?? 0)
+  ) {
     prevManager.remove(prevSelector)
   }
   if (
@@ -285,7 +293,9 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    ;(activeManager ?? getFrameStyleRuntime(handle.frame).styleManager)?.remove(activeSelector)
+    if (activeManager && activeGeneration === (activeManager.getGeneration?.() ?? 0)) {
+      activeManager.remove(activeSelector)
+    }
     activeSelector = ''
     activeGeneration = -1
     activeManager = undefined
@@ -307,6 +317,10 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
       activeManager = styleManager
+    } else {
+      activeSelector = ''
+      activeGeneration = -1
+      activeManager = undefined
     }
 
     if (!selector) {
