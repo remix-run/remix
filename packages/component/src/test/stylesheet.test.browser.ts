@@ -569,7 +569,7 @@ describe('createStyleManager', () => {
     mgr.dispose()
   })
 
-  it('recovers from unrecognized at-rules, trailing comments, and unquoted url() tokens', () => {
+  it('recovers from unrecognized at-rules, trailing comments, and url() tokens', () => {
     let mgr = createStyleManager()
     let el = document.createElement('div')
     document.body.appendChild(el)
@@ -580,7 +580,14 @@ describe('createStyleManager', () => {
       @unknown-at-rule foo { .rmx-recover { color: green; } }
       .rmx-recover {
         color: rgb(12, 34, 56);
-        background-image: url(https://example.com/a/*b}c.png);
+        background-image: url(https://example.com/a/*b}c.png), url( "image(1).png" );
+      }
+      @media all {
+        .rmx-recover {
+          font-family: "Inter";
+          border-top-width: 7px;
+          border-top-style: solid;
+        }
       }
       /* trailing comment */
     `,
@@ -588,6 +595,7 @@ describe('createStyleManager', () => {
     el.className = 'rmx-recover'
     expect(mgr.has('rmx-recover')).toBe(true)
     expect(getComputedStyle(el).color).toBe('rgb(12, 34, 56)')
+    expect(getComputedStyle(el).borderTopWidth).toBe('7px')
 
     el.remove()
     mgr.dispose()
@@ -660,7 +668,10 @@ describe('createStyleManager', () => {
     ]).toEqual(['44px', '52px', '52px', '36px'])
 
     let mgr = createStyleManager()
-    mgr.adoptServerStyles([host])
+    let adopted = mgr.adoptServerStyles([host])
+
+    expect(adopted.has('rmxc-var-shorthand-ssr')).toBe(true)
+    expect(serverStyle.isConnected).toBe(false)
 
     let after = getComputedStyle(ssrEl)
     expect([after.paddingTop, after.paddingRight, after.paddingBottom, after.paddingLeft]).toEqual([

@@ -61,7 +61,7 @@ function collectServerStyleTags(source: ServerStyleSource): HTMLStyleElement[] {
 // raw CSS can be split without round-tripping through CSSRule.cssText (which serializes shorthand
 // var() longhands that are partially overridden as empty values).
 const CSS_TOKEN =
-  /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?<![-\w])url\(\s*(?!['"])(?:\\[\s\S]|[^)\\])*\)|\\[\s\S]|[{};]/gi
+  /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?<![-\w])url\((?!\s*['"])(?:\\[\s\S]|[^)\\])*\)|\\[\s\S]|[{};]/gi
 
 function splitCssRules(css: string): string[] {
   let rules: string[] = []
