@@ -1152,7 +1152,6 @@ type OptionalFrameRuntime = {
   clientEntries?: ClientEntryBoundaryRuntime
 }
 
-const EMPTY_DIRECT_EVENTS: OnMixinDescriptor[] = []
 const EMPTY_CHILDREN: CommittedVNode[] = []
 const EMPTY_VNODE_INPUTS: VNodeInput[] = []
 const EMPTY_PROPS: RuntimeHostProps = {}
@@ -1403,7 +1402,7 @@ function setDirectEv(
     return target
   }
   if (aux && aux.evSync) {
-    aux.evList = EMPTY_DIRECT_EVENTS
+    aux.evList = undefined
     aux.evOwned = false
   }
   return aux
@@ -1415,17 +1414,6 @@ export function propagateCleanupUp(node: VNodeParent, flags: number): void {
     if ((prev & flags) === flags) return
     cur._cleanup = prev | flags
   }
-}
-
-function needsDirectEventCleanup(state: DirectEventState | undefined): boolean {
-  if (!state) return false
-  if (Array.isArray(state)) {
-    for (let i = 0; i < state.length; i++) {
-      if (state[i].controller !== undefined) return true
-    }
-    return false
-  }
-  return state.controller !== undefined
 }
 
 const cursorStack: HydrationCursor[] = []
@@ -1606,7 +1594,7 @@ function clearAuxSlots(
   aux: HostAux | undefined,
   clearMix: boolean,
   clearCss: boolean,
-  clearEv: 'none' | 'empty' | 'unset',
+  clearEv: boolean,
 ): void {
   if (!aux) return
   if (clearMix && aux.mix) {
@@ -1618,8 +1606,8 @@ function clearAuxSlots(
     aux.css = undefined
     aux.cssClass = undefined
   }
-  if (clearEv !== 'none' && aux.evSync) {
-    aux.evList = clearEv === 'empty' ? EMPTY_DIRECT_EVENTS : undefined
+  if (clearEv && aux.evSync) {
+    aux.evList = undefined
     aux.evOwned = false
   }
 }
@@ -1685,16 +1673,16 @@ function resolveNodeMixProps(
 
   if (mix || aux?.mix || aux?.evSync || aux?.css) {
     if (mix === undefined) {
-      clearAuxSlots(aux, true, true, 'empty')
+      clearAuxSlots(aux, true, true, true)
     } else if (!Array.isArray(mix) || mix.length === 1) {
       let single = Array.isArray(mix) ? mix[0] : mix
       invariant(isMixinDescriptor(single), 'Invalid mix prop')
       let type = single.type as unknown as Record<PropertyKey, unknown>
       if (DIRECT_EVENT in type) {
-        if (aux?.mix || aux?.css) clearAuxSlots(aux, true, true, 'none')
+        if (aux?.mix || aux?.css) clearAuxSlots(aux, true, true, false)
         setDirectEv(node, aux, single as unknown as OnMixinDescriptor)
       } else if (DIRECT_CSS in type) {
-        if (aux?.mix || aux?.evSync) clearAuxSlots(aux, true, false, 'empty')
+        if (aux?.mix || aux?.evSync) clearAuxSlots(aux, true, false, true)
         setDirectCss(
           node,
           aux,
@@ -1739,7 +1727,7 @@ function resolveNodeMixProps(
       }
 
       if (allDirect) {
-        clearAuxSlots(aux, true, cssCount === 0, evCount === 0 ? 'empty' : 'none')
+        clearAuxSlots(aux, true, cssCount === 0, evCount === 0)
         if (evCount === len) {
           setDirectEv(node, aux, mix as unknown as OnMixinDescriptor[])
         } else if (cssCount === len) {
@@ -1793,7 +1781,7 @@ function resolveNodeMixProps(
 export function syncHostControls(node: CommittedHostNode, scheduler: Scheduler): void {
   let aux = node._aux
   if (aux?.evSync) {
-    aux.evState = aux.evSync(node._dom, aux.evState, aux.evList, true, node)
+    aux.evState = aux.evSync(node._dom, aux.evState, aux.evList)
     if (!aux.evState) {
       aux.evSync = undefined
       aux.evList = undefined
@@ -2468,7 +2456,7 @@ function reconcileRawHost(
 
     let cleanup = targetHead ? CLEANUP_HAS_WORK | CLEANUP_NO_BULK : CLEANUP_NONE
     if (aux) {
-      if (aux.mix || aux.css || aux.ctrl || needsDirectEventCleanup(aux.evState)) {
+      if (aux.mix || aux.css || aux.ctrl || aux.evState) {
         cleanup |= CLEANUP_HAS_WORK
       }
       if (aux.mix?.hasBeforeRemove) cleanup |= CLEANUP_NO_BULK
@@ -2724,7 +2712,10 @@ function performHostNodeRemoval(
       aux.mix?.teardown()
       aux.css?.teardown()
       if (aux.evSync) {
-        aux.evState = aux.evSync(node._dom, aux.evState, undefined, isHead)
+        aux.evState = aux.evSync(node._dom, aux.evState, undefined)
+        aux.evSync = undefined
+        aux.evList = undefined
+        aux.evOwned = false
       }
       aux.ctrl?.dispose(isHead)
     }
