@@ -466,10 +466,6 @@ const navigationModel: Model<NavigationModelState, NavigationAction> = {
       state.unrenderedKey === null ||
       state.history.some((entry) => entry.key === state.unrenderedKey),
 
-    noUnrenderedEntryBehindCurrent: (state) =>
-      state.unrenderedKey === null ||
-      state.history.findIndex((entry) => entry.key === state.unrenderedKey) >= state.currentIndex,
-
     needsReloadWhenCurrentUnrendered: (state) =>
       state.unrenderedKey === null ||
       state.history[state.currentIndex].key !== state.unrenderedKey ||

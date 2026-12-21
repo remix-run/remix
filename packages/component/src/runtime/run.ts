@@ -500,15 +500,15 @@ export function startNavigationListener(
       let from = navigation.currentEntry
       let currentKey = from?.key
       if (committingFrom !== undefined) {
-        if (currentKey !== undefined && from?.id !== committingFrom) {
-          unrenderedEntries.add(currentKey)
+        if (from && from.id !== committingFrom) {
+          unrenderedEntries.add(from.id)
         }
         committingFrom = undefined
       }
       if (unrenderedEntries.size > 0) {
-        let keys = new Set(navigation.entries().map((entry) => entry.key))
-        for (let key of unrenderedEntries) {
-          if (!keys.has(key)) unrenderedEntries.delete(key)
+        let ids = new Set(navigation.entries().map((entry) => entry.id))
+        for (let id of unrenderedEntries) {
+          if (!ids.has(id)) unrenderedEntries.delete(id)
         }
       }
       if (scrollPositions) {
@@ -575,7 +575,7 @@ export function startNavigationListener(
         runtimeNavigation.replaceHistory ||
         (event.navigationType === 'push' &&
           navigation.currentEntry != null &&
-          unrenderedEntries.has(navigation.currentEntry.key))
+          unrenderedEntries.has(navigation.currentEntry.id))
       let isTraverse = event.navigationType === 'traverse'
       let scroll = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetScroll)
       let focusReset = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetFocus)
@@ -643,7 +643,7 @@ export function startNavigationListener(
           if (started || !isCurrent()) return
           started = true
           if (commitsEntry) {
-            if (navigation.currentEntry) unrenderedEntries.add(navigation.currentEntry.key)
+            if (navigation.currentEntry) unrenderedEntries.add(navigation.currentEntry.id)
             committingFrom = undefined
           }
           if (!commitNavigation || commitNavigation.signal.aborted) return
@@ -693,7 +693,7 @@ export function startNavigationListener(
           reloadSignal = reload.signal
           await reload.committed
           if (!isCurrent()) return
-          if (navigation.currentEntry) unrenderedEntries.delete(navigation.currentEntry.key)
+          if (navigation.currentEntry) unrenderedEntries.delete(navigation.currentEntry.id)
           if (scroll !== 'manual') {
             await traversalApplied
             if (!isCurrent()) return

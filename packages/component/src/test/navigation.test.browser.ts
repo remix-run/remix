@@ -8,6 +8,7 @@ import type { FrameNavigationOptions, ResolveFrameOptions } from '../runtime/fra
 import { withResolvers } from './utils.ts'
 import { reloadDocument } from '../runtime/frame.ts'
 import { run } from '../runtime/run.ts'
+import { updateUrl } from '../runtime/update-url.ts'
 
 type StubFrameReloadResult = { signal: AbortSignal; redirectedTo?: string }
 
@@ -2214,6 +2215,53 @@ describe('navigate', () => {
       expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation + 1)
     } finally {
       if (window.navigation.entries().length > entryCountBeforeNavigation) {
+        await window.navigation.back().finished?.catch(() => {})
+      }
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' }).catch(() => {})
+      }
+      controller.abort()
+    }
+  })
+
+  it('clears an unrendered marker when updateUrl() replaces the entry before a push', async () => {
+    let originalUrl = window.location.href
+    let brokenUrl = new URL(originalUrl)
+    brokenUrl.searchParams.set('frame-navigation', 'broken-replace-before-update-url')
+    let recoveredUrl = new URL(originalUrl)
+    recoveredUrl.searchParams.set('frame-navigation', 'recovered-via-update-url')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'next-after-update-url')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: (frame) => {
+        if (frame.src === brokenUrl.href) {
+          return createReloadTransition(Promise.reject(new Error('Reload failed')))
+        }
+        return createReloadTransition({ signal: new AbortController().signal })
+      },
+    })
+
+    let entryIndexBeforeNavigation = window.navigation.currentEntry!.index
+    try {
+      await expect(navigate(brokenUrl.href, { history: 'replace' })).rejects.toThrow(
+        'Reload failed',
+      )
+
+      let updateSignal = await updateUrl(recoveredUrl.href)
+      expect(updateSignal.aborted).toBe(false)
+      expect(window.navigation.currentEntry?.url).toBe(recoveredUrl.href)
+
+      await navigate(nextUrl.href)
+
+      expect(window.navigation.currentEntry?.url).toBe(nextUrl.href)
+      expect(window.navigation.currentEntry?.index).toBe(entryIndexBeforeNavigation + 1)
+      expect(window.navigation.entries()[entryIndexBeforeNavigation]?.url).toBe(recoveredUrl.href)
+    } finally {
+      if (window.navigation.currentEntry!.index > entryIndexBeforeNavigation) {
         await window.navigation.back().finished?.catch(() => {})
       }
       if (window.location.href !== originalUrl) {
