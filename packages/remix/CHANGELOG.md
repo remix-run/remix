@@ -2,6 +2,34 @@
 
 This is the changelog for [`remix`](https://github.com/remix-run/remix/tree/main/packages/remix). It follows [semantic versioning](https://semver.org/).
 
+## v3.6.0
+
+### Minor Changes
+
+- Render app-owned error pages when an action throws with the new `errorHandler` option of `createRouter()` from `remix/router`. It receives the error and the same context as an action, so it can call `context.render(...)` with a `500` status. ([#12330](https://github.com/remix-run/remix/pull/12330))
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`async-context-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/async-context-middleware@1.0.4)
+  - [`auth@1.0.5`](https://github.com/remix-run/remix/releases/tag/auth@1.0.5)
+  - [`auth-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/auth-middleware@1.0.5)
+  - [`component@1.5.1`](https://github.com/remix-run/remix/releases/tag/component@1.5.1)
+  - [`compression-middleware@1.0.6`](https://github.com/remix-run/remix/releases/tag/compression-middleware@1.0.6)
+  - [`cop-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/cop-middleware@1.0.4)
+  - [`cors-middleware@1.0.6`](https://github.com/remix-run/remix/releases/tag/cors-middleware@1.0.6)
+  - [`csp-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/csp-middleware@1.0.4)
+  - [`csrf-middleware@1.0.5`](https://github.com/remix-run/remix/releases/tag/csrf-middleware@1.0.5)
+  - [`fetch-router@1.2.0`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.2.0)
+  - [`form-data-middleware@1.1.5`](https://github.com/remix-run/remix/releases/tag/form-data-middleware@1.1.5)
+  - [`logger-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/logger-middleware@1.0.4)
+  - [`method-override-middleware@1.0.4`](https://github.com/remix-run/remix/releases/tag/method-override-middleware@1.0.4)
+  - [`render-middleware@1.1.4`](https://github.com/remix-run/remix/releases/tag/render-middleware@1.1.4)
+  - [`session-middleware@1.0.6`](https://github.com/remix-run/remix/releases/tag/session-middleware@1.0.6)
+  - [`session-storage-memcache@1.0.3`](https://github.com/remix-run/remix/releases/tag/session-storage-memcache@1.0.3)
+  - [`spa@1.0.6`](https://github.com/remix-run/remix/releases/tag/spa@1.0.6)
+  - [`static-middleware@1.0.6`](https://github.com/remix-run/remix/releases/tag/static-middleware@1.0.6)
+
 ## v3.5.0
 
 ### Minor Changes

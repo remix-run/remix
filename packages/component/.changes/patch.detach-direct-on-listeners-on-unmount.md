@@ -1,1 +1,0 @@
-Fixed `on()` event listeners attached through the direct fast path to always detach on unmount (preventing listeners from firing on retained removed DOM elements and avoiding VNode retention) and to consistently abort in-flight handler signals when rebinding an event type or capture mode across both direct and composed mixin paths.
