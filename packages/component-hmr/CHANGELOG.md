@@ -2,6 +2,18 @@
 
 This is the changelog for [`component-hmr`](https://github.com/remix-run/remix/tree/main/packages/component-hmr). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.0
+
+### Minor Changes
+
+- Added the `@remix-run/component-hmr/bun-hmr` subpath exporting a server component HMR source transform for `@remix-run/bun-hmr`. ([#12502](https://github.com/remix-run/remix/pull/12502))
+
+### Patch Changes
+
+- Support HMR for arrow-function components and `clientEntry()` setups. ([#12570](https://github.com/remix-run/remix/pull/12570))
+
+- Improve HMR support for modules with non-component PascalCase exports, leaving `async` and generator functions, helpers that do not return a synchronous render function, and `clientEntry()` functions without a top-level return untouched while continuing to track them for module boundary invalidation. ([#12569](https://github.com/remix-run/remix/pull/12569))
+
 ## v1.0.3
 
 ### Patch Changes

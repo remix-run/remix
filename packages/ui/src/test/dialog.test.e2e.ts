@@ -2,7 +2,10 @@ import * as path from 'node:path'
 import { expect } from '@remix-run/assert'
 import { createAssetServer } from '@remix-run/assets'
 import { createTestServer } from '@remix-run/node-fetch-server/test'
-import { describe, it, type TestContext } from '@remix-run/test'
+import { after, before, describe, it, type TestContext } from '@remix-run/test'
+
+let assets: ReturnType<typeof createAssetServer>
+let server: Awaited<ReturnType<typeof createTestServer>>
 
 async function openFixture(
   t: TestContext,
@@ -15,32 +18,7 @@ async function openFixture(
     open?: boolean
   } = {},
 ) {
-  let assets = createAssetServer({
-    rootDir: path.resolve(import.meta.dirname, '../..'),
-    basePath: '/assets',
-    mounts: { packages: '..', npm: '../../node_modules' },
-    allowFiles: ['src/**'],
-    allowPackages: ['@remix-run/component', '@remix-run/data-schema', 'tabbable'],
-    watch: false,
-  })
-  t.after(() => assets.close())
-  let entry = await assets.getScriptEntry(path.join(import.meta.dirname, 'dialog.fixture.tsx'))
-  let page = await t.serve(
-    await createTestServer(async (request) => {
-      let assetResponse = await assets.fetch(request)
-      if (assetResponse) return assetResponse
-      return new Response(
-        `<!doctype html><html><head><style>
-      [role="dialog"] { inset: 0; margin: auto; height: max-content; background: white; width: min(28rem, calc(100vw - 4rem)); max-height: calc(100dvh - 4rem); overflow: auto; padding: 1rem; }
-      [data-testid$="backdrop"] { position: fixed; inset: 0; margin: 0; width: auto; height: auto; border: 0; background: #0008; }
-      [data-popover] { background: white; border: 1px solid black; padding: 8px; }
-      button, input { margin: .25rem; }
-    </style><script type="importmap">${JSON.stringify(entry.importMap)}</script></head>
-    <body><script type="module" src="${entry.href}"></script></body></html>`,
-        { headers: { 'Content-Type': 'text/html' } },
-      )
-    }),
-  )
+  let page = await t.serve({ baseUrl: server.baseUrl, async close() {} })
   let params = new URLSearchParams()
   if (options.modal === false) params.set('modal', 'false')
   if (options.modal === 'trap-focus') params.set('modal', 'trap-focus')
@@ -57,6 +35,36 @@ async function openFixture(
 }
 
 describe('dialog browser interactions', () => {
+  before(async () => {
+    assets = createAssetServer({
+      rootDir: path.resolve(import.meta.dirname, '../..'),
+      basePath: '/assets',
+      mounts: { packages: '..', npm: '../../node_modules' },
+      allowFiles: ['src/**'],
+      allowPackages: ['@remix-run/component', '@remix-run/data-schema', 'tabbable'],
+      watch: false,
+    })
+    let entry = await assets.getScriptEntry(path.join(import.meta.dirname, 'dialog.fixture.tsx'))
+    server = await createTestServer(async (request) => {
+      let assetResponse = await assets.fetch(request)
+      if (assetResponse) return assetResponse
+      return new Response(
+        `<!doctype html><html><head><style>
+      [role="dialog"] { inset: 0; margin: auto; height: max-content; background: white; width: min(28rem, calc(100vw - 4rem)); max-height: calc(100dvh - 4rem); overflow: auto; padding: 1rem; }
+      [data-testid$="backdrop"] { position: fixed; inset: 0; margin: 0; width: auto; height: auto; border: 0; background: #0008; }
+      [data-popover] { background: white; border: 1px solid black; padding: 8px; }
+      button, input { margin: .25rem; }
+    </style><script type="importmap">${JSON.stringify(entry.importMap)}</script></head>
+    <body><script type="module" src="${entry.href}"></script></body></html>`,
+        { headers: { 'Content-Type': 'text/html' } },
+      )
+    })
+  })
+
+  after(async () => {
+    await server.close()
+    await assets.close()
+  })
   it('contains keyboard focus and restores focus after a real Escape press', async (t) => {
     let page = await openFixture(t)
     expect(await page.locator('#name').evaluate((node) => node === document.activeElement)).toBe(

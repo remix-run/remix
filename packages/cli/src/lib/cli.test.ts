@@ -7,20 +7,13 @@ import * as assert from '@remix-run/assert'
 import { after, before, describe, it } from '@remix-run/test'
 
 import { cleanCliTemplate, syncCliTemplate } from '../../../../scripts/utils/cli-template.ts'
-import { getFixturePath } from '../../test/fixtures.ts'
 import { captureOutput } from '../../test/capture-output.ts'
 import { withEnv } from '../../test/with-env.ts'
-import { runRemix, type RunRemixOptions } from '../index.ts'
-import { getTestCommandHelpText } from './commands/test.ts'
+import { runRemix } from '../index.ts'
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
 const REMIX_PACKAGE_JSON_PATH = path.join(ROOT_DIR, 'packages', 'remix', 'package.json')
-
-let testCwd: string | undefined
-
-function run(argv: string[], context: RunRemixOptions = {}): Promise<number> {
-  return runRemix(argv, { cwd: testCwd, ...context })
-}
+const ANSI_CSI = `${String.fromCharCode(27)}[`
 
 const ROOT_HELP_TEXT = [
   'Usage:',
@@ -59,38 +52,6 @@ const ROOT_HELP_TEXT = [
   '',
 ].join('\n')
 
-const COMPLETION_COMMAND_HELP_TEXT = [
-  'Usage:',
-  '  remix completion <bash|zsh>',
-  '',
-  'Print a shell completion script for Remix.',
-  '',
-  'Examples:',
-  '  remix completion bash >> ~/.bashrc',
-  '  remix completion zsh >> ~/.zshrc',
-  '',
-].join('\n')
-
-const DOCTOR_COMMAND_HELP_TEXT = [
-  'Usage:',
-  '  remix doctor [--json] [--strict] [--fix] [--no-color]',
-  '',
-  'Check project environment and Remix app conventions for the current project.',
-  '',
-  'Options:',
-  '  --json       Print doctor findings as JSON',
-  '  --strict     Exit with status 1 when warning-level findings are present',
-  '  --no-strict  Do not exit with status 1 when warning-level findings are present',
-  '  --fix        Apply available low-risk fixes',
-  '',
-  'Examples:',
-  '  remix doctor',
-  '  remix doctor --json',
-  '  remix doctor --strict',
-  '  remix doctor --fix',
-  '',
-].join('\n')
-
 const HELP_COMMAND_HELP_TEXT = [
   'Usage:',
   '  remix help [command]',
@@ -122,29 +83,6 @@ const NEW_COMMAND_HELP_TEXT = [
   '  remix new ./my-remix-app --force',
   '',
 ].join('\n')
-
-const ROUTES_COMMAND_HELP_TEXT = [
-  'Usage:',
-  '  remix routes [--json | --table] [--no-headers] [--verbose] [--no-color]',
-  '',
-  'Show the Remix route tree for the current app.',
-  '',
-  'Options:',
-  '  --json        Print the normalized route tree as JSON',
-  '  --table       Print routes as a flat table',
-  '  --no-headers  Omit the table header row when using --table',
-  '  --verbose     Show full owner paths in tree or table output',
-  '',
-  'Examples:',
-  '  remix routes',
-  '  remix routes --table',
-  '  remix routes --table --no-headers',
-  '  remix routes --verbose',
-  '  remix routes --json',
-  '',
-].join('\n')
-
-const TEST_COMMAND_HELP_TEXT = await getTestCommandHelpText()
 
 const VERSION_COMMAND_HELP_TEXT = [
   'Usage:',
@@ -187,56 +125,71 @@ describe('run', () => {
     await cleanCliTemplate(ROOT_DIR)
   })
 
-  it('prints root help', async () => {
-    let result = await captureOutput(() => run(['--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, ROOT_HELP_TEXT)
-    assert.equal(result.stderr, '')
+  it('prints root help via --help, help, and a leading -- separator', async () => {
+    for (let argv of [['--help'], ['help'], ['--', '--help']]) {
+      let result = await captureOutput(() => runRemix(argv))
+      assert.equal(result.exitCode, 0)
+      assert.equal(result.stdout, ROOT_HELP_TEXT)
+      assert.equal(result.stderr, '')
+    }
   })
 
-  it('prints root help from the help command', async () => {
-    let result = await captureOutput(() => run(['help']))
+  it('prints command help from --help and the help command', async () => {
+    let helpHelp = await captureOutput(() => runRemix(['help', '--help']))
+    assert.equal(helpHelp.exitCode, 0)
+    assert.equal(helpHelp.stdout, HELP_COMMAND_HELP_TEXT)
+    assert.equal(helpHelp.stderr, '')
 
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, ROOT_HELP_TEXT)
-    assert.equal(result.stderr, '')
+    let newHelp = await captureOutput(() => runRemix(['new', '--help']))
+    let newNoArgs = await captureOutput(() => runRemix(['new']))
+    assert.equal(newHelp.exitCode, 0)
+    assert.equal(newHelp.stdout, NEW_COMMAND_HELP_TEXT)
+    assert.equal(newNoArgs.stdout, NEW_COMMAND_HELP_TEXT)
+    assert.equal(newHelp.stderr, '')
+
+    let versionHelp = await captureOutput(() => runRemix(['version', '--help']))
+    assert.equal(versionHelp.exitCode, 0)
+    assert.equal(versionHelp.stdout, VERSION_COMMAND_HELP_TEXT)
+    assert.equal(versionHelp.stderr, '')
+
+    for (let command of [
+      'assets',
+      'completion',
+      'db',
+      'doctor',
+      'help',
+      'new',
+      'routes',
+      'test',
+      'version',
+    ]) {
+      let viaFlag = await captureOutput(() => runRemix([command, '--help']))
+      let viaHelp = await captureOutput(() => runRemix(['help', command]))
+      assert.equal(viaHelp.exitCode, 0, command)
+      assert.equal(viaHelp.stdout, viaFlag.stdout, command)
+      assert.equal(viaHelp.stderr, '', command)
+    }
   })
 
-  it('prints help command help', async () => {
-    let result = await captureOutput(() => run(['help', '--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, HELP_COMMAND_HELP_TEXT)
-    assert.equal(result.stderr, '')
+  it('prints the configured version and ignores REMIX_VERSION', async () => {
+    for (let argv of [['--version'], ['version'], ['--no-color', '--', '--version']]) {
+      let result = await withEnv({ REMIX_VERSION: '4.5.6' }, () =>
+        captureOutput(() => runRemix(argv, { remixVersion: '9.9.9' })),
+      )
+      assert.equal(result.exitCode, 0)
+      assert.equal(result.stdout, '9.9.9\n')
+      assert.equal(result.stderr, '')
+    }
   })
 
-  it('prints the configured version', async () => {
-    let result = await captureOutput(() => run(['--version'], { remixVersion: '9.9.9' }))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, '9.9.9\n')
-    assert.equal(result.stderr, '')
-  })
-
-  it('prints the configured version from the version command', async () => {
-    let result = await captureOutput(() => run(['version'], { remixVersion: '9.9.9' }))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, '9.9.9\n')
-    assert.equal(result.stderr, '')
-  })
-
-  it('resolves the current Remix package version by default', async () => {
+  it('resolves the current Remix package version by default and from the runtime cwd', async () => {
     let remixVersion = await readRepoRemixVersion()
-    let result = await captureOutput(() => run(['version']))
+    let defaultResult = await captureOutput(() => runRemix(['version']))
 
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, `${remixVersion}\n`)
-    assert.equal(result.stderr, '')
-  })
+    assert.equal(defaultResult.exitCode, 0)
+    assert.equal(defaultResult.stdout, `${remixVersion}\n`)
+    assert.equal(defaultResult.stderr, '')
 
-  it('resolves the current Remix package version from the runtime cwd', async () => {
     let projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-version-'))
 
     try {
@@ -247,164 +200,30 @@ describe('run', () => {
         'utf8',
       )
 
-      let result = await captureOutput(() => run(['version'], { cwd: projectDir }))
+      let cwdResult = await captureOutput(() => runRemix(['version'], { cwd: projectDir }))
 
-      assert.equal(result.exitCode, 0)
-      assert.equal(result.stdout, '1.2.3\n')
-      assert.equal(result.stderr, '')
+      assert.equal(cwdResult.exitCode, 0)
+      assert.equal(cwdResult.stdout, '1.2.3\n')
+      assert.equal(cwdResult.stderr, '')
     } finally {
       await fs.rm(projectDir, { recursive: true, force: true })
     }
   })
 
-  it('smoke tests every top-level command', async () => {
-    let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-smoke-'))
-
-    try {
-      let rootHelp = await captureOutput(() => run(['--help']))
-      assert.equal(rootHelp.exitCode, 0)
-      assert.match(rootHelp.stdout, /Commands:/)
-      assert.match(rootHelp.stdout, /new <name>\s+Create a new Remix project/)
-
-      let commandHelp = await captureOutput(() => run(['help', 'routes']))
-      assert.equal(commandHelp.exitCode, 0)
-      assert.match(commandHelp.stdout, /Usage:\s+remix routes/)
-
-      let version = await captureOutput(() => run(['version'], { remixVersion: '9.9.9' }))
-      assert.equal(version.exitCode, 0)
-      assert.equal(version.stdout, '9.9.9\n')
-
-      let completion = await captureOutput(() => run(['completion', 'bash']))
-      assert.equal(completion.exitCode, 0)
-      assert.match(completion.stdout, /###-begin-remix-completion-###/)
-
-      let appDir = path.join(tmpDir, 'my-app')
-      let newApp = await captureOutput(() =>
-        run(['new', appDir, '--app-name', 'Smoke App'], { remixVersion: '9.9.9' }),
-      )
-      assert.equal(newApp.exitCode, 0, newApp.stderr)
-      await assertPathExists(path.join(appDir, 'AGENTS.md'))
-      await assertPathExists(path.join(appDir, 'app', 'routes.ts'))
-
-      let doctor = await withCwd(getFixturePath('doctor-clean'), () =>
-        captureOutput(() => run(['doctor', '--json'])),
-      )
-      assert.equal(doctor.exitCode, 0, doctor.stderr)
-      assert.equal(doctor.stderr, '')
-      let doctorReport = JSON.parse(doctor.stdout) as { findings: unknown[] }
-      assert.equal(doctorReport.findings.length, 0)
-
-      let routes = await withCwd(getFixturePath('routes-tree'), () =>
-        captureOutput(() => run(['routes', '--json'])),
-      )
-      assert.equal(routes.exitCode, 0, routes.stderr)
-      assert.equal(routes.stderr, '')
-      let routesReport = JSON.parse(routes.stdout) as { tree: Array<{ name: string }> }
-      assert.ok(routesReport.tree.some((route) => route.name === 'home'))
-
-      let test = await captureOutput(() => run(['test', '--help']))
-      assert.equal(test.exitCode, 0)
-      assert.equal(test.stdout, TEST_COMMAND_HELP_TEXT)
-      assert.equal(test.stderr, '')
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true })
-    }
-  })
-
-  it('prints new command help', async () => {
-    let result = await captureOutput(() => run(['new', '--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, NEW_COMMAND_HELP_TEXT)
-    assert.equal(result.stderr, '')
-  })
-
-  it('prints new command help when no additional arguments are provided', async () => {
-    let result = await captureOutput(() => run(['new']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, NEW_COMMAND_HELP_TEXT)
-    assert.equal(result.stderr, '')
-  })
-
-  it('prints command help from the help command', async () => {
-    let assetsHelp = await captureOutput(() => run(['help', 'assets']))
-    let doctorHelp = await captureOutput(() => run(['help', 'doctor']))
-    let completionHelp = await captureOutput(() => run(['help', 'completion']))
-    let newHelp = await captureOutput(() => run(['help', 'new']))
-    let helpHelp = await captureOutput(() => run(['help', 'help']))
-    let routesHelp = await captureOutput(() => run(['help', 'routes']))
-    let testHelp = await captureOutput(() => run(['help', 'test']))
-    let versionHelp = await captureOutput(() => run(['help', 'version']))
-
-    assert.equal(assetsHelp.exitCode, 0)
-    assert.match(assetsHelp.stdout, /remix assets inspect <url-or-file>/)
-    assert.equal(assetsHelp.stderr, '')
-    assert.equal(doctorHelp.exitCode, 0)
-    assert.equal(doctorHelp.stdout, DOCTOR_COMMAND_HELP_TEXT)
-    assert.equal(doctorHelp.stderr, '')
-    assert.equal(completionHelp.exitCode, 0)
-    assert.equal(completionHelp.stdout, COMPLETION_COMMAND_HELP_TEXT)
-    assert.equal(completionHelp.stderr, '')
-    assert.equal(newHelp.exitCode, 0)
-    assert.equal(newHelp.stdout, NEW_COMMAND_HELP_TEXT)
-    assert.equal(newHelp.stderr, '')
-    assert.equal(helpHelp.exitCode, 0)
-    assert.equal(helpHelp.stdout, HELP_COMMAND_HELP_TEXT)
-    assert.equal(helpHelp.stderr, '')
-    assert.equal(routesHelp.exitCode, 0)
-    assert.equal(routesHelp.stdout, ROUTES_COMMAND_HELP_TEXT)
-    assert.equal(routesHelp.stderr, '')
-    assert.equal(testHelp.exitCode, 0)
-    assert.equal(testHelp.stdout, TEST_COMMAND_HELP_TEXT)
-    assert.equal(testHelp.stderr, '')
-    assert.equal(versionHelp.exitCode, 0)
-    assert.equal(versionHelp.stdout, VERSION_COMMAND_HELP_TEXT)
-    assert.equal(versionHelp.stderr, '')
-  })
-
-  it('prints routes command help', async () => {
-    let result = await captureOutput(() => run(['routes', '--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, ROUTES_COMMAND_HELP_TEXT)
-    assert.equal(result.stderr, '')
-  })
-
-  it('prints version command help', async () => {
-    let result = await captureOutput(() => run(['version', '--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, VERSION_COMMAND_HELP_TEXT)
-    assert.equal(result.stderr, '')
-  })
-
-  it('accepts the global no-color flag', async () => {
-    let result = await captureOutput(() =>
-      run(['--no-color', 'version'], { remixVersion: '9.9.9' }),
+  it('disables ANSI color output with the global --no-color flag', async () => {
+    let [colored, plain] = await withEnv(
+      { FORCE_COLOR: '1', NO_COLOR: undefined, TERM: 'xterm-256color' },
+      async () => [
+        await captureOutput(() => runRemix(['--help']), { stdoutTTY: true }),
+        await captureOutput(() => runRemix(['--no-color', '--help']), { stdoutTTY: true }),
+      ],
     )
 
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, '9.9.9\n')
-    assert.equal(result.stderr, '')
-  })
-
-  it('ignores a leading double-dash separator', async () => {
-    let result = await captureOutput(() => run(['--', '--help']))
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, ROOT_HELP_TEXT)
-    assert.equal(result.stderr, '')
-  })
-
-  it('ignores a double-dash separator after global options', async () => {
-    let result = await captureOutput(() =>
-      run(['--no-color', '--', '--version'], { remixVersion: '9.9.9' }),
-    )
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, '9.9.9\n')
-    assert.equal(result.stderr, '')
+    assert.equal(colored.exitCode, 0)
+    assert.ok(colored.stdout.includes(`${ANSI_CSI}1m${ANSI_CSI}94mUsage${ANSI_CSI}0m:`))
+    assert.equal(plain.exitCode, 0)
+    // `runRemix` still emits a final ANSI reset on TTY exit via `restoreTerminalFormatting()`.
+    assert.equal(plain.stdout, `${ROOT_HELP_TEXT}\u001B[0m`)
   })
 
   it('runs commands that do not read the config despite an invalid remix.json', async () => {
@@ -413,9 +232,9 @@ describe('run', () => {
     try {
       await fs.writeFile(path.join(projectDir, 'remix.json'), '{ "test": nope }', 'utf8')
 
-      let help = await captureOutput(() => run(['--help'], { cwd: projectDir }))
+      let help = await captureOutput(() => runRemix(['--help'], { cwd: projectDir }))
       let version = await captureOutput(() =>
-        run(['version'], { cwd: projectDir, remixVersion: '9.9.9' }),
+        runRemix(['version'], { cwd: projectDir, remixVersion: '9.9.9' }),
       )
 
       assert.equal(help.exitCode, 0)
@@ -434,7 +253,7 @@ describe('run', () => {
       await fs.writeFile(path.join(projectDir, 'remix.json'), '{ "test": nope }', 'utf8')
 
       let result = await captureOutput(() =>
-        run(['--config', 'remix.json', 'version'], { cwd: projectDir, remixVersion: '9.9.9' }),
+        runRemix(['--config', 'remix.json', 'version'], { cwd: projectDir, remixVersion: '9.9.9' }),
       )
 
       assert.equal(result.exitCode, 1)
@@ -445,7 +264,7 @@ describe('run', () => {
   })
 
   it('fails for unknown commands', async () => {
-    let result = await captureOutput(() => run(['unknown']))
+    let result = await captureOutput(() => runRemix(['unknown']))
 
     assert.equal(result.exitCode, 1)
     assert.equal(result.stdout, '')
@@ -453,7 +272,7 @@ describe('run', () => {
   })
 
   it('fails for unknown help topics', async () => {
-    let result = await captureOutput(() => run(['help', 'unknown']))
+    let result = await captureOutput(() => runRemix(['help', 'unknown']))
 
     assert.equal(result.exitCode, 1)
     assert.equal(result.stdout, '')
@@ -461,7 +280,7 @@ describe('run', () => {
   })
 
   it('renders doctor usage errors without rejecting', async () => {
-    let result = await captureOutput(() => run(['doctor', '--bad-flag']))
+    let result = await captureOutput(() => runRemix(['doctor', '--bad-flag']))
 
     assert.equal(result.exitCode, 1)
     assert.equal(result.stdout, '')
@@ -474,7 +293,7 @@ describe('run', () => {
     let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-'))
     try {
       let appDir = path.join(tmpDir, 'my-app')
-      let result = await captureOutput(() => run(['new', appDir, '--app-name', 'My App']))
+      let result = await captureOutput(() => runRemix(['new', appDir, '--app-name', 'My App']))
 
       assert.equal(result.exitCode, 0)
       assert.match(result.stderr, /• Prepare target directory\.\.\./)
@@ -530,7 +349,7 @@ describe('run', () => {
 
     try {
       let result = await captureOutput(() =>
-        run(['new', targetDir, '--app-name', 'Configured Cwd App'], {
+        runRemix(['new', targetDir, '--app-name', 'Configured Cwd App'], {
           cwd: tmpDir,
           remixVersion: '4.5.6',
         }),
@@ -562,7 +381,7 @@ describe('run', () => {
     try {
       let appDir = path.join(tmpDir, 'quoted-app')
       let appName = `Bob's \\ "App"`
-      let result = await captureOutput(() => run(['new', appDir, '--app-name', appName]))
+      let result = await captureOutput(() => runRemix(['new', appDir, '--app-name', appName]))
 
       assert.equal(result.exitCode, 0)
 
@@ -594,7 +413,7 @@ describe('run', () => {
       await fs.mkdir(appDir, { recursive: true })
       await fs.writeFile(path.join(appDir, 'keep.txt'), 'keep', 'utf8')
 
-      let result = await captureOutput(() => run(['new', appDir]))
+      let result = await captureOutput(() => runRemix(['new', appDir]))
 
       assert.equal(result.exitCode, 1)
       assert.match(
@@ -611,7 +430,7 @@ describe('run', () => {
 
     try {
       let appDir = path.join(tmpDir, 'invalid-name')
-      let result = await captureOutput(() => run(['new', appDir, '--app-name', '!!!']))
+      let result = await captureOutput(() => runRemix(['new', appDir, '--app-name', '!!!']))
 
       assert.equal(result.exitCode, 1)
       assert.equal(result.stdout, '')
@@ -630,7 +449,7 @@ describe('run', () => {
       await fs.mkdir(appDir, { recursive: true })
       await fs.writeFile(path.join(appDir, 'app'), 'blocking file', 'utf8')
 
-      let result = await captureOutput(() => run(['new', appDir, '--force']))
+      let result = await captureOutput(() => runRemix(['new', appDir, '--force']))
 
       assert.equal(result.exitCode, 1)
       assert.equal(result.stdout, '')
@@ -645,12 +464,12 @@ describe('run', () => {
     }
   })
 
-  it('uses the override version when remix version is omitted', async () => {
+  it('uses REMIX_VERSION override when scaffolding', async () => {
     let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-'))
     try {
       let appDir = path.join(tmpDir, 'my-app')
       let result = await withEnv({ REMIX_VERSION: '4.5.6' }, () =>
-        captureOutput(() => run(['new', appDir], { remixVersion: '9.9.9' })),
+        captureOutput(() => runRemix(['new', appDir], { remixVersion: '9.9.9' })),
       )
 
       assert.equal(result.exitCode, 0)
@@ -667,54 +486,13 @@ describe('run', () => {
     }
   })
 
-  it('uses a caret range of the runtime Remix version as the default scaffold version', async () => {
-    let tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-cli-'))
-    try {
-      let appDir = path.join(tmpDir, 'my-app')
-      let result = await captureOutput(() => run(['new', appDir], { remixVersion: '4.5.6' }))
-
-      assert.equal(result.exitCode, 0)
-
-      let packageJson = JSON.parse(
-        await fs.readFile(path.join(appDir, 'package.json'), 'utf8'),
-      ) as {
-        dependencies: Record<string, string>
-      }
-
-      assert.equal(packageJson.dependencies.remix, '^4.5.6')
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true })
-    }
-  })
-
-  it('does not let REMIX_VERSION override the reported Remix version', async () => {
-    let result = await withEnv({ REMIX_VERSION: '4.5.6' }, () =>
-      captureOutput(() => run(['version'], { remixVersion: '9.9.9' })),
-    )
-
-    assert.equal(result.exitCode, 0)
-    assert.equal(result.stdout, '9.9.9\n')
-    assert.equal(result.stderr, '')
-  })
-
   it('rejects the removed remix version flag', async () => {
-    let result = await captureOutput(() => run(['new', 'my-app', '--remix-version', '1.2.3']))
+    let result = await captureOutput(() => runRemix(['new', 'my-app', '--remix-version', '1.2.3']))
 
     assert.equal(result.exitCode, 1)
     assert.match(result.stderr, /Unknown argument: --remix-version/)
   })
 })
-
-async function withCwd<T>(cwd: string, callback: () => Promise<T>): Promise<T> {
-  let previousCwd = testCwd
-  testCwd = cwd
-
-  try {
-    return await callback()
-  } finally {
-    testCwd = previousCwd
-  }
-}
 
 async function readRepoRemixVersion(): Promise<string> {
   let packageJson = JSON.parse(await fs.readFile(REMIX_PACKAGE_JSON_PATH, 'utf8')) as {

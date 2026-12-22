@@ -203,7 +203,8 @@ export function run(init: RunInit): AppRuntime {
   let scheduler = createScheduler(document, errorTarget)
 
   let resolveFrame = init.resolveFrame ?? defaultResolveFrame
-  let registry = new FrameRegistry()
+  let onFrameNameChange: ((name: string) => void) | undefined
+  let registry = new FrameRegistry((name) => onFrameNameChange?.(name))
 
   let topFrame = createFrame(document, {
     src: document.location.href,
@@ -240,7 +241,7 @@ export function run(init: RunInit): AppRuntime {
     })
   }
   startNavigationListener(signal, frames)
-  startPrefetching(signal, init.prefetch)
+  onFrameNameChange = startPrefetching(signal, init.prefetch)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
     throw error
@@ -438,9 +439,9 @@ export function startNavigationListener(
   let resolveFormNavigation = createFormNavigationResolver(signal)
   let releaseCurrent: (() => void) | undefined
   let needsFrameReload = false
-  // A push can commit before its handler runs. Keep its entry marked until its frame renders.
-  let pushingFrom: string | undefined
-  let unrenderedEntry: string | undefined
+  // A push or replace can commit before its handler runs. Keep its entry marked until its frame renders.
+  let committingFrom: string | undefined
+  let unrenderedEntries = new Set<string>()
   // The entry a failed top-frame navigation left showing the previous page. Reloading it loads the
   // document instead of retrying the frame.
   let failedEntry: string | undefined
@@ -530,9 +531,17 @@ export function startNavigationListener(
 
       let from = navigation.currentEntry
       let currentKey = from?.key
-      if (pushingFrom !== undefined) {
-        if (currentKey !== pushingFrom) unrenderedEntry = currentKey
-        pushingFrom = undefined
+      if (committingFrom !== undefined) {
+        if (from && from.id !== committingFrom) {
+          unrenderedEntries.add(from.id)
+        }
+        committingFrom = undefined
+      }
+      if (unrenderedEntries.size > 0) {
+        let ids = new Set(navigation.entries().map((entry) => entry.id))
+        for (let id of unrenderedEntries) {
+          if (!ids.has(id)) unrenderedEntries.delete(id)
+        }
       }
       if (scrollPositions) {
         if (currentKey !== undefined && currentKey === settledEntryKey) {
@@ -600,8 +609,8 @@ export function startNavigationListener(
       let replaceHistory =
         runtimeNavigation.replaceHistory ||
         (event.navigationType === 'push' &&
-          unrenderedEntry !== undefined &&
-          navigation.currentEntry?.key === unrenderedEntry)
+          navigation.currentEntry != null &&
+          unrenderedEntries.has(navigation.currentEntry.id))
       let isTraverse = event.navigationType === 'traverse'
       let scroll = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetScroll)
       let focusReset = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetFocus)
@@ -641,9 +650,14 @@ export function startNavigationListener(
       }
 
       let willReplaceHistory = event.navigationType === 'replace' || usePrecommitReplace
+      // If this navigation fails, its entry still won't match the page on screen after the URL goes
+      // back, when the navigation added the entry or left one that never rendered either.
+      let leavesUnrenderedEntry =
+        (event.navigationType === 'push' && !willReplaceHistory) ||
+        (from != null && unrenderedEntries.has(from.id))
       let reloadSignal: AbortSignal | undefined
       let started = false
-      let pushesEntry = event.navigationType === 'push' && !willReplaceHistory
+      let commitsEntry = event.navigationType === 'push' || event.navigationType === 'replace'
 
       function isCurrent(): boolean {
         return releaseCurrent === release && !event.signal.aborted && !reloadSignal?.aborted
@@ -668,9 +682,9 @@ export function startNavigationListener(
         try {
           if (started || !isCurrent()) return
           started = true
-          if (pushesEntry) {
-            unrenderedEntry = navigation.currentEntry?.key
-            pushingFrom = undefined
+          if (commitsEntry) {
+            if (navigation.currentEntry) unrenderedEntries.add(navigation.currentEntry.id)
+            committingFrom = undefined
           }
           if (!commitNavigation || commitNavigation.signal.aborted) return
           let operation = commitNavigation
@@ -719,7 +733,7 @@ export function startNavigationListener(
           reloadSignal = reload.signal
           await reload.committed
           if (!isCurrent()) return
-          if (navigation.currentEntry?.key === unrenderedEntry) unrenderedEntry = undefined
+          if (navigation.currentEntry) unrenderedEntries.delete(navigation.currentEntry.id)
           if (frame === topFrame) failedEntry = undefined
           if (scroll !== 'manual') {
             await traversalApplied
@@ -805,6 +819,7 @@ export function startNavigationListener(
               navigation,
               event.destination.url,
               commitNavigation.navigation.from?.url,
+              leavesUnrenderedEntry,
             )
           }
           throw error
@@ -827,7 +842,7 @@ export function startNavigationListener(
       if (event.signal.aborted || signal.aborted) return
 
       releaseCurrent?.()
-      if (pushesEntry) pushingFrom = navigation.currentEntry?.key
+      if (commitsEntry) committingFrom = navigation.currentEntry?.id
       needsFrameReload = true
       releaseCurrent = release
       event.signal.addEventListener('abort', release, { once: true })
@@ -897,6 +912,7 @@ export function startNavigationListener(
     navigation: Navigation,
     url: string,
     fromUrl: string | null | undefined,
+    restoredEntryUnrendered: boolean,
   ): void {
     pendingErrorDocument?.abort()
     let controller = new AbortController()
@@ -913,6 +929,7 @@ export function startNavigationListener(
         // Leave the failed URL first, so the request's referrer is the page being left, the new
         // document starts at the top or its fragment, and an interrupted load leaves the previous
         // page under its own URL.
+        let failedId = navigation.currentEntry?.id
         let state = navigation.currentEntry?.getState()
         startingNavigation = true
         try {
@@ -921,6 +938,18 @@ export function startNavigationListener(
           // Browsers limit how often a page can update history. Load the document anyway.
         } finally {
           startingNavigation = false
+        }
+        // Replacing the URL gives the entry a new id. Move the unrendered mark to it when the entry
+        // still won't match the page on screen, so a navigation that interrupts the load replaces it.
+        let restoredId = navigation.currentEntry?.id
+        if (
+          failedId &&
+          restoredId &&
+          restoredId !== failedId &&
+          unrenderedEntries.delete(failedId) &&
+          restoredEntryUnrendered
+        ) {
+          unrenderedEntries.add(restoredId)
         }
         if (location.href === fromUrl) {
           // The History API clears the entry's navigation state. Traversals back to it need the

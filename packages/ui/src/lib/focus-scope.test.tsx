@@ -30,6 +30,19 @@ function get(selector: string) {
   return node
 }
 
+function waitForMutation(target: Node, options: MutationObserverInit, predicate: () => boolean) {
+  if (predicate()) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let observer = new MutationObserver(() => {
+      if (predicate()) {
+        observer.disconnect()
+        resolve()
+      }
+    })
+    observer.observe(target, options)
+  })
+}
+
 function tab(node: HTMLElement, shiftKey = false) {
   let event = new KeyboardEvent('keydown', {
     key: 'Tab',
@@ -161,7 +174,7 @@ describe('dialog focus scope', () => {
     let scope = activate(get('#dialog'))
     let background = document.createElement('button')
     document.body.append(background)
-    await Promise.resolve()
+    await waitForMutation(background, { attributes: true }, () => background.inert)
     expect(background.inert).toBe(true)
     expect(background.getAttribute('aria-hidden')).toBe('true')
     scope.dispose()
@@ -169,51 +182,46 @@ describe('dialog focus scope', () => {
     expect(background.hasAttribute('aria-hidden')).toBe(false)
   })
 
-  it('keeps background content non-interactive and hidden from screen readers after its attributes change', async (t) => {
+  it('keeps background content non-interactive and hidden from screen readers after its attributes change', async () => {
     document.body.innerHTML =
       '<main id="background"></main><div id="dialog" tabindex="-1"><input /></div>'
     let scope = activate(get('#dialog'))
-    get('#background').removeAttribute('inert')
-    get('#background').setAttribute('aria-hidden', 'false')
-    await t.waitFor(() => {
-      expect(get('#background').inert).toBe(true)
-      expect(get('#background').getAttribute('aria-hidden')).toBe('true')
-    })
+    let background = get('#background')
+    background.removeAttribute('inert')
+    background.setAttribute('aria-hidden', 'false')
+    await waitForMutation(
+      background,
+      { attributes: true },
+      () => background.inert && background.getAttribute('aria-hidden') === 'true',
+    )
+    expect(background.inert).toBe(true)
+    expect(background.getAttribute('aria-hidden')).toBe('true')
     scope.dispose()
-    expect(get('#background').hasAttribute('inert')).toBe(false)
-    expect(get('#background').hasAttribute('aria-hidden')).toBe(false)
+    expect(background.hasAttribute('inert')).toBe(false)
+    expect(background.hasAttribute('aria-hidden')).toBe(false)
   })
 
-  it('rescans the document only for changes outside the dialog, live regions and modal-exempt regions', async () => {
+  it('rescans the document only for changes outside the dialog, live regions and modal-exempt regions', async (t) => {
     document.body.innerHTML = `
       <div id="toast" role="status"></div>
       <div id="notifications"></div>
       <div id="dialog" tabindex="-1"><ul id="list"></ul></div>
     `
     let unregister = registerModalExemptRegion({ node: get('#notifications') })
+    t.after(unregister)
     activate(get('#dialog'))
-    let scans = 0
-    let querySelectorAll = document.body.querySelectorAll
-    document.body.querySelectorAll = function (this: HTMLElement, selectors: string) {
-      scans++
-      return querySelectorAll.call(this, selectors)
-    } as typeof querySelectorAll
-    try {
-      get('#list').append(document.createElement('li'))
-      get('#toast').textContent = 'Saved'
-      get('#notifications').textContent = 'Notification'
-      await Promise.resolve()
-      expect(scans).toBe(0)
+    let querySelectorAll = t.mock.method(document.body, 'querySelectorAll')
+    get('#list').append(document.createElement('li'))
+    get('#toast').textContent = 'Saved'
+    get('#notifications').textContent = 'Notification'
+    await waitForMutation(get('#notifications'), { childList: true }, () => true)
+    expect(querySelectorAll).toHaveBeenCalledTimes(0)
 
-      let background = document.createElement('button')
-      document.body.append(background)
-      await Promise.resolve()
-      expect(scans).toBeGreaterThan(0)
-      expect(background.inert).toBe(true)
-    } finally {
-      delete (document.body as Partial<HTMLElement>).querySelectorAll
-      unregister()
-    }
+    let background = document.createElement('button')
+    document.body.append(background)
+    await waitForMutation(background, { attributes: true }, () => background.inert)
+    expect(querySelectorAll.mock.callCount()).toBeGreaterThan(0)
+    expect(background.inert).toBe(true)
   })
 
   it('resumes the parent scope after a nested scope closes', () => {
@@ -449,7 +457,7 @@ describe('dialog focus scope', () => {
     expect(document.activeElement).toBe(get('#inside'))
     let background = document.createElement('button')
     document.body.append(background)
-    await Promise.resolve()
+    await waitForMutation(background, { attributes: true }, () => background.inert)
     expect(background.inert).toBe(true)
     child.dispose()
     expect(get('#parent-control').hasAttribute('aria-hidden')).toBe(false)
@@ -459,21 +467,26 @@ describe('dialog focus scope', () => {
     expect(background.inert).toBe(false)
   })
 
-  it('keeps parent controls clickable when restoring screen reader hiding for a child that only traps focus', async (t) => {
+  it('keeps parent controls clickable when restoring screen reader hiding for a child that only traps focus', async () => {
     document.body.innerHTML =
       '<main id="background"></main><div id="parent" tabindex="-1"><button id="sibling">Parent</button><div id="child" tabindex="-1"><input /></div></div>'
     activate(get('#parent'))
     let child = activate(get('#child'), { modal: 'trap-focus' })
-    get('#sibling').removeAttribute('aria-hidden')
-    get('#background').removeAttribute('inert')
-    await t.waitFor(() => {
-      expect(get('#background').inert).toBe(true)
-      expect(get('#sibling').getAttribute('aria-hidden')).toBe('true')
-    })
-    expect(get('#sibling').inert).toBe(false)
+    let background = get('#background')
+    let sibling = get('#sibling')
+    sibling.removeAttribute('aria-hidden')
+    background.removeAttribute('inert')
+    await waitForMutation(
+      document.body,
+      { attributes: true, subtree: true },
+      () => background.inert && sibling.getAttribute('aria-hidden') === 'true',
+    )
+    expect(background.inert).toBe(true)
+    expect(sibling.getAttribute('aria-hidden')).toBe('true')
+    expect(sibling.inert).toBe(false)
     child.dispose()
-    expect(get('#sibling').hasAttribute('aria-hidden')).toBe(false)
-    expect(get('#background').inert).toBe(true)
+    expect(sibling.hasAttribute('aria-hidden')).toBe(false)
+    expect(background.inert).toBe(true)
   })
 
   it('retains a parent focus trap when its nonmodal child is open', () => {

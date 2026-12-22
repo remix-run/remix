@@ -11,27 +11,42 @@ describe('Accept-Language', () => {
 
   it('initializes with a string', () => {
     let header = new AcceptLanguage('en-US,en;q=0.9')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 
   it('initializes with an array', () => {
     let header = new AcceptLanguage(['en-US', ['en', 0.9]])
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 
   it('initializes with an object', () => {
     let header = new AcceptLanguage({ 'en-US': 1, en: 0.9 })
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 
   it('initializes with another AcceptLanguage', () => {
     let header = new AcceptLanguage(new AcceptLanguage('en-US,en;q=0.9'))
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 
   it('handles whitespace in initial value', () => {
     let header = new AcceptLanguage(' en-US ,  en;q=  0.9  ')
-    assert.equal(header.size, 2)
+    assert.deepEqual(Array.from(header), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 
   it('preserves weights and ordering around empty list entries', () => {
@@ -215,6 +230,9 @@ describe('AcceptLanguage.from', () => {
   it('parses a string value', () => {
     let result = AcceptLanguage.from('en-US, en;q=0.9')
     assert.ok(result instanceof AcceptLanguage)
-    assert.equal(result.size, 2)
+    assert.deepEqual(Array.from(result), [
+      ['en-us', 1],
+      ['en', 0.9],
+    ])
   })
 })

@@ -61,15 +61,10 @@ type AstNode = {
   [key: string]: unknown
 }
 
-type ComponentMatch = {
+type ComponentFunctionMatch = {
   bodyEnd: number
   bodyStart: number
-  directExport: boolean
-  statementStart: number | null
-  statementEnd: number | null
-  fullEnd: number
-  fullStart: number
-  name: string
+  isArrow: boolean
   params: SourceFragment
   wrapperParams: string
   functionExpressionName: string | null
@@ -78,19 +73,20 @@ type ComponentMatch = {
   setupStatements: AstNode[]
 }
 
-type ClientEntryMatch = {
-  bodyEnd: number
-  bodyStart: number
+type ComponentMatch = ComponentFunctionMatch & {
+  directExport: boolean
+  statementStart: number | null
+  statementEnd: number | null
+  fullEnd: number
+  fullStart: number
+  name: string
+}
+
+type ClientEntryMatch = ComponentFunctionMatch & {
   functionEnd: number
   functionName: string
   functionStart: number
   name: string
-  params: SourceFragment
-  wrapperParams: string
-  functionExpressionName: string | null
-  renderArgument: AstNode
-  setupHash: string
-  setupStatements: AstNode[]
   statementEnd: number
   statementStart: number
 }
@@ -176,20 +172,13 @@ export function transformComponentsForBrowser(
 
     componentWrappers.push(componentIdentifiers.wrapper)
 
-    let implementation = createHmrImplementationBody(
+    let implementationSource = createHmrImplementation(
       match,
       source,
       options.moduleUrl,
       setupBindings.get(match) ?? [],
       referenceInfo,
       componentIdentifiers,
-    )
-
-    let implementationSource = createImplementationSource(
-      match,
-      componentIdentifiers.implementation,
-      implementation,
-      match.wrapperParams,
     )
     let wrapperSource = [
       `function ${match.functionExpressionName ?? match.name}(${match.wrapperParams}) {`,
@@ -214,7 +203,7 @@ export function transformComponentsForBrowser(
     let selfWrapper = getComponentSelfBindings(match, referenceInfo).length
       ? getUnusedName(`__remixComponentHmrSelfWrapper_${match.name}__`, referenceInfo.names)
       : null
-    let implementation = createHmrImplementationBody(
+    let implementationSource = createHmrImplementation(
       match,
       source,
       options.moduleUrl,
@@ -237,16 +226,7 @@ export function transformComponentsForBrowser(
         kind: 'prepend',
         start: match.statementStart,
         end: match.statementStart,
-        fragments: [
-          selfWrapper ? `let ${selfWrapper};\n` : '',
-          ...createImplementationSource(
-            match,
-            componentIdentifiers.implementation,
-            implementation,
-            match.wrapperParams,
-          ),
-          '\n',
-        ],
+        fragments: [selfWrapper ? `let ${selfWrapper};\n` : '', ...implementationSource, '\n'],
       },
       {
         kind: 'overwrite',
@@ -812,17 +792,18 @@ function getFunctionDeclarationMatch(
   let name = getIdentifierName(getNode(node, 'id'))
   if (!isComponentExport(name, options)) return null
 
-  return createComponentMatch({
-    body: getNode(node, 'body'),
+  let fn = getComponentFunctionMatch(node, source)
+  if (!fn) return null
+
+  return {
+    ...fn,
     directExport: options.directExport,
+    statementStart: null,
+    statementEnd: null,
     fullEnd: options.fullEnd,
     fullStart: options.fullStart,
     name,
-    params: getParamsSource(node, source),
-    wrapperParams: getWrapperParamsSource(node, source),
-    functionExpressionName: null,
-    source,
-  })
+  }
 }
 
 function getVariableComponentMatch(
@@ -840,22 +821,22 @@ function getVariableComponentMatch(
   let name = getIdentifierName(getNode(node, 'id'))
   if (!isComponentExport(name, options)) return null
 
-  let init = getNode(node, 'init')
-  if (!init || init.type !== 'FunctionExpression') return null
+  let initNode = getNode(node, 'init')
+  let init = initNode ? unwrapExpression(initNode) : null
+  if (!init || !isComponentFunctionExpression(init)) return null
 
-  return createComponentMatch({
-    body: getNode(init, 'body'),
+  let fn = getComponentFunctionMatch(init, source)
+  if (!fn) return null
+
+  return {
+    ...fn,
     directExport: options.directExport,
-    fullEnd: options.fullEnd,
-    fullStart: options.fullStart,
     statementStart: options.statementStart,
     statementEnd: options.statementEnd,
+    fullEnd: options.fullEnd,
+    fullStart: options.fullStart,
     name,
-    params: getParamsSource(init, source),
-    wrapperParams: getWrapperParamsSource(init, source),
-    functionExpressionName: getIdentifierName(getNode(init, 'id')),
-    source,
-  })
+  }
 }
 
 function getClientEntryMatch(
@@ -871,33 +852,22 @@ function getClientEntryMatch(
   let name = getIdentifierName(getNode(node, 'id'))
   if (!isComponentExport(name, options)) return null
 
-  let init = getNode(node, 'init')
+  let initNode = getNode(node, 'init')
+  let init = initNode ? unwrapExpression(initNode) : null
   if (!isNamedCallExpression(init, 'clientEntry')) return null
 
   let componentFunction = getClientEntryComponentFunction(init)
   if (!componentFunction) return null
 
-  let body = getNode(componentFunction, 'body')
-  if (!body) return null
+  let fn = getComponentFunctionMatch(componentFunction, source)
+  if (!fn) return null
 
   return {
-    bodyEnd: body.end,
-    bodyStart: body.start,
+    ...fn,
     functionEnd: componentFunction.end,
-    functionName: getIdentifierName(getNode(componentFunction, 'id')) ?? name,
+    functionName: fn.functionExpressionName ?? name,
     functionStart: componentFunction.start,
     name,
-    params: getParamsSource(componentFunction, source),
-    wrapperParams: getWrapperParamsSource(componentFunction, source),
-    functionExpressionName: getIdentifierName(getNode(componentFunction, 'id')),
-    renderArgument: getRenderArgument(body)!,
-    setupHash: getSetupHash(
-      body,
-      source,
-      getParamsSource(componentFunction, source),
-      getIdentifierName(getNode(componentFunction, 'id')),
-    ),
-    setupStatements: getSetupStatements(body),
     statementEnd: options.statementEnd,
     statementStart: options.statementStart,
   }
@@ -905,53 +875,46 @@ function getClientEntryMatch(
 
 function getClientEntryComponentFunction(call: AstNode): AstNode | null {
   let args = getNodeArray(call, 'arguments')
-  let candidate = args[1]
-  if (!candidate) return null
+  let candidateNode = args[1]
+  if (!candidateNode) return null
 
-  if (candidate.type === 'FunctionExpression') return candidate
+  let candidate = unwrapExpression(candidateNode)
+  if (isComponentFunctionExpression(candidate)) return candidate
   if (candidate.type !== 'CallExpression') return null
 
-  let firstArgument = getNodeArray(candidate, 'arguments')[0]
-  return firstArgument?.type === 'FunctionExpression' ? firstArgument : null
+  let firstArgumentNode = getNodeArray(candidate, 'arguments')[0]
+  if (!firstArgumentNode) return null
+  let firstArgument = unwrapExpression(firstArgumentNode)
+  return isComponentFunctionExpression(firstArgument) ? firstArgument : null
 }
 
-function createComponentMatch(options: {
-  body: AstNode | null
-  directExport: boolean
-  statementStart?: number
-  statementEnd?: number
-  fullEnd: number
-  fullStart: number
-  name: string
-  params: SourceFragment
-  wrapperParams: string
-  functionExpressionName: string | null
-  source: string
-}): ComponentMatch | null {
-  if (!options.body) return null
-  let renderArgument = getRenderArgument(options.body)
+function isComponentFunctionExpression(node: AstNode): boolean {
+  return node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'
+}
+
+function getComponentFunctionMatch(fn: AstNode, source: string): ComponentFunctionMatch | null {
+  if (!isSynchronousFunction(fn)) return null
+
+  let body = getNode(fn, 'body')
+  if (!body) return null
+
+  let renderArgument = getRenderArgument(body)
   if (!renderArgument) return null
 
+  let params = getParamsSource(fn, source)
+  let functionExpressionName =
+    fn.type === 'FunctionExpression' ? getIdentifierName(getNode(fn, 'id')) : null
+
   return {
-    bodyEnd: options.body.end,
-    bodyStart: options.body.start,
-    directExport: options.directExport,
-    statementStart: options.statementStart ?? null,
-    statementEnd: options.statementEnd ?? null,
-    fullEnd: options.fullEnd,
-    fullStart: options.fullStart,
-    name: options.name,
-    params: options.params,
-    wrapperParams: options.wrapperParams,
-    functionExpressionName: options.functionExpressionName,
+    bodyEnd: body.end,
+    bodyStart: body.start,
+    isArrow: fn.type === 'ArrowFunctionExpression',
+    params,
+    wrapperParams: getWrapperParamsSource(fn, source),
+    functionExpressionName,
     renderArgument,
-    setupHash: getSetupHash(
-      options.body,
-      options.source,
-      options.params,
-      options.functionExpressionName,
-    ),
-    setupStatements: getSetupStatements(options.body),
+    setupHash: getSetupHash(body, source, params, functionExpressionName),
+    setupStatements: getSetupStatements(body),
   }
 }
 
@@ -1152,7 +1115,7 @@ function getHoistedSetupVarNames(
     .map((binding) => binding.name)
 }
 
-function createHmrImplementationBody(
+function createHmrImplementation(
   match: ComponentMatch | ClientEntryMatch,
   source: string,
   moduleUrl: string,
@@ -1167,6 +1130,7 @@ function createHmrImplementationBody(
   selfWrapper = moduleIdentifiers.wrapper,
 ): SourceFragment[] {
   let names = new Set(referenceInfo.names)
+  let args = match.isArrow ? getUnusedName('__remixComponentHmrArgs__', names) : null
   let identifiers = {
     ...moduleIdentifiers,
     state: getUnusedName('__remixComponentHmrState__', names),
@@ -1208,22 +1172,23 @@ function createHmrImplementationBody(
     identifiers.state,
     referenceInfo,
   )
+  let argsAccess = args ?? 'arguments'
 
   // Evaluate native parameters only when setup runs, and retain their lexical cells with
   // the body bindings. Refreshed renders must share defaults and destructured values too.
-  return [
+  let body: SourceFragment[] = [
     `{\n`,
     createSelfBindingSource(selfBindings, identifiers.self, selfWrapper),
     '\n',
-    `  let ${identifiers.handle} = ${identifiers.componentHmr}.getComponentHandleForHmr(arguments[0], ${JSON.stringify(moduleUrl)}, ${JSON.stringify(match.name)});\n`,
+    `  let ${identifiers.handle} = ${identifiers.componentHmr}.getComponentHandleForHmr(${argsAccess}[0], ${JSON.stringify(moduleUrl)}, ${JSON.stringify(match.name)});\n`,
     `  let ${identifiers.state} = ${identifiers.componentHmr}.getComponentHmrState(${identifiers.handle});\n`,
     `  if (${identifiers.componentHmr}.setupComponentForHmr(${identifiers.handle}, ${identifiers.state}, ${JSON.stringify(moduleUrl)}, ${JSON.stringify(match.name)}, ${JSON.stringify(match.setupHash)}, () => {\n`,
-    `    (function (`,
+    match.isArrow ? `    ((` : `    (function (`,
     rewriteSelfParams(match, source, selfBindings, identifiers.self, referenceInfo),
-    `) {\n`,
+    match.isArrow ? `) => {\n` : `) {\n`,
     ...setupSource,
     '\n',
-    `    }).apply(this, arguments);\n`,
+    match.isArrow ? `    })(...${argsAccess});\n` : `    }).apply(this, arguments);\n`,
     `  }, ${identifiers.wrapper})) {\n`,
     `    return () => null;\n`,
     `  }\n`,
@@ -1235,6 +1200,13 @@ function createHmrImplementationBody(
     `  };\n`,
     `}`,
   ]
+
+  return createImplementationSource(
+    match,
+    identifiers.implementation,
+    body,
+    args ? `...${args}` : match.wrapperParams,
+  )
 }
 
 function getComponentSelfBindings(
@@ -1444,6 +1416,7 @@ function isSameNodeRange(left: AstNode | null, right: AstNode): boolean {
 }
 
 function getSetupStatements(body: AstNode): AstNode[] {
+  if (body.type !== 'BlockStatement') return []
   let statements = getNodeArray(body, 'body')
   let returnIndex = statements.findIndex((statement) => statement.type === 'ReturnStatement')
   if (returnIndex === -1) return statements
@@ -1457,10 +1430,43 @@ function getSetupStatements(body: AstNode): AstNode[] {
 }
 
 function getRenderArgument(body: AstNode): AstNode | null {
-  let returnStatement = getNodeArray(body, 'body').find(
-    (statement) => statement.type === 'ReturnStatement',
+  let argument: AstNode | null = body
+  if (body.type === 'BlockStatement') {
+    let returnStatement = getNodeArray(body, 'body').find(
+      (statement) => statement.type === 'ReturnStatement',
+    )
+    argument = returnStatement ? getNode(returnStatement, 'argument') : null
+  }
+  return argument && isRenderFunctionExpression(argument) ? argument : null
+}
+
+function isSynchronousFunction(node: AstNode): boolean {
+  return node.async !== true && node.generator !== true
+}
+
+function isRenderFunctionExpression(node: AstNode): boolean {
+  let expression = unwrapExpression(node)
+  return (
+    (expression.type === 'ArrowFunctionExpression' || expression.type === 'FunctionExpression') &&
+    isSynchronousFunction(expression)
   )
-  return returnStatement ? getNode(returnStatement, 'argument') : null
+}
+
+function unwrapExpression(node: AstNode): AstNode {
+  let current = node
+  while (
+    current.type === 'ParenthesizedExpression' ||
+    current.type === 'TSAsExpression' ||
+    current.type === 'TSSatisfiesExpression' ||
+    current.type === 'TSTypeAssertion' ||
+    current.type === 'TSNonNullExpression' ||
+    current.type === 'TSInstantiationExpression'
+  ) {
+    let inner = getNode(current, 'expression')
+    if (!inner) break
+    current = inner
+  }
+  return current
 }
 
 function getExportDeclaration(node: AstNode): AstNode | null {
@@ -1621,6 +1627,9 @@ function createImplementationSource(
   body: SourceFragment[],
   params = match.params,
 ): SourceFragment[] {
+  if (match.isArrow) {
+    return [`let ${implementationName} = (`, params, ') => ', ...body, ';']
+  }
   return [
     match.functionExpressionName
       ? `let ${implementationName} = function ${match.functionExpressionName}(`
@@ -1664,6 +1673,9 @@ function getSetupHash(
   params: SourceFragment,
   functionExpressionName: string | null,
 ): string {
+  if (body.type !== 'BlockStatement') {
+    return hashSource([params, functionExpressionName ?? '', ''].join('\n'))
+  }
   let statements = getNodeArray(body, 'body')
   let returnIndex = statements.findIndex((statement) => statement.type === 'ReturnStatement')
   let setupStart = body.start + 1

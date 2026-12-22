@@ -3,6 +3,7 @@ import process from 'node:process'
 import { hasNodeHmrParentProcess } from './process-state.ts'
 
 export const defaultBrowserHmrPathname = '/hmr'
+export const defaultBrowserHmrFetchPathname = '/__remix_hmr'
 
 /** Value that can be serialized as JSON for delivery to browser HMR clients. */
 export type BrowserHmrData =
@@ -78,7 +79,7 @@ export interface BrowserHmrWatchedFileDelta {
  * into browser update or reload events. Close it when its owning asset server shuts down.
  */
 export interface BrowserHmrChannel {
-  /** Absolute URL of the parent-owned EventSource endpoint for browser HMR clients. */
+  /** URL or path of the parent-owned EventSource endpoint for browser HMR clients. */
   readonly url: string
   /** Closes this channel, unregisters its handlers, and removes its files from the parent watcher. */
   close(): void

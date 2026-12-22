@@ -113,8 +113,12 @@ describe('s3 file storage integration', () => {
       assert.notEqual(cursor, undefined)
       assert.equal(files.length, 2)
 
-      let { files: files2 } = await storage.list({ cursor })
-      assert.equal(files2.length, 3)
+      let { cursor: nextCursor, files: files2 } = await storage.list({ cursor })
+      assert.equal(nextCursor, undefined)
+      assert.deepEqual(
+        [...files, ...files2].map((file) => file.key),
+        allKeys,
+      )
 
       let { files: prefixedFiles } = await storage.list({ prefix: 'b' })
       assert.equal(prefixedFiles.length, 2)

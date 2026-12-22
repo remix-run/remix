@@ -32,6 +32,7 @@ import {
   getComponentError,
   insertDomNode,
   missingFrameRuntime,
+  portalRanges,
   remove,
   type CommittedFrameNode,
   type FrameNode,
@@ -1800,23 +1801,39 @@ function hydrateContainer(
   let markers: HydrationMarker[] = []
   let parent = container.regionStart && frameClientEntryParents.get(container.regionStart)
   let frames: Array<() => void> = []
-  let subFramesReady = visit(container.childNodes, parent)
+  let tasks = visitSlice(container.childNodes, parent)
+  let subFramesReady = tasks?.length ? Promise.all(tasks).then(() => {}) : undefined
+
+  if (markers.length === 0) {
+    for (let start of frames) start()
+    return subFramesReady
+  }
+
   let hydrations: Array<{
     marker: HydrationMarker
     entry: HydrationData
-    complete: () => void
+    key: string
+    component: ElementFunction | Promise<ElementFunction | undefined>
+    complete?: () => void
   }> = []
 
-  for (let marker of markers) {
+  for (let i = 0; i < markers.length; i++) {
+    let marker = markers[i]
     let entry = hydrationData?.[marker.id]
     if (!entry) continue
+    let key = getClientEntryKey(entry)
     if (!context.registry.entries.has(marker.start)) {
-      context.registry.entries.set(marker.start, [
-        marker.end,
-        undefined,
-        undefined,
-        getClientEntryKey(entry),
-      ])
+      context.registry.entries.set(marker.start, [marker.end, undefined, undefined, key])
+    }
+    let loaded =
+      context.registry.modules.get(key) ?? loadClientEntry(key, entry, marker.id, context)
+    if (
+      typeof loaded === 'function' &&
+      frames.length === 0 &&
+      (!marker.parent || !pendingClientEntryHydrations.has(marker.parent))
+    ) {
+      hydrations.push({ marker, entry, key, component: loaded })
+      continue
     }
     let { promise, resolve } = Promise.withResolvers<void>()
     pendingClientEntryHydrations.set(marker.start, promise)
@@ -1824,6 +1841,8 @@ function hydrateContainer(
     hydrations.push({
       marker,
       entry,
+      key,
+      component: loaded,
       complete() {
         if (pendingClientEntryHydrations.get(marker.start) === promise) {
           pendingClientEntryHydrations.delete(marker.start)
@@ -1835,51 +1854,109 @@ function hydrateContainer(
 
   // A cached entry can synchronously adopt a frame. Register all owners before rendering it.
   for (let start of frames) start()
-  for (let { marker, entry, complete } of hydrations) {
-    scheduleHydrationMarker(marker, entry, context, complete, options?.signal)
+  for (let i = 0; i < hydrations.length; i++) {
+    let { marker, entry, key, component, complete } = hydrations[i]
+    scheduleHydrationMarker(marker, entry, key, component, context, complete, options?.signal)
   }
   return subFramesReady
 
-  function visit(nodes: Node[], parent?: Comment): Promise<void> | undefined {
-    let tasks: Promise<void>[] = []
+  function visitSubtree(
+    root: Node,
+    enclosingParent: Comment | undefined,
+    outTasks: Promise<void>[] | undefined,
+  ): Promise<void>[] | undefined {
+    if (portalRanges?.has(root)) {
+      return visitSlice(Array.from(root.childNodes), enclosingParent, outTasks)
+    }
+    let boundaries: HydrationMarker[] | undefined
+    let currentParent = enclosingParent
+    for (let child: Node | null = root.firstChild; child; ) {
+      let next: Node | null = child.nextSibling
+      if (child.nodeType === 8) {
+        let comment = child as Comment
+        if (isFrameStart(comment)) {
+          if (currentParent) frameClientEntryParents.set(comment, currentParent)
+          else frameClientEntryParents.delete(comment)
+          let end = findFrameEndMarker(comment)
+          if (end.parentNode === root) next = end.nextSibling
+          let task = Promise.withResolvers<void>()
+          ;(outTasks ??= []).push(task.promise)
+          frames.push(() => task.resolve(startFrame(comment, end)))
+          child = next
+          continue
+        }
+        if (isHydrationStart(comment)) {
+          let id = getHydrationId(comment)
+          // Fill in the end before starting hydration. Markers stay in parent-first order.
+          let boundary = { id, start: comment, end: comment, parent: currentParent }
+          markers.push(boundary)
+          ;(boundaries ??= []).push(boundary)
+          if (hydrationData?.[id] || pendingClientEntryHydrations.has(comment)) {
+            currentParent = comment
+          }
+        } else if (isHydrationEnd(comment)) {
+          let boundary = boundaries?.pop()
+          if (boundary) {
+            boundary.end = comment
+            currentParent = boundary.parent
+          }
+        }
+      } else if (child.firstChild) {
+        outTasks = visitSubtree(child, currentParent, outTasks)
+      }
+      child = next
+    }
+    if (boundaries?.length) throw new Error('End marker not found')
+    return outTasks
+  }
+
+  function visitSlice(
+    nodes: Node[],
+    enclosingParent?: Comment,
+    outTasks?: Promise<void>[],
+  ): Promise<void>[] | undefined {
     nodes = excludePortalRanges(nodes)
-    let boundaries: typeof markers = []
+    let boundaries: HydrationMarker[] | undefined
+    let currentParent = enclosingParent
     for (let i = 0; i < nodes.length; i++) {
       let node = nodes[i]
 
-      // Nested frames discover their own entries, inheriting this pass's enclosing boundary.
-      if (isFrameStart(node)) {
-        if (parent) frameClientEntryParents.set(node, parent)
-        else frameClientEntryParents.delete(node)
-        let end = findFrameEndMarker(node)
-        i = findMarkerRangeEndIndex(nodes, end, i)
-        let task = Promise.withResolvers<void>()
-        tasks.push(task.promise)
-        frames.push(() => task.resolve(startFrame(node, end)))
-        continue
-      }
-
-      if (isHydrationStart(node)) {
-        let id = getHydrationId(node)
-        // Fill in the end before starting hydration. Markers stay in parent-first order.
-        let boundary = { id, start: node, end: node, parent }
-        markers.push(boundary)
-        boundaries.push(boundary)
-        if (hydrationData?.[id] || pendingClientEntryHydrations.has(node)) parent = node
-      } else if (isHydrationEnd(node)) {
-        let boundary = boundaries.pop()
-        if (boundary) {
-          boundary.end = node
-          parent = boundary.parent
+      if (node.nodeType === 8) {
+        let comment = node as Comment
+        // Nested frames discover their own entries, inheriting this pass's enclosing boundary.
+        if (isFrameStart(comment)) {
+          if (currentParent) frameClientEntryParents.set(comment, currentParent)
+          else frameClientEntryParents.delete(comment)
+          let end = findFrameEndMarker(comment)
+          i = findMarkerRangeEndIndex(nodes, end, i)
+          let task = Promise.withResolvers<void>()
+          ;(outTasks ??= []).push(task.promise)
+          frames.push(() => task.resolve(startFrame(comment, end)))
+          continue
         }
-      }
-      if (node.firstChild) {
-        let nested = visit(Array.from(node.childNodes), parent)
-        if (nested) tasks.push(nested)
+
+        if (isHydrationStart(comment)) {
+          let id = getHydrationId(comment)
+          // Fill in the end before starting hydration. Markers stay in parent-first order.
+          let boundary = { id, start: comment, end: comment, parent: currentParent }
+          markers.push(boundary)
+          ;(boundaries ??= []).push(boundary)
+          if (hydrationData?.[id] || pendingClientEntryHydrations.has(comment)) {
+            currentParent = comment
+          }
+        } else if (isHydrationEnd(comment)) {
+          let boundary = boundaries?.pop()
+          if (boundary) {
+            boundary.end = comment
+            currentParent = boundary.parent
+          }
+        }
+      } else if (node.firstChild) {
+        outTasks = visitSubtree(node, currentParent, outTasks)
       }
     }
-    if (boundaries.length) throw new Error('End marker not found')
-    if (tasks.length) return Promise.all(tasks).then(() => {})
+    if (boundaries?.length) throw new Error('End marker not found')
+    return outTasks
   }
 
   async function startFrame(node: Comment, end: Comment): Promise<void> {
@@ -1915,70 +1992,83 @@ function hydrateContainer(
 function scheduleHydrationMarker(
   marker: HydrationMarker,
   entry: HydrationData,
+  key: string,
+  component: ElementFunction | Promise<ElementFunction | undefined>,
   context: FrameContext,
-  onComplete: () => void,
+  onComplete?: () => void,
   signal?: AbortSignal,
 ): void {
   if (signal?.aborted || context.lifecycleSignal.aborted) {
-    onComplete()
+    onComplete?.()
     return
   }
 
-  let identity: ClientEntryIdentity = {
-    moduleUrl: entry.moduleUrl,
-    exportName: entry.exportName,
+  let parentHydration = marker.parent ? pendingClientEntryHydrations.get(marker.parent) : undefined
+
+  if (typeof component === 'function' && !parentHydration) {
+    if (isHydrationMarkerLive(marker, context)) {
+      hydrateMarkerWithComponent(marker, entry, key, component, context, signal)
+    }
+    onComplete?.()
+    return
   }
-  let key = getClientEntryKey(identity)
+
   let props: Record<string, unknown> | undefined = entry.props
-  let entryRefs: Record<string, ClientEntryIdentity> | undefined = context.data.e
   let completed = false
   let complete = () => {
     if (completed) return
     completed = true
     props = undefined
-    entryRefs = undefined
     signal?.removeEventListener('abort', complete)
     context.lifecycleSignal.removeEventListener('abort', complete)
-    onComplete()
+    onComplete?.()
   }
 
   signal?.addEventListener('abort', complete, { once: true })
   context.lifecycleSignal.addEventListener('abort', complete, { once: true })
 
-  let hydrateWithComponent = (component: ElementFunction) => {
-    if (signal?.aborted || context.lifecycleSignal.aborted) return
+  let run = (resolved: ElementFunction | undefined) => {
+    if (!resolved || signal?.aborted || context.lifecycleSignal.aborted || !props) return
     if (!isHydrationMarkerLive(marker, context)) return
-    if (!props) return
-    let pending = context.registry.entries.get(marker.start)
-    let pendingElement = pending?.[1]
-    let vElement =
-      pendingElement &&
-      (!isSerializedClientEntry(pendingElement.type) || pendingElement.type.$entryId === key)
-        ? jsx(
-            isSerializedClientEntry(pendingElement.type) ? component : pendingElement.type,
-            pendingElement.props,
-            pendingElement.key,
-          )
-        : createElement(component, props, context.registry, entryRefs)
-    context.registry.entries.set(marker.start, [marker.end, vElement, pending?.[2], key])
-    hydrateRegion(vElement, marker.start, marker.end, identity, context, signal, pending?.[2])
+    hydrateMarkerWithComponent(marker, entry, key, resolved, context, signal)
   }
 
-  let parentHydration = marker.parent && pendingClientEntryHydrations.get(marker.parent)
-  let component =
-    context.registry.modules.get(key) ?? loadClientEntry(key, identity, marker.id, context)
-  if (typeof component === 'function' && !parentHydration) {
-    hydrateWithComponent(component)
-    complete()
+  if (!parentHydration && typeof component !== 'function') {
+    component.then(run).finally(complete)
     return
   }
 
   // Imports can finish in any order, but setup must wait for the owning entry's context.
   Promise.all([component, parentHydration])
-    .then(([component]) => {
-      if (component) hydrateWithComponent(component)
-    })
+    .then(([resolved]) => run(resolved))
     .finally(complete)
+}
+
+function hydrateMarkerWithComponent(
+  marker: HydrationMarker,
+  entry: HydrationData,
+  key: string,
+  component: ElementFunction,
+  context: FrameContext,
+  signal?: AbortSignal,
+): void {
+  let identity: ClientEntryIdentity = {
+    moduleUrl: entry.moduleUrl,
+    exportName: entry.exportName,
+  }
+  let pending = context.registry.entries.get(marker.start)
+  let pendingElement = pending?.[1]
+  let vElement =
+    pendingElement &&
+    (!isSerializedClientEntry(pendingElement.type) || pendingElement.type.$entryId === key)
+      ? jsx(
+          isSerializedClientEntry(pendingElement.type) ? component : pendingElement.type,
+          pendingElement.props,
+          pendingElement.key,
+        )
+      : createElement(component, entry.props, context.registry, context.data.e)
+  context.registry.entries.set(marker.start, [marker.end, vElement, pending?.[2], key])
+  hydrateRegion(vElement, marker.start, marker.end, identity, context, signal, pending?.[2])
 }
 
 function loadClientEntry(
@@ -2080,8 +2170,43 @@ function reviveSerializedProps(
 ): unknown {
   return reviveValue(props)
 
+  function setProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+    if (key === '__proto__') {
+      Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      target[key] = value
+    }
+  }
+
+  function reviveProperties(record: Record<string, unknown>): Record<string, unknown> {
+    let checkOwn = Object.getPrototypeOf(record) !== Object.prototype
+    let copy: Record<string, unknown> = {}
+    for (let key in record) {
+      if (checkOwn && !Object.hasOwn(record, key)) continue
+      let value = record[key]
+      setProperty(
+        copy,
+        key,
+        typeof value === 'object' && value !== null ? reviveValue(value) : value,
+      )
+    }
+    return copy
+  }
+
   function reviveValue(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(reviveValue)
+    if (Array.isArray(value)) {
+      let copy = new Array<unknown>(value.length)
+      for (let i = 0; i < value.length; i++) {
+        let item = value[i]
+        copy[i] = typeof item === 'object' && item !== null ? reviveValue(item) : item
+      }
+      return copy
+    }
     if (!isRecord(value)) return value
     let record = value
 
@@ -2125,12 +2250,6 @@ function reviveSerializedProps(
     }
 
     return reviveProperties(record)
-  }
-
-  function reviveProperties(record: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(
-      Object.entries(record).map(([key, value]) => [key, reviveValue(value)]),
-    )
   }
 
   function reviveElement(
@@ -2580,6 +2699,31 @@ type HydrationMarker = {
 
 // Visits nodes depth-first. A visitor that handles a range returns its last node, which skips the
 // rest of the range and its descendants.
+function walkSubtreeNodes(
+  root: Node,
+  visit: (node: Node) => Node | void,
+  signal?: AbortSignal,
+): void {
+  if (portalRanges?.has(root)) {
+    walkNodes(Array.from(root.childNodes), visit, signal)
+    return
+  }
+  for (let child = root.firstChild; child; ) {
+    if (signal?.aborted) break
+    let next = child.nextSibling
+    let end = visit(child)
+    if (end) {
+      if (end.parentNode === root) child = end.nextSibling
+      else child = next
+      continue
+    }
+    if (child.firstChild) {
+      walkSubtreeNodes(child, visit, signal)
+    }
+    child = next
+  }
+}
+
 function walkNodes(nodes: Node[], visit: (node: Node) => Node | void, signal?: AbortSignal): void {
   nodes = excludePortalRanges(nodes)
   for (let i = 0; i < nodes.length; i++) {
@@ -2592,8 +2736,8 @@ function walkNodes(nodes: Node[], visit: (node: Node) => Node | void, signal?: A
       continue
     }
 
-    if (node.childNodes.length > 0) {
-      walkNodes(Array.from(node.childNodes), visit, signal)
+    if (node.firstChild) {
+      walkSubtreeNodes(node, visit, signal)
     }
   }
 }

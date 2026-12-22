@@ -211,11 +211,7 @@ async function replaceSchedule(
 
 async function assertScheduleNotFoundWithoutLeak(response: Response) {
   assert.equal(response.status, 404)
-
-  let body = await response.text()
-  assert.deepEqual(JSON.parse(body), { error: 'Schedule not found.' })
-  assert.doesNotMatch(body, /user b private schedule/)
-  assert.doesNotMatch(body, /private focus/)
+  assert.deepEqual(await response.json(), { error: 'Schedule not found.' })
 }
 
 function jsonRequest(

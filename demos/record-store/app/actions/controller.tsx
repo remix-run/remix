@@ -5,7 +5,7 @@ import { createFileResponse as sendFile } from 'remix/response/file'
 import { albums } from '../data/schema.ts'
 import { routes } from '../routes.ts'
 import { assets } from '../utils/assets.ts'
-import { resolveAlbumCover } from '../utils/album-images.ts'
+import { resolveAlbumCards } from '../utils/album-images.ts'
 import { uploadsStorage } from '../utils/uploads.ts'
 import { browsingResponseInit } from './browsing-response.ts'
 import { AboutPage } from './about.tsx'
@@ -31,7 +31,7 @@ export default createController(routes, {
     },
     async home({ db, render, request }) {
       let albumRows = await db.findMany(albums, { orderBy: ['id', 'asc'], limit: 4 })
-      let featuredAlbums = await Promise.all(albumRows.map(resolveAlbumCover))
+      let featuredAlbums = await resolveAlbumCards(db, albumRows)
 
       return render(<HomePage featuredAlbums={featuredAlbums} />, browsingResponseInit(request))
     },
@@ -50,7 +50,7 @@ export default createController(routes, {
             orderBy: ['id', 'asc'],
           })
         : []
-      matchingAlbums = await Promise.all(matchingAlbums.map(resolveAlbumCover))
+      matchingAlbums = await resolveAlbumCards(db, matchingAlbums)
 
       return render(
         <SearchPage query={query} matchingAlbums={matchingAlbums} />,

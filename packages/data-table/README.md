@@ -586,7 +586,7 @@ let result = await db.exec(sql`select id, email from users where ${condition} ${
 
 For hand-built, copied, or deserialized statements, and statements from another loaded copy of the package, use `rawSql(statement.text, statement.values)` imported alongside the composing `sql`. Otherwise, the statement object is passed as a parameter value.
 
-For SQL passed to `rawSql` or directly to `db.exec()`, supply dynamic values through the separate parameter array.
+SQL text passed to `rawSql()`, `db.exec()`, or `db.executeScript()` is executed as supplied without escaping. Never pass or concatenate untrusted input into the SQL text argument; supply dynamic values through the separate parameter array or `sql` template interpolations.
 
 Each parameter in a `rawSql` or `db.exec()` values array binds exactly one value. Pass strings, numbers, bigints, booleans, `null`, `Date` objects, and binary data as a `Buffer` or typed array. Write JSON as text with `JSON.stringify(value)`, and give an `IN` list one placeholder per item. To bind a whole array as one PostgreSQL array parameter, wrap it in `rawSql`:
 

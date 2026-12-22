@@ -1,7 +1,9 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import { createHref } from './href.ts'
 import { joinPatterns } from './join.ts'
+import { createMatcher } from './match.ts'
 import { RoutePattern } from './route-pattern.ts'
 
 describe('joinPatterns', () => {
@@ -69,6 +71,25 @@ describe('joinPatterns', () => {
     assertJoin('path', '?a', 'path?a')
     assertJoin('?a', '?b=1', '?a&b=1')
     assertJoin('?a=1', '?b=2', '?a=1&b=2')
+    assertJoin('?a=1', '?a=2', '?a=1&a=2')
+    assertJoin('?a', '?a=1', '?a=1')
+    assertJoin('?a=1', '?a=1', '?a=1')
+  })
+
+  it('preserves optional group behavior across joined pathnames', () => {
+    let joined = joinPatterns('(:lang/)', 'posts(/:id)')
+
+    assert.equal(joined.source, '/(:lang)/posts(/:id)')
+    assert.equal(createHref(joined, { lang: 'en', id: '42' }), '/en/posts/42')
+    assert.equal(createHref(joined), '/posts')
+    assert.deepEqual(createMatcher(joined).match('https://example.com/en/posts/42')?.params, {
+      lang: 'en',
+      id: '42',
+    })
+    assert.deepEqual(createMatcher(joined).match('https://example.com//posts')?.params, {
+      lang: undefined,
+      id: undefined,
+    })
   })
 
   it('joins complex combinations', () => {

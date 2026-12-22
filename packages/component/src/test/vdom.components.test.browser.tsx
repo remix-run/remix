@@ -38,8 +38,6 @@ describe('vnode rendering', () => {
       root.dispose()
     })
 
-    it.todo('warns when render is called after component is removed')
-
     it('updates from a task queued during the initial render', () => {
       let container = document.createElement('div')
 
@@ -210,7 +208,9 @@ describe('vnode rendering', () => {
       expect(container.querySelector('script[type="application/ld+json"]')?.textContent).toBe(
         '{"name":"A"}',
       )
-      expect(container.querySelector('script[type="text/javascript"]')).toBeTruthy()
+      expect(container.querySelector('script[type="text/javascript"]')?.textContent).toBe(
+        'window.__regular = "A"',
+      )
       expect(document.head.querySelector('title')).toBeNull()
       expect(document.head.querySelector('meta[name="description"]')).toBeNull()
       expect(document.head.querySelector('script[type="application/ld+json"]')).toBeNull()
@@ -257,7 +257,9 @@ describe('vnode rendering', () => {
       root.flush()
 
       expect(document.head.querySelector('title')?.textContent).toBe('Dispose title')
-      expect(document.head.querySelector('meta[name="dispose-description"]')).toBeTruthy()
+      expect(
+        document.head.querySelector('meta[name="dispose-description"]')?.getAttribute('content'),
+      ).toBe('dispose')
       expect(document.head.querySelector('script[type="application/ld+json"]')?.textContent).toBe(
         '{"dispose":true}',
       )

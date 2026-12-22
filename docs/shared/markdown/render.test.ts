@@ -4,53 +4,51 @@ import { describe, it } from 'remix/test'
 import { addHeadingIds } from './headings.ts'
 import { parseMarkdownDocument } from './parser.ts'
 import { renderMarkdownHtml } from './render.ts'
+import type { MarkdownHtmlOptions } from './types.ts'
+
+async function render(source: string, options?: MarkdownHtmlOptions): Promise<string> {
+  let { root } = parseMarkdownDocument(source)
+  addHeadingIds(root)
+  return renderMarkdownHtml(root, options)
+}
 
 describe('renderMarkdownHtml', () => {
   it('preserves raw HTML', async () => {
-    let { root } = parseMarkdownDocument(
+    let html = await render(
       '# Example\n\n<section data-example="raw"><p>Rendered HTML</p></section>\n',
     )
-    addHeadingIds(root)
-
-    let html = await renderMarkdownHtml(root)
 
     assert.match(html, /<section data-example="raw"><p>Rendered HTML<\/p><\/section>/)
   })
 
-  it('renders linked headings and transforms links', async () => {
-    let { root } = parseMarkdownDocument('## Details\n\n[API](/api/example/)\n')
-    addHeadingIds(root)
-
-    let html = await renderMarkdownHtml(root, {
+  it('renders linked headings, transforms links, and renders disabled links as text', async () => {
+    let html = await render('## Details\n\n[API](/api/example/) [Draft](/draft/)\n', {
       transformLink(href) {
+        if (href === '/draft/') return null
         return href.startsWith('/api/') ? `/v1${href}` : undefined
       },
     })
 
-    assert.match(
+    assert.equal(
       html,
-      /<h2 id="details"><a class="docs-heading-link" href="#details">Details<\/a><\/h2>/,
+      '<h2 id="details"><a class="docs-heading-link" href="#details">Details</a></h2>\n' +
+        '<p><a href="/v1/api/example/">API</a> <span>Draft</span></p>',
     )
-    assert.match(html, /<a href="\/v1\/api\/example\/">API<\/a>/)
   })
 
   it('wraps tables in horizontal scrollers', async () => {
-    let { root } = parseMarkdownDocument(
-      '| Name | Description |\n| --- | --- |\n| Remix | Web framework |\n',
-    )
-
-    let html = await renderMarkdownHtml(root)
+    let html = await render('| Name | Description |\n| --- | --- |\n| Remix | Web framework |\n')
 
     assert.match(html, /^<div class="docs-table-scroll"><table>.*<\/table><\/div>$/s)
   })
 
-  it('wraps each h2 and its content in a section when enabled', async () => {
-    let { root } = parseMarkdownDocument(
-      '# Title\n\nIntro.\n\n## First\n\nOne.\n\n### Detail\n\nTwo.\n\n## Second\n\nThree.\n',
-    )
-    addHeadingIds(root)
+  it('wraps each h2 and its content in a section only when enabled', async () => {
+    assert.doesNotMatch(await render('## First\n\nOne.\n'), /<section/)
 
-    let html = await renderMarkdownHtml(root, { sections: true })
+    let html = await render(
+      '# Title\n\nIntro.\n\n## First\n\nOne.\n\n### Detail\n\nTwo.\n\n## Second\n\nThree.\n',
+      { sections: true },
+    )
 
     assert.match(html, /^<h1 id="title">.*<\/h1>\n<p>Intro\.<\/p>\n<section class="docs-section">/s)
     assert.match(
@@ -63,61 +61,28 @@ describe('renderMarkdownHtml', () => {
     )
   })
 
-  it('does not wrap sections by default', async () => {
-    let { root } = parseMarkdownDocument('## First\n\nOne.\n')
-
-    let html = await renderMarkdownHtml(root)
-
-    assert.doesNotMatch(html, /<section/)
-  })
-
-  it('renders disabled links as text', async () => {
-    let { root } = parseMarkdownDocument('[Published](/published/) [Draft](/draft/)\n')
-
-    let html = await renderMarkdownHtml(root, {
-      transformLink(href) {
-        return href === '/draft/' ? null : undefined
-      },
-    })
-
-    assert.equal(html, '<p><a href="/published/">Published</a> <span>Draft</span></p>')
-  })
-
   it('renders GitHub alerts as notices', async () => {
-    let { root } = parseMarkdownDocument('> [!NOTE]\n> Read this **first**.\n>\n> Then this.\n')
-
-    let html = await renderMarkdownHtml(root)
-
-    assert.match(html, /^<aside class="docs-notice" data-notice="note" aria-label="Note"><svg/)
+    let noteHtml = await render('> [!NOTE]\n> Read this **first**.\n>\n> Then this.\n')
+    assert.match(noteHtml, /^<aside class="docs-notice" data-notice="note" aria-label="Note"><svg/)
     assert.match(
-      html,
+      noteHtml,
       /<div class="docs-notice__content">\n?<p>Read this <strong>first<\/strong>\.<\/p>\n<p>Then this\.<\/p>\n?<\/div><\/aside>$/,
     )
-    assert.doesNotMatch(html, /\[!NOTE\]|<blockquote/)
+    assert.doesNotMatch(noteHtml, /\[!NOTE\]|<blockquote/)
+
+    let warningHtml = await render('> [!WARNING]\n> Back up your database first.\n')
+    assert.match(warningHtml, /data-notice="warning" aria-label="Warning"/)
+    assert.match(warningHtml, /<p>Back up your database first\.<\/p>/)
   })
 
-  it('renders warning alerts with the warning notice type', async () => {
-    let { root } = parseMarkdownDocument('> [!WARNING]\n> Back up your database first.\n')
-
-    let html = await renderMarkdownHtml(root)
-
-    assert.match(html, /data-notice="warning" aria-label="Warning"/)
-    assert.match(html, /<p>Back up your database first\.<\/p>/)
-  })
-
-  it('leaves ordinary blockquotes alone', async () => {
-    let { root } = parseMarkdownDocument('> [NOTE] is not an alert marker.\n')
-
-    let html = await renderMarkdownHtml(root)
-
-    assert.match(html, /^<blockquote>\n<p>\[NOTE\] is not an alert marker\.<\/p>\n<\/blockquote>$/)
-  })
-
-  it('requires the alert marker on its own line, like GitHub', async () => {
-    let { root } = parseMarkdownDocument('> [!NOTE] Text on the same line.\n')
-
-    let html = await renderMarkdownHtml(root)
-
-    assert.match(html, /^<blockquote>/)
+  it('leaves ordinary blockquotes and inline alert markers as blockquotes', async () => {
+    assert.equal(
+      await render('> [NOTE] is not an alert marker.\n'),
+      '<blockquote>\n<p>[NOTE] is not an alert marker.</p>\n</blockquote>',
+    )
+    assert.equal(
+      await render('> [!NOTE] Text on the same line.\n'),
+      '<blockquote>\n<p>[!NOTE] Text on the same line.</p>\n</blockquote>',
+    )
   })
 })

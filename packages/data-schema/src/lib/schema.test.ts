@@ -6,18 +6,18 @@ import {
   array,
   bigint,
   boolean,
+  createSchema,
   defaulted,
   enum_,
   instanceof_,
   literal,
   map,
   null_,
+  nullable,
   number,
   object,
   optional,
-  createSchema,
   record,
-  nullable,
   set,
   string,
   symbol,
@@ -27,7 +27,7 @@ import {
   variant,
 } from './schema.ts'
 import { minLength } from './checks.ts'
-import type { InferOutput, Issue, ValidationResult } from './schema.ts'
+import type { InferOutput, Issue } from './schema.ts'
 
 type Equal<left, right> =
   (<value>() => value extends left ? 1 : 2) extends <value>() => value extends right ? 1 : 2
@@ -36,237 +36,133 @@ type Equal<left, right> =
 
 function expectType<condition extends true>(_value?: condition): void {}
 
-function assertSuccess<output>(
-  result: ValidationResult<output>,
-): asserts result is { value: output } {
-  assert.ok(!result.issues)
-}
-
-function assertFailure<output>(
-  result: ValidationResult<output>,
-): asserts result is { issues: ReadonlyArray<Issue> } {
-  assert.ok(result.issues)
-}
-
 describe('primitives', () => {
   it('validates strings', () => {
     let schema = string()
-    let result = schema['~standard'].validate('ok')
 
-    assertSuccess(result)
-    assert.equal(result.value, 'ok')
+    assert.deepEqual(schema['~standard'].validate('ok'), { value: 'ok' })
+    assert.deepEqual(schema['~standard'].validate(123), {
+      issues: [{ message: 'Expected string' }],
+    })
   })
 
-  it('rejects non-strings', () => {
-    let schema = string()
-    let result = schema['~standard'].validate(123)
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 1)
-    assert.equal(result.issues[0].message, 'Expected string')
-  })
-
-  it('validates numbers and rejects NaN', () => {
+  it('validates numbers and rejects NaN and Infinity', () => {
     let schema = number()
-    let ok = schema['~standard'].validate(42)
 
-    assertSuccess(ok)
-    assert.equal(ok.value, 42)
-
-    let bad = schema['~standard'].validate(Number.NaN)
-    assertFailure(bad)
+    assert.deepEqual(schema['~standard'].validate(42), { value: 42 })
+    for (let bad of [Number.NaN, Infinity, -Infinity]) {
+      assert.deepEqual(schema['~standard'].validate(bad), {
+        issues: [{ message: 'Expected number' }],
+      })
+    }
   })
 
   it('validates booleans', () => {
     let schema = boolean()
-    let result = schema['~standard'].validate(true)
 
-    assertSuccess(result)
-    assert.equal(result.value, true)
+    assert.deepEqual(schema['~standard'].validate(true), { value: true })
+    assert.deepEqual(schema['~standard'].validate('true'), {
+      issues: [{ message: 'Expected boolean' }],
+    })
   })
 
   it('validates null and undefined', () => {
     let nullSchema = null_()
     let undefinedSchema = undefined_()
 
-    let nullResult = nullSchema['~standard'].validate(null)
-    let undefinedResult = undefinedSchema['~standard'].validate(undefined)
-
-    assertSuccess(nullResult)
-    assert.equal(nullResult.value, null)
-    assertSuccess(undefinedResult)
-    assert.equal(undefinedResult.value, undefined)
+    assert.deepEqual(nullSchema['~standard'].validate(null), { value: null })
+    assert.deepEqual(nullSchema['~standard'].validate(undefined), {
+      issues: [{ message: 'Expected null' }],
+    })
+    assert.deepEqual(undefinedSchema['~standard'].validate(undefined), { value: undefined })
+    assert.deepEqual(undefinedSchema['~standard'].validate(null), {
+      issues: [{ message: 'Expected undefined' }],
+    })
   })
 
-  it('validates literals', () => {
-    let schema = literal('yes')
-    let ok = schema['~standard'].validate('yes')
-    let bad = schema['~standard'].validate('no')
+  it('validates literals, bigints, and symbols', () => {
+    let lit = literal('yes')
+    assert.deepEqual(lit['~standard'].validate('yes'), { value: 'yes' })
+    assert.deepEqual(lit['~standard'].validate('no'), {
+      issues: [{ message: 'Expected literal value' }],
+    })
 
-    assertSuccess(ok)
-    assert.equal(ok.value, 'yes')
-    assertFailure(bad)
-  })
+    let big = bigint()
+    assert.deepEqual(big['~standard'].validate(42n), { value: 42n })
+    assert.deepEqual(big['~standard'].validate(42), {
+      issues: [{ message: 'Expected bigint' }],
+    })
 
-  it('validates bigints', () => {
-    let schema = bigint()
-    let ok = schema['~standard'].validate(BigInt(42))
-    let bad = schema['~standard'].validate(42)
-
-    assertSuccess(ok)
-    assert.equal(ok.value, BigInt(42))
-    assertFailure(bad)
-  })
-
-  it('validates symbols', () => {
     let mySymbol = Symbol('test')
-    let schema = symbol()
-    let ok = schema['~standard'].validate(mySymbol)
-    let bad = schema['~standard'].validate('symbol')
-
-    assertSuccess(ok)
-    assert.equal(ok.value, mySymbol)
-    assertFailure(bad)
-  })
-
-  it('rejects Infinity and -Infinity for numbers', () => {
-    let schema = number()
-
-    let posInf = schema['~standard'].validate(Infinity)
-    let negInf = schema['~standard'].validate(-Infinity)
-
-    assertFailure(posInf)
-    assertFailure(negInf)
-  })
-
-  it('rejects non-booleans', () => {
-    let schema = boolean()
-    let bad = schema['~standard'].validate('true')
-
-    assertFailure(bad)
-    assert.equal(bad.issues[0].message, 'Expected boolean')
-  })
-
-  it('rejects non-null for null_ schema', () => {
-    let schema = null_()
-    let bad = schema['~standard'].validate(undefined)
-
-    assertFailure(bad)
-    assert.equal(bad.issues[0].message, 'Expected null')
-  })
-
-  it('rejects non-undefined for undefined_ schema', () => {
-    let schema = undefined_()
-    let bad = schema['~standard'].validate(null)
-
-    assertFailure(bad)
-    assert.equal(bad.issues[0].message, 'Expected undefined')
+    let sym = symbol()
+    assert.deepEqual(sym['~standard'].validate(mySymbol), { value: mySymbol })
+    assert.deepEqual(sym['~standard'].validate('symbol'), {
+      issues: [{ message: 'Expected symbol' }],
+    })
   })
 })
 
 describe('array', () => {
-  it('validates array elements and provides paths', () => {
-    let schema = array(string())
-    let result = schema['~standard'].validate(['ok', 123])
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, [1])
-  })
-
-  it('returns validated array on success', () => {
-    let schema = array(number())
-    let result = schema['~standard'].validate([1, 2, 3])
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, [1, 2, 3])
+  it('validates array elements and rejects non-arrays', () => {
+    assert.deepEqual(array(number())['~standard'].validate([1, 2, 3]), { value: [1, 2, 3] })
+    assert.deepEqual(array(string())['~standard'].validate({ 0: 'a', length: 1 }), {
+      issues: [{ message: 'Expected array' }],
+    })
   })
 
   it('preserves explicit undefined elements for sparse inputs', () => {
-    let schema = array(optional(string()))
-    let result = schema['~standard'].validate(new Array(1))
+    let result = array(optional(string()))['~standard'].validate(new Array(1))
 
-    assertSuccess(result)
+    assert.ok(!result.issues)
     assert.ok(0 in result.value)
     assert.equal(result.value[0], undefined)
   })
 
-  it('returns only the elements yielded by a custom iterator', () => {
-    let input = ['a', 'b']
-    input[Symbol.iterator] = function () {
-      return ['a'].values()
-    }
+  it('validates elements yielded by a custom iterator', () => {
+    let shorter = ['a', 'b']
+    shorter[Symbol.iterator] = () => ['a'].values()
+    assert.deepEqual(array(string())['~standard'].validate(shorter), { value: ['a'] })
 
-    let result = array(string())['~standard'].validate(input)
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, ['a'])
+    let longer = ['a']
+    longer[Symbol.iterator] = () => ['a', 'b'].values()
+    assert.deepEqual(array(string())['~standard'].validate(longer), { value: ['a', 'b'] })
   })
 
-  it('includes elements yielded beyond the input length', () => {
-    let input = ['a']
-    input[Symbol.iterator] = function () {
-      return ['a', 'b'].values()
-    }
-
-    let result = array(string())['~standard'].validate(input)
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, ['a', 'b'])
-  })
-
-  it('rejects non-array values', () => {
-    let schema = array(string())
-    let result = schema['~standard'].validate({ 0: 'a', length: 1 })
-
-    assertFailure(result)
-    assert.equal(result.issues[0].message, 'Expected array')
-  })
-
-  it('collects all issues by default', () => {
+  it('collects all issues with paths by default and supports abortEarly', () => {
     let schema = array(number())
-    let result = schema['~standard'].validate(['a', 'b', 'c'])
 
-    assertFailure(result)
-    assert.equal(result.issues.length, 3)
-  })
-
-  it('returns first issue when abortEarly is enabled', () => {
-    let schema = array(number())
-    let result = schema['~standard'].validate(['a', 'b', 'c'], {
-      libraryOptions: { abortEarly: true },
+    assert.deepEqual(schema['~standard'].validate(['a', 'b', 'c']), {
+      issues: [
+        { message: 'Expected number', path: [0] },
+        { message: 'Expected number', path: [1] },
+        { message: 'Expected number', path: [2] },
+      ],
     })
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 1)
-    assert.deepEqual(result.issues[0].path, [0])
+    assert.deepEqual(
+      schema['~standard'].validate(['a', 'b', 'c'], { libraryOptions: { abortEarly: true } }),
+      { issues: [{ message: 'Expected number', path: [0] }] },
+    )
   })
 })
 
 describe('object', () => {
-  it('preserves paths passed to custom child schemas', () => {
+  it('preserves paths passed to and returned by custom child schemas', () => {
     let capturedPath: Issue['path']
-    let custom = createSchema<unknown, string>(function validate(value, context) {
+    let customOk = createSchema<unknown, string>(function validate(value, context) {
       capturedPath = context.path
       return typeof value === 'string' ? { value } : { issues: [{ message: 'Expected string' }] }
     })
-    let schema = object({ name: custom })
-
-    let result = schema['~standard'].validate({ name: 'Ada' })
-
-    assertSuccess(result)
+    assert.deepEqual(object({ name: customOk })['~standard'].validate({ name: 'Ada' }), {
+      value: { name: 'Ada' },
+    })
     assert.deepEqual(capturedPath, ['name'])
-  })
 
-  it('preserves issue paths returned by custom child schemas', () => {
-    let custom = createSchema<unknown, never>(function validate(_value, context) {
+    let customErr = createSchema<unknown, never>(function validate(_value, context) {
       return { issues: [{ message: 'Invalid', path: context.path }] }
     })
-    let schema = object({ name: custom })
-
-    let result = schema['~standard'].validate({ name: 'Ada' })
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['name'])
+    assert.deepEqual(object({ name: customErr })['~standard'].validate({ name: 'Ada' }), {
+      issues: [{ message: 'Invalid', path: ['name'] }],
+    })
   })
 
   it('preserves custom paths through schema wrappers', () => {
@@ -285,24 +181,26 @@ describe('object', () => {
         .transform((value) => value),
     })
 
-    let result = schema['~standard'].validate({
-      optional: 1,
-      nullable: 1,
-      defaulted: 1,
-      union: 1,
-      variant: { type: 'custom' },
-      derived: 1,
-    })
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, {
-      optional: ['optional'],
-      nullable: ['nullable'],
-      defaulted: ['defaulted'],
-      union: ['union'],
-      variant: ['variant'],
-      derived: ['derived'],
-    })
+    assert.deepEqual(
+      schema['~standard'].validate({
+        optional: 1,
+        nullable: 1,
+        defaulted: 1,
+        union: 1,
+        variant: { type: 'custom' },
+        derived: 1,
+      }),
+      {
+        value: {
+          optional: ['optional'],
+          nullable: ['nullable'],
+          defaulted: ['defaulted'],
+          union: ['union'],
+          variant: ['variant'],
+          derived: ['derived'],
+        },
+      },
+    )
   })
 
   it('preserves issues retained by wrapped custom schemas', () => {
@@ -316,7 +214,7 @@ describe('object', () => {
 
     let result = schema['~standard'].validate({ name: 'Ada', age: 37 })
 
-    assertFailure(result)
+    assert.ok(result.issues)
     assert.deepEqual(captured, [
       { message: 'Invalid', path: ['name'] },
       { message: 'Invalid', path: ['age'] },
@@ -324,254 +222,174 @@ describe('object', () => {
     assert.deepEqual(result.issues, captured)
   })
 
-  it('strips unknown keys by default', () => {
-    let schema = object({ name: string() })
-    let result = schema['~standard'].validate({ name: 'Ada', extra: 'x' })
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, { name: 'Ada' })
+  it('handles unknown keys according to unknownKeys option', () => {
+    assert.deepEqual(
+      object({ name: string() })['~standard'].validate({ name: 'Ada', extra: 'x' }),
+      {
+        value: { name: 'Ada' },
+      },
+    )
+    assert.deepEqual(
+      object({ name: string() }, { unknownKeys: 'passthrough' })['~standard'].validate({
+        name: 'Ada',
+        extra: 'x',
+      }),
+      { value: { name: 'Ada', extra: 'x' } },
+    )
+    assert.deepEqual(
+      object({ name: string() }, { unknownKeys: 'error' })['~standard'].validate({
+        name: 'Ada',
+        extra: 'x',
+      }),
+      { issues: [{ message: 'Unknown key', path: ['extra'] }] },
+    )
   })
 
-  it('passes through unknown keys when configured', () => {
-    let schema = object({ name: string() }, { unknownKeys: 'passthrough' })
-    let result = schema['~standard'].validate({ name: 'Ada', extra: 'x' })
+  it('preserves special passthrough and declared keys as own fields', () => {
+    let passthroughInput = { name: 'Ada', ['__proto__']: 'label' }
+    let passthrough = object({ name: string() }, { unknownKeys: 'passthrough' })[
+      '~standard'
+    ].validate(passthroughInput)
+    assert.ok(!passthrough.issues)
+    assert.deepEqual(passthrough.value, passthroughInput)
+    assert.equal(Object.hasOwn(passthrough.value, '__proto__'), true)
+    assert.equal(Object.getPrototypeOf(passthrough.value), Object.prototype)
 
-    assertSuccess(result)
-    assert.deepEqual(result.value, { name: 'Ada', extra: 'x' })
-  })
-
-  it('preserves special passthrough keys as own fields', () => {
-    let schema = object({ name: string() }, { unknownKeys: 'passthrough' })
-    let input = { name: 'Ada', ['__proto__']: 'label' }
-    let result = schema['~standard'].validate(input)
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, input)
-  })
-
-  it('preserves special declared keys as own fields', () => {
-    let schema = object({ ['__proto__']: string() })
-    let input = { ['__proto__']: 'label' }
-    let result = schema['~standard'].validate(input)
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, input)
-  })
-
-  it('errors on unknown keys when configured', () => {
-    let schema = object({ name: string() }, { unknownKeys: 'error' })
-    let result = schema['~standard'].validate({ name: 'Ada', extra: 'x' })
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['extra'])
+    let declaredInput = { ['__proto__']: 'label' }
+    let declared = object({ ['__proto__']: string() })['~standard'].validate(declaredInput)
+    assert.ok(!declared.issues)
+    assert.deepEqual(declared.value, declaredInput)
+    assert.equal(Object.hasOwn(declared.value, '__proto__'), true)
+    assert.equal(Object.getPrototypeOf(declared.value), Object.prototype)
   })
 
   it('rejects non-object values', () => {
     let schema = object({ name: string() })
 
-    let stringResult = schema['~standard'].validate('not-object')
-    let arrayResult = schema['~standard'].validate(['a', 'b'])
-    let nullResult = schema['~standard'].validate(null)
-
-    assertFailure(stringResult)
-    assertFailure(arrayResult)
-    assertFailure(nullResult)
-    assert.equal(stringResult.issues[0].message, 'Expected object')
+    for (let bad of ['not-object', ['a', 'b'], null]) {
+      assert.deepEqual(schema['~standard'].validate(bad), {
+        issues: [{ message: 'Expected object' }],
+      })
+    }
   })
 
   it('validates nested objects with paths', () => {
-    let schema = object({
-      user: object({
-        profile: object({
-          email: string(),
-        }),
-      }),
-    })
+    let schema = object({ user: object({ profile: object({ email: string() }) }) })
 
-    let result = schema['~standard'].validate({
-      user: { profile: { email: 123 } },
+    assert.deepEqual(schema['~standard'].validate({ user: { profile: { email: 123 } } }), {
+      issues: [{ message: 'Expected string', path: ['user', 'profile', 'email'] }],
     })
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['user', 'profile', 'email'])
   })
 
-  it('collects all issues by default', () => {
+  it('collects all issues by default and supports abortEarly', () => {
     let schema = object({ name: string(), age: number() })
-    let result = schema['~standard'].validate({ name: 123, age: 'x' })
 
-    assertFailure(result)
-    assert.equal(result.issues.length, 2)
-  })
-
-  it('returns first issue when abortEarly is enabled', () => {
-    let schema = object({ name: string(), age: number() })
-    let result = schema['~standard'].validate(
-      { name: 123, age: 'x' },
-      { libraryOptions: { abortEarly: true } },
+    assert.deepEqual(schema['~standard'].validate({ name: 123, age: 'x' }), {
+      issues: [
+        { message: 'Expected string', path: ['name'] },
+        { message: 'Expected number', path: ['age'] },
+      ],
+    })
+    assert.deepEqual(
+      schema['~standard'].validate(
+        { name: 123, age: 'x' },
+        { libraryOptions: { abortEarly: true } },
+      ),
+      { issues: [{ message: 'Expected string', path: ['name'] }] },
     )
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 1)
-  })
-
-  it('handles missing keys by passing undefined to schema', () => {
-    let schema = object({ name: string(), age: optional(number()) })
-    let result = schema['~standard'].validate({ name: 'Ada' })
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, { name: 'Ada' })
   })
 
   it('does not include undefined values unless present in input', () => {
     let schema = object({ a: optional(string()), b: string() })
-    let result = schema['~standard'].validate({ b: 'hello' })
+    let omitted = schema['~standard'].validate({ b: 'hello' })
+    let explicit = schema['~standard'].validate({ a: undefined, b: 'hello' })
 
-    assertSuccess(result)
-    assert.ok(!('a' in result.value))
+    assert.ok(!omitted.issues)
+    assert.equal(Object.hasOwn(omitted.value, 'a'), false)
+    assert.deepEqual(omitted.value, { b: 'hello' })
+
+    assert.ok(!explicit.issues)
+    assert.equal(Object.hasOwn(explicit.value, 'a'), true)
+    assert.equal(explicit.value.a, undefined)
   })
 })
 
 describe('modifiers', () => {
   it('supports optional values', () => {
     let schema = optional(string())
-    let result = schema['~standard'].validate(undefined)
 
-    assertSuccess(result)
-    assert.equal(result.value, undefined)
+    assert.deepEqual(schema['~standard'].validate(undefined), { value: undefined })
+    assert.deepEqual(schema['~standard'].validate('hello'), { value: 'hello' })
+    assert.deepEqual(schema['~standard'].validate(123), {
+      issues: [{ message: 'Expected string' }],
+    })
   })
 
-  it('optional still validates non-undefined values', () => {
-    let schema = optional(string())
-    let ok = schema['~standard'].validate('hello')
-    let bad = schema['~standard'].validate(123)
-
-    assertSuccess(ok)
-    assertFailure(bad)
-  })
-
-  it('supports defaulted values', () => {
-    let schema = defaulted(string(), 'hello')
-    let result = schema['~standard'].validate(undefined)
-
-    assertSuccess(result)
-    assert.equal(result.value, 'hello')
-  })
-
-  it('supports defaulted with function', () => {
-    let callCount = 0
-    let schema = defaulted(number(), () => {
-      callCount += 1
-      return callCount
+  it('supports defaulted values and functions', () => {
+    let staticSchema = defaulted(number(), 0)
+    assert.deepEqual(staticSchema['~standard'].validate(undefined), { value: 0 })
+    assert.deepEqual(staticSchema['~standard'].validate(42), { value: 42 })
+    assert.deepEqual(staticSchema['~standard'].validate('not-a-number'), {
+      issues: [{ message: 'Expected number' }],
     })
 
-    let result1 = schema['~standard'].validate(undefined)
-    let result2 = schema['~standard'].validate(undefined)
-
-    assertSuccess(result1)
-    assertSuccess(result2)
-    assert.equal(result1.value, 1)
-    assert.equal(result2.value, 2)
-  })
-
-  it('defaulted still validates non-undefined values', () => {
-    let schema = defaulted(number(), 0)
-    let ok = schema['~standard'].validate(42)
-    let bad = schema['~standard'].validate('not-a-number')
-
-    assertSuccess(ok)
-    assert.equal(ok.value, 42)
-    assertFailure(bad)
+    let callCount = 0
+    let fnSchema = defaulted(number(), () => ++callCount)
+    assert.deepEqual(fnSchema['~standard'].validate(undefined), { value: 1 })
+    assert.deepEqual(fnSchema['~standard'].validate(undefined), { value: 2 })
   })
 
   it('supports nullable values', () => {
     let schema = nullable(string())
-    let result = schema['~standard'].validate(null)
 
-    assertSuccess(result)
-    assert.equal(result.value, null)
+    assert.deepEqual(schema['~standard'].validate(null), { value: null })
+    assert.deepEqual(schema['~standard'].validate('hello'), { value: 'hello' })
+    assert.deepEqual(schema['~standard'].validate(123), {
+      issues: [{ message: 'Expected string' }],
+    })
   })
 
-  it('nullable still validates non-null values', () => {
-    let schema = nullable(string())
-    let ok = schema['~standard'].validate('hello')
-    let bad = schema['~standard'].validate(123)
-
-    assertSuccess(ok)
-    assertFailure(bad)
-  })
-
-  it('supports refine predicates', () => {
-    let schema = number().refine(function isPositive(value) {
-      return value > 0
+  it('supports refine predicates and custom messages', () => {
+    let defaultMsg = number().refine((value) => value > 0)
+    assert.deepEqual(defaultMsg['~standard'].validate(1), { value: 1 })
+    assert.deepEqual(defaultMsg['~standard'].validate(-1), {
+      issues: [{ message: 'Refinement failed' }],
     })
 
-    let ok = schema['~standard'].validate(1)
-    let bad = schema['~standard'].validate(-1)
-
-    assertSuccess(ok)
-    assertFailure(bad)
-  })
-
-  it('refine uses custom message when provided', () => {
-    let schema = number().refine((value) => value > 0, 'Must be positive')
-    let result = schema['~standard'].validate(-1)
-
-    assertFailure(result)
-    assert.equal(result.issues[0].message, 'Must be positive')
+    let customMsg = number().refine((value) => value > 0, 'Must be positive')
+    assert.deepEqual(customMsg['~standard'].validate(-1), {
+      issues: [{ message: 'Must be positive' }],
+    })
   })
 
   it('supports transform functions', () => {
     let schema = number().transform((n) => n.toString())
     expectType<Equal<InferOutput<typeof schema>, string>>()
 
-    let ok = schema['~standard'].validate(42)
-    let bad = schema['~standard'].validate('not-a-number')
-
-    assertSuccess(ok)
-    assert.equal(ok.value, '42')
-    assertFailure(bad)
+    assert.deepEqual(schema['~standard'].validate(42), { value: '42' })
+    assert.deepEqual(schema['~standard'].validate('not-a-number'), {
+      issues: [{ message: 'Expected number' }],
+    })
   })
 })
 
 describe('tuple', () => {
-  it('validates tuples and enforces length', () => {
+  it('validates tuples, enforces length, and reports element paths', () => {
     let schema = tuple([string(), number()])
-    let result = schema['~standard'].validate(['ok'])
 
-    assertFailure(result)
-  })
-
-  it('returns validated tuple on success', () => {
-    let schema = tuple([string(), number(), boolean()])
-    let result = schema['~standard'].validate(['hello', 42, true])
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, ['hello', 42, true])
-  })
-
-  it('rejects non-array values', () => {
-    let schema = tuple([string()])
-    let result = schema['~standard'].validate('not-array')
-
-    assertFailure(result)
-    assert.equal(result.issues[0].message, 'Expected array')
-  })
-
-  it('reports length mismatch for extra elements', () => {
-    let schema = tuple([string(), number()])
-    let result = schema['~standard'].validate(['a', 1, 'extra'])
-
-    assertFailure(result)
-    assert.ok(result.issues[0].message.includes('Expected tuple length'))
-  })
-
-  it('validates element types with paths', () => {
-    let schema = tuple([string(), number()])
-    let result = schema['~standard'].validate(['ok', 'not-a-number'])
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, [1])
+    assert.deepEqual(schema['~standard'].validate(['hello', 42]), { value: ['hello', 42] })
+    assert.deepEqual(schema['~standard'].validate('not-array'), {
+      issues: [{ message: 'Expected array' }],
+    })
+    assert.deepEqual(schema['~standard'].validate([123]), {
+      issues: [{ message: 'Expected tuple length 2' }, { message: 'Expected string', path: [0] }],
+    })
+    assert.deepEqual(schema['~standard'].validate(['a', 1, 'extra']), {
+      issues: [{ message: 'Expected tuple length 2' }],
+    })
+    assert.deepEqual(schema['~standard'].validate(['ok', 'not-a-number']), {
+      issues: [{ message: 'Expected number', path: [1] }],
+    })
   })
 })
 
@@ -584,54 +402,36 @@ describe('union', () => {
 
     let result = schema['~standard'].validate({ value: { name: 123, age: 'bad' }, other: 'bad' })
 
-    assertFailure(result)
+    assert.ok(result.issues)
     assert.deepEqual(
       result.issues.map((issue) => issue.path),
       [['value'], ['value', 'name'], ['value', 'age'], ['value'], ['other']],
     )
   })
 
-  it('returns the first successful variant', () => {
+  it('returns the first matching variant, collects issues, and supports abortEarly', () => {
     let schema = union([string(), number()])
-    let result = schema['~standard'].validate(123)
 
-    assertSuccess(result)
-    assert.equal(result.value, 123)
-  })
-
-  it('fails when no variant matches', () => {
-    let schema = union([string(), number()])
-    let result = schema['~standard'].validate(false)
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 2)
-  })
-
-  it('returns first variant issues when abortEarly is enabled', () => {
-    let schema = union([string(), number()])
-    let result = schema['~standard'].validate(false, { libraryOptions: { abortEarly: true } })
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 1)
-    assert.equal(result.issues[0].message, 'Expected string')
-  })
-
-  it('handles empty schemas array', () => {
-    let schema = union([])
-    let result = schema['~standard'].validate('anything')
-
-    assertFailure(result)
-    assert.equal(result.issues[0].message, 'No union variant matched')
+    assert.deepEqual(schema['~standard'].validate(123), { value: 123 })
+    assert.deepEqual(schema['~standard'].validate(false), {
+      issues: [{ message: 'Expected string' }, { message: 'Expected number' }],
+    })
+    assert.deepEqual(
+      schema['~standard'].validate(false, { libraryOptions: { abortEarly: true } }),
+      { issues: [{ message: 'Expected string' }] },
+    )
+    assert.deepEqual(union([])['~standard'].validate('anything'), {
+      issues: [{ message: 'No union variant matched' }],
+    })
   })
 })
 
 describe('record', () => {
-  it('validates record values', () => {
+  it('validates record entries and empty records', () => {
     let schema = record(string(), number())
-    let result = schema['~standard'].validate({ a: 1, b: 2 })
 
-    assertSuccess(result)
-    assert.deepEqual(result.value, { a: 1, b: 2 })
+    assert.deepEqual(schema['~standard'].validate({ a: 1, b: 2 }), { value: { a: 1, b: 2 } })
+    assert.deepEqual(schema['~standard'].validate({}), { value: {} })
   })
 
   it('preserves special keys produced by transforms as own entries', () => {
@@ -641,51 +441,41 @@ describe('record', () => {
     )
     let result = schema['~standard'].validate({ __PROTO__: 1 })
 
-    assertSuccess(result)
+    assert.ok(!result.issues)
     assert.deepEqual(result.value, { ['__proto__']: 1 })
+    assert.equal(Object.hasOwn(result.value, '__proto__'), true)
+    assert.equal(Object.getPrototypeOf(result.value), Object.prototype)
   })
 
-  it('reports invalid record values with paths', () => {
+  it('ignores inherited prototype properties', () => {
     let schema = record(string(), number())
-    let result = schema['~standard'].validate({ a: 'nope' })
+    let input = Object.assign(Object.create({ inherited: 'not-a-number' }), { own: 1 })
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['a'])
+    assert.deepEqual(schema['~standard'].validate(input), { value: { own: 1 } })
   })
 
-  it('validates record keys', () => {
-    let emailKey = string().refine((s) => s.includes('@'))
-    let schema = record(emailKey, number())
-    let result = schema['~standard'].validate({ 'not-an-email': 1 })
+  it('validates record keys and values with paths and rejects non-objects', () => {
+    let schema = record(
+      string().refine((s) => s.includes('@')),
+      number(),
+    )
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['not-an-email'])
-  })
-
-  it('rejects non-object values', () => {
-    let schema = record(string(), number())
-
-    let arrayResult = schema['~standard'].validate([1, 2])
-    let nullResult = schema['~standard'].validate(null)
-    let primitiveResult = schema['~standard'].validate('string')
-
-    assertFailure(arrayResult)
-    assertFailure(nullResult)
-    assertFailure(primitiveResult)
-    assert.equal(arrayResult.issues[0].message, 'Expected object')
-  })
-
-  it('handles empty records', () => {
-    let schema = record(string(), number())
-    let result = schema['~standard'].validate({})
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, {})
+    assert.deepEqual(schema['~standard'].validate({ 'a@b': 'nope' }), {
+      issues: [{ message: 'Expected number', path: ['a@b'] }],
+    })
+    assert.deepEqual(schema['~standard'].validate({ 'not-an-email': 1 }), {
+      issues: [{ message: 'Refinement failed', path: ['not-an-email'] }],
+    })
+    for (let bad of [[1, 2], null, 'string']) {
+      assert.deepEqual(schema['~standard'].validate(bad), {
+        issues: [{ message: 'Expected object' }],
+      })
+    }
   })
 })
 
 describe('map', () => {
-  it('validates map entries', () => {
+  it('validates map entries, empty maps, and non-string keys', () => {
     let schema = map(string(), number())
     let result = schema['~standard'].validate(
       new Map([
@@ -693,178 +483,122 @@ describe('map', () => {
         ['b', 2],
       ]),
     )
-
-    assertSuccess(result)
+    assert.ok(!result.issues)
     assert.ok(result.value instanceof Map)
-    assert.equal(result.value.get('a'), 1)
-    assert.equal(result.value.get('b'), 2)
-  })
+    assert.deepEqual(
+      [...result.value],
+      [
+        ['a', 1],
+        ['b', 2],
+      ],
+    )
 
-  it('reports invalid map values with paths', () => {
-    let schema = map(string(), number())
-    let result = schema['~standard'].validate(new Map([['a', 'nope']]))
+    let empty = schema['~standard'].validate(new Map())
+    assert.ok(!empty.issues)
+    assert.equal(empty.value.size, 0)
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['a'])
-  })
-
-  it('validates map keys', () => {
-    let emailKey = string().refine((s) => s.includes('@'))
-    let schema = map(emailKey, number())
-    let result = schema['~standard'].validate(new Map([['not-an-email', 1]]))
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['not-an-email'])
-  })
-
-  it('rejects non-Map values', () => {
-    let schema = map(string(), number())
-
-    let objectResult = schema['~standard'].validate({ a: 1 })
-    let arrayResult = schema['~standard'].validate([1, 2])
-    let nullResult = schema['~standard'].validate(null)
-
-    assertFailure(objectResult)
-    assertFailure(arrayResult)
-    assertFailure(nullResult)
-    assert.equal(objectResult.issues[0].message, 'Expected Map')
-  })
-
-  it('handles empty maps', () => {
-    let schema = map(string(), number())
-    let result = schema['~standard'].validate(new Map())
-
-    assertSuccess(result)
-    assert.ok(result.value instanceof Map)
-    assert.equal(result.value.size, 0)
-  })
-
-  it('supports non-string keys', () => {
-    let schema = map(number(), string())
-    let result = schema['~standard'].validate(
+    let numeric = map(number(), string())['~standard'].validate(
       new Map([
         [1, 'one'],
         [2, 'two'],
       ]),
     )
+    assert.ok(!numeric.issues)
+    assert.deepEqual(
+      [...numeric.value],
+      [
+        [1, 'one'],
+        [2, 'two'],
+      ],
+    )
+  })
 
-    assertSuccess(result)
-    assert.equal(result.value.get(1), 'one')
-    assert.equal(result.value.get(2), 'two')
+  it('validates map keys and values with paths and rejects non-Maps', () => {
+    let schema = map(
+      string().refine((s) => s.includes('@')),
+      number(),
+    )
+
+    assert.deepEqual(schema['~standard'].validate(new Map([['a@b', 'nope']])), {
+      issues: [{ message: 'Expected number', path: ['a@b'] }],
+    })
+    assert.deepEqual(schema['~standard'].validate(new Map([['not-an-email', 1]])), {
+      issues: [{ message: 'Refinement failed', path: ['not-an-email'] }],
+    })
+    for (let bad of [{ a: 1 }, [1, 2], null]) {
+      assert.deepEqual(schema['~standard'].validate(bad), {
+        issues: [{ message: 'Expected Map' }],
+      })
+    }
   })
 })
 
 describe('set', () => {
-  it('validates set values', () => {
-    let schema = set(number())
-    let result = schema['~standard'].validate(new Set([1, 2, 3]))
-
-    assertSuccess(result)
+  it('validates set values, empty sets, and complex objects', () => {
+    let result = set(number())['~standard'].validate(new Set([1, 2, 3]))
+    assert.ok(!result.issues)
     assert.ok(result.value instanceof Set)
-    assert.equal(result.value.size, 3)
-    assert.ok(result.value.has(1))
-    assert.ok(result.value.has(2))
-    assert.ok(result.value.has(3))
+    assert.deepEqual([...result.value], [1, 2, 3])
+
+    let empty = set(string())['~standard'].validate(new Set())
+    assert.ok(!empty.issues)
+    assert.equal(empty.value.size, 0)
+
+    let complex = set(object({ id: number() }))['~standard'].validate(
+      new Set([{ id: 1, extra: true }, { id: 2 }]),
+    )
+    assert.ok(!complex.issues)
+    assert.deepEqual([...complex.value], [{ id: 1 }, { id: 2 }])
   })
 
-  it('reports invalid set values with paths', () => {
+  it('collects all issues with paths and rejects non-Sets', () => {
     let schema = set(number())
-    let result = schema['~standard'].validate(new Set([1, 'nope', 3]))
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, [1])
-  })
-
-  it('rejects non-Set values', () => {
-    let schema = set(number())
-
-    let arrayResult = schema['~standard'].validate([1, 2, 3])
-    let objectResult = schema['~standard'].validate({ a: 1 })
-    let nullResult = schema['~standard'].validate(null)
-
-    assertFailure(arrayResult)
-    assertFailure(objectResult)
-    assertFailure(nullResult)
-    assert.equal(arrayResult.issues[0].message, 'Expected Set')
-  })
-
-  it('handles empty sets', () => {
-    let schema = set(string())
-    let result = schema['~standard'].validate(new Set())
-
-    assertSuccess(result)
-    assert.ok(result.value instanceof Set)
-    assert.equal(result.value.size, 0)
-  })
-
-  it('validates complex values', () => {
-    let schema = set(object({ id: number() }))
-    let result = schema['~standard'].validate(new Set([{ id: 1 }, { id: 2 }]))
-
-    assertSuccess(result)
-    assert.equal(result.value.size, 2)
-  })
-
-  it('collects all issues by default', () => {
-    let schema = set(number())
-    let result = schema['~standard'].validate(new Set(['a', 'b', 'c']))
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 3)
+    assert.deepEqual(schema['~standard'].validate(new Set(['a', 'b', 'c'])), {
+      issues: [
+        { message: 'Expected number', path: [0] },
+        { message: 'Expected number', path: [1] },
+        { message: 'Expected number', path: [2] },
+      ],
+    })
+    for (let bad of [[1, 2, 3], { a: 1 }, null]) {
+      assert.deepEqual(schema['~standard'].validate(bad), {
+        issues: [{ message: 'Expected Set' }],
+      })
+    }
   })
 })
 
 describe('any', () => {
-  it('accepts any value', () => {
-    let schema = any()
-
-    assertSuccess(schema['~standard'].validate('hello'))
-    assertSuccess(schema['~standard'].validate(42))
-    assertSuccess(schema['~standard'].validate(null))
-    assertSuccess(schema['~standard'].validate(undefined))
-    assertSuccess(schema['~standard'].validate({ a: 1 }))
-    assertSuccess(schema['~standard'].validate([1, 2]))
-  })
-
-  it('preserves the original value', () => {
+  it('accepts and preserves any value', () => {
     let schema = any()
     let obj = { nested: true }
-    let result = schema['~standard'].validate(obj)
 
-    assertSuccess(result)
+    for (let value of ['hello', 42, null, undefined, [1, 2]]) {
+      assert.deepEqual(schema['~standard'].validate(value), { value })
+    }
+    let result = schema['~standard'].validate(obj)
+    assert.ok(!result.issues)
     assert.equal(result.value, obj)
   })
 })
 
 describe('enum_', () => {
-  it('accepts allowed values', () => {
-    let schema = enum_(['active', 'inactive', 'pending'])
+  it('validates string and numeric enums with strict equality', () => {
+    let strings = enum_(['active', 'inactive'])
+    assert.deepEqual(strings['~standard'].validate('active'), { value: 'active' })
+    assert.deepEqual(strings['~standard'].validate('deleted'), {
+      issues: [{ message: 'Expected one of: active, inactive' }],
+    })
 
-    assertSuccess(schema['~standard'].validate('active'))
-    assertSuccess(schema['~standard'].validate('inactive'))
-    assertSuccess(schema['~standard'].validate('pending'))
-  })
-
-  it('rejects values not in the list', () => {
-    let schema = enum_(['active', 'inactive'])
-    let result = schema['~standard'].validate('deleted')
-
-    assertFailure(result)
-    assert.ok(result.issues[0].message.includes('active'))
-    assert.ok(result.issues[0].message.includes('inactive'))
-  })
-
-  it('works with numeric values', () => {
-    let schema = enum_([0, 1, 2])
-
-    assertSuccess(schema['~standard'].validate(1))
-    assertFailure(schema['~standard'].validate(3))
-  })
-
-  it('uses strict equality', () => {
-    let schema = enum_([1, 2, 3])
-
-    assertFailure(schema['~standard'].validate('1'))
+    let numbers = enum_([0, 1, 2])
+    assert.deepEqual(numbers['~standard'].validate(1), { value: 1 })
+    assert.deepEqual(numbers['~standard'].validate(3), {
+      issues: [{ message: 'Expected one of: 0, 1, 2' }],
+    })
+    assert.deepEqual(numbers['~standard'].validate('1'), {
+      issues: [{ message: 'Expected one of: 0, 1, 2' }],
+    })
   })
 
   it('infers literal types without as const', () => {
@@ -877,153 +611,99 @@ describe('enum_', () => {
 })
 
 describe('instanceof_', () => {
-  it('accepts instances of the class', () => {
-    let schema = instanceof_(Date)
+  it('validates built-in, custom, and subclass instances and reports nested paths', () => {
     let date = new Date()
-    let result = schema['~standard'].validate(date)
+    let dateResult = instanceof_(Date)['~standard'].validate(date)
+    assert.ok(!dateResult.issues)
+    assert.equal(dateResult.value, date)
+    assert.deepEqual(instanceof_(Date)['~standard'].validate('2025-01-01'), {
+      issues: [{ message: 'Expected instance of Date' }],
+    })
 
-    assertSuccess(result)
-    assert.equal(result.value, date)
-  })
-
-  it('rejects non-instances', () => {
-    let schema = instanceof_(Date)
-    let result = schema['~standard'].validate('2025-01-01')
-
-    assertFailure(result)
-    assert.ok(result.issues[0].message.includes('Date'))
-  })
-
-  it('works with custom classes', () => {
-    class MyClass {
+    class Base {}
+    class Child extends Base {
       value = 42
     }
+    let child = new Child()
+    let customResult = instanceof_(Base)['~standard'].validate(child)
+    assert.ok(!customResult.issues)
+    assert.equal(customResult.value, child)
+    assert.deepEqual(instanceof_(Child)['~standard'].validate({ value: 42 }), {
+      issues: [{ message: 'Expected instance of Child' }],
+    })
 
-    let schema = instanceof_(MyClass)
-
-    assertSuccess(schema['~standard'].validate(new MyClass()))
-    assertFailure(schema['~standard'].validate({ value: 42 }))
-  })
-
-  it('works with subclasses', () => {
-    class Base {}
-    class Child extends Base {}
-
-    let schema = instanceof_(Base)
-
-    assertSuccess(schema['~standard'].validate(new Child()))
-  })
-
-  it('provides path in nested contexts', () => {
-    let schema = object({ created: instanceof_(Date) })
-    let result = schema['~standard'].validate({ created: 'not-a-date' })
-
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['created'])
+    assert.deepEqual(
+      object({ created: instanceof_(Date) })['~standard'].validate({ created: 'x' }),
+      {
+        issues: [{ message: 'Expected instance of Date', path: ['created'] }],
+      },
+    )
   })
 })
 
-describe('modifiers (additional)', () => {
-  it('preserves paths for custom check messages', () => {
+describe('modifiers (composition)', () => {
+  it('preserves paths for custom check and refine messages', () => {
     let schema = object({
       name: string().pipe({ check: () => false, message: 'Invalid name' }),
       age: number().refine((value) => value > 0, 'Must be positive'),
     })
 
-    let result = schema['~standard'].validate({ name: 'Ada', age: -1 })
-
-    assertFailure(result)
-    assert.deepEqual(result.issues, [
-      { message: 'Invalid name', path: ['name'] },
-      { message: 'Must be positive', path: ['age'] },
-    ])
+    assert.deepEqual(schema['~standard'].validate({ name: 'Ada', age: -1 }), {
+      issues: [
+        { message: 'Invalid name', path: ['name'] },
+        { message: 'Must be positive', path: ['age'] },
+      ],
+    })
   })
 
-  it('refine propagates path inside objects', () => {
-    let schema = object({ age: number().refine((v) => v > 0, 'Must be positive') })
-    let result = schema['~standard'].validate({ age: -1 })
-
-    assertFailure(result)
-    assert.equal(result.issues[0].message, 'Must be positive')
-    assert.deepEqual(result.issues[0].path, ['age'])
-  })
-
-  it('defaulted fills missing keys in objects', () => {
+  it('defaulted fills missing and explicit undefined keys in objects', () => {
     let schema = object({ name: string(), role: defaulted(string(), 'user') })
-    let result = schema['~standard'].validate({ name: 'Ada' })
 
-    assertSuccess(result)
-    assert.deepEqual(result.value, { name: 'Ada', role: 'user' })
+    assert.deepEqual(schema['~standard'].validate({ name: 'Ada' }), {
+      value: { name: 'Ada', role: 'user' },
+    })
+    assert.deepEqual(schema['~standard'].validate({ name: 'Ada', role: undefined }), {
+      value: { name: 'Ada', role: 'user' },
+    })
   })
 
-  it('defaulted fills explicit undefined in objects', () => {
-    let schema = object({ role: defaulted(string(), 'user') })
-    let result = schema['~standard'].validate({ role: undefined })
-
-    assertSuccess(result)
-    assert.deepEqual(result.value, { role: 'user' })
-  })
-
-  it('chains pipe then refine', () => {
-    let schema = string()
+  it('chains pipe, refine, and transform in any order', () => {
+    let pipeThenRefine = string()
       .pipe(minLength(3))
       .refine((s) => s.startsWith('a'), 'Must start with a')
+    assert.deepEqual(pipeThenRefine['~standard'].validate('abc'), { value: 'abc' })
+    assert.deepEqual(pipeThenRefine['~standard'].validate('ab'), {
+      issues: [{ message: 'Expected at least 3 characters' }],
+    })
+    assert.deepEqual(pipeThenRefine['~standard'].validate('bcd'), {
+      issues: [{ message: 'Must start with a' }],
+    })
 
-    assertSuccess(schema['~standard'].validate('abc'))
-    assertFailure(schema['~standard'].validate('ab'))
-    assertFailure(schema['~standard'].validate('bcd'))
-  })
-
-  it('chains refine then pipe', () => {
-    let schema = string()
+    let refineThenPipe = string()
       .refine((s) => s.startsWith('a'), 'Must start with a')
       .pipe(minLength(3))
+    assert.deepEqual(refineThenPipe['~standard'].validate('abc'), { value: 'abc' })
+    assert.deepEqual(refineThenPipe['~standard'].validate('bcd'), {
+      issues: [{ message: 'Must start with a' }],
+    })
+    assert.deepEqual(refineThenPipe['~standard'].validate('ab'), {
+      issues: [{ message: 'Expected at least 3 characters' }],
+    })
 
-    assertSuccess(schema['~standard'].validate('abc'))
-    assertFailure(schema['~standard'].validate('bcd'))
-    assertFailure(schema['~standard'].validate('ab'))
-  })
-
-  it('chains transform then refine', () => {
-    let schema = number()
+    let transformThenRefine = number()
       .transform((n) => n.toString())
       .refine((s) => s.length === 2, 'Must be two digits')
+    assert.deepEqual(transformThenRefine['~standard'].validate(42), { value: '42' })
+    assert.deepEqual(transformThenRefine['~standard'].validate(7), {
+      issues: [{ message: 'Must be two digits' }],
+    })
 
-    assertSuccess(schema['~standard'].validate(42))
-    assertFailure(schema['~standard'].validate(7))
-  })
-
-  it('chains refine then transform', () => {
-    let schema = number()
+    let refineThenTransform = number()
       .refine((n) => n > 0, 'Must be positive')
       .transform((n) => n.toString())
-
-    let ok = schema['~standard'].validate(42)
-    let bad = schema['~standard'].validate(-1)
-
-    assertSuccess(ok)
-    assert.equal(ok.value, '42')
-    assertFailure(bad)
-  })
-})
-
-describe('abortEarly', () => {
-  it('collects all issues by default', () => {
-    let schema = object({ name: string(), age: number() })
-    let result = schema['~standard'].validate({ name: 123, age: 'x' })
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 2)
-  })
-
-  it('returns the first issue when enabled', () => {
-    let schema = object({ name: string(), age: number() })
-    let result = schema['~standard'].validate(
-      { name: 123, age: 'x' },
-      { libraryOptions: { abortEarly: true } },
-    )
-
-    assertFailure(result)
-    assert.equal(result.issues.length, 1)
+    assert.deepEqual(refineThenTransform['~standard'].validate(42), { value: '42' })
+    assert.deepEqual(refineThenTransform['~standard'].validate(-1), {
+      issues: [{ message: 'Must be positive' }],
+    })
   })
 })

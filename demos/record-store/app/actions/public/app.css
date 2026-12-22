@@ -134,17 +134,55 @@
   }
 
   ::view-transition-group(root),
-  ::view-transition-group(record-store-page) {
+  ::view-transition-group(record-store-page),
+  ::view-transition-group(album-details-card),
+  ::view-transition-group(album-details-content),
+  ::view-transition-group(related-albums-card),
+  ::view-transition-group(related-albums-content),
+  ::view-transition-group(album-cover-overlay),
+  ::view-transition-group(now-playing-bar),
+  ::view-transition-old(now-playing-bar),
+  ::view-transition-new(now-playing-bar) {
     /* Page snapshots can differ greatly in height and scroll position. */
     animation: none;
   }
 
-  ::view-transition-group(album-cover) {
+  ::view-transition-group(album-details-card),
+  ::view-transition-group(related-albums-card) {
     z-index: 1;
-    animation-duration: 200ms;
+  }
+
+  ::view-transition-old(album-details-card),
+  ::view-transition-old(related-albums-card) {
+    animation: none;
+    opacity: 0;
+  }
+
+  ::view-transition-new(album-details-card),
+  ::view-transition-new(related-albums-card) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  ::view-transition-group(album-details-content),
+  ::view-transition-group(related-albums-content) {
+    z-index: 2;
+  }
+
+  ::view-transition-group(album-cover) {
+    z-index: 3;
+    animation-duration: 300ms;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     border-radius: 8px;
     overflow: clip;
+  }
+
+  ::view-transition-group(album-cover-overlay) {
+    z-index: 4;
+  }
+
+  ::view-transition-group(now-playing-bar) {
+    z-index: 5;
   }
 
   ::view-transition-old(album-cover),
@@ -153,22 +191,79 @@
     object-fit: cover;
   }
 
-  ::view-transition-old(record-store-page) {
-    animation-duration: 200ms;
-    animation-timing-function: ease-in;
-    animation-fill-mode: both;
+  /* Sequential fade: the old snapshot fades out fully, then the new one fades in. The keyframes
+     replace the UA fade and plus-lighter blend animations, which would otherwise override
+     mix-blend-mode. */
+  @keyframes record-store-fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
   }
 
-  ::view-transition-new(record-store-page) {
-    animation-duration: 200ms;
-    animation-timing-function: ease-out;
+  @keyframes record-store-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  ::view-transition-old(record-store-page),
+  ::view-transition-old(album-details-content),
+  ::view-transition-old(related-albums-content),
+  ::view-transition-old(album-cover-overlay),
+  ::view-transition-old(album-cover):only-child {
+    animation-name: record-store-fade-out;
+    animation-duration: 80ms;
+    animation-timing-function: linear;
     animation-fill-mode: both;
+    mix-blend-mode: normal;
+  }
+
+  ::view-transition-new(record-store-page),
+  ::view-transition-new(album-details-content),
+  ::view-transition-new(related-albums-content),
+  ::view-transition-new(album-cover-overlay),
+  ::view-transition-new(album-cover):only-child {
+    animation-name: record-store-fade-in;
+    animation-duration: 160ms;
+    /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
+    animation-delay: 80ms;
+    animation-timing-function: cubic-bezier(0, 0, 0.2, 1);
+    animation-fill-mode: both;
+    mix-blend-mode: normal;
+  }
+
+  :root:active-view-transition-type(album-cover-morph)::view-transition-new(album-details-content),
+  :root:active-view-transition-type(album-cover-morph)::view-transition-new(album-cover-overlay) {
+    /* Let the morphing cover lead slightly when entering a new album, then finish near 300ms. */
+    animation-duration: 170ms;
+    animation-delay: 110ms;
   }
 
   @media (prefers-reduced-motion: reduce) {
+    /* The named rules set animation-name and outrank the (*) selectors, so list them too. */
     ::view-transition-group(*),
     ::view-transition-old(*),
-    ::view-transition-new(*) {
+    ::view-transition-new(*),
+    ::view-transition-old(record-store-page),
+    ::view-transition-new(record-store-page),
+    ::view-transition-old(album-details-content),
+    ::view-transition-new(album-details-content),
+    ::view-transition-old(related-albums-content),
+    ::view-transition-new(related-albums-content),
+    ::view-transition-old(album-cover-overlay),
+    ::view-transition-new(album-cover-overlay),
+    ::view-transition-old(album-cover):only-child,
+    ::view-transition-new(album-cover):only-child,
+    :root:active-view-transition-type(album-cover-morph)::view-transition-new(
+        album-details-content
+      ),
+    :root:active-view-transition-type(album-cover-morph)::view-transition-new(album-cover-overlay) {
       animation: none;
     }
   }

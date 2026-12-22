@@ -2,7 +2,7 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { column } from './column.ts'
-import { and, between, eq, gt, ilike, inList, isNull, or } from './operators.ts'
+import { and, between, eq, gt, ilike, inList, isNull, ne, notInList, or } from './operators.ts'
 import {
   compileFromClause,
   compileGroupByClause,
@@ -65,21 +65,27 @@ describe('SQL helpers', () => {
     )
   })
 
-  it('compiles comparison predicates with bound values', () => {
+  it('compiles comparison predicates with bound values and column references', () => {
     let context = createContext()
     assert.equal(compilePredicate(gt('accounts.id', 10), context), '"accounts"."id" > $1')
+    assert.equal(
+      compilePredicate(eq(accounts.id, profiles.accountId), context),
+      '"accounts"."id" = "profiles"."accountId"',
+    )
     assert.deepEqual(context.values, [10])
   })
 
-  it('compiles null equality as is null', () => {
+  it('compiles null equality and inequality as is null and is not null', () => {
     let context = createContext()
     assert.equal(compilePredicate(eq('email', null), context), '"email" is null')
+    assert.equal(compilePredicate(ne('email', null), context), '"email" is not null')
     assert.deepEqual(context.values, [])
   })
 
   it('compiles empty in lists as constant predicates', () => {
     let context = createContext()
     assert.equal(compilePredicate(inList('id', []), context), '1 = 0')
+    assert.equal(compilePredicate(notInList('id', []), context), '1 = 1')
     assert.equal(compilePredicate(inList('id', [1, 2]), context), '"id" in ($1, $2)')
     assert.deepEqual(context.values, [1, 2])
   })

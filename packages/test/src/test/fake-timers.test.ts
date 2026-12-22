@@ -75,29 +75,14 @@ describe('createFakeTimers', () => {
 })
 
 describe('FakeTimers#advance — setTimeout', () => {
-  it('does not fire callbacks scheduled in the future before the clock reaches them', () => {
+  it('fires a setTimeout callback once when the clock reaches its delay', () => {
     withFakeTimers((timers) => {
       let fired = 0
       setTimeout(() => fired++, 100)
       timers.advance(99)
       assert.equal(fired, 0)
-    })
-  })
-
-  it('fires a setTimeout callback once the clock crosses its delay', () => {
-    withFakeTimers((timers) => {
-      let fired = 0
-      setTimeout(() => fired++, 100)
-      timers.advance(100)
+      timers.advance(1)
       assert.equal(fired, 1)
-    })
-  })
-
-  it('does not refire a setTimeout callback after a second advance', () => {
-    withFakeTimers((timers) => {
-      let fired = 0
-      setTimeout(() => fired++, 100)
-      timers.advance(100)
       timers.advance(1000)
       assert.equal(fired, 1)
     })
@@ -244,48 +229,28 @@ describe('FakeTimers — real timers created before faking', () => {
 })
 
 describe('FakeTimers — Date', () => {
-  it('starts the fake clock at the Unix epoch by default', () => {
+  it('starts at the Unix epoch by default and formats Date() without new', () => {
     withFakeTimers(() => {
       assert.equal(Date.now(), 0)
       assert.equal(new Date().getTime(), 0)
-    })
-  })
-
-  it('starts the fake clock at the now option', () => {
-    let timers = createFakeTimers({ now: new Date('2030-01-01T00:00:00Z') })
-    try {
-      assert.equal(new Date().toISOString(), '2030-01-01T00:00:00.000Z')
-    } finally {
-      timers.restore()
-    }
-
-    let numeric = createFakeTimers({ now: 1_000 })
-    try {
-      assert.equal(Date.now(), 1_000)
-    } finally {
-      numeric.restore()
-    }
-  })
-
-  it('moves Date forward with advance and advanceAsync', async () => {
-    let timers = createFakeTimers({ now: 1_000 })
-    try {
-      let firedAt: number | undefined
-      setTimeout(() => (firedAt = Date.now()), 100)
-      timers.advance(250)
-      assert.equal(firedAt, 1_100)
-      assert.equal(Date.now(), 1_250)
-      await timers.advanceAsync(50)
-      assert.equal(new Date().getTime(), 1_300)
-    } finally {
-      timers.restore()
-    }
-  })
-
-  it('returns the fake time as a string when Date is called without new', () => {
-    withFakeTimers(() => {
       assert.equal(Date(), new Date(0).toString())
     })
+  })
+
+  it('starts the fake clock at the now option and moves forward with advance and advanceAsync', async (t) => {
+    let isoTimers = t.useFakeTimers({ now: new Date('2030-01-01T00:00:00Z') })
+    assert.equal(new Date().toISOString(), '2030-01-01T00:00:00.000Z')
+    isoTimers.restore()
+
+    let timers = t.useFakeTimers({ now: 1_000 })
+    assert.equal(Date.now(), 1_000)
+    let firedAt: number | undefined
+    setTimeout(() => (firedAt = Date.now()), 100)
+    timers.advance(250)
+    assert.equal(firedAt, 1_100)
+    assert.equal(Date.now(), 1_250)
+    await timers.advanceAsync(50)
+    assert.equal(new Date().getTime(), 1_300)
   })
 
   it('keeps explicit dates, Date.parse, Date.UTC, and instanceof working', () => {
@@ -389,40 +354,25 @@ describe('FakeTimers — AbortSignal.timeout', () => {
     })
   })
 
-  it('aborts the signal with a TimeoutError once the clock reaches the timeout', () => {
-    withFakeTimers((timers) => {
-      let signal = AbortSignal.timeout(100)
-      timers.advance(99)
-      assert.equal(signal.aborted, false)
-      timers.advance(1)
-      assert.equal(signal.aborted, true)
-      assert.ok(signal.reason instanceof DOMException)
-      assert.equal(signal.reason.name, 'TimeoutError')
-    })
-  })
-
-  it('dispatches an abort event when the timeout fires', () => {
+  it('aborts the signal with a TimeoutError and dispatches an abort event when the timeout fires', () => {
     withFakeTimers((timers) => {
       let signal = AbortSignal.timeout(100)
       let aborted = false
       signal.addEventListener('abort', () => (aborted = true))
-      timers.advance(100)
+      timers.advance(99)
+      assert.equal(signal.aborted, false)
+      assert.equal(aborted, false)
+      timers.advance(1)
+      assert.equal(signal.aborted, true)
       assert.equal(aborted, true)
+      assert.ok(signal.reason instanceof DOMException)
+      assert.equal(signal.reason.name, 'TimeoutError')
     })
   })
 })
 
 describe('FakeTimers#advance — setInterval', () => {
-  it('fires repeatedly as the clock advances', () => {
-    withFakeTimers((timers) => {
-      let fired = 0
-      setInterval(() => fired++, 100)
-      timers.advance(350)
-      assert.equal(fired, 3)
-    })
-  })
-
-  it('continues firing across separate advances', () => {
+  it('fires repeatedly across advances', () => {
     withFakeTimers((timers) => {
       let fired = 0
       setInterval(() => fired++, 100)
@@ -472,51 +422,39 @@ describe('FakeTimers#advance — clearInterval', () => {
 })
 
 describe('FakeTimers#advanceAsync', () => {
-  it('fires timers in order like advance', async () => {
-    let timers = createFakeTimers()
-    try {
-      let order: string[] = []
-      setTimeout(() => order.push('b'), 200)
-      setTimeout(() => order.push('a'), 100)
-      setTimeout(() => order.push('c'), 300)
-      await timers.advanceAsync(500)
-      assert.deepEqual(order, ['a', 'b', 'c'])
-    } finally {
-      timers.restore()
-    }
+  it('fires timers in order like advance', async (t) => {
+    let timers = t.useFakeTimers()
+    let order: string[] = []
+    setTimeout(() => order.push('b'), 200)
+    setTimeout(() => order.push('a'), 100)
+    setTimeout(() => order.push('c'), 300)
+    await timers.advanceAsync(500)
+    assert.deepEqual(order, ['a', 'b', 'c'])
   })
 
-  it('lets promise continuations settle between firings', async () => {
-    let timers = createFakeTimers()
-    try {
-      let order: string[] = []
-      setTimeout(() => {
-        order.push('first')
-        Promise.resolve().then(() => order.push('then'))
-      }, 100)
-      setTimeout(() => order.push('second'), 200)
-      await timers.advanceAsync(500)
-      // The microtask scheduled inside the first callback runs before the
-      // second timer fires.
-      assert.deepEqual(order, ['first', 'then', 'second'])
-    } finally {
-      timers.restore()
-    }
+  it('lets promise continuations settle between firings', async (t) => {
+    let timers = t.useFakeTimers()
+    let order: string[] = []
+    setTimeout(() => {
+      order.push('first')
+      Promise.resolve().then(() => order.push('then'))
+    }, 100)
+    setTimeout(() => order.push('second'), 200)
+    await timers.advanceAsync(500)
+    // The microtask scheduled inside the first callback runs before the
+    // second timer fires.
+    assert.deepEqual(order, ['first', 'then', 'second'])
   })
 
-  it('runs timers scheduled by an awaited promise within the same advance', async () => {
-    let timers = createFakeTimers()
-    try {
-      let fired = 0
-      setTimeout(async () => {
-        await Promise.resolve()
-        setTimeout(() => fired++, 50)
-      }, 100)
-      await timers.advanceAsync(200)
-      assert.equal(fired, 1)
-    } finally {
-      timers.restore()
-    }
+  it('runs timers scheduled by an awaited promise within the same advance', async (t) => {
+    let timers = t.useFakeTimers()
+    let fired = 0
+    setTimeout(async () => {
+      await Promise.resolve()
+      setTimeout(() => fired++, 50)
+    }, 100)
+    await timers.advanceAsync(200)
+    assert.equal(fired, 1)
   })
 })
 

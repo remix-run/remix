@@ -1,6 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { afterEach, describe, it } from '@remix-run/test'
-import { createMixin, on } from '../index.ts'
+import { createMixin, Frame, on } from '../index.ts'
 import { clientEntry, type EntryComponent } from '../runtime/client-entries.ts'
 import type { Handle, RemixNode } from '../runtime/component.ts'
 import { invariant } from '../runtime/vnode.ts'
@@ -384,12 +384,7 @@ describe('nested client entry regressions', () => {
 
   it('preserves context set on a rendered nested client entry across hydration and outer updates', async (t) => {
     let updateOuter = () => {}
-    let errors: unknown[][] = []
-    let originalError = console.error
-    console.error = (...args: unknown[]) => errors.push(args)
-    t.after(() => {
-      console.error = originalError
-    })
+    let errorSpy = t.mock.method(console, 'error', () => {})
 
     function Consumer(handle: Handle) {
       let ctx = handle.context.get(Toggle)
@@ -426,7 +421,7 @@ describe('nested client entry regressions', () => {
     t.after(() => app.dispose())
     await app.ready()
     expect(document.getElementById('ctx-value')?.textContent).toBe('toggle-ctx')
-    expect(errors).toEqual([])
+    expect(errorSpy).not.toHaveBeenCalled()
 
     updateOuter()
     app.flush()
@@ -542,5 +537,48 @@ describe('nested client entry regressions', () => {
     expect(document.querySelector('button')).toBe(button)
     expect(button.textContent).toBe('v2:On')
     expect(toggleSetups).toBe(3)
+  })
+
+  it('hydrates a cached child client entry inside an SSR frame enclosed by a cached parent client entry', async (t) => {
+    let Parent = clientEntry(
+      '/cached-parent.js#Parent',
+      function Parent(handle: Handle<{ children?: RemixNode }, { label: string }>) {
+        handle.context.set({ label: 'parent-context' })
+        return () => <section className="parent">{handle.props.children}</section>
+      },
+    )
+    let Child = clientEntry('/cached-child.js#Child', function Child(handle: Handle) {
+      let ctx = handle.context.get(Parent)
+      return () => <span id="child-ctx">{ctx?.label ?? 'MISSING'}</span>
+    })
+
+    let resolveFrame = async (src: string) => {
+      if (src === '/child') {
+        return await drain(renderToStream(<Child />))
+      }
+      return ''
+    }
+
+    document.body.innerHTML = await drain(
+      renderToStream(
+        <Parent>
+          <Frame src="/child" />
+        </Parent>,
+        { resolveFrame },
+      ),
+    )
+
+    let app = run({
+      loadModule(moduleUrl, exportName) {
+        if (moduleUrl === '/cached-parent.js' && exportName === 'Parent') return Parent
+        if (moduleUrl === '/cached-child.js' && exportName === 'Child') return Child
+        throw new Error(`Unexpected client entry: ${moduleUrl}#${exportName}`)
+      },
+      resolveFrame,
+    })
+    t.after(() => app.dispose())
+    await app.ready()
+
+    expect(document.getElementById('child-ctx')?.textContent).toBe('parent-context')
   })
 })

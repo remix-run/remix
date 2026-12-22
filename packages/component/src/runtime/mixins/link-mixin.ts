@@ -20,6 +20,9 @@ const nativeLinkHostTypes = new Set(['a', 'area'])
 
 /**
  * Adds client-side navigation behavior to anchor-like elements.
+ *
+ * `href` can be a relative path or an external URL; applications should validate any user-supplied
+ * destinations before passing them to `link()`.
  */
 export const link: MixinFactory<
   HTMLElement,

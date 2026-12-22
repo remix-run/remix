@@ -2,6 +2,7 @@ import * as process from 'node:process'
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
+import { withTTY } from '../../test/capture-output.ts'
 import { withEnv } from '../../test/with-env.ts'
 import { formatHelpText } from './help-text.ts'
 import { configureColors } from './terminal.ts'
@@ -96,21 +97,3 @@ describe('help text', () => {
     assert.ok(output.includes(`remix demo ${ANSI_CSI}93m<path>${ANSI_CSI}0m`))
   })
 })
-
-function withTTY<T>(stream: NodeJS.WriteStream, isTTY: boolean, callback: () => T): T {
-  let previous = Object.getOwnPropertyDescriptor(stream, 'isTTY')
-  Object.defineProperty(stream, 'isTTY', {
-    configurable: true,
-    value: isTTY,
-  })
-
-  try {
-    return callback()
-  } finally {
-    if (previous == null) {
-      delete (stream as { isTTY?: boolean }).isTTY
-    } else {
-      Object.defineProperty(stream, 'isTTY', previous)
-    }
-  }
-}

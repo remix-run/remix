@@ -165,6 +165,29 @@ describe('router type inference', () => {
     void assertContext
   })
 
+  it('checks stored default and error handlers against the middleware context', () => {
+    type UserContext = MiddlewareContext<[ReturnType<typeof requireUser>]>
+
+    function notFound({ currentUser }: UserContext) {
+      return new Response(currentUser.id, { status: 404 })
+    }
+    function serverError(_: unknown, { currentUser }: UserContext) {
+      return new Response(currentUser.id, { status: 500 })
+    }
+
+    let router = createRouter({
+      middleware: [requireUser()],
+      defaultHandler: notFound,
+      errorHandler: serverError,
+    })
+    expectTypeEquality<IsEqual<RouterContext<typeof router>, UserContext>>()
+
+    // @ts-expect-error - no middleware provides `currentUser`
+    createRouter({ defaultHandler: notFound })
+    // @ts-expect-error - no middleware provides `currentUser`
+    createRouter({ errorHandler: serverError })
+  })
+
   it('derives context from middleware factory return types', () => {
     let factoryMiddleware = createMiddleware(requireUser(), loadAdminRole(), setFormData())
 

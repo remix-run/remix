@@ -6,7 +6,7 @@ import { parseMarkdownRoot } from 'remix-docs-shared/markdown/parser'
 import { readMarkdownFrameReferences, replaceMarkdownFrames, splitMarkdownRoot } from './frames.ts'
 
 describe('readMarkdownFrameReferences', () => {
-  it('collects every ::frame directive with its source and line number', () => {
+  it('collects every ::frame directive with its trimmed source and line number', () => {
     let source = [
       '# Title',
       '',
@@ -16,85 +16,78 @@ describe('readMarkdownFrameReferences', () => {
       '',
       'Between frames.',
       '',
-      '::frame{src="/examples/05-interactivity/basic-counter/"}',
+      '::frame{src=" /examples/05-interactivity/basic-counter/ "}',
       '',
     ].join('\n')
 
-    let refs = readMarkdownFrameReferences(source)
-    assert.equal(refs.length, 2)
-    assert.equal(refs[0].src, '/examples/04-rendering-ui/button-basic/')
-    assert.equal(refs[0].lineNumber, 5)
-    assert.equal(refs[1].src, '/examples/05-interactivity/basic-counter/')
-    assert.equal(refs[1].lineNumber, 9)
+    assert.deepEqual(readMarkdownFrameReferences(source), [
+      { src: '/examples/04-rendering-ui/button-basic/', lineNumber: 5 },
+      { src: '/examples/05-interactivity/basic-counter/', lineNumber: 9 },
+    ])
   })
 
   it('parses the raw source so line numbers stay aligned with the file', () => {
     // Frontmatter is included in the raw source, so the directive on line 4
     // (after a 3-line frontmatter block) reports line 4, not line 1.
     let source = ['---', 'title: Chapter', '---', '::frame{src="/x/y"}', ''].join('\n')
-    let refs = readMarkdownFrameReferences(source)
-    assert.equal(refs.length, 1)
-    assert.equal(refs[0].lineNumber, 4)
+    assert.deepEqual(readMarkdownFrameReferences(source), [{ src: '/x/y', lineNumber: 4 }])
   })
 
-  it('ignores directives that are not ::frame', () => {
-    let source = '::callout{src=/x}\n\n::frame{src="/x/y"}\n'
-    let refs = readMarkdownFrameReferences(source)
-    assert.equal(refs.length, 1)
-    assert.equal(refs[0].src, '/x/y')
-  })
+  it('ignores non-frame directives and frames without a non-blank src', () => {
+    let source = [
+      '# Title',
+      '',
+      '::callout{src=/x}',
+      '',
+      '::frame{}',
+      '',
+      '::frame{src=" "}',
+      '',
+      '::frame{src="/x/y"}',
+      '',
+    ].join('\n')
 
-  it('skips frame directives with no src attribute', () => {
-    let refs = readMarkdownFrameReferences('::frame{}\n')
-    assert.equal(refs.length, 0)
-  })
-
-  it('skips frame directives with a blank src attribute', () => {
-    let refs = readMarkdownFrameReferences('::frame{src=" "}\n')
-    assert.equal(refs.length, 0)
-  })
-
-  it('returns no references for a chapter without frames', () => {
+    assert.deepEqual(readMarkdownFrameReferences(source), [{ src: '/x/y', lineNumber: 9 }])
     assert.deepEqual(readMarkdownFrameReferences('# Title\n\nNo frames here.\n'), [])
   })
 })
 
 describe('splitMarkdownRoot', () => {
-  it('emits markdown segments separated by frame segments', () => {
-    let source = ['Intro.', '', '::frame{src="/x/y"}', '', 'Outro.', ''].join('\n')
+  it('emits markdown and frame segments with their starting line numbers', () => {
+    let source = ['Line one.', '', '::frame{src="/x/y"}', '', 'After frame.'].join('\n')
     let segments = splitMarkdownRoot(parseMarkdownRoot(source))
 
-    assert.equal(segments.length, 3)
-    assert.equal(segments[0].type, 'markdown')
-    assert.equal(segments[1].type, 'frame')
-    if (segments[1].type === 'frame') {
-      assert.equal(segments[1].src, '/x/y')
-    }
-    assert.equal(segments[2].type, 'markdown')
-  })
-
-  it('reports the starting line number for each markdown segment', () => {
-    let source = ['Line one.', '', '::frame{src="/x"}', '', 'After frame.'].join('\n')
-    let segments = splitMarkdownRoot(parseMarkdownRoot(source))
-
-    assert.equal(segments[0].type, 'markdown')
-    if (segments[0].type === 'markdown') {
-      assert.equal(segments[0].lineNumber, 1)
-    }
-    assert.equal(segments[2].type, 'markdown')
-    if (segments[2].type === 'markdown') {
-      assert.equal(segments[2].lineNumber, 5)
-    }
-  })
-
-  it('does not emit empty markdown segments between adjacent frames', () => {
-    let source = '::frame{src="/a"}\n\n::frame{src="/b"}\n'
-    let segments = splitMarkdownRoot(parseMarkdownRoot(source))
-    assert.equal(segments.length, 2)
-    assert.equal(
-      segments.every((s) => s.type === 'frame'),
-      true,
+    assert.deepEqual(
+      segments.map((segment) =>
+        segment.type === 'frame'
+          ? { type: 'frame', src: segment.src, lineNumber: segment.lineNumber }
+          : {
+              type: 'markdown',
+              childCount: segment.children.length,
+              lineNumber: segment.lineNumber,
+            },
+      ),
+      [
+        { type: 'markdown', childCount: 1, lineNumber: 1 },
+        { type: 'frame', src: '/x/y', lineNumber: 3 },
+        { type: 'markdown', childCount: 1, lineNumber: 5 },
+      ],
     )
+  })
+
+  it('does not emit empty markdown segments between adjacent frames or definition-only blocks', () => {
+    let source = [
+      '::frame{src="/a"}',
+      '',
+      '[ref]: https://example.com',
+      '',
+      '::frame{src="/b"}',
+      '',
+    ].join('\n')
+    assert.deepEqual(splitMarkdownRoot(parseMarkdownRoot(source)), [
+      { type: 'frame', src: '/a', lineNumber: 1 },
+      { type: 'frame', src: '/b', lineNumber: 5 },
+    ])
   })
 
   it('emits a single markdown segment when there are no frames', () => {
@@ -105,7 +98,7 @@ describe('splitMarkdownRoot', () => {
 })
 
 describe('replaceMarkdownFrames', () => {
-  it('replaces ::frame directives and leaves other markdown untouched', async () => {
+  it('replaces multiple ::frame directives across CRLF input and leaves other markdown untouched', async () => {
     let source = [
       '---',
       'title: Chapter',
@@ -113,11 +106,13 @@ describe('replaceMarkdownFrames', () => {
       '',
       'Intro with `::frame{src="/not/a/frame/"}` in code.',
       '',
-      '::frame{src="/examples/a/b/"}',
+      '::frame{src="/examples/a/first/"}',
       '',
       '::note{src="/x/"}',
       '',
-    ].join('\n')
+      '::frame{src="/examples/b/second/"}',
+      '',
+    ].join('\r\n')
 
     let result = await replaceMarkdownFrames(source, async (src) => `<${src}>`)
 
@@ -130,9 +125,11 @@ describe('replaceMarkdownFrames', () => {
         '',
         'Intro with `::frame{src="/not/a/frame/"}` in code.',
         '',
-        '</examples/a/b/>',
+        '</examples/a/first/>',
         '',
         '::note{src="/x/"}',
+        '',
+        '</examples/b/second/>',
         '',
       ].join('\n'),
     )

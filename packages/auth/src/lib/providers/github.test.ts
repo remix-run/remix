@@ -9,13 +9,11 @@ import { session as sessionMiddleware } from '@remix-run/session-middleware'
 import { finishExternalAuth } from '../finish-external-auth.ts'
 import { startExternalAuth } from '../start-external-auth.ts'
 import { createRequest, mockFetch } from '../test-utils.ts'
-import type { GitHubAuthProfile, GitHubAuthProviderEmail } from './github.ts'
+import type { GitHubAuthProviderEmail } from './github.ts'
 import { createGitHubAuthProvider } from './github.ts'
 
 describe('github provider', () => {
   it('redirects to the GitHub authorization endpoint with configured scopes', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
     let provider = createGitHubAuthProvider({
       clientId: 'github-client-id',
       clientSecret: 'github-client-secret',
@@ -23,9 +21,13 @@ describe('github provider', () => {
       scopes: ['read:user', 'repo'],
     })
     let router = createRouter({
-      middleware: [sessionMiddleware(cookie, storage)],
+      middleware: [
+        sessionMiddleware(
+          createCookie('__session', { secrets: ['secret1'] }),
+          createMemorySessionStorage(),
+        ),
+      ],
     })
-
     router.get('/login/github', (context) => startExternalAuth(provider, context))
 
     let response = await router.fetch('https://app.example.com/login/github')
@@ -40,108 +42,35 @@ describe('github provider', () => {
       'https://app.example.com/auth/github/callback',
     )
     assert.equal(location.searchParams.get('scope'), 'read:user repo')
-    assert.equal(typeof location.searchParams.get('state'), 'string')
-    assert.equal(typeof location.searchParams.get('code_challenge'), 'string')
+    assert.ok((location.searchParams.get('state') ?? '').length > 0)
+    assert.ok((location.searchParams.get('code_challenge') ?? '').length > 0)
     assert.equal(location.searchParams.get('code_challenge_method'), 'S256')
   })
 
   it('hydrates missing email addresses from the GitHub email API', async () => {
-    let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    let { response } = await finishGitHubLogin(
+      { id: 123, login: 'mjackson', email: null, name: 'Michael Jackson' },
+      [
+        { email: 'unverified@example.com', primary: false, verified: false },
+        { email: 'secondary@example.com', primary: false, verified: true },
+        { email: 'mj@example.com', primary: true, verified: true },
+      ],
+    )
 
-      if (url === 'https://github.com/login/oauth/access_token') {
-        return Response.json({
-          access_token: 'github-token',
-          token_type: 'bearer',
-          scope: 'read:user,user:email',
-        })
-      }
-
-      if (url === 'https://api.github.com/user') {
-        return Response.json({
-          id: 123,
-          login: 'mjackson',
-          email: null,
-          name: 'Michael Jackson',
-        })
-      }
-
-      if (url === 'https://api.github.com/user/emails') {
-        return Response.json([
-          {
-            email: 'unverified@example.com',
-            primary: false,
-            verified: false,
-          },
-          {
-            email: 'secondary@example.com',
-            primary: false,
-            verified: true,
-          },
-          {
-            email: 'mj@example.com',
-            primary: true,
-            verified: true,
-          },
-        ])
-      }
-
-      throw new Error(`Unexpected fetch: ${url}`)
+    assert.deepEqual(await response.json(), {
+      provider: 'github',
+      account: { provider: 'github', providerAccountId: '123' },
+      profile: { id: 123, login: 'mjackson', email: 'mj@example.com', name: 'Michael Jackson' },
+      tokens: {
+        accessToken: 'github-token',
+        tokenType: 'bearer',
+        scope: ['read:user', 'user:email'],
+      },
     })
-
-    try {
-      let cookie = createCookie('__session', { secrets: ['secret1'] })
-      let storage = createMemorySessionStorage()
-      let provider = createGitHubAuthProvider({
-        clientId: 'github-client-id',
-        clientSecret: 'github-client-secret',
-        redirectUri: 'https://app.example.com/auth/github/callback',
-      })
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
-      router.get('/login/github', (context) => startExternalAuth(provider, context))
-      router.get('/auth/github/callback', async (context) => {
-        let { result } = await finishExternalAuth(provider, context)
-        return Response.json(result)
-      })
-
-      let loginResponse = await router.fetch('https://app.example.com/login/github')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
-      let response = await router.fetch(
-        createRequest(
-          `https://app.example.com/auth/github/callback?code=github-code&state=${state}`,
-          loginResponse,
-        ),
-      )
-
-      assert.deepEqual(await response.json(), {
-        provider: 'github',
-        account: {
-          provider: 'github',
-          providerAccountId: '123',
-        },
-        profile: {
-          id: 123,
-          login: 'mjackson',
-          email: 'mj@example.com',
-          name: 'Michael Jackson',
-        },
-        tokens: {
-          accessToken: 'github-token',
-          tokenType: 'bearer',
-          scope: ['read:user', 'user:email'],
-        },
-      })
-    } finally {
-      restoreFetch()
-    }
   })
 
   it('uses a verified secondary email when the primary email is unverified', async () => {
-    let response = await finishGitHubLogin({ id: 123, login: 'mjackson', email: null }, [
+    let { response } = await finishGitHubLogin({ id: 123, login: 'mjackson', email: null }, [
       { email: 'primary@example.com', primary: true, verified: false },
       { email: 'secondary@example.com', primary: false, verified: true },
       { email: 'another@example.com', primary: false, verified: true },
@@ -153,235 +82,54 @@ describe('github provider', () => {
     assert.deepEqual(body.account, { provider: 'github', providerAccountId: '123' })
   })
 
-  it('keeps a null profile email when no GitHub email addresses are verified', async () => {
-    let profile = { id: 123, login: 'mjackson', email: null }
-    let response = await finishGitHubLogin(profile, [
+  it('keeps the profile email unchanged when no verified GitHub emails are returned', async () => {
+    let nullEmail = { id: 123, login: 'mjackson', email: null }
+    let unverifiedRes = await finishGitHubLogin(nullEmail, [
       { email: 'primary@example.com', primary: true, verified: false },
       { email: 'secondary@example.com', primary: false, verified: false },
     ])
-    let body = await response.json()
+    assert.deepEqual((await unverifiedRes.response.json()).profile, nullEmail)
 
-    assert.equal(response.status, 200)
-    assert.deepEqual(body.profile, profile)
-    assert.deepEqual(body.account, { provider: 'github', providerAccountId: '123' })
-  })
-
-  it('keeps an omitted profile email when no GitHub email addresses are verified', async () => {
-    let profile = { id: 123, login: 'mjackson' }
-    let response = await finishGitHubLogin(profile, [
+    let omittedEmail = { id: 123, login: 'mjackson' }
+    let omittedRes = await finishGitHubLogin(omittedEmail, [
       { email: 'secondary@example.com', primary: false, verified: false },
     ])
-    let body = await response.json()
+    assert.deepEqual((await omittedRes.response.json()).profile, omittedEmail)
 
-    assert.equal(response.status, 200)
-    assert.deepEqual(body.profile, profile)
-    assert.deepEqual(body.account, { provider: 'github', providerAccountId: '123' })
+    let emptyRes = await finishGitHubLogin(nullEmail, [])
+    let emptyBody = await emptyRes.response.json()
+    assert.equal(emptyBody.profile.email, null)
+    assert.equal(emptyBody.account.providerAccountId, '123')
   })
 
   it('uses the primary profile email without calling the GitHub email API', async () => {
-    let emailRequests = 0
-    let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    let { response, emailRequests } = await finishGitHubLogin(
+      { id: 123, login: 'mjackson', email: 'mj@example.com', name: 'Michael Jackson' },
+      [],
+    )
 
-      if (url === 'https://github.com/login/oauth/access_token') {
-        return Response.json({
-          access_token: 'github-token',
-          token_type: 'bearer',
-          scope: 'read:user,user:email',
-        })
-      }
-
-      if (url === 'https://api.github.com/user') {
-        return Response.json({
-          id: 123,
-          login: 'mjackson',
-          email: 'mj@example.com',
-          name: 'Michael Jackson',
-        })
-      }
-
-      if (url === 'https://api.github.com/user/emails') {
-        emailRequests += 1
-        return Response.json([])
-      }
-
-      throw new Error(`Unexpected fetch: ${url}`)
-    })
-
-    try {
-      let cookie = createCookie('__session', { secrets: ['secret1'] })
-      let storage = createMemorySessionStorage()
-      let provider = createGitHubAuthProvider({
-        clientId: 'github-client-id',
-        clientSecret: 'github-client-secret',
-        redirectUri: 'https://app.example.com/auth/github/callback',
-      })
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
-      router.get('/login/github', (context) => startExternalAuth(provider, context))
-      router.get('/auth/github/callback', async (context) => {
-        let { result } = await finishExternalAuth(provider, context)
-        return Response.json(result)
-      })
-
-      let loginResponse = await router.fetch('https://app.example.com/login/github')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
-      let response = await router.fetch(
-        createRequest(
-          `https://app.example.com/auth/github/callback?code=github-code&state=${state}`,
-          loginResponse,
-        ),
-      )
-      let body = await response.json()
-
-      assert.equal(body.profile.email, 'mj@example.com')
-      assert.equal(emailRequests, 0)
-    } finally {
-      restoreFetch()
-    }
-  })
-
-  it('keeps the GitHub profile email unchanged when the email API returns no addresses', async () => {
-    let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-
-      if (url === 'https://github.com/login/oauth/access_token') {
-        return Response.json({
-          access_token: 'github-token',
-          token_type: 'bearer',
-          scope: 'read:user,user:email',
-        })
-      }
-
-      if (url === 'https://api.github.com/user') {
-        return Response.json({
-          id: 123,
-          login: 'mjackson',
-          email: null,
-          name: 'Michael Jackson',
-        })
-      }
-
-      if (url === 'https://api.github.com/user/emails') {
-        return Response.json([])
-      }
-
-      throw new Error(`Unexpected fetch: ${url}`)
-    })
-
-    try {
-      let cookie = createCookie('__session', { secrets: ['secret1'] })
-      let storage = createMemorySessionStorage()
-      let provider = createGitHubAuthProvider({
-        clientId: 'github-client-id',
-        clientSecret: 'github-client-secret',
-        redirectUri: 'https://app.example.com/auth/github/callback',
-      })
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
-      router.get('/login/github', (context) => startExternalAuth(provider, context))
-      router.get('/auth/github/callback', async (context) => {
-        let { result } = await finishExternalAuth(provider, context)
-        return Response.json(result)
-      })
-
-      let loginResponse = await router.fetch('https://app.example.com/login/github')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
-      let response = await router.fetch(
-        createRequest(
-          `https://app.example.com/auth/github/callback?code=github-code&state=${state}`,
-          loginResponse,
-        ),
-      )
-      let body = await response.json()
-
-      assert.equal(body.profile.email, null)
-      assert.equal(body.account.providerAccountId, '123')
-    } finally {
-      restoreFetch()
-    }
+    assert.equal((await response.json()).profile.email, 'mj@example.com')
+    assert.equal(emailRequests, 0)
   })
 
   it('fails when the GitHub profile does not include a valid id', async () => {
-    let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    let { response } = await finishGitHubLogin(
+      { login: 'mjackson', email: 'mj@example.com', name: 'Michael Jackson' },
+      [],
+    )
 
-      if (url === 'https://github.com/login/oauth/access_token') {
-        return Response.json({
-          access_token: 'github-token',
-          token_type: 'bearer',
-          scope: 'read:user,user:email',
-        })
-      }
-
-      if (url === 'https://api.github.com/user') {
-        return Response.json({
-          login: 'mjackson',
-          email: 'mj@example.com',
-          name: 'Michael Jackson',
-        })
-      }
-
-      throw new Error(`Unexpected fetch: ${url}`)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), {
+      error: 'GitHub profile did not include a valid id.',
     })
-
-    try {
-      let cookie = createCookie('__session', { secrets: ['secret1'] })
-      let storage = createMemorySessionStorage()
-      let provider = createGitHubAuthProvider({
-        clientId: 'github-client-id',
-        clientSecret: 'github-client-secret',
-        redirectUri: 'https://app.example.com/auth/github/callback',
-      })
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
-      router.get('/login/github', (context) => startExternalAuth(provider, context))
-      router.get('/auth/github/callback', async (context) => {
-        try {
-          let { result } = await finishExternalAuth(provider, context)
-          return Response.json(result)
-        } catch (error) {
-          return Response.json(
-            {
-              error: error instanceof Error ? error.message : 'unknown',
-            },
-            { status: 400 },
-          )
-        }
-      })
-
-      let loginResponse = await router.fetch('https://app.example.com/login/github')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
-      let response = await router.fetch(
-        createRequest(
-          `https://app.example.com/auth/github/callback?code=github-code&state=${state}`,
-          loginResponse,
-        ),
-      )
-
-      assert.equal(response.status, 400)
-      assert.deepEqual(await response.json(), {
-        error: 'GitHub profile did not include a valid id.',
-      })
-    } finally {
-      restoreFetch()
-    }
   })
 })
 
 async function finishGitHubLogin(
-  profile: GitHubAuthProfile,
+  profile: Record<string, unknown>,
   emails: GitHubAuthProviderEmail[],
-): Promise<Response> {
+): Promise<{ response: Response; emailRequests: number }> {
+  let emailRequests = 0
   let restoreFetch = mockFetch(async (input) => {
     let url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -399,6 +147,7 @@ async function finishGitHubLogin(
     }
 
     if (url === 'https://api.github.com/user/emails') {
+      emailRequests += 1
       return Response.json(emails)
     }
 
@@ -406,19 +155,31 @@ async function finishGitHubLogin(
   })
 
   try {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
     let provider = createGitHubAuthProvider({
       clientId: 'github-client-id',
       clientSecret: 'github-client-secret',
       redirectUri: 'https://app.example.com/auth/github/callback',
     })
-    let router = createRouter({ middleware: [sessionMiddleware(cookie, storage)] })
+    let router = createRouter({
+      middleware: [
+        sessionMiddleware(
+          createCookie('__session', { secrets: ['secret1'] }),
+          createMemorySessionStorage(),
+        ),
+      ],
+    })
 
     router.get('/login/github', (context) => startExternalAuth(provider, context))
     router.get('/auth/github/callback', async (context) => {
-      let { result } = await finishExternalAuth(provider, context)
-      return Response.json(result)
+      try {
+        let { result } = await finishExternalAuth(provider, context)
+        return Response.json(result)
+      } catch (error) {
+        return Response.json(
+          { error: error instanceof Error ? error.message : 'unknown' },
+          { status: 400 },
+        )
+      }
     })
 
     let loginResponse = await router.fetch('https://app.example.com/login/github')
@@ -426,12 +187,14 @@ async function finishGitHubLogin(
     assert.ok(location)
     let state = new URL(location).searchParams.get('state')
 
-    return await router.fetch(
+    let response = await router.fetch(
       createRequest(
         `https://app.example.com/auth/github/callback?code=github-code&state=${state}`,
         loginResponse,
       ),
     )
+
+    return { response, emailRequests }
   } finally {
     restoreFetch()
   }

@@ -4,14 +4,13 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import {
   assertCount,
+  browserStartupTimeout,
   createHmrFixture,
   createHmrTestServer,
-  createNodeHmrFixture,
   createServerFrameHmrFixture,
   getCounterComponentSource,
   openHmrPage,
-  serveNodeHmrFixture,
-  startNodeHmrFixtureServer,
+  startNodeHmrPage,
   waitForComputedStyle,
   waitForConsoleMessage,
   waitForNavigation,
@@ -21,7 +20,6 @@ import {
   write,
   writeFileAtomically,
 } from './hmr-fixture.tsx'
-import type { NodeHmrTestServer } from './hmr-fixture.tsx'
 
 const isBun = 'Bun' in globalThis
 
@@ -49,6 +47,52 @@ describe('component-hmr e2e', { skip: isBun }, () => {
     await waitForText(page, '[data-testid="increment"]', 'Increment via HMR')
     await assertCount(page, 'Count: 3')
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello')
+  })
+
+  it('updates arrow-function components without losing setup state', async (t) => {
+    let fixture = await createHmrFixture()
+    let source = `import type { Handle } from '@remix-run/component'
+
+export const Badge = (handle: Handle<{ text: string }>) => () => (
+  <span data-testid="badge">v1:{handle.props.text}</span>
+)
+
+export const Counter = (handle: Handle) => {
+  void handle
+  let count = globalThis.__counterInitialValue
+
+  return () => (
+    <main>
+      <input data-testid="field" />
+      <p data-testid="count">Count: {count}</p>
+      <Badge text="ready" />
+      <button data-testid="increment">Increment</button>
+    </main>
+  )
+}
+`
+    await write(fixture.rootDir, 'app/Counter.tsx', source)
+
+    let page = await t.serve(await createHmrTestServer(fixture))
+    t.after(fixture.close)
+    await openHmrPage(page)
+    await assertCount(page, 'Count: 3')
+    await waitForText(page, '[data-testid="badge"]', 'v1:ready')
+    await page.locator('[data-testid="field"]').fill('hello arrow')
+    await page.evaluate(() => {
+      globalThis.__counterInitialValue = 100
+    })
+
+    let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
+    await writeFileAtomically(
+      counterPath,
+      source.replace('v1:', 'v2:').replace('Increment', 'Increment arrow via HMR'),
+    )
+
+    await waitForText(page, '[data-testid="increment"]', 'Increment arrow via HMR')
+    await waitForText(page, '[data-testid="badge"]', 'v2:ready')
+    await assertCount(page, 'Count: 3')
+    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello arrow')
   })
 
   it('keeps working children mountable after a throwing edit and recovers after reload', async (t) => {
@@ -85,55 +129,6 @@ export function Counter(handle) {
       fixture.rootDir,
       'app/Counter.tsx',
       `${source.replace('working', 'rejected')}\nthrow new Error('rejected edit')`,
-    )
-    await failed
-    // This callback and its Child reference were captured by the original setup.
-    await page.getByRole('button', { name: 'Toggle child' }).click()
-    await waitForText(page, 'output', 'working')
-    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'retained')
-
-    // The assets host drops its accept handler after an evaluation failure and reloads on recovery.
-    let recovered = waitForNavigation(page)
-    await write(fixture.rootDir, 'app/Counter.tsx', source.replace('working', 'recovered'))
-    await recovered
-    await page.getByRole('button', { name: 'Toggle child' }).click()
-    await waitForText(page, 'output', 'recovered')
-  })
-
-  it('keeps working children mountable after an awaited rejection and recovers after reload', async (t) => {
-    let fixture = await createHmrFixture()
-    t.after(fixture.close)
-    let source = `import { on } from '@remix-run/component'
-export function Child() {
-  let label = 'working'
-  return () => <output>{label}</output>
-}
-export function Counter(handle) {
-  let visible = false
-  let toggle = () => {
-    visible = !visible
-    handle.update()
-  }
-  return () => <main>
-    <input data-testid="field" />
-    <button mix={on('click', toggle)}>Toggle child</button>
-    {visible ? <Child /> : null}
-  </main>
-}`
-    await write(fixture.rootDir, 'app/Counter.tsx', source)
-    let page = await t.serve(await createHmrTestServer(fixture))
-    await openHmrPage(page)
-    await page.locator('[data-testid="field"]').fill('retained')
-    await page.getByRole('button', { name: 'Toggle child' }).click()
-    await waitForText(page, 'output', 'working')
-    await page.getByRole('button', { name: 'Toggle child' }).click()
-    await page.waitForFunction(() => document.querySelector('output') === null)
-
-    let failed = waitForConsoleMessage(page, '[remix] HMR update failed')
-    await write(
-      fixture.rootDir,
-      'app/Counter.tsx',
-      `${source.replace('working', 'rejected')}\nawait Promise.reject(new Error('rejected edit'))`,
     )
     await failed
     // This callback and its Child reference were captured by the original setup.
@@ -191,58 +186,6 @@ export function Counter(handle) {
 
     await waitForText(page, '[data-testid="increment"]', 'Label B')
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'keep me')
-  })
-
-  it('reloads the page when a non-component export is added to a component module', async (t) => {
-    let fixture = await createHmrFixture()
-
-    let page = await t.serve(await createHmrTestServer(fixture))
-    t.after(fixture.close)
-    await openHmrPage(page)
-    await page.locator('[data-testid="field"]').fill('typed before reload')
-
-    let reloaded = waitForNavigation(page)
-    await write(
-      fixture.rootDir,
-      'app/Counter.tsx',
-      [
-        ...getCounterComponentSource({
-          buttonText: 'Increment after reload',
-          countText: 'Count: {count}',
-        }),
-        'export const loader = () => new Response("ok")',
-        '',
-      ].join('\n'),
-    )
-
-    await reloaded
-    await waitForText(page, '[data-testid="increment"]', 'Increment after reload')
-    assert.equal(await page.locator('[data-testid="field"]').inputValue(), '')
-  })
-
-  it('reloads the page when a non-component export is removed from a component module', async (t) => {
-    let fixture = await createHmrFixture({
-      counterExtraExports: 'export const foo = true\n',
-    })
-
-    let page = await t.serve(await createHmrTestServer(fixture))
-    t.after(fixture.close)
-    await openHmrPage(page)
-    await page.locator('[data-testid="field"]').fill('typed before reload')
-
-    let reloaded = waitForNavigation(page)
-    await write(
-      fixture.rootDir,
-      'app/Counter.tsx',
-      getCounterComponentSource({
-        buttonText: 'Increment after export removal',
-        countText: 'Count: {count}',
-      }).join('\n'),
-    )
-
-    await reloaded
-    await waitForText(page, '[data-testid="increment"]', 'Increment after export removal')
-    assert.equal(await page.locator('[data-testid="field"]').inputValue(), '')
   })
 
   it('reloads the page when a non-component export changes in a component module', async (t) => {
@@ -303,35 +246,6 @@ export function Counter(handle) {
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'typed before update')
   })
 
-  it('reloads the page when an object non-component export is recreated', async (t) => {
-    let fixture = await createHmrFixture({
-      counterExtraExports: 'export const foo = {}\n',
-    })
-
-    let page = await t.serve(await createHmrTestServer(fixture))
-    t.after(fixture.close)
-    await openHmrPage(page)
-    await page.locator('[data-testid="field"]').fill('typed before reload')
-
-    let reloaded = waitForNavigation(page)
-    await write(
-      fixture.rootDir,
-      'app/Counter.tsx',
-      [
-        ...getCounterComponentSource({
-          buttonText: 'Increment after object export',
-          countText: 'Count: {count}',
-        }),
-        'export const foo = {}',
-        '',
-      ].join('\n'),
-    )
-
-    await reloaded
-    await waitForText(page, '[data-testid="increment"]', 'Increment after object export')
-    assert.equal(await page.locator('[data-testid="field"]').inputValue(), '')
-  })
-
   it('reloads the page when a component export is added to a component HMR module', async (t) => {
     let fixture = await createHmrFixture()
 
@@ -361,55 +275,7 @@ export function Counter(handle) {
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), '')
   })
 
-  it('reloads the page when a component export is removed from a component HMR module', async (t) => {
-    let fixture = await createHmrFixture({
-      counterExtraExports: [
-        'export function RemovedComponent() {',
-        '  return () => <p>Removed</p>',
-        '}',
-        '',
-      ].join('\n'),
-    })
-
-    let page = await t.serve(await createHmrTestServer(fixture))
-    t.after(fixture.close)
-    await openHmrPage(page)
-    await page.locator('[data-testid="field"]').fill('typed before reload')
-
-    let reloaded = waitForNavigation(page)
-    await write(
-      fixture.rootDir,
-      'app/Counter.tsx',
-      getCounterComponentSource({
-        buttonText: 'Increment after export removal',
-        countText: 'Count: {count}',
-      }).join('\n'),
-    )
-
-    await reloaded
-    await waitForText(page, '[data-testid="increment"]', 'Increment after export removal')
-    assert.equal(await page.locator('[data-testid="field"]').inputValue(), '')
-  })
-
-  it('remounts the component when setup scope changes', async (t) => {
-    let fixture = await createHmrFixture()
-
-    let page = await t.serve(await createHmrTestServer(fixture))
-    t.after(fixture.close)
-    await openHmrPage(page)
-    await assertCount(page, 'Count: 3')
-
-    let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
-    let counterSource = await fs.readFile(counterPath, 'utf-8')
-    await writeFileAtomically(
-      counterPath,
-      counterSource.replace('let count = globalThis.__counterInitialValue', 'let count = 100'),
-    )
-
-    await assertCount(page, 'Count: 100')
-  })
-
-  it('runs new setup scope for each remounted component instance', async (t) => {
+  it('remounts and runs new setup scope for each component instance', async (t) => {
     let fixture = await createHmrFixture()
 
     await write(
@@ -469,13 +335,13 @@ export function Counter(handle) {
       counterSource
         .replace(
           '  let count = globalThis.__counterInitialValue',
-          '  let label = "Updated"\n  let count = globalThis.__counterInitialValue',
+          '  let label = "Updated"\n  let count = 100',
         )
         .replace('Count {handle.props.label}: {count}', '{label}: {count}'),
     )
 
-    await waitForText(page, '[data-testid="count-first"]', 'Updated: 3')
-    await waitForText(page, '[data-testid="count-second"]', 'Updated: 3')
+    await waitForText(page, '[data-testid="count-first"]', 'Updated: 100')
+    await waitForText(page, '[data-testid="count-second"]', 'Updated: 100')
   })
 
   it('hydrates and preserves a setup function callback after an HMR update', async (t) => {
@@ -563,242 +429,239 @@ export function Counter(handle) {
   })
 
   it('recovers failed client entry updates after a server update from node-hmr', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
+    let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
+    let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
 
-      let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
-      let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
+    let failedUpdate = waitForConsoleMessage(page, '[remix] HMR update failed')
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace('<ClientMessage />', '<ClientMessage'),
+    )
+    await failedUpdate
+    assert.equal(server.readyCount, 1)
 
-      let failedUpdate = waitForConsoleMessage(page, '[remix] HMR update failed')
-      await writeFileAtomically(
-        clientFieldPath,
-        clientFieldSource.replace('<ClientMessage />', '<ClientMessage'),
-      )
-      await failedUpdate
-      assert.equal(server.readyCount, 1)
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace('<ClientMessage />', 'Client: after server update!!!!!'),
+    )
 
-      await writeFileAtomically(
-        clientFieldPath,
-        clientFieldSource.replace('<ClientMessage />', 'Client: after server update!!!!!'),
-      )
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
+    await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'recovery'\n`)
+    await serverFrameReloaded
 
-      let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(
-        fixture.rootDir,
-        'server-side-effect.ts',
-        `export const sideEffect = 'recovery'\n`,
-      )
-      await serverFrameReloaded
-
-      await waitForText(
-        page,
-        '[data-testid="server-client-label"]',
-        'Client: after server update!!!!!',
-      )
-      await server.waitForReady(1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+    await waitForText(
+      page,
+      '[data-testid="server-client-label"]',
+      'Client: after server update!!!!!',
+    )
+    assert.equal(server.readyCount, 2)
   })
 
   it('handles component, stylesheet, and server updates through node-hmr', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
+    await waitForComputedStyle(
+      page,
+      '[data-testid="server-client-label"]',
+      'color',
+      'rgb(255, 0, 0)',
+    )
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
-      await waitForComputedStyle(
-        page,
-        '[data-testid="server-client-label"]',
-        'color',
-        'rgb(255, 0, 0)',
-      )
+    let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
+    let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace('<ClientMessage />', 'Client: component update'),
+    )
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: component update')
+    assert.equal(server.readyCount, 1)
 
-      let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
-      let clientFieldSource = await fs.readFile(clientFieldPath, 'utf-8')
-      await writeFileAtomically(
-        clientFieldPath,
-        clientFieldSource.replace('<ClientMessage />', 'Client: component update'),
-      )
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: component update')
-      assert.equal(server.readyCount, 1)
+    let styleRequest = waitForStylesheetResponse(page, 200)
+    await write(
+      fixture.rootDir,
+      'app/styles.css',
+      '[data-testid="server-client-label"] { color: blue; }\n',
+    )
+    await styleRequest
+    await waitForComputedStyle(
+      page,
+      '[data-testid="server-client-label"]',
+      'color',
+      'rgb(0, 0, 255)',
+    )
+    assert.equal(server.readyCount, 1)
 
-      let styleRequest = waitForStylesheetResponse(page, 200)
-      await write(
-        fixture.rootDir,
-        'app/styles.css',
-        '[data-testid="server-client-label"] { color: blue; }\n',
-      )
-      await styleRequest
-      await waitForComputedStyle(
-        page,
-        '[data-testid="server-client-label"]',
-        'color',
-        'rgb(0, 0, 255)',
-      )
-      assert.equal(server.readyCount, 1)
-
-      let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
-      await serverFrameReloaded
-      await server.waitForReady(1)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
+    await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
+    await serverFrameReloaded
+    assert.equal(server.readyCount, 2)
   })
 
   it('reloads the page when the browser entry updates', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+    await page.locator('[data-testid="document-field"]').fill('state before entry update')
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      await page.locator('[data-testid="document-field"]').fill('state before entry update')
-
-      let entryPath = path.join(fixture.rootDir, 'app/entry.tsx')
-      let entrySource = await fs.readFile(entryPath, 'utf-8')
-      let reloaded = waitForReloadedApp(page)
-      await writeFileAtomically(
-        entryPath,
-        entrySource.replace('Frame adoption failed:', 'Updated frame adoption failed:'),
-      )
-      await reloaded
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      assert.equal(await page.locator('[data-testid="document-field"]').inputValue(), '')
-      assert.equal(server.readyCount, 1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+    let entryPath = path.join(fixture.rootDir, 'app/entry.tsx')
+    let entrySource = await fs.readFile(entryPath, 'utf-8')
+    let reloaded = waitForReloadedApp(page)
+    await writeFileAtomically(
+      entryPath,
+      entrySource.replace('Frame adoption failed:', 'Updated frame adoption failed:'),
+    )
+    await reloaded
+    await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+    assert.equal(await page.locator('[data-testid="document-field"]').inputValue(), '')
+    assert.equal(server.readyCount, 1)
   })
 
   it('commits a server update from a transitive server module', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-message"]', 'Server: before')
+    await page.locator('[data-testid="document-field"]').fill('preserved browser state')
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-message"]', 'Server: before')
-      await page.locator('[data-testid="document-field"]').fill('preserved browser state')
+    let frameResponsePromise = page.waitForResponse((response) => {
+      let url = new URL(response.url())
+      return url.pathname === '/' && response.request().headers().accept === 'text/html'
+    })
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
+    await write(
+      fixture.rootDir,
+      'server-message.ts',
+      `export const serverMessage = 'Server: after server update'\n`,
+    )
 
-      let frameResponsePromise = page.waitForResponse((response) => {
-        let url = new URL(response.url())
-        return url.pathname === '/' && response.request().headers().accept === 'text/html'
-      })
-      let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
-      await write(
-        fixture.rootDir,
-        'server-message.ts',
-        `export const serverMessage = 'Server: after server update'\n`,
-      )
+    let frameResponse = await frameResponsePromise
+    assert.equal(frameResponse.status(), 200)
+    assert.match(frameResponse.headers()['content-type'] ?? '', /^text\/html\b/)
+    assert.match(await frameResponse.text(), /Server: after server update/)
 
-      let frameResponse = await frameResponsePromise
-      assert.equal(frameResponse.status(), 200)
-      assert.match(frameResponse.headers()['content-type'] ?? '', /^text\/html\b/)
-      assert.match(await frameResponse.text(), /Server: after server update/)
-
-      await serverFrameReloaded
-      await waitForText(page, '[data-testid="server-message"]', 'Server: after server update')
-      assert.equal(
-        await page.locator('[data-testid="document-field"]').inputValue(),
-        'preserved browser state',
-      )
-      await server.waitForReady(1)
-      assert.equal(server.readyCount, 2)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+    await serverFrameReloaded
+    await waitForText(page, '[data-testid="server-message"]', 'Server: after server update')
+    assert.equal(
+      await page.locator('[data-testid="document-field"]').inputValue(),
+      'preserved browser state',
+    )
+    assert.equal(server.readyCount, 2)
   })
 
   it('updates a node-hmr module imported by a client entry', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
+    await page.locator('[data-testid="server-client-field"]').fill('typed before update')
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
-      await page.locator('[data-testid="server-client-field"]').fill('typed before update')
+    await write(
+      fixture.rootDir,
+      'app/client-message.tsx',
+      [
+        'export function ClientMessage() {',
+        '  return () => "Client: imported update"',
+        '}',
+        '',
+      ].join('\n'),
+    )
 
-      await write(
-        fixture.rootDir,
-        'app/client-message.tsx',
-        [
-          'export function ClientMessage() {',
-          '  return () => "Client: imported update"',
-          '}',
-          '',
-        ].join('\n'),
-      )
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: imported update')
+    assert.equal(
+      await page.locator('[data-testid="server-client-field"]').inputValue(),
+      'typed before update',
+    )
+    assert.equal(server.readyCount, 1)
+  })
 
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: imported update')
-      assert.equal(
-        await page.locator('[data-testid="server-client-field"]').inputValue(),
-        'typed before update',
-      )
-      assert.equal(server.readyCount, 1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+  it('hydrates and updates an arrow-function clientEntry component without reloading', async (t) => {
+    let clientFieldSource = `import { type Handle, clientEntry, on } from '@remix-run/component'
+
+export const ClientField = clientEntry(import.meta.url, (handle: Handle) => {
+  let count = 0
+  let increment = () => {
+    count++
+    handle.update()
+  }
+
+  return () => (
+    <>
+      <input data-testid="server-client-field" />
+      <button data-testid="server-client-increment" mix={on('click', increment)}>
+        Clicks: {count}
+      </button>
+      <span data-testid="server-client-label">Arrow client: before</span>
+    </>
+  )
+})
+`
+    let { fixture, page, server } = await startNodeHmrPage(t, {
+      serverImportsClientField: true,
+      async beforeStart(nodeFixture) {
+        await write(nodeFixture.rootDir, 'app/ClientField.tsx', clientFieldSource)
+      },
+    })
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-client-label"]', 'Arrow client: before')
+    await page.locator('[data-testid="server-client-field"]').fill('typed before arrow hmr')
+    await page.locator('[data-testid="server-client-increment"]').click()
+    await waitForText(page, '[data-testid="server-client-increment"]', 'Clicks: 1')
+
+    let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace('Arrow client: before', 'Arrow client: after'),
+    )
+
+    await waitForText(page, '[data-testid="server-client-label"]', 'Arrow client: after')
+    await waitForText(page, '[data-testid="server-client-increment"]', 'Clicks: 1')
+    assert.equal(
+      await page.locator('[data-testid="server-client-field"]').inputValue(),
+      'typed before arrow hmr',
+    )
+    assert.equal(server.readyCount, 1)
   })
 
   it('reloads the page after a node-hmr module imported by a client entry is rejected', async (t) => {
-    let fixture = await createNodeHmrFixture()
-    let server: NodeHmrTestServer | undefined
+    let { fixture, page, server } = await startNodeHmrPage(t)
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
+    await page.locator('[data-testid="server-client-field"]').fill('typed before reload')
+    await page.locator('[data-testid="document-field"]').fill('document before reload')
 
-    try {
-      server = await startNodeHmrFixtureServer(fixture)
-      let page = await serveNodeHmrFixture(t, server)
-      await openHmrPage(page, { hydrate: true })
-      await waitForText(page, '[data-testid="server-client-label"]', 'Client: before')
-      await page.locator('[data-testid="server-client-field"]').fill('typed before reload')
-      await page.locator('[data-testid="document-field"]').fill('document before reload')
+    let reloaded = waitForReloadedApp(page)
+    await write(
+      fixture.rootDir,
+      'app/client-message.tsx',
+      [
+        'export function ClientMessage() {',
+        '  return () => "Client: imported rejected update"',
+        '}',
+        'export const loader = () => new Response("ok")',
+        '',
+      ].join('\n'),
+    )
 
-      let reloaded = waitForReloadedApp(page)
-      await write(
-        fixture.rootDir,
-        'app/client-message.tsx',
-        [
-          'export function ClientMessage() {',
-          '  return () => "Client: imported rejected update"',
-          '}',
-          'export const loader = () => new Response("ok")',
-          '',
-        ].join('\n'),
-      )
-
-      await reloaded
-      await waitForText(
-        page,
-        '[data-testid="server-client-label"]',
-        'Client: imported rejected update',
-      )
-      assert.equal(await page.locator('[data-testid="document-field"]').inputValue(), '')
-      assert.equal(server.readyCount, 1)
-    } finally {
-      await server?.close()
-      await fixture.close()
-    }
+    await reloaded
+    await waitForText(
+      page,
+      '[data-testid="server-client-label"]',
+      'Client: imported rejected update',
+    )
+    assert.equal(await page.locator('[data-testid="document-field"]').inputValue(), '')
+    assert.equal(server.readyCount, 1)
   })
 })

@@ -8,6 +8,7 @@ import type { FrameNavigationOptions, ResolveFrameOptions } from '../runtime/fra
 import { withResolvers } from './utils.ts'
 import { reloadDocument } from '../runtime/frame.ts'
 import { defaultResolveFrame, run } from '../runtime/run.ts'
+import { updateUrl } from '../runtime/update-url.ts'
 
 type StubFrameReloadResult = { signal: AbortSignal; redirectedTo?: string }
 
@@ -519,6 +520,25 @@ describe('navigate', () => {
       withResolvers<StubFrameReloadResult>(),
     ]
     let [reloading, startReloading] = withResolvers<void>()
+    let replacedHandler: Promise<void> | undefined
+    let originalIntercept = NavigateEvent.prototype.intercept
+    t.mock.method(
+      NavigateEvent.prototype,
+      'intercept',
+      function (this: NavigateEvent, options?: NavigationInterceptOptions) {
+        if (!replacedHandler && options?.handler) {
+          let handler = options.handler
+          return originalIntercept.call(this, {
+            ...options,
+            handler() {
+              replacedHandler = Promise.resolve(handler())
+              return replacedHandler
+            },
+          })
+        }
+        return originalIntercept.call(this, options)
+      },
+    )
     let calls = 0
     startNavigationListener(controller.signal, {
       ...stubFrames,
@@ -540,8 +560,7 @@ describe('navigate', () => {
     await replaced.catch(() => {})
     let [, , failReplaced] = reloads[0]!
     failReplaced(new DOMException('The frame reload was replaced.', 'AbortError'))
-    // Lets the replaced navigation's handler settle before the visitor moves on.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await replacedHandler?.catch(() => {})
 
     link.focus()
     let latest = navigate(window.location.href, { history: 'replace', resetScroll: false })
@@ -1897,7 +1916,7 @@ describe('navigate', () => {
     let interruptingUrl = new URL(originalUrl)
     interruptingUrl.searchParams.set('frame-navigation', 'interrupting')
     let topFrame = { src: originalUrl } as FrameHandle
-    let reloadFrame = stubReloadFrameInterruptedAt(interruptedUrl.href)
+    let { reloadFrame, started } = stubReloadFrameInterruptedAt(interruptedUrl.href)
     let controller = new AbortController()
     startNavigationListener(controller.signal, {
       top: topFrame,
@@ -1914,7 +1933,7 @@ describe('navigate', () => {
     let entryCountBeforeNavigation = window.navigation.entries().length
     try {
       interrupted.click()
-      await waitUntil(() => reloadFrame.mock.callCount() === 1)
+      await started
       expect(window.navigation.currentEntry?.url).toBe(interruptedUrl.href)
 
       let navigationSucceeded = waitForNavigationSuccess()
@@ -1946,7 +1965,7 @@ describe('navigate', () => {
     let interruptingUrl = new URL(originalUrl)
     interruptingUrl.searchParams.set('frame-navigation', 'interrupting')
     let topFrame = { src: originalUrl } as FrameHandle
-    let reloadFrame = stubReloadFrameInterruptedAt(interruptedUrl.href)
+    let { reloadFrame, started } = stubReloadFrameInterruptedAt(interruptedUrl.href)
     let controller = new AbortController()
     startNavigationListener(controller.signal, {
       top: topFrame,
@@ -1957,7 +1976,7 @@ describe('navigate', () => {
     let entryCountBeforeNavigation = window.navigation.entries().length
     try {
       void navigate(interruptedUrl.href).catch(() => {})
-      await waitUntil(() => reloadFrame.mock.callCount() === 1)
+      await started
       expect(window.navigation.currentEntry?.url).toBe(interruptedUrl.href)
 
       // The interrupting navigation is redirected before it commits, so its promise still settles.
@@ -2022,6 +2041,276 @@ describe('navigate', () => {
     } finally {
       if (window.location.href !== originalUrl) {
         await navigate(originalUrl, { history: 'replace' })
+      }
+      controller.abort()
+    }
+  })
+
+  it('replaces the entry of a replace navigation that navigate() interrupts before it renders', async () => {
+    let originalUrl = window.location.href
+    let interruptedUrl = new URL(originalUrl)
+    interruptedUrl.searchParams.set('frame-navigation', 'interrupted-replace')
+    let interruptingUrl = new URL(originalUrl)
+    interruptingUrl.searchParams.set('frame-navigation', 'interrupting-replace')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let { reloadFrame, started } = stubReloadFrameInterruptedAt(interruptedUrl.href)
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame,
+    })
+
+    let entryCountBeforeNavigation = window.navigation.entries().length
+    let entryKeyBeforeNavigation = window.navigation.currentEntry?.key
+    try {
+      void navigate(interruptedUrl.href, { history: 'replace' }).catch(() => {})
+      await started
+      expect(window.navigation.currentEntry?.url).toBe(interruptedUrl.href)
+
+      await navigate(interruptingUrl.href)
+
+      expect(window.navigation.currentEntry?.url).toBe(interruptingUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(entryKeyBeforeNavigation)
+      expect(topFrame.src).toBe(interruptingUrl.href)
+      expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation)
+    } finally {
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' })
+      }
+      controller.abort()
+    }
+  })
+
+  it('replaces the entry of a replace navigation that fails before it renders', async () => {
+    let originalUrl = window.location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-replace')
+    let recoveryUrl = new URL(originalUrl)
+    recoveryUrl.searchParams.set('frame-navigation', 'recovery-after-failed-replace')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame(frame, options) {
+        let signal = options?.signal ?? new AbortController().signal
+        if (frame.src === failedUrl.href) {
+          return createReloadTransition(Promise.reject(new Error('Failed to load page')))
+        }
+        return createReloadTransition({ signal })
+      },
+    })
+
+    let entryCountBeforeNavigation = window.navigation.entries().length
+    let entryKeyBeforeNavigation = window.navigation.currentEntry?.key
+    try {
+      await navigate(failedUrl.href, { history: 'replace' }).catch(() => {})
+      expect(window.navigation.currentEntry?.url).toBe(failedUrl.href)
+
+      await navigate(recoveryUrl.href)
+
+      expect(window.navigation.currentEntry?.url).toBe(recoveryUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(entryKeyBeforeNavigation)
+      expect(topFrame.src).toBe(recoveryUrl.href)
+      expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation)
+    } finally {
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' })
+      }
+      controller.abort()
+    }
+  })
+
+  it('replaces an unrendered replace interrupted from currententrychange', async () => {
+    let originalUrl = window.location.href
+    let interruptedUrl = new URL(originalUrl)
+    interruptedUrl.searchParams.set('frame-navigation', 'interrupted-replace-at-commit')
+    let interruptingUrl = new URL(originalUrl)
+    interruptingUrl.searchParams.set('frame-navigation', 'interrupting-replace-at-commit')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: () => createReloadTransition({ signal: new AbortController().signal }),
+    })
+
+    let interrupting: Promise<void> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      (event) => {
+        if (
+          event.navigationType === 'replace' &&
+          window.navigation.currentEntry?.url === interruptedUrl.href
+        ) {
+          interrupting = navigate(interruptingUrl.href)
+        }
+      },
+      { signal: controller.signal },
+    )
+
+    let entryCountBeforeNavigation = window.navigation.entries().length
+    let entryKeyBeforeNavigation = window.navigation.currentEntry?.key
+    try {
+      await navigate(interruptedUrl.href, { history: 'replace' }).catch(() => {})
+      expect(interrupting).toBeDefined()
+      await interrupting
+
+      expect(window.navigation.currentEntry?.url).toBe(interruptingUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(entryKeyBeforeNavigation)
+      expect(topFrame.src).toBe(interruptingUrl.href)
+      expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation)
+    } finally {
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' })
+      }
+      controller.abort()
+    }
+  })
+
+  it('tracks multiple unrendered entries across push, back, replace, and forward', async () => {
+    let originalUrl = window.location.href
+    let failedPushUrl = new URL(originalUrl)
+    failedPushUrl.searchParams.set('frame-navigation', 'multi-unrendered-push')
+    let failedReplaceUrl = new URL(originalUrl)
+    failedReplaceUrl.searchParams.set('frame-navigation', 'multi-unrendered-replace')
+    let recoveryUrl = new URL(originalUrl)
+    recoveryUrl.searchParams.set('frame-navigation', 'multi-unrendered-recovery')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: (frame) => {
+        if (frame.src === failedPushUrl.href || frame.src === failedReplaceUrl.href) {
+          let failed = Promise.reject(new Error('Reload failed'))
+          return createReloadTransition(failed)
+        }
+        return createReloadTransition({ signal: new AbortController().signal })
+      },
+    })
+
+    let entryCountBeforeNavigation = window.navigation.entries().length
+    try {
+      // 1. Push a new entry whose reload fails (leaves forward entry e1 unrendered).
+      await expect(navigate(failedPushUrl.href)).rejects.toThrow('Reload failed')
+      let failedPushKey = window.navigation.currentEntry?.key
+      expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation + 1)
+
+      // 2. Traverse back to e0, then fail a replace on e0 (also unrendered).
+      await window.navigation.back().finished
+      await expect(navigate(failedReplaceUrl.href, { history: 'replace' })).rejects.toThrow(
+        'Reload failed',
+      )
+
+      // 3. Traverse forward to e1 (still unrendered) and push recoveryUrl -> must replace e1.
+      await expect(window.navigation.forward().finished).rejects.toThrow('Reload failed')
+      expect(window.navigation.currentEntry?.key).toBe(failedPushKey)
+
+      await navigate(recoveryUrl.href)
+
+      expect(window.navigation.currentEntry?.url).toBe(recoveryUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(failedPushKey)
+      expect(topFrame.src).toBe(recoveryUrl.href)
+      expect(window.navigation.entries()).toHaveLength(entryCountBeforeNavigation + 1)
+    } finally {
+      if (window.navigation.entries().length > entryCountBeforeNavigation) {
+        await window.navigation.back().finished?.catch(() => {})
+      }
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' }).catch(() => {})
+      }
+      controller.abort()
+    }
+  })
+
+  it('clears an unrendered marker when updateUrl() replaces the entry before a push', async () => {
+    let originalUrl = window.location.href
+    let brokenUrl = new URL(originalUrl)
+    brokenUrl.searchParams.set('frame-navigation', 'broken-replace-before-update-url')
+    let recoveredUrl = new URL(originalUrl)
+    recoveredUrl.searchParams.set('frame-navigation', 'recovered-via-update-url')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'next-after-update-url')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: (frame) => {
+        if (frame.src === brokenUrl.href) {
+          return createReloadTransition(Promise.reject(new Error('Reload failed')))
+        }
+        return createReloadTransition({ signal: new AbortController().signal })
+      },
+    })
+
+    let entryIndexBeforeNavigation = window.navigation.currentEntry!.index
+    try {
+      await expect(navigate(brokenUrl.href, { history: 'replace' })).rejects.toThrow(
+        'Reload failed',
+      )
+
+      let updateSignal = await updateUrl(recoveredUrl.href)
+      expect(updateSignal.aborted).toBe(false)
+      expect(window.navigation.currentEntry?.url).toBe(recoveredUrl.href)
+
+      await navigate(nextUrl.href)
+
+      expect(window.navigation.currentEntry?.url).toBe(nextUrl.href)
+      expect(window.navigation.currentEntry?.index).toBe(entryIndexBeforeNavigation + 1)
+      expect(window.navigation.entries()[entryIndexBeforeNavigation]?.url).toBe(recoveredUrl.href)
+    } finally {
+      if (window.navigation.currentEntry!.index > entryIndexBeforeNavigation) {
+        await window.navigation.back().finished?.catch(() => {})
+      }
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' }).catch(() => {})
+      }
+      controller.abort()
+    }
+  })
+
+  it('replaces a failed replace entry without precommit support', async (t) => {
+    stubGlobalField(t, 'NavigationPrecommitController', undefined)
+
+    let originalUrl = window.location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-replace-no-precommit')
+    let recoveryUrl = new URL(originalUrl)
+    recoveryUrl.searchParams.set('frame-navigation', 'recovery-after-failed-replace-no-precommit')
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame: (frame) => {
+        if (frame.src === failedUrl.href) {
+          return createReloadTransition(Promise.reject(new Error('Reload failed')))
+        }
+        return createReloadTransition({ signal: new AbortController().signal })
+      },
+    })
+
+    let entryIndexBeforeNavigation = window.navigation.currentEntry!.index
+    let entryKeyBeforeNavigation = window.navigation.currentEntry?.key
+    try {
+      await expect(navigate(failedUrl.href, { history: 'replace' })).rejects.toThrow(
+        'Reload failed',
+      )
+
+      let navigationSucceeded = waitForNavigationSuccess()
+      await navigate(recoveryUrl.href).catch(() => {})
+      await navigationSucceeded
+
+      expect(window.navigation.currentEntry?.url).toBe(recoveryUrl.href)
+      expect(window.navigation.currentEntry?.key).toBe(entryKeyBeforeNavigation)
+      expect(window.navigation.currentEntry?.index).toBe(entryIndexBeforeNavigation)
+      expect(topFrame.src).toBe(recoveryUrl.href)
+    } finally {
+      if (window.location.href !== originalUrl) {
+        await navigate(originalUrl, { history: 'replace' }).catch(() => {})
       }
       controller.abort()
     }
@@ -3408,6 +3697,42 @@ describe('failed top-frame GET navigation', () => {
     return app
   }
 
+  // Starts the runtime's listener on the real navigation API. Its GET to `failedUrl` receives the
+  // server error `failure`, a GET to `unrenderedUrl` fails another way, and the current URL is
+  // restored when the test ends.
+  function startRealNavigationListener(
+    t: TestContext,
+    failedUrl: string,
+    reloadSignal: AbortSignal,
+    failure: unknown,
+    unrenderedUrl?: string,
+  ) {
+    let originalUrl = location.href
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    t.after(async () => {
+      if (location.href !== originalUrl) await navigate(originalUrl, { history: 'replace' })
+      controller.abort()
+    })
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame(frame, options) {
+        if (frame.src === failedUrl) {
+          return {
+            signal: reloadSignal,
+            committed: Promise.reject(failure),
+            finished: Promise.reject(failure),
+          }
+        }
+        if (frame.src === unrenderedUrl) {
+          return createReloadTransition(Promise.reject(new Error('Failed to load page')))
+        }
+        return createReloadTransition({ signal: options?.signal ?? new AbortController().signal })
+      },
+    })
+  }
+
   it('loads the failed URL as a document once navigation error listeners have run', async (t) => {
     let { loads } = await failNavigation(t)
     expect(loads).toEqual([])
@@ -3547,6 +3872,87 @@ describe('failed top-frame GET navigation', () => {
       state: { ...state, target: undefined, src: fromUrl },
     })
     expect(loads).toEqual([href])
+  })
+
+  it('replaces the restored entry of a failed push on the next navigation', async (t) => {
+    let originalUrl = location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-push-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-failed-push-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    await navigate(failedUrl.href).catch(() => {})
+    let failedKey = browserNavigation.currentEntry?.key
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(originalUrl)
+
+    await navigate(nextUrl.href)
+
+    // The failed push added an entry that still shows the previous page, so it isn't kept twice.
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.key).toBe(failedKey)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+  })
+
+  it('replaces the restored entry of a failure that left an unrendered entry', async (t) => {
+    let originalUrl = location.href
+    let unrenderedUrl = new URL(originalUrl)
+    unrenderedUrl.searchParams.set('frame-navigation', 'unrendered-before-failed-document')
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-after-unrendered-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-unrendered-failed-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure, unrenderedUrl.href)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    // A failure that isn't a server error leaves its entry showing the previous page.
+    await navigate(unrenderedUrl.href).catch(() => {})
+    let unrenderedKey = browserNavigation.currentEntry?.key
+    // So this push replaces that entry, and its server error leaves it under the unrendered URL.
+    await navigate(failedUrl.href).catch(() => {})
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(unrenderedUrl.href)
+
+    await navigate(nextUrl.href)
+
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.key).toBe(unrenderedKey)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+  })
+
+  it('keeps the restored entry of a failed replace on the next navigation', async (t) => {
+    let originalUrl = location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-replace-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-failed-replace-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    await navigate(failedUrl.href, { history: 'replace' }).catch(() => {})
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(originalUrl)
+
+    await navigate(nextUrl.href)
+
+    // The failed replace left the previous page under its own URL, the only entry for it.
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+    expect(browserNavigation.entries()[index]?.url).toBe(originalUrl)
   })
 
   it('loads the document when the browser refuses to update history', async (t) => {
@@ -3803,17 +4209,16 @@ function setupWebKitScrollReset(t: TestContext, frames = stubFrames) {
 // Reloads of `interruptedUrl` never render. They settle once the next navigation aborts them, as
 // the frame runtime settles a reload whose navigation is interrupted.
 function stubReloadFrameInterruptedAt(interruptedUrl: string) {
-  return mock.fn((frame: FrameHandle, options?: ResolveFrameOptions) => {
+  let [started, markStarted] = withResolvers<void>()
+  let reloadFrame = mock.fn((frame: FrameHandle, options?: ResolveFrameOptions) => {
     let signal = options?.signal ?? new AbortController().signal
     if (frame.src !== interruptedUrl) return createReloadTransition({ signal })
+    markStarted()
     return createReloadTransition(
       new Promise<StubFrameReloadResult>((resolve) =>
         signal.addEventListener('abort', () => resolve({ signal }), { once: true }),
       ),
     )
   })
-}
-
-async function waitUntil(condition: () => boolean): Promise<void> {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 0))
+  return { reloadFrame, started }
 }

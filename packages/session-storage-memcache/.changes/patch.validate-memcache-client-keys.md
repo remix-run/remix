@@ -1,0 +1,1 @@
+Validate Memcache keys in the Memcache client before writing `get`, `set`, and `delete` commands to the socket, rejecting empty keys, keys over 250 bytes, and keys containing spaces, control characters, or non-ASCII characters.
