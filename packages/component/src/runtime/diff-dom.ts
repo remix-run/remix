@@ -47,17 +47,50 @@ function diffMatchedNode(current: Node, next: Node, context: FrameContext): void
       current.toggleAttribute(REMIX_PRESERVE_DOM_ATTRIBUTE, true)
       return
     }
+    let restoreSelection =
+      current instanceof HTMLSelectElement ? captureSelection(current) : undefined
+    let field =
+      current instanceof HTMLInputElement || current instanceof HTMLTextAreaElement
+        ? current
+        : undefined
+    let untouched = field?.value === field?.defaultValue
     diffElementAttributes(current, next)
-    if (
-      current instanceof HTMLTextAreaElement &&
-      next instanceof HTMLTextAreaElement &&
-      current.value !== next.value
-    )
-      return
     if (current.firstChild || next.firstChild) diffElementChildren(current, next, context)
+    restoreSelection?.()
+    // Browsers ignore the default of a field once it's edited, even after a save makes them match.
+    if (field && untouched && field.value !== field.defaultValue) field.value = field.defaultValue
   } else if (current.nodeValue !== next.nodeValue) {
     current.nodeValue = next.nodeValue
   }
+}
+
+// Browsers track edits per option, but one option's new default can deselect another. Keep the
+// user's whole selection by value, or show the defaults if they haven't changed it.
+function captureSelection(select: HTMLSelectElement): () => void {
+  let defaults = getDefaultOptions(select)
+  let chosen = Array.from(select.selectedOptions)
+  // Users can't pick a disabled option, but WebKit's parser can leave one selected.
+  let edited =
+    (select.multiple || !chosen[0]?.matches(':disabled')) &&
+    Array.from(select.options).some((option) => option.selected !== defaults.includes(option))
+  let values = chosen.map((option) => option.value)
+  return () => {
+    let options = Array.from(select.options)
+    let selected = values.flatMap((value) => options.find((option) => option.value === value) ?? [])
+    if (!edited || (values.length > 0 && selected.length === 0)) {
+      selected = getDefaultOptions(select)
+    }
+    // Selecting the same options again would scroll a list box.
+    if (options.every((option) => option.selected === selected.includes(option))) return
+    select.selectedIndex = -1
+    for (let option of selected) option.selected = true
+  }
+}
+
+// A clone has the state the browser gives a select nobody changed.
+function getDefaultOptions(select: HTMLSelectElement): HTMLOptionElement[] {
+  let clone = select.cloneNode(true) as HTMLSelectElement
+  return Array.from(clone.selectedOptions, (option) => select.options[option.index])
 }
 
 export function diffElementAttributes(current: Element, next: Element): void {
@@ -73,6 +106,7 @@ export function diffElementAttributes(current: Element, next: Element): void {
     if (preservedNames?.includes(name)) continue
     if (!nextNameSet.has(name)) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
+      if (name === 'checked') updateChecked(current, false)
       current.removeAttribute(name)
     }
   }
@@ -85,9 +119,26 @@ export function diffElementAttributes(current: Element, next: Element): void {
     let nextVal = readAttribute(next, name)
     if (prevVal !== nextVal) {
       if (shouldPreserveLiveAttribute(current, next, name)) continue
+      if (name === 'checked') updateChecked(current, true)
       current.setAttribute(name, nextVal == null ? '' : String(nextVal))
     }
   }
+}
+
+// Checking a radio unchecks its peers, and browsers then ignore the defaults of both. Set the state
+// directly so an untouched control follows the response and an edited one keeps the user's choice.
+function updateChecked(input: Element, checked: boolean): void {
+  if (!(input instanceof HTMLInputElement)) return
+  let edited = input.checked !== input.defaultChecked
+  if (input.type === 'radio') {
+    let radios = (input.getRootNode() as ParentNode).querySelectorAll<HTMLInputElement>(
+      'input[type="radio"]:checked:not([checked])',
+    )
+    edited = Array.from(radios).some(
+      (radio) => radio.name === input.name && radio.form === input.form,
+    )
+  }
+  input.checked = edited ? input.checked : checked
 }
 
 function readAttribute(node: Element, name: string) {
@@ -101,21 +152,7 @@ function shouldPreserveLiveAttribute(current: Element, next: Element, name: stri
     if (current instanceof HTMLDialogElement && next instanceof HTMLDialogElement)
       return current.open !== next.open
   }
-  if (current instanceof HTMLInputElement && next instanceof HTMLInputElement) {
-    if (name === 'checked') return current.checked !== next.checked
-    if (name === 'value' && shouldPreserveInputValue(current)) return current.value !== next.value
-  }
-  if (
-    name === 'selected' &&
-    current instanceof HTMLOptionElement &&
-    next instanceof HTMLOptionElement
-  )
-    return current.selected !== next.selected
   return name === 'popover' && isPopoverOpen(current) !== isPopoverOpen(next)
-}
-
-function shouldPreserveInputValue(input: HTMLInputElement): boolean {
-  return !['button', 'checkbox', 'hidden', 'image', 'radio', 'reset', 'submit'].includes(input.type)
 }
 
 function isPopoverOpen(element: Element): boolean {

@@ -1,0 +1,1 @@
+Frame navigations now show and submit the destination's values in form fields the user hasn't changed, instead of the previous page's values. Changed fields keep the user's input, and resetting the form restores the latest response's defaults.
