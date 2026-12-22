@@ -114,7 +114,7 @@ export const router = createRouter({
 The router doesn't log errors it passes to `errorHandler`, and a `try`/`catch` around `next()` in router middleware doesn't see them, so log or report them there. The response passes back through router middleware like any other, so sessions are still saved and compression still applies.
 
 When the server renders a page with a `<Frame>` whose action throws, the error response renders inside that frame and the rest of the page is unaffected, which is why the example returns a fragment for frame requests.
-The error page shows on full page loads, but not when someone follows a link or submits a form inside a running app. The browser runtime loads those as frame requests too, and `defaultResolveFrame()` rejects `5xx` responses instead of rendering them. The current page stays on screen and the app dispatches an `error` event, so [listen for it](#browser-runtime-errors) to tell the user something went wrong. See [frame-resolution failures](#frame-resolution-errors).
+The error page shows on full page loads. Inside a running app, links and forms load as frame requests, and `defaultResolveFrame()` rejects `5xx` responses instead of rendering them. The app dispatches an `error` event, and when the failed navigation was a GET link, form, or `navigate()` call that adds or replaces a history entry in the top frame, the runtime then loads its URL as a document, so the browser shows this error page. Other failures, such as POST submissions, named-frame navigations, Back, Forward, and reloads, keep the current page on screen, so [listen for the `error` event](#browser-runtime-errors) to tell the user something went wrong. See [frame-resolution failures](#frame-resolution-errors).
 
 `errorHandler` does not run when router middleware throws, when a component throws while `context.render()` renders the initial HTML, or when the request was aborted. Those errors, and any error thrown by `errorHandler` itself, reach the server.
 
@@ -190,7 +190,7 @@ If you call `renderToStream()` from [`remix/component/server`](/api/component/se
 
 On the server, `render()` from [`remix/middleware/render`](/api/middleware/render/) resolves `<Frame>` subrequests through your router. It renders HTML returned by the frame route, including `401` or `404` HTML fragments, rejects non-HTML frame responses (such as a plain-text `404`), and reports internal frame errors once through the enclosing render's `onError`.
 
-In the browser, `run()` from [`remix/component`](/api/component/) uses `defaultResolveFrame()` by default. It renders `2xx` and HTML `3xx`/`4xx` responses, and rejects `5xx` responses or non-HTML `3xx`/`4xx` responses (dispatching them on the app's `error` event).
+In the browser, `run()` from [`remix/component`](/api/component/) uses `defaultResolveFrame()` by default. It renders `2xx` and HTML `3xx`/`4xx` responses, and rejects `5xx` responses or non-HTML `3xx`/`4xx` responses (dispatching them on the app's `error` event). When it rejects a `5xx` for a top-frame GET that adds or replaces a history entry, the runtime loads that URL as a document so the browser shows the server's error page in place of the failed entry.
 
 To customize how failed frame requests are handled without losing form submissions, named-frame targeting, or streaming, wrap `defaultResolveFrame(src, options)`:
 
@@ -217,6 +217,8 @@ let app = run({
 
 Because `defaultResolveFrame()` already rejects non-HTML `4xx` responses before returning, the `response.status === 401` branch above handles HTML `401` responses. Pass a custom `fetch` option to `defaultResolveFrame()` if a `401` endpoint returns JSON or plain text.
 
+A resolver like this one keeps the error-document behavior for `5xx` responses because it passes the `options` it received to `defaultResolveFrame()` and lets its rejection through. A resolver that catches that rejection, or never calls `defaultResolveFrame()`, doesn't get the error document: the frame renders whatever the resolver returns, and a rejection keeps the current page on screen.
+
 ## Handle browser runtime errors with run() {#browser-runtime-errors}
 
 The app runtime returned by `run()` from [`remix/component`](/api/component/) is an [`EventTarget`](https://developer.mozilla.org/en-US/docs/Web/API/EventTarget) that dispatches `error` events for hydration, component render, scheduler, and frame failures. Attach one listener to your `app` instance in `app/actions/public/entry.ts` to report `event.error`:
@@ -229,6 +231,8 @@ app.addEventListener("error", (event) => {
 ```
 
 This listener covers runtime and render failures, not arbitrary rejected promises inside your own `on()` event handlers.
+
+When a top-frame GET link, form, or `navigate()` call that adds or replaces a history entry fails with a `5xx`, the runtime loads the server's error document after your listener runs, so the page unloads. Send reports with [`navigator.sendBeacon()`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/sendBeacon) or `fetch()` with `keepalive: true` so they aren't cut off. To keep the current page instead, for example to render your own fallback, call `event.preventDefault()` in the listener.
 
 `app.ready()` also rejects if initial hydration fails, in addition to dispatching `error`. If you need to tear down the browser runtime completely (for example, before navigating to a static fallback page), call `app.dispose()`. Note that `app.dispose()` removes hydrated client-entry DOM, adopted `css()` stylesheets, and navigation interception rather than leaving hydrated components in place.
 

@@ -7,7 +7,7 @@ import type { NavigationEvent } from '../runtime/navigation.ts'
 import type { FrameNavigationOptions, ResolveFrameOptions } from '../runtime/frame-runtime.ts'
 import { withResolvers } from './utils.ts'
 import { reloadDocument } from '../runtime/frame.ts'
-import { run } from '../runtime/run.ts'
+import { defaultResolveFrame, run } from '../runtime/run.ts'
 import { updateUrl } from '../runtime/update-url.ts'
 
 type StubFrameReloadResult = { signal: AbortSignal; redirectedTo?: string }
@@ -101,7 +101,7 @@ function stubAnimationFrames(t: TestContext) {
 type StubNavigationTransition = {
   runHandler(): Promise<void>
   succeed(): Promise<void>
-  fail(): Promise<void>
+  fail(reason?: unknown): Promise<void>
 }
 
 function startStubNavigationListener(
@@ -112,6 +112,7 @@ function startStubNavigationListener(
     currentEntry: window.navigation.currentEntry,
     updateCurrentEntry: mock.fn(),
     navigate: mock.fn(),
+    reload: mock.fn(),
     entries: mock.fn(() => []),
     transition: null as NavigationTransition | null,
   })
@@ -150,8 +151,8 @@ function startStubNavigationListener(
         await finished
         clearTransition()
       },
-      async fail() {
-        rejectFinished(new Error('Navigation failed'))
+      async fail(reason = new Error('Navigation failed')) {
+        rejectFinished(reason)
         await finished.catch(() => {})
         clearTransition()
       },
@@ -3583,6 +3584,501 @@ describe('form navigation', () => {
     expect(intercept).not.toHaveBeenCalled()
     controller.abort()
   })
+})
+
+describe('failed top-frame GET navigation', () => {
+  // The browser's own navigation object, which receives the document loads that the runtime starts.
+  let browserNavigation = window.navigation
+
+  // Cancels the document loads that the runtime starts with `location.replace()`, which carry no
+  // navigation API state, and records their URLs.
+  function captureDocumentLoads(t: TestContext): string[] {
+    let loads: string[] = []
+    let listener = (event: NavigateEvent) => {
+      if (
+        event.navigationType !== 'replace' ||
+        event.destination.sameDocument ||
+        event.destination.getState() !== undefined
+      ) {
+        return
+      }
+      loads.push(event.destination.url)
+      event.preventDefault()
+    }
+    browserNavigation.addEventListener('navigate', listener)
+    t.after(() => browserNavigation.removeEventListener('navigate', listener))
+    return loads
+  }
+
+  // The runtime waits one task so navigation error listeners can respond first.
+  function nextTask(): Promise<void> {
+    let { port1, port2 } = new MessageChannel()
+    return new Promise((resolve) => {
+      port1.onmessage = () => {
+        port1.close()
+        resolve()
+      }
+      port2.postMessage(null)
+    })
+  }
+
+  // Rejects the way the default resolver does when the request for `signal` gets `status`.
+  function resolveFailure(signal: AbortSignal, status = 503): Promise<unknown> {
+    return defaultResolveFrame(
+      '/unavailable',
+      { signal },
+      { fetch: async () => new Response(null, { status }) },
+    ).then(
+      () => {
+        throw new Error('Expected the default resolver to reject')
+      },
+      (error: unknown) => error,
+    )
+  }
+
+  // Runs the handler of a navigation whose default-resolver GET received a server error.
+  async function failNavigation(
+    t: TestContext,
+    options: {
+      event?: Event
+      requestSignal?: AbortSignal
+      status?: number
+      url?: string
+      from?: { url: string; state: unknown }
+    } = {},
+  ) {
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(options.requestSignal ?? reloadSignal, options.status)
+    let dispatchNavigation = startStubNavigationListener(t, {
+      ...stubFrames,
+      reloadFrame: () => ({
+        signal: reloadSignal,
+        committed: Promise.reject(failure),
+        finished: Promise.reject(failure),
+      }),
+    })
+    if (options.from) {
+      let { url, state } = options.from
+      Reflect.set(navigation, 'currentEntry', { url, key: 'previous', getState: () => state })
+    }
+    let anchor = document.createElement('a')
+    anchor.href = options.url ?? window.location.href
+    let transition = dispatchNavigation(
+      options.event ??
+        createAnchorNavigateEvent(anchor, { intercept: mock.fn(), destinationUrl: anchor.href }),
+    )
+    await expect(transition.runHandler()).rejects.toBe(failure)
+    await transition.fail(failure)
+    return { loads }
+  }
+
+  function dispatchNextNavigation(destination: { sameDocument: boolean; url: string }) {
+    navigation.dispatchEvent(
+      Object.assign(new Event('navigate', { cancelable: true }), { destination }),
+    )
+  }
+
+  function runFailingApp(t: TestContext, options: { compose?: boolean } = {}) {
+    let app = run({
+      loadModule: mock.fn(),
+      resolveFrame(src, resolveOptions) {
+        if (!resolveOptions?.signal) throw new Error('Expected the frame request signal')
+        return defaultResolveFrame(
+          src,
+          options.compose
+            ? { ...resolveOptions, signal: AbortSignal.any([resolveOptions.signal, t.signal]) }
+            : resolveOptions,
+          { fetch: async () => new Response(null, { status: 503 }) },
+        )
+      },
+    })
+    t.after(() => app.dispose())
+    return app
+  }
+
+  // Starts the runtime's listener on the real navigation API. Its GET to `failedUrl` receives the
+  // server error `failure`, a GET to `unrenderedUrl` fails another way, and the current URL is
+  // restored when the test ends.
+  function startRealNavigationListener(
+    t: TestContext,
+    failedUrl: string,
+    reloadSignal: AbortSignal,
+    failure: unknown,
+    unrenderedUrl?: string,
+  ) {
+    let originalUrl = location.href
+    let topFrame = { src: originalUrl } as FrameHandle
+    let controller = new AbortController()
+    t.after(async () => {
+      if (location.href !== originalUrl) await navigate(originalUrl, { history: 'replace' })
+      controller.abort()
+    })
+    startNavigationListener(controller.signal, {
+      top: topFrame,
+      get: () => topFrame,
+      reloadFrame(frame, options) {
+        if (frame.src === failedUrl) {
+          return {
+            signal: reloadSignal,
+            committed: Promise.reject(failure),
+            finished: Promise.reject(failure),
+          }
+        }
+        if (frame.src === unrenderedUrl) {
+          return createReloadTransition(Promise.reject(new Error('Failed to load page')))
+        }
+        return createReloadTransition({ signal: options?.signal ?? new AbortController().signal })
+      },
+    })
+  }
+
+  it('loads the failed URL as a document once navigation error listeners have run', async (t) => {
+    let { loads } = await failNavigation(t)
+    expect(loads).toEqual([])
+
+    await nextTask()
+    expect(loads).toEqual([location.href])
+  })
+
+  it('loads the document when a custom resolver composes the navigation signal', async (t) => {
+    let loads = captureDocumentLoads(t)
+    let app = runFailingApp(t, { compose: true })
+    await app.ready()
+
+    await expect(navigate(location.href, { history: 'replace' })).rejects.toThrow(
+      'Failed to resolve frame: 503',
+    )
+    await nextTask()
+    expect(loads).toEqual([location.href])
+  })
+
+  it('keeps the current document when the app error event is canceled', async (t) => {
+    let loads = captureDocumentLoads(t)
+    let app = runFailingApp(t)
+    let errors: unknown[] = []
+    app.addEventListener('error', (event) => {
+      errors.push((event as ErrorEvent).error)
+      event.preventDefault()
+    })
+    await app.ready()
+
+    await expect(navigate(location.href, { history: 'replace' })).rejects.toThrow(
+      'Failed to resolve frame: 503',
+    )
+    await nextTask()
+    expect(errors.length).toBe(1)
+    expect(loads).toEqual([])
+  })
+
+  it('keeps the current document when the app is disposed first', async (t) => {
+    let loads = captureDocumentLoads(t)
+    let app = runFailingApp(t)
+    await app.ready()
+
+    await expect(navigate(location.href, { history: 'replace' })).rejects.toThrow(
+      'Failed to resolve frame: 503',
+    )
+    app.dispose()
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('leaves the failure to a navigation started before the document loads', async (t) => {
+    let { loads } = await failNavigation(t)
+    dispatchNextNavigation({ sameDocument: false, url: new URL('/elsewhere', location.href).href })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('leaves the failure to a same-document traversal that Remix intercepts', async (t) => {
+    let { loads } = await failNavigation(t)
+    let state = { target: undefined, src: location.href, $rmx: true }
+    let traversal = Object.assign(createTraverseNavigateEvent(state), {
+      destination: {
+        url: location.href,
+        key: 'previous',
+        sameDocument: true,
+        getState: () => state,
+      },
+    })
+    navigation.dispatchEvent(traversal)
+    expect(traversal.intercept).toHaveBeenCalledTimes(1)
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('loads the document when an error listener starts a download', async (t) => {
+    let { loads } = await failNavigation(t)
+    let link = document.createElement('a')
+    link.href = '/report.csv'
+    navigation.dispatchEvent(
+      createAnchorNavigateEvent(link, {
+        intercept: mock.fn(),
+        destinationUrl: link.href,
+        downloadRequest: '',
+      }),
+    )
+
+    await nextTask()
+    expect(loads).toEqual([location.href])
+  })
+
+  it('loads the document after a canceled navigation or a same-URL history update', async (t) => {
+    let { loads } = await failNavigation(t)
+    navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true })
+    dispatchNextNavigation({ sameDocument: false, url: new URL('/elsewhere', location.href).href })
+    dispatchNextNavigation({ sameDocument: true, url: location.href })
+
+    await nextTask()
+    expect(loads).toEqual([location.href])
+  })
+
+  it('keeps the current document when the URL no longer matches the failed navigation', async (t) => {
+    let { loads } = await failNavigation(t, { url: new URL('/elsewhere', location.href).href })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('keeps the current document while the browser is offline', async (t) => {
+    let descriptor = Object.getOwnPropertyDescriptor(navigator, 'onLine')
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    t.after(() => {
+      if (descriptor) Object.defineProperty(navigator, 'onLine', descriptor)
+      else Reflect.deleteProperty(navigator, 'onLine')
+    })
+    let { loads } = await failNavigation(t)
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('restores the navigation state of the page it leaves for later traversals', async (t) => {
+    let href = location.href
+    t.after(() => history.replaceState(history.state, '', href))
+    let fromUrl = new URL('/previous-page', href).href
+    let state = { target: 'list', src: href, resetScroll: 'after-transition', $rmx: true }
+    let { loads } = await failNavigation(t, { from: { url: fromUrl, state } })
+
+    await nextTask()
+    expect(location.href).toBe(fromUrl)
+    let updateCurrentEntry = Reflect.get(navigation, 'updateCurrentEntry') as unknown as ReturnType<
+      typeof mock.fn
+    >
+    expect(updateCurrentEntry.mock.calls.at(-1)?.arguments[0]).toEqual({
+      state: { ...state, target: undefined, src: fromUrl },
+    })
+    expect(loads).toEqual([href])
+  })
+
+  it('replaces the restored entry of a failed push on the next navigation', async (t) => {
+    let originalUrl = location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-push-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-failed-push-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    await navigate(failedUrl.href).catch(() => {})
+    let failedKey = browserNavigation.currentEntry?.key
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(originalUrl)
+
+    await navigate(nextUrl.href)
+
+    // The failed push added an entry that still shows the previous page, so it isn't kept twice.
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.key).toBe(failedKey)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+  })
+
+  it('replaces the restored entry of a failure that left an unrendered entry', async (t) => {
+    let originalUrl = location.href
+    let unrenderedUrl = new URL(originalUrl)
+    unrenderedUrl.searchParams.set('frame-navigation', 'unrendered-before-failed-document')
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-after-unrendered-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-unrendered-failed-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure, unrenderedUrl.href)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    // A failure that isn't a server error leaves its entry showing the previous page.
+    await navigate(unrenderedUrl.href).catch(() => {})
+    let unrenderedKey = browserNavigation.currentEntry?.key
+    // So this push replaces that entry, and its server error leaves it under the unrendered URL.
+    await navigate(failedUrl.href).catch(() => {})
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(unrenderedUrl.href)
+
+    await navigate(nextUrl.href)
+
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.key).toBe(unrenderedKey)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+  })
+
+  it('keeps the restored entry of a failed replace on the next navigation', async (t) => {
+    let originalUrl = location.href
+    let failedUrl = new URL(originalUrl)
+    failedUrl.searchParams.set('frame-navigation', 'failed-replace-document')
+    let nextUrl = new URL(originalUrl)
+    nextUrl.searchParams.set('frame-navigation', 'after-failed-replace-document')
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    startRealNavigationListener(t, failedUrl.href, reloadSignal, failure)
+
+    let index = browserNavigation.currentEntry?.index ?? -1
+    await navigate(failedUrl.href, { history: 'replace' }).catch(() => {})
+    await nextTask()
+    expect(loads).toEqual([failedUrl.href])
+    expect(location.href).toBe(originalUrl)
+
+    await navigate(nextUrl.href)
+
+    // The failed replace left the previous page under its own URL, the only entry for it.
+    expect(location.href).toBe(nextUrl.href)
+    expect(browserNavigation.currentEntry?.index).toBe(index + 1)
+    expect(browserNavigation.entries()[index]?.url).toBe(originalUrl)
+  })
+
+  it('loads the document when the browser refuses to update history', async (t) => {
+    let href = location.href
+    t.mock.method(history, 'replaceState', () => {
+      throw new DOMException('Too many calls to the History API', 'SecurityError')
+    })
+    let state = { target: undefined, src: href, $rmx: true }
+    let { loads } = await failNavigation(t, {
+      from: { url: new URL('/previous-page', href).href, state },
+    })
+
+    await nextTask()
+    expect(location.href).toBe(href)
+    expect(loads).toEqual([href])
+  })
+
+  it('loads the document without a fragment when only the fragment would change', async (t) => {
+    let href = location.href
+    t.after(() => history.replaceState(history.state, '', href))
+    history.replaceState(history.state, '', '#install')
+    let { loads } = await failNavigation(t)
+
+    await nextTask()
+    expect(loads).toEqual([href.split('#')[0]])
+  })
+
+  it('keeps the current document for a response that is not a server error', async (t) => {
+    let { loads } = await failNavigation(t, { status: 404 })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('keeps the current document when another request received the 5xx', async (t) => {
+    let { loads } = await failNavigation(t, { requestSignal: new AbortController().signal })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('keeps the current document when a resolver GET fails during a POST navigation', async (t) => {
+    let form = document.createElement('form')
+    form.method = 'post'
+    form.action = location.href
+    form.setAttribute('data-rmx-history', 'push')
+    let event = createFormNavigateEvent(form, { destinationUrl: form.action, intercept: mock.fn() })
+    let { loads } = await failNavigation(t, { event })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('keeps the current document when a traversal fails', async (t) => {
+    let state = { target: undefined, src: location.href, $rmx: true }
+    let event = Object.assign(createTraverseNavigateEvent(state), {
+      destination: { url: location.href, key: 'previous', getState: () => state },
+    })
+    let { loads } = await failNavigation(t, { event })
+
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  it('leaves a reload of the failed entry to the browser', async (t) => {
+    await failNavigation(t, { event: createAnchorFailure() })
+    let intercept = mock.fn()
+    navigation.dispatchEvent(createReloadNavigateEvent(intercept))
+
+    expect(intercept).not.toHaveBeenCalled()
+  })
+
+  it('intercepts a reload once a later navigation renders the failed entry', async (t) => {
+    let loads = captureDocumentLoads(t)
+    let reloadSignal = new AbortController().signal
+    let failure = await resolveFailure(reloadSignal)
+    let reloads = 0
+    let dispatchNavigation = startStubNavigationListener(t, {
+      ...stubFrames,
+      reloadFrame: () =>
+        reloads++ === 0
+          ? {
+              signal: reloadSignal,
+              committed: Promise.reject(failure),
+              finished: Promise.reject(failure),
+            }
+          : createReloadTransition({ signal: new AbortController().signal }),
+    })
+    let failed = dispatchNavigation(createAnchorFailure())
+    await expect(failed.runHandler()).rejects.toBe(failure)
+    await failed.fail(failure)
+    let rendered = dispatchNavigation(createAnchorFailure())
+    await rendered.runHandler()
+    await rendered.succeed()
+
+    let intercept = mock.fn()
+    navigation.dispatchEvent(createReloadNavigateEvent(intercept))
+    expect(intercept).toHaveBeenCalledTimes(1)
+    await nextTask()
+    expect(loads).toEqual([])
+  })
+
+  // A traversal's failure leaves no failed entry, so use a push to the current URL.
+  function createAnchorFailure(): Event {
+    let anchor = document.createElement('a')
+    anchor.href = location.href
+    return createAnchorNavigateEvent(anchor, { intercept: mock.fn(), destinationUrl: anchor.href })
+  }
+
+  function createReloadNavigateEvent(intercept: (options?: NavigationInterceptOptions) => void) {
+    let state = { target: undefined, src: location.href, $rmx: true }
+    return Object.assign(new Event('navigate', { cancelable: true }), {
+      canIntercept: true,
+      navigationType: 'reload',
+      hashChange: false,
+      signal: new AbortController().signal,
+      destination: {
+        url: location.href,
+        key: navigation.currentEntry?.key,
+        sameDocument: false,
+        getState: () => state,
+      },
+      intercept,
+      scroll: mock.fn(),
+    })
+  }
 })
 
 function getCurrentNavigationEntry(): NavigationHistoryEntry {
