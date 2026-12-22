@@ -45,7 +45,11 @@ const postgresCapabilities = Object.freeze({
   upsert: true,
   transactionalDdl: true,
   migrationLock: true,
+  concurrentQueries: false,
 })
+
+// Only a pool runs queries on separate connections. A single client runs one query at a time.
+const postgresPoolCapabilities = Object.freeze({ ...postgresCapabilities, concurrentQueries: true })
 
 export type PostgresDatabaseInput = PostgresPoolConfig | PostgresQueryable
 
@@ -64,7 +68,7 @@ export class PostgresDatabaseDriver implements DatabaseDriver<'postgres'> {
    * Feature flags describing the PostgreSQL behaviors supported by this database.
    */
   get capabilities() {
-    return postgresCapabilities
+    return isPostgresPool(this.#client) ? postgresPoolCapabilities : postgresCapabilities
   }
 
   #config?: PostgresPoolConfig

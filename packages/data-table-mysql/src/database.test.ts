@@ -16,6 +16,7 @@ describe('createMysqlDatabase', () => {
       upsert: true,
       transactionalDdl: false,
       migrationLock: true,
+      concurrentQueries: true,
     })
     assert.equal(db instanceof Database, true)
     assert.equal(db instanceof MysqlDatabase, true)

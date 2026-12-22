@@ -1,11 +1,11 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import type { DatabaseDriver } from './driver.ts'
+import type { DatabaseCapabilities, DatabaseDriver } from './driver.ts'
 import { column } from './column.ts'
 import { Database } from './database.ts'
 import { DataTableDatabaseError, DataTableQueryError, DataTableValidationError } from './errors.ts'
-import { table, hasMany, timestamps } from './table.ts'
+import { getTableName, table, hasMany, timestamps } from './table.ts'
 import { and, eq, inList, isPredicate, notInList, or } from './operators.ts'
 import { createRecordingDriver, TestDatabase } from '../../test/recording-driver.ts'
 
@@ -59,7 +59,17 @@ const tasks = table({
   },
 })
 
+const invoices = table({
+  name: 'invoices',
+  columns: {
+    id: column.integer(),
+    account_id: column.integer(),
+    total: column.integer(),
+  },
+})
+
 const accountProjects = hasMany(accounts, projects)
+const accountInvoices = hasMany(accounts, invoices)
 
 describe('queries', () => {
   it('exposes database metadata and schema introspection directly', async () => {
@@ -370,21 +380,99 @@ describe('queries', () => {
     )
   })
 
-  it('throws when loading a relation defined for a different source table', async () => {
+  it('throws for a relation defined for a different source table before loading any relation', async () => {
     let projectTasks = hasMany(projects, tasks)
-    let recording = createRecordingDriver({
-      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
-    })
-    let db = createTestDatabase(recording.driver)
 
-    await assert.rejects(
-      () =>
-        db
-          .query(accounts)
-          .with({ tasks: projectTasks as never })
-          .all(),
-      queryError('Relation "tasks" is not defined for source table "accounts"'),
+    for (let concurrentQueries of [false, true]) {
+      let recording = createRecordingDriver({
+        capabilities: { concurrentQueries },
+        execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
+      })
+      let db = createTestDatabase(recording.driver)
+
+      await assert.rejects(
+        () =>
+          db
+            .query(accounts)
+            .with({ projects: accountProjects, tasks: projectTasks as never })
+            .all(),
+        queryError('Relation "tasks" is not defined for source table "accounts"'),
+      )
+      assert.deepEqual(
+        recording.requests.map((request) => request.operation.kind),
+        ['select'],
+      )
+    }
+  })
+
+  it(
+    'loads the relations of one with() at the same time when the driver runs queries concurrently',
+    { timeout: 1000 },
+    async () => {
+      let relationQueries = holdRelationQueries({ concurrentQueries: true })
+
+      let loading = relationQueries.db
+        .query(accounts)
+        .with({ projects: accountProjects, invoices: accountInvoices })
+        .all()
+      // Neither query has been answered yet, so both have started only if they run together.
+      await Promise.race([relationQueries.bothStarted, loading])
+      relationQueries.answer()
+
+      assert.deepEqual(await loading, [
+        {
+          id: 1,
+          email: 'amy@studio.test',
+          status: 'active',
+          projects: [{ id: 10, account_id: 1, name: 'Site', archived: false }],
+          invoices: [{ id: 20, account_id: 1, total: 500 }],
+        },
+      ])
+    },
+  )
+
+  it('loads the relations of one with() one at a time by default', async () => {
+    let relationQueries = holdRelationQueries()
+
+    let loading = relationQueries.db
+      .query(accounts)
+      .with({ projects: accountProjects, invoices: accountInvoices })
+      .all()
+    await Promise.race([relationQueries.firstStarted, loading])
+    relationQueries.answer()
+    await Promise.race([relationQueries.bothStarted, loading])
+    relationQueries.answer()
+    await loading
+
+    assert.deepEqual(relationQueries.events, [
+      'projects started',
+      'projects answered',
+      'invoices started',
+      'invoices answered',
+    ])
+  })
+
+  it('loads the relations of one with() one at a time in a transaction', async () => {
+    let relationQueries = holdRelationQueries({ concurrentQueries: true })
+
+    let loading = relationQueries.db.transaction((transactionDatabase) =>
+      transactionDatabase
+        .query(accounts)
+        .with({ projects: accountProjects, invoices: accountInvoices })
+        .all(),
     )
+    await Promise.race([relationQueries.firstStarted, loading])
+    relationQueries.answer()
+    await Promise.race([relationQueries.bothStarted, loading])
+    relationQueries.answer()
+    await loading
+
+    assert.deepEqual(relationQueries.events, [
+      'projects started',
+      'projects answered',
+      'invoices started',
+      'invoices answered',
+    ])
   })
 })
 
@@ -1330,4 +1418,60 @@ function createTestDatabase(driver: DatabaseDriver) {
       return '2026-01-01T00:00:00.000Z'
     },
   })
+}
+
+// Answers the account query at once and holds each project and invoice query until `answer()`,
+// which answers the held queries last-started first. Records when each one starts and is answered.
+function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
+  let events: string[] = []
+  let held: Array<() => void> = []
+  let started = 0
+  let firstStarted = Promise.withResolvers<void>()
+  let bothStarted = Promise.withResolvers<void>()
+  let recording = createRecordingDriver({
+    capabilities,
+    async execute(request) {
+      if (request.operation.kind !== 'select') {
+        return {}
+      }
+
+      if (request.operation.table === accounts) {
+        return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
+      }
+
+      let name = getTableName(request.operation.table)
+
+      events.push(name + ' started')
+      started += 1
+      firstStarted.resolve()
+
+      if (started === 2) {
+        bothStarted.resolve()
+      }
+
+      await new Promise<void>((resolve) => {
+        held.push(resolve)
+      })
+      events.push(name + ' answered')
+
+      return {
+        rows:
+          request.operation.table === projects
+            ? [{ id: 10, account_id: 1, name: 'Site', archived: false }]
+            : [{ id: 20, account_id: 1, total: 500 }],
+      }
+    },
+  })
+
+  return {
+    db: createTestDatabase(recording.driver),
+    events,
+    firstStarted: firstStarted.promise,
+    bothStarted: bothStarted.promise,
+    answer() {
+      for (let resolve of held.splice(0).reverse()) {
+        resolve()
+      }
+    },
+  }
 }

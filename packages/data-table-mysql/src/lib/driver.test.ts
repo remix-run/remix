@@ -122,6 +122,15 @@ function createFakePool(
 }
 
 describe('mysql driver', () => {
+  it('reports concurrent queries for a pool and not for a single connection', () => {
+    let connection = createFakeConnection()
+    let pooled = new MysqlDatabaseDriver(createFakePool(connection) as never)
+    let single = new MysqlDatabaseDriver(connection as never)
+
+    assert.equal(pooled.capabilities.concurrentQueries, true)
+    assert.equal(single.capabilities.concurrentQueries, false)
+  })
+
   it('runs migration work on the pool connection that owns the lock', async () => {
     let events: Array<string | QueryCall> = []
     let releaseCalls = 0
@@ -157,6 +166,7 @@ describe('mysql driver', () => {
 
     let result = await driver.withMigrationLock('app_migrations', async (lockedDriver) => {
       assert.notEqual(lockedDriver, driver)
+      assert.equal(lockedDriver.capabilities.concurrentQueries, false)
       await lockedDriver.executeScript('create table users (id integer)')
       let transaction = await lockedDriver.beginTransaction()
       await lockedDriver.executeScript('insert into users values (1)', transaction)

@@ -16,6 +16,7 @@ describe('createPostgresDatabase', () => {
       upsert: true,
       transactionalDdl: true,
       migrationLock: true,
+      concurrentQueries: true,
     })
     assert.equal(db instanceof Database, true)
     assert.equal(db instanceof PostgresDatabase, true)

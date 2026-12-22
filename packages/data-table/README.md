@@ -107,6 +107,8 @@ let customers = await db.exec(shippedCustomerQuery)
 // customers[0].recentOrders is fully typed
 ```
 
+The relations in `with()` load in separate queries. On a database that runs queries concurrently, such as one backed by a PostgreSQL or MySQL pool, the relations of one `with()` load at the same time. Inside a transaction they load one after another, since a transaction's queries share one connection.
+
 The same standalone query builder also handles terminal read and write operations:
 
 ```ts
@@ -708,6 +710,11 @@ driver owns SQL execution and connection lifecycle. A driver provides:
 
 Drivers whose capabilities report `migrationLock: true` also implement `withMigrationLock()` and
 run its callback with a `DatabaseDriver` bound to the connection that owns the lock.
+
+Drivers that can run queries outside a transaction at the same time, such as on separate
+connections from a pool, can report the optional `concurrentQueries: true` capability. `Database`
+then loads the relations of one `with()` concurrently, and still loads them one after another
+inside a transaction.
 
 `Database`, `DatabaseDriver`, and the supporting driver protocol types are all exported directly
 from `remix/data-table`. Transaction callbacks receive a transaction-scoped `Database`, so custom

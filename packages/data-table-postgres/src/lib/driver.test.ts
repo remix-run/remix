@@ -124,6 +124,16 @@ function createFakePool(
 }
 
 describe('postgres driver', () => {
+  describe('capabilities', () => {
+    it('reports concurrent queries for a pool and not for a single client', () => {
+      let pooled = new PostgresDatabaseDriver(new pg.Pool())
+      let single = new PostgresDatabaseDriver(new pg.Client())
+
+      assert.equal(pooled.capabilities.concurrentQueries, true)
+      assert.equal(single.capabilities.concurrentQueries, false)
+    })
+  })
+
   describe('migration lock', () => {
     it('runs migration work on the pool connection that owns the lock', async () => {
       let reserved = createFakeClient({
@@ -141,6 +151,7 @@ describe('postgres driver', () => {
 
       let result = await driver.withMigrationLock('app_migrations', async (lockedDriver) => {
         assert.notEqual(lockedDriver, driver)
+        assert.equal(lockedDriver.capabilities.concurrentQueries, false)
         await lockedDriver.executeScript('create table users (id integer)')
         let transaction = await lockedDriver.beginTransaction()
         await lockedDriver.executeScript('insert into users values (1)', transaction)
