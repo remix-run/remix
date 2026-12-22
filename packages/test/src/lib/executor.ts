@@ -43,6 +43,7 @@ type RunTestsE2EOptions = Omit<CreateTestContextE2EOptions, 'addE2ECoverageEntri
 export interface RunTestsOptions extends Partial<RunTestsE2EOptions> {
   only?: SerializedOnlyPattern[]
   onHistoryQuotaExceeded?: (testName: string) => Promise<void>
+  formatAssertion?: (error: unknown) => NonNullable<TestResult['error']>['assertion']
 }
 
 export async function runTests(options?: RunTestsOptions): Promise<TestResults> {
@@ -255,11 +256,14 @@ export async function runTests(options?: RunTestsOptions): Promise<TestResults> 
         if (retry && !cleanupError && !afterEachFailed) continue
         if (testFailed || cleanupError || afterEachFailed) {
           result.status = 'failed'
-          result.error = createTestError(
+          let error = createTestError(
             testFailed ? testError : undefined,
             cleanupError,
             afterEachFailed ? createHookFailure('afterEach', afterEachError) : undefined,
           )
+          let assertion = testFailed ? options?.formatAssertion?.(testError) : undefined
+          if (assertion) error.assertion = assertion
+          result.error = error
           results.failed++
         } else {
           results.passed++
@@ -492,7 +496,7 @@ function createHookFailure(hookName: string, error: unknown): Error {
 function createTestError(
   primaryError: unknown,
   ...secondaryErrors: Array<Error | undefined>
-): TestResult['error'] {
+): NonNullable<TestResult['error']> {
   let message = primaryError !== undefined ? getErrorMessage(primaryError) : undefined
   let stack = getErrorStack(primaryError)
 

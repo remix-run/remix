@@ -8,7 +8,7 @@ import {
 } from './playwright.ts'
 import type { CoverageConfig } from './coverage.ts'
 import type { TestResults } from './reporters/results.ts'
-import { createFailedResults } from './worker-results.ts'
+import { createFailedResults, formatAssertion } from './worker-results.ts'
 import { isRecord, parseCoverageConfig, parseOnlyPatterns } from './worker-server.ts'
 import type { SerializedOnlyPattern } from './config.ts'
 
@@ -41,6 +41,7 @@ export async function runE2ETestFile(
         playwrightPageOptions: getPlaywrightPageOptions(workerData.playwrightUseOpts),
         coverage: !!workerData.coverage,
         only: workerData.only,
+        formatAssertion,
       })
 
       if (workerData.open) {
