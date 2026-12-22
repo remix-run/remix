@@ -4,40 +4,15 @@ import { describe, it } from '@remix-run/test'
 import { compileRoutes } from './routes.ts'
 
 describe('compileRoutes', () => {
-  it('supports mount paths without leading slashes', () => {
-    let routes = compileRoutes('/assets', [
-      {
-        mounts: { app: 'app' },
-        rootDir: '/repo/project',
-      },
-    ])
-
-    assert.equal(routes.resolveUrlPathname('/assets/app/entry.ts'), '/repo/project/app/entry.ts')
-    assert.equal(routes.toUrlPathname('/repo/project/app/entry.ts'), '/assets/app/entry.ts')
-  })
-
-  it('supports mount paths with leading slashes', () => {
-    let routes = compileRoutes('/assets', [
-      {
-        mounts: { '/app': 'app' },
-        rootDir: '/repo/project',
-      },
-    ])
-
-    assert.equal(routes.resolveUrlPathname('/assets/app/entry.ts'), '/repo/project/app/entry.ts')
-    assert.equal(routes.toUrlPathname('/repo/project/app/entry.ts'), '/assets/app/entry.ts')
-  })
-
   it('normalizes leading and trailing slashes in mount paths', () => {
-    let routes = compileRoutes('/assets', [
-      {
-        mounts: { '/app/': 'app' },
-        rootDir: '/repo/project',
-      },
-    ])
+    for (let mountKey of ['app', '/app', '/app/']) {
+      let routes = compileRoutes('/assets', [
+        { mounts: { [mountKey]: 'app' }, rootDir: '/repo/project' },
+      ])
 
-    assert.equal(routes.resolveUrlPathname('/assets/app/entry.ts'), '/repo/project/app/entry.ts')
-    assert.equal(routes.toUrlPathname('/repo/project/app/entry.ts'), '/assets/app/entry.ts')
+      assert.equal(routes.resolveUrlPathname('/assets/app/entry.ts'), '/repo/project/app/entry.ts')
+      assert.equal(routes.toUrlPathname('/repo/project/app/entry.ts'), '/assets/app/entry.ts')
+    }
   })
 
   it('canonicalizes mount URL roots as URL pathnames', () => {
@@ -166,131 +141,76 @@ describe('compileRoutes', () => {
     assert.equal(routes.resolveUrlPathname('/assets/app/%2Fetc/passwd'), null)
   })
 
-  it('rejects incompatible overlapping URL roots', () => {
+  it('rejects overlapping URL roots including after canonicalization and slash normalization', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { app: 'app', 'app/routes': 'routes' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { app: 'app', 'app/routes': 'routes' }, rootDir: '/repo/project' },
         ]),
       /mounts keys must not overlap\. Received "app" and "app\/routes"\./,
     )
-  })
-
-  it('rejects compatible but redundant overlapping roots', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { app: 'app', 'app/vendor': 'app/vendor' },
-            rootDir: '/repo/project',
-          },
-        ]),
-      /mounts values must not overlap\. Received "app" and "app\/vendor"/,
-    )
-  })
-
-  it('rejects URL roots that overlap after URL canonicalization', () => {
-    assert.throws(
-      () =>
-        compileRoutes('/assets', [
-          {
-            mounts: { 'app files': 'app', 'app%20files': 'other' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { 'app files': 'app', 'app%20files': 'other' }, rootDir: '/repo/project' },
         ]),
       /mounts keys must not overlap\. Received "app files" and "app%20files"\./,
     )
-  })
-
-  it('rejects URL roots that overlap after slash normalization', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { app: 'app', '/app/': 'other' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { app: 'app', '/app/': 'other' }, rootDir: '/repo/project' },
         ]),
       /mounts keys must not overlap\. Received "app" and "\/app\/"\./,
     )
-  })
-
-  it('rejects nested URL roots after slash normalization', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { '/app/': 'app', '/app/routes/': 'routes' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { '/app/': 'app', '/app/routes/': 'routes' }, rootDir: '/repo/project' },
         ]),
       /mounts keys must not overlap\. Received "\/app\/" and "\/app\/routes\/"\./,
     )
   })
 
-  it('rejects URL roots containing query strings', () => {
+  it('rejects URL roots containing query strings, fragments, or encoded dot segments', () => {
     assert.throws(
       () =>
-        compileRoutes('/assets', [
-          {
-            mounts: { 'app?variant': 'app' },
-            rootDir: '/repo/project',
-          },
-        ]),
+        compileRoutes('/assets', [{ mounts: { 'app?variant': 'app' }, rootDir: '/repo/project' }]),
       /mounts keys must be URL pathnames .* Received "app\?variant"\./,
     )
-  })
-
-  it('rejects URL roots containing fragments', () => {
     assert.throws(
       () =>
-        compileRoutes('/assets', [
-          {
-            mounts: { 'app#fragment': 'app' },
-            rootDir: '/repo/project',
-          },
-        ]),
+        compileRoutes('/assets', [{ mounts: { 'app#fragment': 'app' }, rootDir: '/repo/project' }]),
       /mounts keys must be URL pathnames .* Received "app#fragment"\./,
     )
-  })
-
-  it('rejects URL roots containing encoded dot segments', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { 'app/%2e%2e/other': 'app' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { 'app/%2e%2e/other': 'app' }, rootDir: '/repo/project' },
         ]),
       /mounts keys must be URL pathnames .* Received "app\/%2e%2e\/other"\./,
     )
   })
 
-  it('rejects overlapping file roots', () => {
+  it('rejects overlapping and redundant file roots including after slash normalization', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { app: 'app', routes: 'app/routes' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { app: 'app', 'app/vendor': 'app/vendor' }, rootDir: '/repo/project' },
+        ]),
+      /mounts values must not overlap\. Received "app" and "app\/vendor"/,
+    )
+    assert.throws(
+      () =>
+        compileRoutes('/assets', [
+          { mounts: { app: 'app', routes: 'app/routes' }, rootDir: '/repo/project' },
         ]),
       /mounts values must not overlap\. Received "app" and "app\/routes"/,
     )
-  })
-
-  it('rejects overlapping file roots after slash normalization', () => {
     assert.throws(
       () =>
         compileRoutes('/assets', [
-          {
-            mounts: { app: 'app/', routes: 'app/routes/' },
-            rootDir: '/repo/project',
-          },
+          { mounts: { app: 'app/', routes: 'app/routes/' }, rootDir: '/repo/project' },
         ]),
       /mounts values must not overlap\. Received "app\/" and "app\/routes\/"/,
     )

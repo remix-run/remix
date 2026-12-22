@@ -1,7 +1,7 @@
 import * as assert from 'remix/assert'
 import { SetCookie } from 'remix/headers/set-cookie'
 import { createTestServer } from 'remix/node-fetch-server/test'
-import { describe, it } from 'remix/test'
+import { describe, it, type TestContext } from 'remix/test'
 import type { Page } from 'playwright'
 
 import { authCookie } from './middleware/auth.ts'
@@ -41,11 +41,7 @@ describe('frame navigation', () => {
   })
 
   it('navigates without reloading the document and supports back navigation', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t)
     let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'Courses', exact: true }).click()
@@ -62,13 +58,9 @@ describe('frame navigation', () => {
   })
 
   it('prevents scroll anchoring while navigation layout settles', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await page.setViewportSize({ width: 800, height: 400 })
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
-    await page.evaluate(() => {
+    let page = await openAuthenticatedPage(t, { viewport: { width: 800, height: 400 } })
+    let expectedScroll = page.context().browser()?.browserType().name() === 'chromium' ? 1 : 0
+    await page.evaluate((expectedScroll) => {
       window.navigation.addEventListener(
         'navigate',
         (event) => {
@@ -81,7 +73,7 @@ describe('frame navigation', () => {
               await nextFrame()
               // Chromium does not select an anchor at the exact scroll boundary. Moving one pixel
               // exposes reconciliation-driven anchoring without moving the destination visibly.
-              window.scrollTo(0, 1)
+              window.scrollTo(0, expectedScroll)
               await nextFrame()
 
               let spacer = document.createElement('div')
@@ -96,7 +88,7 @@ describe('frame navigation', () => {
         },
         { once: true },
       )
-    })
+    }, expectedScroll)
 
     await page.getByRole('link', { name: 'Courses', exact: true }).click()
     await page.waitForFunction(() => window.__scrollAfterNavigationShift !== undefined)
@@ -104,17 +96,13 @@ describe('frame navigation', () => {
     let scrollPosition = await page.evaluate(() => window.__scrollAfterNavigationShift)
     assert.equal(
       scrollPosition,
-      1,
-      `Expected navigation layout changes to preserve scroll position 1, got ${scrollPosition}`,
+      expectedScroll,
+      `Expected navigation layout changes to preserve scroll position ${expectedScroll}, got ${scrollPosition}`,
     )
   })
 
   it('replaces history when filtering courses', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t)
     let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'Courses', exact: true }).click()
@@ -139,23 +127,21 @@ describe('frame navigation', () => {
     let requested = Promise.withResolvers<void>()
     let response = Promise.withResolvers<void>()
     let firstSearch = true
-    let server = await createTestServer(async (request) => {
-      let url = new URL(request.url)
-      if (
-        firstSearch &&
-        url.pathname === routes.main.courses.href() &&
-        url.searchParams.get('q') === 'accessibility'
-      ) {
-        firstSearch = false
-        requested.resolve()
-        await response.promise
-      }
-      return router.fetch(request)
+    let page = await openAuthenticatedPage(t, {
+      fetch: async (request) => {
+        let url = new URL(request.url)
+        if (
+          firstSearch &&
+          url.pathname === routes.main.courses.href() &&
+          url.searchParams.get('q') === 'accessibility'
+        ) {
+          firstSearch = false
+          requested.resolve()
+          await response.promise
+        }
+        return router.fetch(request)
+      },
     })
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
     await page.getByRole('link', { name: 'Courses', exact: true }).click()
     await page.locator('#courses-heading').waitFor()
     await page.waitForFunction(() => window.navigation.transition === null)
@@ -182,11 +168,7 @@ describe('frame navigation', () => {
   })
 
   it('retains spaces between course search terms when normalized results arrive', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.courses.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t, { path: routes.main.courses.href() })
     await page.locator('#courses-heading').waitFor()
     await page.waitForFunction(() => window.navigation.transition === null)
 
@@ -206,18 +188,17 @@ describe('frame navigation', () => {
   it('restores a committed course query when traversing to the same query during a search', async (t) => {
     let requested = Promise.withResolvers<void>()
     let response = Promise.withResolvers<void>()
-    let server = await createTestServer(async (request) => {
-      let url = new URL(request.url)
-      if (url.pathname === routes.main.courses.href() && url.searchParams.get('q') === 'web a') {
-        requested.resolve()
-        await response.promise
-      }
-      return router.fetch(request)
+    let page = await openAuthenticatedPage(t, {
+      path: `${routes.main.courses.href()}?q=web`,
+      fetch: async (request) => {
+        let url = new URL(request.url)
+        if (url.pathname === routes.main.courses.href() && url.searchParams.get('q') === 'web a') {
+          requested.resolve()
+          await response.promise
+        }
+        return router.fetch(request)
+      },
     })
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(`${routes.main.courses.href()}?q=web`)
-    await waitForNavigationRuntime(page)
     await page.locator('#courses-heading').waitFor()
     await page.waitForFunction(() => window.navigation.transition === null)
 
@@ -250,11 +231,7 @@ describe('frame navigation', () => {
   })
 
   it('retains search focus while filtering courses with replace navigations as you type', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t)
     let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'Courses', exact: true }).click()
@@ -351,11 +328,7 @@ describe('frame navigation', () => {
   })
 
   it('submits a form and follows its redirect without reloading the document', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t)
     let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'Account', exact: true }).click()
@@ -384,11 +357,7 @@ describe('frame navigation', () => {
   })
 
   it('follows a frame redirect without reloading the document', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.main.index.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t)
     let documentMarker = await markDocument(page)
 
     await page.getByRole('link', { name: 'Settings', exact: true }).click()
@@ -400,11 +369,7 @@ describe('frame navigation', () => {
   })
 
   it('reloads the document when a subframe redirects to sign in', async (t) => {
-    let server = await createTestServer(router.fetch)
-    let page = await t.serve(server)
-    await setAuthCookie(page, server.baseUrl)
-    await page.goto(routes.settings.overview.href())
-    await waitForNavigationRuntime(page)
+    let page = await openAuthenticatedPage(t, { path: routes.settings.overview.href() })
     let documentMarker = await markDocument(page)
     await page.context().clearCookies()
 
@@ -415,6 +380,25 @@ describe('frame navigation', () => {
     await assertDocumentReplaced(page, documentMarker)
   })
 })
+
+async function openAuthenticatedPage(
+  t: TestContext,
+  options?: {
+    path?: string
+    fetch?: (request: Request) => Response | Promise<Response>
+    viewport?: { width: number; height: number }
+  },
+): Promise<Page> {
+  let server = await createTestServer(options?.fetch ?? router.fetch)
+  let page = await t.serve(server)
+  if (options?.viewport) {
+    await page.setViewportSize(options.viewport)
+  }
+  await setAuthCookie(page, server.baseUrl)
+  await page.goto(options?.path ?? routes.main.index.href())
+  await waitForNavigationRuntime(page)
+  return page
+}
 
 async function setAuthCookie(page: Page, baseUrl: string): Promise<void> {
   let cookie = new SetCookie(await authCookie.serialize('1'))

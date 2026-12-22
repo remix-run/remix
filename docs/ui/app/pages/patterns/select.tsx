@@ -21,7 +21,7 @@ const formExample = await loadExample('select/form')
 
 const anatomyCode = await highlightSource(`
   import * as select from '@remix-run/ui/select'
-  import * as popover from '@remix-run/ui/popover'
+
   import { css } from 'remix/component'
   import type { Handle } from 'remix/component'
 
@@ -32,6 +32,9 @@ const anatomyCode = await highlightSource(`
       aria-labelledby="select-label"
       mix={[
         select.trigger(),
+        select.onSelectChange((event) => {
+          saveSelection(event.value, event.label)
+        }),
         css({
           '&[aria-expanded="true"]': {},
           '&[aria-expanded="false"]': {},
@@ -42,38 +45,41 @@ const anatomyCode = await highlightSource(`
     >
       <SelectedLabel />
     </button>
-    <popover.Context>
-      <div
-        mix={[
-          select.popover(),
-          css({
-            '&:popover-open': {},
-          }),
-        ]}
-      >
-        <div aria-label="Options" mix={select.list()}>
-          <div
-            mix={[
-              select.option({
-                label: 'Option text',
-                value: 'option-value',
-              }),
-              css({
-                '&[data-highlighted="true"]': {},
-                '&[data-highlighted="false"]': {},
-                '&[aria-selected="true"]': {},
-                '&[aria-selected="false"]': {},
-                '&[aria-disabled="true"]': {},
-                '&[aria-disabled="false"]': {},
-                '&[data-select-flash]': {},
-              }),
-            ]}
-          >
-            Option text
+    <select.Portal>
+      <select.PopoverContext>
+        <div
+          mix={[
+            select.popover(),
+            css({
+              '&[data-open]': {},
+              '&[data-state="open"]': {},
+              '&[data-state="closed"]': {},
+            }),
+          ]}
+        >
+          <div aria-label="Options" mix={select.list()}>
+            <div
+              mix={[
+                select.option({
+                  label: 'Option text',
+                  value: 'option-value',
+                }),
+                css({
+                  '&[data-highlighted="true"]': {},
+                  '&[data-highlighted="false"]': {},
+                  '&[aria-selected="true"]': {},
+                  '&[aria-selected="false"]': {},
+                  '&[aria-disabled="true"]': {},
+                  '&[aria-disabled="false"]': {},
+                }),
+              ]}
+            >
+              Option text
+            </div>
           </div>
         </div>
-      </div>
-    </popover.Context>
+      </select.PopoverContext>
+    </select.Portal>
     <input mix={select.hiddenInput()} />
   </select.Context>
 
@@ -90,11 +96,17 @@ const initialCode = await highlightSource(`
 `)
 
 const eventsCode = await highlightSource(`
-  <div mix={select.onSelectChange((event) => {
-    saveSelection(event.value, event.label)
-  })}>
-    {/* Select */}
-  </div>
+  <button
+    type="button"
+    mix={[
+      select.trigger(),
+      select.onSelectChange((event) => {
+        saveSelection(event.value, event.label)
+      }),
+    ]}
+  >
+    <SelectedLabel />
+  </button>
 `)
 
 const accessibilityCode = await highlightSource(`
@@ -114,7 +126,6 @@ const typeDefinitions = {
   defaultLabel: string
   defaultValue?: string | null
   disabled?: boolean
-  labelSwapDelayMs?: number
   name?: string
 }`,
   ),
@@ -129,10 +140,12 @@ export default function SelectPage(handle: Handle<PageProps>) {
       </Section>
       <Section id="initial" title="Initial selection">
         <p>
-          <code>defaultValue</code> sets the initial selected option. <code>defaultLabel</code> sets
-          the initial trigger text independently. Read <code>displayedLabel</code> from{' '}
-          <code>Context</code> to follow committed labels. Select manages selection internally.
-          Later changes to <code>defaultValue</code> do not reset selection.
+          <code>defaultValue</code> sets the initial selected option. <code>defaultLabel</code> is
+          the initial trigger text, so when <code>defaultValue</code> is set, pass that option’s
+          label. The server cannot read option labels before they register, so the label is not
+          derived. Read <code>displayedLabel</code> from <code>Context</code> to follow the selected
+          label. Select manages selection internally. Later changes to <code>defaultValue</code> do
+          not reset selection.
         </p>
         <CodeBlock html={initialCode} />
       </Section>
@@ -168,24 +181,11 @@ export default function SelectPage(handle: Handle<PageProps>) {
       <Section id="events" title="Change events">
         <p>
           <code>onSelectChange()</code> listens on the trigger or an ancestor. It receives the
-          committed <code>value</code>, <code>label</code> and <code>optionId</code> after the popup
-          closes and its label settles. Closed-trigger typeahead dispatches after selection updates,
-          without the closing sequence. Selecting the same value again does not dispatch a change.
+          selected <code>value</code>, <code>label</code> and <code>optionId</code>. The trigger
+          label and hidden input are updated before the handler runs. Selecting the same value again
+          does not dispatch a change.
         </p>
         <CodeBlock html={eventsCode} />
-      </Section>
-      <Section id="feedback" title="Selection and close feedback">
-        <p>
-          <code>data-select-flash</code> marks a fixed 60 ms selection flash. Style it separately
-          from the surface’s closing transition.
-        </p>
-        <p>
-          The trigger keeps its previous label through the flash and close transition.{' '}
-          <code>labelSwapDelayMs</code> adds a delay after the surface’s close transition,
-          defaulting to 75 ms. Set it to zero to update the label as soon as that transition
-          finishes. The displayed label then changes and the change event fires. Selecting through
-          typeahead on a closed trigger skips this sequence.
-        </p>
       </Section>
       <Section id="disabled" title="Disabled state">
         <p>
@@ -205,17 +205,22 @@ export default function SelectPage(handle: Handle<PageProps>) {
           <li>Click, ArrowDown and ArrowUp open the popup.</li>
           <li>Enter and Space select the highlighted option.</li>
           <li>Escape and outside clicks close the popup and return focus to the trigger.</li>
+          <li>
+            Tab closes the popup and continues to the next control. Shift+Tab returns to the
+            trigger.
+          </li>
         </ul>
         <p>
-          List navigation follows <a href="/patterns/listbox/#accessibility">Listbox</a>, including
-          its current Tab interception.
+          Arrow-key navigation and typeahead follow{' '}
+          <a href="/patterns/listbox/#accessibility">Listbox</a>.
         </p>
       </Section>
       <Section id="api-reference" title="API reference">
         <h3 id="context-reference">Context</h3>
         <ApiTable id="context-options" label="Option" defaults>
           <ApiEntry name="defaultLabel" type="string" required>
-            Initial trigger text and fallback label.
+            Initial trigger text and fallback label. Pass the label of <code>defaultValue</code>{' '}
+            when it is set.
           </ApiEntry>
           <ApiEntry name="defaultValue" type="string | null" defaultValue="null">
             Initial selected value.
@@ -226,9 +231,6 @@ export default function SelectPage(handle: Handle<PageProps>) {
           <ApiEntry name="name" type="string">
             Form field name used by hiddenInput().
           </ApiEntry>
-          <ApiEntry name="labelSwapDelayMs" type="number" defaultValue="75">
-            Additional label delay in milliseconds.
-          </ApiEntry>
           <ApiEntry name="children" type="RemixNode">
             Trigger, popup and optional hidden input.
           </ApiEntry>
@@ -238,19 +240,16 @@ export default function SelectPage(handle: Handle<PageProps>) {
         </p>
         <ApiTable id="context-state" label="Provided member">
           <ApiEntry name="value" type="string | null">
-            Selected value. Updates at the start of selection feedback, before the displayed label
-            and change event.
+            Selected value. Updates with the displayed label when an option is selected.
           </ApiEntry>
           <ApiEntry name="displayedLabel" type="string">
-            Trigger text. Retains the previous label until the close transition and label delay
-            finish.
+            Trigger text. Updates when an option is selected.
           </ApiEntry>
           <ApiEntry name="isOpen" type="boolean">
             Whether the surface is logically open. False during its close transition.
           </ApiEntry>
           <ApiEntry name="isExpanded" type="boolean">
-            True while open or selection is settling, including the close transition and label
-            delay. Drives the trigger’s aria-expanded.
+            True while open or the selected popup is closing. Drives the trigger’s aria-expanded.
           </ApiEntry>
           <ApiEntry name="activeId" type="string | undefined">
             Highlighted option ID.
@@ -268,11 +267,12 @@ export default function SelectPage(handle: Handle<PageProps>) {
             Form field name.
           </ApiEntry>
           <ApiEntry name="open" type="() => void">
-            Opens from the selected value. Ignored when disabled, already open or selection is
-            settling.
+            Opens from the selected value. Ignored when disabled, already open or the selected popup
+            is closing.
           </ApiEntry>
           <ApiEntry name="close" type="() => void">
-            Closes an open surface without changing selection. Ignored while selection is settling.
+            Closes an open surface without changing selection. Ignored while the selected popup is
+            closing.
           </ApiEntry>
         </ApiTable>
         <h3 id="trigger-reference">trigger()</h3>
@@ -293,12 +293,41 @@ export default function SelectPage(handle: Handle<PageProps>) {
             Reflects Context disabled state or host disabled.
           </ApiEntry>
         </ApiTable>
+        <h3 id="portal-reference">Portal</h3>
+        <p>
+          Use <code>select.Portal</code> to render outside clipping ancestors. Keep{' '}
+          <code>select.PopoverContext</code> inside it. Omit the Portal for inline rendering.
+        </p>
+        <ApiTable id="portal-options" label="Prop" defaults>
+          <ApiEntry name="children" type="RemixNode">
+            The surface context and its content.
+          </ApiEntry>
+          <ApiEntry name="container" type="HTMLElement | null" defaultValue="document.body">
+            Destination in the same document. Changing it remounts the content and resets its local
+            state.
+          </ApiEntry>
+        </ApiTable>
+        <ApiTable id="portal-types">
+          <ApiEntry id="type-SelectPortalProps" name="SelectPortalProps" type="type">
+            Children and container props accepted by select.Portal.
+          </ApiEntry>
+        </ApiTable>
+        <h3 id="popover-context-reference">PopoverContext</h3>
+        <p>
+          Wrap the element with <code>select.popover()</code> in <code>select.PopoverContext</code>{' '}
+          within the same <code>select.Context</code>. Keep it inside{' '}
+          <a href="#portal-reference">select.Portal</a> when portaled.
+        </p>
+        <ApiTable id="popover-context-options" label="Option">
+          <ApiEntry name="children" type="RemixNode">
+            One popup surface and its content.
+          </ApiEntry>
+        </ApiTable>
         <h3 id="popover-reference">popover()</h3>
         <p>
-          Requires <code>popover.Context</code> from the Popover module. Positions the selected
-          option over the trigger using inset relative alignment. The surface’s minimum width
-          follows the trigger. Adds <code>popover=&quot;manual&quot;</code> through the Popover
-          surface mixin.
+          Use <code>select.PopoverContext</code> around the surface. Positions the selected option
+          over the trigger using inset relative alignment. The surface’s minimum width follows the
+          trigger. Uses the shared ordinary DOM popover behavior and stacking order.
         </p>
         <h3 id="list-reference">list()</h3>
         <ApiTable id="list-attributes" label="Attribute" typeLabel="Value">
@@ -336,9 +365,6 @@ export default function SelectPage(handle: Handle<PageProps>) {
           </ApiEntry>
           <ApiEntry name="data-highlighted" type="true | false">
             Highlighted state.
-          </ApiEntry>
-          <ApiEntry name="data-select-flash" type="true | absent">
-            Temporary selection feedback.
           </ApiEntry>
         </ApiTable>
         <h3 id="hidden-input-reference">hiddenInput()</h3>
@@ -379,6 +405,13 @@ export default function SelectPage(handle: Handle<PageProps>) {
         </p>
         <h3 id="types-reference">Exported types</h3>
         <ApiTable id="types-types">
+          <ApiEntry
+            id="type-SelectPopoverContextProps"
+            name="SelectPopoverContextProps"
+            type="interface"
+          >
+            Children accepted by PopoverContext.
+          </ApiEntry>
           <ApiEntry id="type-SelectContextProps" name="SelectContextProps" type="interface">
             <p>Initial selection, label, timing, disabled state and form name.</p>
             <CodeBlock html={typeDefinitions.SelectContextProps} />

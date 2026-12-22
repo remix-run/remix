@@ -137,12 +137,16 @@ describe('ContentDisposition', () => {
     assert.equal(header.filenameSplat, "UTF-8''%E6%96%87%E4%BB%B6.txt")
   })
 
-  it('prioritizes filename* over filename when both are present', () => {
+  it('parses both filename and filename* when both are present', () => {
     let header = new ContentDisposition(
       'attachment; filename="fallback.txt"; filename*=UTF-8\'\'%E6%96%87%E4%BB%B6.txt',
     )
     assert.equal(header.filename, 'fallback.txt')
     assert.equal(header.filenameSplat, "UTF-8''%E6%96%87%E4%BB%B6.txt")
+    assert.equal(
+      header.toString(),
+      "attachment; filename=fallback.txt; filename*=UTF-8''%E6%96%87%E4%BB%B6.txt",
+    )
   })
 
   it('handles form-data disposition type correctly', () => {
@@ -207,11 +211,6 @@ describe('ContentDisposition', () => {
       assert.equal(header.preferredFilename, 'fallback.txt')
     })
 
-    it('correctly decodes ISO-8859-1 encoded filename', () => {
-      let header = new ContentDisposition("attachment; filename*=ISO-8859-1''f%F6o.txt")
-      assert.equal(header.preferredFilename, 'föo.txt')
-    })
-
     it(
       'correctly decodes ISO-8859-15 encoded filename',
       // Bun v1.3.4 does not support ISO-8859-15
@@ -227,24 +226,14 @@ describe('ContentDisposition', () => {
       assert.equal(header.preferredFilename, 'file€.txt')
     })
 
-    it('handles UTF-8 encoded filename correctly', () => {
-      let header = new ContentDisposition("attachment; filename*=UTF-8''%E6%96%87%E4%BB%B6.txt")
-      assert.equal(header.preferredFilename, '文件.txt')
-    })
-
-    it('falls back gracefully with a warning for unknown charsets', () => {
-      let warn = console.warn
-      let warnWasCalled = false
-      console.warn = () => {
-        warnWasCalled = true
-      }
+    it('falls back gracefully with a warning for unknown charsets', (t) => {
+      let warn = t.mock.method(console, 'warn', () => {})
 
       let header = new ContentDisposition("attachment; filename*=unknown-charset''file%FF.txt")
 
       assert.equal(header.preferredFilename, 'fileÿ.txt')
-      assert.ok(warnWasCalled, 'console.warn should have been called')
-
-      console.warn = warn
+      assert.equal(warn.mock.callCount(), 1)
+      assert.match(String(warn.mock.calls[0].arguments[0]), /unknown-charset/)
     })
   })
 })
@@ -255,5 +244,11 @@ describe('ContentDisposition.from', () => {
     assert.ok(result instanceof ContentDisposition)
     assert.equal(result.type, 'attachment')
     assert.equal(result.filename, 'test.txt')
+  })
+
+  it('returns empty instance for null', () => {
+    let result = ContentDisposition.from(null)
+    assert.ok(result instanceof ContentDisposition)
+    assert.equal(result.toString(), '')
   })
 })

@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:prod": "NODE_ENV=production node build.js",
-    "build": "node build.js",
-    "dev": "node build.js --watch"
+    "build": "node build.mjs",
+    "build:profile": "PROFILE=1 node build.mjs",
+    "dev": "node build.mjs --watch"
   },
   "dependencies": {
     "esbuild": "^0.27.1",

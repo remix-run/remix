@@ -2,6 +2,23 @@
 
 This is the changelog for [`csrf-middleware`](https://github.com/remix-run/remix/tree/main/packages/csrf-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.4
+
+### Patch Changes
+
+- Fix `csrf()` origin validation so stateful `RegExp` matchers using the `g` or `y` flag consistently accept valid requests across repeated calls instead of failing due to `lastIndex` mutation. ([#12562](https://github.com/remix-run/remix/pull/12562))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+  - [`session@1.0.2`](https://github.com/remix-run/remix/releases/tag/session@1.0.2)
+
+## v1.0.3
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.0`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.0)
+
 ## v1.0.2
 
 ### Patch Changes

@@ -3,7 +3,7 @@ import * as path from 'node:path'
 import type { ScriptEntry } from 'remix/assets'
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
-import { PagefindElements, shouldLoadPagefind } from 'remix-docs-shared/search'
+import { shouldLoadPagefind } from 'remix-docs-shared/search'
 import { CodeBlockCopyButtons } from 'remix-docs-shared/ui/code-block-copy'
 import { DocsFooter } from 'remix-docs-shared/ui/docs-footer'
 import { createDocsNavigationLinks, DocsHeader } from 'remix-docs-shared/ui/docs-header'
@@ -58,6 +58,13 @@ export function ReferenceDocument(
       : getHomePage(registry)
     let shouldNofollow = page.docFile?.kind === 'package' || page.docFile?.kind === 'demo'
     let description = getPageDescription(page)
+    let markdownHref = page.docFile
+      ? routes.reference.markdown.href({ slug: page.docFile.urlPath })
+      : page.id === HOME_PAGE_ID
+        ? routes.homeMarkdown.href()
+        : page.id === API_PAGE_ID
+          ? routes.apiMarkdown.href()
+          : undefined
 
     return (
       <DocsDocument
@@ -65,17 +72,18 @@ export function ReferenceDocument(
         description={description}
         path={page.path}
         head={
-          page.docFile ? (
+          markdownHref ? (
             <link
               data-rmx-key="docs-markdown-alternate"
               rel="alternate"
               type="text/markdown"
-              href={routes.reference.markdown.href({ slug: page.docFile.urlPath })}
-              title={`Markdown docs for ${page.docFile.name ?? page.title}`}
+              href={markdownHref}
+              title={`Markdown docs for ${page.docFile?.name ?? page.title}`}
             />
           ) : null
         }
         nofollow={shouldNofollow}
+        searchSection={page.id === HOME_PAGE_ID ? 'Guides' : 'API Reference'}
         brandLabel="Remix Docs"
         compactSearch
         navigation={<DocsNavigation registry={registry} page={page} />}
@@ -104,6 +112,7 @@ export function DocsDocument(
     path: string
     head?: RemixNode
     nofollow?: boolean
+    searchSection: 'Guides' | 'API Reference'
     brandLabel: string
     compactSearch?: boolean
     navigation: RemixNode
@@ -137,7 +146,7 @@ export function DocsDocument(
           stylesheetPreloads={stylesheetPreloads}
           searchEnabled={searchEnabled}
         />
-        <body>
+        <body data-pagefind-filter={`section:${handle.props.searchSection}`}>
           <DocsShell
             header={
               <DocsHeader
@@ -157,10 +166,24 @@ export function DocsDocument(
             {handle.props.children}
           </DocsShell>
           {searchEnabled ? (
-            <PagefindElements
-              baseUrl={routes.home.href()}
-              bundlePath={routes.assets.href({ asset: 'pagefind/' })}
-            />
+            <>
+              <pagefind-config
+                base-url={routes.home.href()}
+                bundle-path={routes.assets.href({ asset: 'pagefind/' })}
+              ></pagefind-config>
+              <pagefind-modal data-rmx-key="pagefind-modal" data-rmx-preserve-dom reset-on-close>
+                <pagefind-modal-header>
+                  <pagefind-input></pagefind-input>
+                </pagefind-modal-header>
+                <pagefind-modal-body>
+                  <pagefind-summary></pagefind-summary>
+                  <div data-docs-search-results />
+                </pagefind-modal-body>
+                <pagefind-modal-footer>
+                  <pagefind-keyboard-hints></pagefind-keyboard-hints>
+                </pagefind-modal-footer>
+              </pagefind-modal>
+            </>
           ) : null}
         </body>
       </html>
@@ -207,6 +230,7 @@ function Head(
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light dark" />
         {handle.props.description ? (
           <meta
             data-rmx-key="docs-description"
@@ -569,7 +593,12 @@ function PageHeader(handle: Handle<{ page: PageDefinition; sourceUrl?: string }>
     if (!page.eyebrow && !showTitle && !page.description) return null
 
     return (
-      <header class="docs-page-header api-page-header">
+      <header
+        class="docs-page-header api-page-header"
+        data-pagefind-filter={
+          page.docFile?.kind === 'package' ? 'kind:Package Overview' : undefined
+        }
+      >
         {page.eyebrow || sourceUrl ? (
           <div class="api-page-meta">
             {page.eyebrow ? <p class="docs-page-eyebrow">{page.eyebrow}</p> : <span />}

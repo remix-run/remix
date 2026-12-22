@@ -8,20 +8,14 @@ import { routes } from './routes.ts'
 describe('scroll restoration', () => {
   it('restores traversal scroll when client entry reconciliation shrinks the document', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    await page.goto(routes.scrollRestoration.href())
-    await page.locator('html[data-frames-ready="true"]').waitFor()
-
-    let reproduction = page.locator('#store-scroll-reproduction')
-    let hydrationCheck = reproduction.getByRole('button', {
-      name: 'Hydration check: 0',
-      exact: true,
-    })
-    await hydrationCheck.waitFor()
-    await hydrationCheck.click()
-    await reproduction.getByRole('button', { name: 'Hydration check: 1', exact: true }).waitFor()
+    let reproduction = await openScrollRestoration(page)
 
     await page.locator('#scroll-restoration-list-end').scrollIntoViewIfNeeded()
     let scrollPosition = await page.evaluate(() => window.scrollY)
+    assert.ok(
+      scrollPosition > 1000,
+      `Expected the list page to scroll far down, got ${scrollPosition}`,
+    )
     await page.getByRole('link', { name: 'Open the shorter detail page' }).click()
     await page.getByRole('heading', { name: 'Short detail view' }).waitFor()
     await reproduction.getByRole('button', { name: 'Hydration check: 1', exact: true }).waitFor()
@@ -50,17 +44,7 @@ describe('scroll restoration', () => {
 
   it('restores destination scroll on forward traversal after a replace navigation with resetScroll=false', async (t) => {
     let page = await t.serve(await createTestServer(router.fetch))
-    await page.goto(routes.scrollRestoration.href())
-    await page.locator('html[data-frames-ready="true"]').waitFor()
-
-    let reproduction = page.locator('#store-scroll-reproduction')
-    let hydrationCheck = reproduction.getByRole('button', {
-      name: 'Hydration check: 0',
-      exact: true,
-    })
-    await hydrationCheck.waitFor()
-    await hydrationCheck.click()
-    await reproduction.getByRole('button', { name: 'Hydration check: 1', exact: true }).waitFor()
+    let reproduction = await openScrollRestoration(page)
 
     await page.locator('#scroll-restoration-list-end').scrollIntoViewIfNeeded()
     let listScrollPosition = await page.evaluate(() => window.scrollY)
@@ -117,6 +101,21 @@ describe('scroll restoration', () => {
 })
 
 type Page = Awaited<ReturnType<TestContext['serve']>>
+
+async function openScrollRestoration(page: Page) {
+  await page.goto(routes.scrollRestoration.href())
+  await page.locator('html[data-frames-ready="true"]').waitFor()
+
+  let reproduction = page.locator('#store-scroll-reproduction')
+  let hydrationCheck = reproduction.getByRole('button', {
+    name: 'Hydration check: 0',
+    exact: true,
+  })
+  await hydrationCheck.waitFor()
+  await hydrationCheck.click()
+  await reproduction.getByRole('button', { name: 'Hydration check: 1', exact: true }).waitFor()
+  return reproduction
+}
 
 async function readScrollAfterAnchoringRestored(page: Page): Promise<number> {
   // Traversals suppress scroll anchoring until after a paint. Wait for that suppression to be

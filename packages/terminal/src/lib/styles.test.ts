@@ -55,24 +55,26 @@ describe('createStyles', () => {
     ]
 
     assert.equal(styles.enabled, true)
-    assert.equal(styles.reset, ansi.reset)
+    assert.equal(styles.reset, '\x1b[0m')
 
     for (let { name, expected } of styleCases) {
       assert.equal(styles[name]('x'), expected)
     }
   })
 
-  it('formats values with multiple styles', () => {
+  it('formats values with multiple styles from outermost to innermost', () => {
     let styles = createStyles({ colors: true, env: {} })
 
     assert.equal(styles.format('warning'), 'warning')
     assert.equal(
-      styles.format('warning', 'dim', 'yellow'),
-      '\x1b[2m\x1b[33mwarning\x1b[39m\x1b[22m',
+      styles.format('warning', 'dim', 'underline', 'yellow'),
+      '\x1b[2m\x1b[4m\x1b[33mwarning\x1b[39m\x1b[24m\x1b[22m',
     )
   })
 
-  it('uses explicit color options before automatic detection', () => {
+  it('auto-detects color support and prioritizes explicit colors option', () => {
+    assert.equal(createStyles({ env: {}, stream: { isTTY: true } }).enabled, true)
+    assert.equal(createStyles({ env: {}, stream: { isTTY: false } }).enabled, false)
     assert.equal(
       createStyles({
         colors: true,
@@ -91,7 +93,7 @@ describe('createStyles', () => {
     )
   })
 
-  it('restores outer styles after nested styles close', () => {
+  it('restores outer styles after nested closes and resets', () => {
     let styles = createStyles({ colors: true, env: {} })
 
     assert.equal(
@@ -110,11 +112,6 @@ describe('createStyles', () => {
       styles.bgRed(`Error: ${styles.bgBlue('fatal')} retrying`),
       '\x1b[41mError: \x1b[44mfatal\x1b[49m\x1b[41m retrying\x1b[49m',
     )
-  })
-
-  it('restores outer styles after nested resets', () => {
-    let styles = createStyles({ colors: true, env: {} })
-
     assert.equal(
       styles.red(`Error: ${ansi.reset}retrying`),
       '\x1b[31mError: \x1b[0m\x1b[31mretrying\x1b[39m',

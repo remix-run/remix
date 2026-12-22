@@ -178,18 +178,18 @@ function RemovableLazyFrames(handle: Handle) {
 }
 
 function captureIntersectionObservers(t: TestContext): TestIntersectionObserver[] {
-  let originalIntersectionObserver = globalThis.IntersectionObserver
   let observers: TestIntersectionObserver[] = []
 
-  globalThis.IntersectionObserver = class extends TestIntersectionObserver {
-    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      super(callback, options)
-      observers.push(this)
-    }
-  }
-  t.after(() => {
-    globalThis.IntersectionObserver = originalIntersectionObserver
-  })
+  t.mock.property(
+    globalThis,
+    'IntersectionObserver',
+    class extends TestIntersectionObserver {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super(callback, options)
+        observers.push(this)
+      }
+    },
+  )
 
   return observers
 }

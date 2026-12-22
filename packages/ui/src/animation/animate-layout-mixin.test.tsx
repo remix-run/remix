@@ -1,5 +1,5 @@
 import assert, { expect } from '@remix-run/assert'
-import { afterEach, beforeEach, describe, it } from '@remix-run/test'
+import { afterEach, beforeEach, describe, it, mock } from '@remix-run/test'
 import { createRoot } from '@remix-run/component'
 import { animateLayout } from './animate-layout-mixin.ts'
 
@@ -15,9 +15,12 @@ interface MockAnimation {
   cancel: () => void
 }
 
-let originalAnimate: typeof Element.prototype.animate
-let originalRaf: typeof globalThis.requestAnimationFrame
+type Rect = { left: number; top: number; right: number; bottom: number }
+
+let animateSpy: ReturnType<typeof mock.method>
+let rafSpy: ReturnType<typeof mock.method>
 let mockAnimations: MockAnimation[] = []
+let roots: ReturnType<typeof createRoot>[] = []
 
 function createMockAnimation(
   keyframes: Keyframe[],
@@ -44,95 +47,100 @@ function createMockAnimation(
   }
 }
 
-function mockBoundingRect(
-  el: Element,
-  rect: { left: number; top: number; right: number; bottom: number },
-) {
-  el.getBoundingClientRect = () =>
-    ({
-      left: rect.left,
-      top: rect.top,
-      right: rect.right,
-      bottom: rect.bottom,
-      width: rect.right - rect.left,
-      height: rect.bottom - rect.top,
-      x: rect.left,
-      y: rect.top,
-      toJSON() {
-        return this
-      },
-    }) as DOMRect
+function toDomRect(rect: Rect) {
+  return {
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+    width: rect.right - rect.left,
+    height: rect.bottom - rect.top,
+    x: rect.left,
+    y: rect.top,
+    toJSON() {
+      return this
+    },
+  } as DOMRect
 }
 
-function mockBoundingRectSequence(
-  el: Element,
-  rects: Array<{ left: number; top: number; right: number; bottom: number }>,
-) {
+function mockBoundingRect(el: Element, rect: Rect) {
+  el.getBoundingClientRect = () => toDomRect(rect)
+}
+
+function mockBoundingRectSequence(el: Element, rects: Rect[]) {
   let index = 0
   el.getBoundingClientRect = () => {
     let next = rects[Math.min(index, rects.length - 1)]
     index++
-    return {
-      left: next.left,
-      top: next.top,
-      right: next.right,
-      bottom: next.bottom,
-      width: next.right - next.left,
-      height: next.bottom - next.top,
-      x: next.left,
-      y: next.top,
-      toJSON() {
-        return this
-      },
-    } as DOMRect
+    return toDomRect(next)
   }
+}
+
+function mountLayoutTarget(
+  options?: Parameters<typeof animateLayout>[0],
+  initialRect: Rect = { left: 0, top: 0, right: 100, bottom: 100 },
+) {
+  let container = document.createElement('div')
+  let root = createRoot(container)
+  roots.push(root)
+  let tick = 0
+
+  function render(nextOptions = options) {
+    root.render(<div data-tick={String(tick++)} mix={[animateLayout(nextOptions)]} />)
+    root.flush()
+  }
+
+  render()
+  let node = container.querySelector('div')
+  assert(node)
+
+  mockBoundingRect(node, initialRect)
+  render()
+  mockAnimations = []
+
+  return { root, node, render }
 }
 
 describe('animateLayout mixin', () => {
   beforeEach(() => {
     mockAnimations = []
-    originalAnimate = Element.prototype.animate
-    originalRaf = globalThis.requestAnimationFrame
-    globalThis.requestAnimationFrame = (callback: FrameRequestCallback) => {
+    rafSpy = mock.method(globalThis, 'requestAnimationFrame', (callback: FrameRequestCallback) => {
       queueMicrotask(() => callback(performance.now() + 1000))
       return 0
-    }
-    Element.prototype.animate = function (keyframes, options) {
-      let animation = createMockAnimation(
-        keyframes as Keyframe[],
-        options as KeyframeAnimationOptions,
-      ) as unknown as Animation
-      mockAnimations.push(animation as unknown as MockAnimation)
-      return animation
-    }
+    })
+    animateSpy = mock.method(
+      Element.prototype,
+      'animate',
+      (
+        keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+        options?: number | KeyframeAnimationOptions,
+      ) => {
+        let animation = createMockAnimation(
+          keyframes as Keyframe[],
+          options as KeyframeAnimationOptions,
+        ) as unknown as Animation
+        mockAnimations.push(animation as unknown as MockAnimation)
+        return animation
+      },
+    )
   })
 
   afterEach(() => {
-    Element.prototype.animate = originalAnimate
-    globalThis.requestAnimationFrame = originalRaf
+    for (let root of roots) root.dispose()
+    roots = []
+    animateSpy.mock.restore!()
+    rafSpy.mock.restore!()
     document.body.innerHTML = ''
   })
 
   it('animates when layout geometry changes', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget({ duration: 350, easing: 'linear' })
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 40, top: 10, right: 140, bottom: 110 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout({ duration: 350, easing: 'linear' })]} />)
-    root.flush()
+    render()
 
     expect(mockAnimations).toHaveLength(1)
     let animation = mockAnimations[0]
@@ -141,25 +149,13 @@ describe('animateLayout mixin', () => {
   })
 
   it('can animate translation without scale projection', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout({ size: false })]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout({ size: false })]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget({ size: false })
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 20, top: 30, right: 160, bottom: 170 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout({ size: false })]} />)
-    root.flush()
+    render()
 
     expect(mockAnimations).toHaveLength(1)
     let animation = mockAnimations[0]
@@ -168,73 +164,45 @@ describe('animateLayout mixin', () => {
   })
 
   it('does not invent translation for size-only changes when size projection is disabled', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout({ size: false })]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 40 })
-    root.render(<div data-tick="1" mix={[animateLayout({ size: false })]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget(
+      { size: false },
+      { left: 0, top: 0, right: 100, bottom: 40 },
+    )
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 40 },
       { left: 0, top: 0, right: 100, bottom: 120 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout({ size: false })]} />)
-    root.flush()
+    render()
 
     expect(mockAnimations).toHaveLength(0)
   })
 
   it('does not animate when geometry does not change', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout()]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 5, top: 5, right: 105, bottom: 105 })
-    root.render(<div data-tick="1" mix={[animateLayout()]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget(undefined, {
+      left: 5,
+      top: 5,
+      right: 105,
+      bottom: 105,
+    })
 
     mockBoundingRectSequence(node, [
       { left: 5, top: 5, right: 105, bottom: 105 },
       { left: 5, top: 5, right: 105, bottom: 105 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout()]} />)
-    root.flush()
+    render()
 
     expect(mockAnimations).toHaveLength(0)
   })
 
   it('starts interrupted layout animations from the current visual position', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout()]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout()]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget()
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 30, top: 0, right: 130, bottom: 100 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout()]} />)
-    root.flush()
+    render()
     let firstAnimation = mockAnimations[0]
     expect(firstAnimation.playState).toBe('running')
 
@@ -242,8 +210,7 @@ describe('animateLayout mixin', () => {
       { left: 45, top: 0, right: 145, bottom: 100 },
       { left: 60, top: 0, right: 160, bottom: 100 },
     ])
-    root.render(<div data-tick="3" mix={[animateLayout()]} />)
-    root.flush()
+    render()
 
     expect(firstAnimation.playState).toBe('idle')
     expect(mockAnimations).toHaveLength(2)
@@ -253,25 +220,13 @@ describe('animateLayout mixin', () => {
   })
 
   it('keeps active layout animations when the target geometry does not change', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout()]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout()]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget()
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 30, top: 0, right: 130, bottom: 100 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout()]} />)
-    root.flush()
+    render()
     let active = mockAnimations[0]
     expect(active.playState).toBe('running')
 
@@ -279,69 +234,42 @@ describe('animateLayout mixin', () => {
       { left: 45, top: 0, right: 145, bottom: 100 },
       { left: 30, top: 0, right: 130, bottom: 100 },
     ])
-    root.render(<div data-tick="3" mix={[animateLayout()]} />)
-    root.flush()
+    render()
 
     expect(active.playState).toBe('running')
     expect(mockAnimations).toHaveLength(1)
   })
 
   it('does not reuse completed animation geometry when beforeUpdate is skipped', async () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout()]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout()]} />)
-    root.flush()
-    mockAnimations = []
+    let { node, render } = mountLayoutTarget()
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 30, top: 0, right: 130, bottom: 100 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout()]} />)
-    root.flush()
+    render()
     let active = mockAnimations[0]
     active.cancel()
     await active.finished
     mockAnimations = []
 
     mockBoundingRect(node, { left: 30, top: 0, right: 130, bottom: 100 })
-    root.render(<div data-tick="3" mix={[animateLayout(false)]} />)
-    root.flush()
+    render(false)
 
     mockBoundingRect(node, { left: 80, top: 0, right: 180, bottom: 100 })
-    root.render(<div data-tick="4" mix={[animateLayout()]} />)
-    root.flush()
+    render()
 
     expect(mockAnimations).toHaveLength(0)
   })
 
   it('cancels active animation on remove', () => {
-    let container = document.createElement('div')
-    let root = createRoot(container)
-
-    root.render(<div data-tick="0" mix={[animateLayout()]} />)
-    root.flush()
-    let node = container.querySelector('div')
-    assert(node)
-
-    mockBoundingRect(node, { left: 0, top: 0, right: 100, bottom: 100 })
-    root.render(<div data-tick="1" mix={[animateLayout()]} />)
-    root.flush()
-    mockAnimations = []
+    let { root, node, render } = mountLayoutTarget()
 
     mockBoundingRectSequence(node, [
       { left: 0, top: 0, right: 100, bottom: 100 },
       { left: 30, top: 0, right: 130, bottom: 100 },
     ])
-    root.render(<div data-tick="2" mix={[animateLayout()]} />)
-    root.flush()
+    render()
     let active = mockAnimations[0]
     expect(active.playState).toBe('running')
 

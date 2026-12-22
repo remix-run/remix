@@ -1,5 +1,4 @@
-import * as http from 'node:http'
-import { createRequestListener } from 'remix/node-fetch-server'
+import { serve } from 'remix/node-fetch-server'
 
 import { createSocialAuthRouter } from './app/router.ts'
 import {
@@ -10,36 +9,46 @@ import {
 } from './app/utils/external-auth.ts'
 
 const router = createSocialAuthRouter()
+const port = process.env.PORT ? Number.parseInt(process.env.PORT, 10) : 44100
+const server = await serve({ port, fetch: router.fetch })
 
-const server = http.createServer(createRequestListener(router.fetch))
+const demoUrl = getDemoOrigin()
 
-const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 44100
+console.log(`social-auth demo is running on ${demoUrl}`)
+console.log('')
+console.log('Demo accounts:')
+console.log('  admin@example.com / password123')
+console.log('  user@example.com / password123')
+console.log('')
+console.log('Social auth providers:')
 
-server.listen(port, () => {
-  let demoUrl = getDemoOrigin()
-
-  console.log(`social-auth demo is running on ${demoUrl}`)
-  console.log('')
-  console.log('Demo accounts:')
-  console.log('  admin@example.com / password123')
-  console.log('  user@example.com / password123')
-  console.log('')
-  console.log('Social auth providers:')
-
-  for (let providerName of externalProviderNames) {
-    console.log(
-      `  ${formatProviderStatus(getExternalProviderLabel(providerName), getExternalProviderStatus(providerName))}`,
-    )
-  }
-})
+for (let providerName of externalProviderNames) {
+  console.log(
+    `  ${formatProviderStatus(getExternalProviderLabel(providerName), getExternalProviderStatus(providerName))}`,
+  )
+}
 
 let shuttingDown = false
 
 function shutdown() {
-  if (shuttingDown) return
+  if (shuttingDown) {
+    void server.stop(true)
+    return
+  }
+
   shuttingDown = true
-  server.close(() => process.exit(0))
-  server.closeAllConnections()
+
+  if (process.env.NODE_ENV === 'development') {
+    void server.stop(true)
+    return
+  }
+
+  let timeout = setTimeout(() => {
+    void server.stop(true)
+  }, 30_000)
+  timeout.unref()
+
+  void server.stop().finally(() => clearTimeout(timeout))
 }
 
 function formatProviderStatus(

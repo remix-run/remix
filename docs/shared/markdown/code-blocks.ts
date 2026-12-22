@@ -14,6 +14,11 @@ export const shikiThemes = {
   dark: 'github-dark',
 } as const
 
+export const shikiThemeOptions = {
+  themes: shikiThemes,
+  defaultColor: 'light-dark()',
+} as const
+
 export function rehypeHighlightCode(options: HighlightCodeOptions = {}) {
   return async function transform(tree: HastRoot): Promise<void> {
     let codeBlocks: {
@@ -96,7 +101,7 @@ export async function renderHighlightedCodeBlock(
   try {
     let highlighted = await codeToHast(codeBlock.source, {
       lang: info.language,
-      themes: shikiThemes,
+      ...shikiThemeOptions,
       includeExplanation: options.includeExplanation,
       transformers: [...(options.transformers ?? []), codeBlockTransformer(info.highlightedLines)],
     })

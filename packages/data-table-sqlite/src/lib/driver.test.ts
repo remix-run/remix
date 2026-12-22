@@ -5,21 +5,11 @@ import { dirname, join } from 'node:path'
 
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { column, Database, table, eq } from '@remix-run/data-table'
+import { column, Database, eq, table } from '@remix-run/data-table'
 
 import { createNativeSqliteDatabase } from '../../test/native-sqlite.ts'
 
-import { SqliteDatabaseDriver, type SqliteDatabaseClient } from './driver.ts'
-
-function createSqliteTestDatabase(
-  ...args: ConstructorParameters<typeof SqliteDatabaseDriver>
-): SqliteDatabaseDriver {
-  return new SqliteDatabaseDriver(...args)
-}
-
-function createDatabase(driver: SqliteDatabaseDriver): Database {
-  return new Database(driver)
-}
+import { SqliteDatabaseDriver, type SqliteDatabaseClient, type SqliteStatement } from './driver.ts'
 
 const accounts = table({
   name: 'accounts',
@@ -49,6 +39,31 @@ const accountProjects = table({
   primaryKey: ['account_id', 'project_id'],
 })
 
+function createFakeStatement(overrides: Partial<SqliteStatement> = {}): SqliteStatement {
+  return {
+    all() {
+      return []
+    },
+    get() {
+      return undefined
+    },
+    run() {
+      return { changes: 0, lastInsertRowid: 0 }
+    },
+    ...overrides,
+  }
+}
+
+function createFakeClient(overrides: Partial<SqliteDatabaseClient> = {}): SqliteDatabaseClient {
+  return {
+    prepare() {
+      throw new Error('not used')
+    },
+    exec() {},
+    ...overrides,
+  }
+}
+
 async function readPragma(
   driver: SqliteDatabaseDriver,
   pragma: string,
@@ -63,18 +78,22 @@ async function readPragma(
 
 describe('sqlite driver', () => {
   it('wipes and reopens config-backed databases', async () => {
-    let driver = createSqliteTestDatabase({ filename: ':memory:' })
+    let driver = new SqliteDatabaseDriver({ filename: ':memory:' })
 
-    await driver.executeScript('create table users (id integer primary key)')
-    assert.equal(await driver.hasTable({ name: 'users' }), true)
+    try {
+      await driver.executeScript('create table users (id integer primary key)')
+      assert.equal(await driver.hasTable({ name: 'users' }), true)
 
-    await driver.wipe()
+      await driver.wipe()
 
-    assert.equal(await driver.hasTable({ name: 'users' }), false)
+      assert.equal(await driver.hasTable({ name: 'users' }), false)
+    } finally {
+      driver.close()
+    }
   })
 
   it('re-enables configured foreign key enforcement after wiping', async () => {
-    let driver = createSqliteTestDatabase({ filename: ':memory:', foreignKeys: true })
+    let driver = new SqliteDatabaseDriver({ filename: ':memory:', foreignKeys: true })
 
     async function assertForeignKeysEnabled(): Promise<void> {
       await driver.executeScript(`
@@ -90,31 +109,42 @@ describe('sqlite driver', () => {
       )
     }
 
-    await assertForeignKeysEnabled()
-    await driver.wipe()
-    await assertForeignKeysEnabled()
+    try {
+      await assertForeignKeysEnabled()
+      await driver.wipe()
+      await assertForeignKeysEnabled()
+    } finally {
+      driver.close()
+    }
   })
 
-  it('keeps foreign key enforcement off unless configured', async () => {
-    let omitted = createSqliteTestDatabase({ filename: ':memory:' })
-    assert.deepEqual(await readPragma(omitted, 'foreign_keys'), { foreign_keys: 0 })
+  it('applies foreign key and busy timeout pragmas according to config', async () => {
+    let defaulted = new SqliteDatabaseDriver({ filename: ':memory:' })
+    let disabled = new SqliteDatabaseDriver({
+      filename: ':memory:',
+      foreignKeys: false,
+      busyTimeout: 0,
+    })
+    let configured = new SqliteDatabaseDriver({
+      filename: ':memory:',
+      foreignKeys: true,
+      busyTimeout: 250,
+    })
 
-    let disabled = createSqliteTestDatabase({ filename: ':memory:', foreignKeys: false })
-    assert.deepEqual(await readPragma(disabled, 'foreign_keys'), { foreign_keys: 0 })
+    try {
+      assert.deepEqual(await readPragma(defaulted, 'foreign_keys'), { foreign_keys: 0 })
+      assert.deepEqual(await readPragma(defaulted, 'busy_timeout'), { timeout: 5000 })
 
-    let enabled = createSqliteTestDatabase({ filename: ':memory:', foreignKeys: true })
-    assert.deepEqual(await readPragma(enabled, 'foreign_keys'), { foreign_keys: 1 })
-  })
+      assert.deepEqual(await readPragma(disabled, 'foreign_keys'), { foreign_keys: 0 })
+      assert.deepEqual(await readPragma(disabled, 'busy_timeout'), { timeout: 0 })
 
-  it('applies a default busy timeout and supports overrides, including zero', async () => {
-    let defaulted = createSqliteTestDatabase({ filename: ':memory:' })
-    assert.deepEqual(await readPragma(defaulted, 'busy_timeout'), { timeout: 5000 })
-
-    let overridden = createSqliteTestDatabase({ filename: ':memory:', busyTimeout: 250 })
-    assert.deepEqual(await readPragma(overridden, 'busy_timeout'), { timeout: 250 })
-
-    let disabled = createSqliteTestDatabase({ filename: ':memory:', busyTimeout: 0 })
-    assert.deepEqual(await readPragma(disabled, 'busy_timeout'), { timeout: 0 })
+      assert.deepEqual(await readPragma(configured, 'foreign_keys'), { foreign_keys: 1 })
+      assert.deepEqual(await readPragma(configured, 'busy_timeout'), { timeout: 250 })
+    } finally {
+      defaulted.close()
+      disabled.close()
+      configured.close()
+    }
   })
 
   it('wipes file-backed databases together with their sidecar files', async () => {
@@ -123,7 +153,7 @@ describe('sqlite driver', () => {
 
     try {
       let filename = join(dir, 'app.db')
-      driver = createSqliteTestDatabase({ filename })
+      driver = new SqliteDatabaseDriver({ filename })
 
       await driver.executeScript('pragma journal_mode = wal')
       await driver.executeScript('create table users (id integer primary key)')
@@ -160,7 +190,7 @@ describe('sqlite driver', () => {
       let filename = join(dir, 'nested', 'app.db')
       await mkdir(dirname(filename), { recursive: true })
 
-      driver = createSqliteTestDatabase({ filename })
+      driver = new SqliteDatabaseDriver({ filename })
       await driver.executeScript('create table users (id integer primary key)')
 
       // close the handle so Windows can remove the parent directory, then let
@@ -179,269 +209,265 @@ describe('sqlite driver', () => {
     }
   })
 
-  it('does not wipe a database while a transaction is open', async () => {
-    let driver = createSqliteTestDatabase({ filename: ':memory:' })
+  it('blocks wipe() and close() while a transaction is open and rejects operations after close()', async () => {
+    let driver = new SqliteDatabaseDriver({ filename: ':memory:' })
     let transaction = await driver.beginTransaction()
 
-    await assert.rejects(
-      () => driver.wipe(),
-      /SQLite database cannot wipe while transactions are open/,
-    )
+    await assert.rejects(() => driver.wipe(), {
+      message: 'SQLite database cannot wipe while transactions are open',
+    })
+    assert.throws(() => driver.close(), {
+      message: 'SQLite database cannot close while transactions are open',
+    })
 
     await driver.rollbackTransaction(transaction)
+    driver.close()
+    driver.close()
+
+    await assert.rejects(() => driver.executeScript('select 1'), {
+      message: 'SQLite database is closed',
+    })
+    await assert.rejects(() => driver.hasTable({ name: 'accounts' }), {
+      message: 'SQLite database is closed',
+    })
+    await assert.rejects(() => driver.hasColumn({ name: 'accounts' }, 'id'), {
+      message: 'SQLite database is closed',
+    })
+    await assert.rejects(() => driver.beginTransaction(), {
+      message: 'SQLite database is closed',
+    })
   })
 
-  it('preserves client-backed databases when wipe is unavailable', async () => {
+  it('preserves caller-owned clients on wipe() and close()', async () => {
     let closeCalls = 0
     let sqlite = {
+      ...createFakeClient({
+        close() {
+          closeCalls += 1
+        },
+      }),
       filename: 'client-owned.sqlite',
-      prepare() {
-        throw new Error('not used')
-      },
-      exec() {},
-      close() {
-        closeCalls += 1
-      },
     } satisfies SqliteDatabaseClient & { filename: string }
-    let driver = createSqliteTestDatabase(sqlite)
+    let driver = new SqliteDatabaseDriver(sqlite)
 
-    await assert.rejects(
-      () => driver.wipe(),
-      /SQLite database wipe\(\) requires config-based construction/,
-    )
-    assert.equal(closeCalls, 0)
-  })
-
-  it('leaves a supplied database client open when close() is called', async () => {
-    let closeCalls = 0
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      exec() {},
-      close() {
-        closeCalls += 1
-      },
-    } satisfies SqliteDatabaseClient
-    let driver = createSqliteTestDatabase(sqlite)
-
+    await assert.rejects(() => driver.wipe(), {
+      message: 'SQLite database wipe() requires config-based construction',
+    })
     driver.close()
     driver.close()
     assert.equal(closeCalls, 0)
-  })
-
-  it('does not close the database while a transaction is open', async () => {
-    let driver = createSqliteTestDatabase({ filename: ':memory:' })
-    let transaction = await driver.beginTransaction()
-
-    assert.throws(() => driver.close(), /cannot close while transactions are open/i)
-
-    await driver.rollbackTransaction(transaction)
-    driver.close()
   })
 
   it('rolls back and clears transaction state when commit fails', async () => {
     let execs: string[] = []
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      exec(sql: string) {
-        execs.push(sql)
-        if (sql === 'commit') throw new Error('commit failed')
-      },
-      close() {},
-    } satisfies SqliteDatabaseClient
-    let database = createSqliteTestDatabase(sqlite)
-    let token = await database.beginTransaction()
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        exec(sql) {
+          execs.push(sql)
+          if (sql === 'commit') throw new Error('commit failed')
+        },
+        close() {},
+      }),
+    )
+    let token = await driver.beginTransaction()
 
-    await assert.rejects(() => database.commitTransaction(token), /commit failed/)
+    await assert.rejects(() => driver.commitTransaction(token), { message: 'commit failed' })
     assert.deepEqual(execs, ['begin', 'commit', 'rollback'])
-    assert.doesNotThrow(() => database.close())
+    assert.doesNotThrow(() => driver.close())
   })
 
-  it('preserves commit and rollback failures and discards the uncertain connection', async () => {
+  it('preserves commit and rollback failures and discards the uncertain client connection', async () => {
     let commitError = new Error('commit failed')
     let rollbackError = new Error('rollback failed')
     let closeCalls = 0
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      exec(sql: string) {
-        if (sql === 'commit') throw commitError
-        if (sql === 'rollback') throw rollbackError
-      },
-      close() {
-        closeCalls += 1
-      },
-    } satisfies SqliteDatabaseClient
-    let database = createSqliteTestDatabase(sqlite)
-    let token = await database.beginTransaction()
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        exec(sql) {
+          if (sql === 'commit') throw commitError
+          if (sql === 'rollback') throw rollbackError
+        },
+        close() {
+          closeCalls += 1
+        },
+      }),
+    )
+    let token = await driver.beginTransaction()
 
     await assert.rejects(
-      () => database.commitTransaction(token),
+      () => driver.commitTransaction(token),
       (error: unknown) =>
         error instanceof AggregateError &&
+        error.message === 'SQLite commit and rollback both failed' &&
         error.cause === commitError &&
+        error.errors.length === 2 &&
         error.errors[0] === commitError &&
         error.errors[1] === rollbackError,
     )
     assert.equal(closeCalls, 0)
-    await assert.rejects(() => database.executeScript('select 1'), /database is closed/)
+    await assert.rejects(() => driver.executeScript('select 1'), {
+      message: 'SQLite database is closed',
+    })
   })
 
-  it('discards the uncertain connection when rollback fails', async () => {
+  it('discards an uncertain client connection when rollback fails', async () => {
     let closeCalls = 0
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      exec(sql: string) {
-        if (sql === 'rollback') throw new Error('rollback failed')
-      },
-      close() {
-        closeCalls += 1
-      },
-    } satisfies SqliteDatabaseClient
-    let database = createSqliteTestDatabase(sqlite)
-    let token = await database.beginTransaction()
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        exec(sql) {
+          if (sql === 'rollback') throw new Error('rollback failed')
+        },
+        close() {
+          closeCalls += 1
+        },
+      }),
+    )
+    let token = await driver.beginTransaction()
 
-    await assert.rejects(() => database.rollbackTransaction(token), /rollback failed/)
+    await assert.rejects(() => driver.rollbackTransaction(token), { message: 'rollback failed' })
     assert.equal(closeCalls, 0)
-    await assert.rejects(() => database.executeScript('select 1'), /database is closed/)
-    assert.doesNotThrow(() => database.close())
+    await assert.rejects(() => driver.executeScript('select 1'), {
+      message: 'SQLite database is closed',
+    })
+    assert.doesNotThrow(() => driver.close())
   })
 
-  it('short-circuits insertMany([]) and returns empty rows for returning queries', async () => {
-    let prepareCalls = 0
-    let sqlite = {
-      prepare() {
-        prepareCalls += 1
-        return {
-          reader: false,
-          run() {
-            return { changes: 0, lastInsertRowid: 0 }
-          },
-          all() {
-            return []
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
+  it('replaces a config-backed connection when rollback fails', async () => {
+    let driver = new SqliteDatabaseDriver({ filename: ':memory:' })
+
+    try {
+      await driver.executeScript('create table items (id integer primary key)')
+      let token = await driver.beginTransaction()
+      await driver.executeScript('rollback')
+
+      await assert.rejects(
+        () => driver.rollbackTransaction(token),
+        /cannot rollback - no transaction is active/,
+      )
+      // Connection was closed and reopened cleanly, so the driver is usable on a fresh database
+      assert.equal(await driver.hasTable({ name: 'items' }), false)
+    } finally {
+      driver.close()
     }
+  })
 
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let result = await driver.execute({
-      operation: {
-        kind: 'insertMany',
-        table: accounts,
-        values: [],
-        returning: ['id'],
+  it('short-circuits insertMany([]) with and without returning', async () => {
+    let prepareCalls = 0
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare() {
+          prepareCalls += 1
+          return createFakeStatement()
+        },
+      }),
+    )
+
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insertMany',
+          table: accounts,
+          values: [],
+          returning: ['id'],
+        },
+        transaction: undefined,
+      }),
+      {
+        affectedRows: 0,
+        insertId: undefined,
+        rows: [],
       },
-      transaction: undefined,
-    })
+    )
 
-    assert.deepEqual(result, {
-      affectedRows: 0,
-      insertId: undefined,
-      rows: [],
-    })
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insertMany',
+          table: accounts,
+          values: [],
+        },
+        transaction: undefined,
+      }),
+      {
+        affectedRows: 0,
+        insertId: undefined,
+        rows: undefined,
+      },
+    )
+
     assert.equal(prepareCalls, 0)
   })
 
-  it('checks table and column existence through driver introspection hooks', async () => {
+  it('checks table and column existence with and without schema', async () => {
     let preparedStatements: string[] = []
+    let getArgs: unknown[][] = []
+    let getResults: unknown[] = [{ exists: 1 }, undefined, null]
 
-    let sqlite = {
-      prepare(statement: string) {
-        preparedStatements.push(statement)
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare(statement) {
+          preparedStatements.push(statement)
 
-        if (statement.includes('sqlite_master')) {
-          return {
-            get() {
-              return { exists: 1 }
-            },
-            all() {
-              return []
-            },
-            run() {
-              return { changes: 0, lastInsertRowid: 0 }
-            },
+          if (statement.includes('sqlite_master')) {
+            return createFakeStatement({
+              get(...values) {
+                getArgs.push(values)
+                return getResults.shift()
+              },
+            })
           }
-        }
 
-        return {
-          get() {
-            return undefined
-          },
-          all() {
-            return [{ name: 'id' }, { name: 'email' }]
-          },
-          run() {
-            return { changes: 0, lastInsertRowid: 0 }
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
-    }
-
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let hasTable = await driver.hasTable({ name: 'users' })
-    let hasColumn = await driver.hasColumn({ schema: 'app', name: 'users' }, 'email')
-
-    assert.equal(hasTable, true)
-    assert.equal(hasColumn, true)
-    assert.equal(
-      preparedStatements[0],
-      'select 1 from sqlite_master where type = ? and name = ? limit 1',
+          return createFakeStatement({
+            all() {
+              return [{ name: 'id' }, { name: 'email' }]
+            },
+          })
+        },
+      }),
     )
-    assert.equal(preparedStatements[1], 'pragma "app".table_info("users")')
+
+    assert.equal(await driver.hasTable({ name: 'users' }), true)
+    assert.equal(await driver.hasTable({ schema: 'app', name: 'missing' }), false)
+    assert.equal(await driver.hasTable({ name: 'bun_missing' }), false)
+    assert.equal(await driver.hasColumn({ schema: 'app', name: 'users' }, 'email'), true)
+    assert.equal(await driver.hasColumn({ name: 'users' }, 'missing'), false)
+
+    assert.deepEqual(preparedStatements, [
+      'select 1 from sqlite_master where type = ? and name = ? limit 1',
+      'select 1 from "app".sqlite_master where type = ? and name = ? limit 1',
+      'select 1 from sqlite_master where type = ? and name = ? limit 1',
+      'pragma "app".table_info("users")',
+      'pragma table_info("users")',
+    ])
+    assert.deepEqual(getArgs, [
+      ['table', 'users'],
+      ['table', 'missing'],
+      ['table', 'bun_missing'],
+    ])
   })
 
-  it('enables read uncommitted pragma for read-uncommitted transactions', async () => {
+  it('supports transaction isolation pragma, rollback, and escaped savepoint names', async () => {
     let execs: string[] = []
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        exec(statement) {
+          execs.push(statement)
+        },
+      }),
+    )
 
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      exec(statement: string) {
-        execs.push(statement)
-      },
-    }
+    let token1 = await driver.beginTransaction({ isolationLevel: 'read uncommitted' })
+    await driver.commitTransaction(token1)
 
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let token = await driver.beginTransaction({ isolationLevel: 'read uncommitted' })
-    await driver.commitTransaction(token)
-
-    assert.deepEqual(execs, ['pragma read_uncommitted = true', 'begin', 'commit'])
-  })
-
-  it('supports rollback and savepoint lifecycle with escaped names', async () => {
-    let execs: string[] = []
-
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      pragma() {},
-      exec(statement: string) {
-        execs.push(statement)
-      },
-    }
-
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let token = await driver.beginTransaction()
-
-    await driver.createSavepoint(token, 'sp"name')
-    await driver.rollbackToSavepoint(token, 'sp"name')
-    await driver.releaseSavepoint(token, 'sp"name')
-    await driver.rollbackTransaction(token)
+    let token2 = await driver.beginTransaction()
+    await driver.createSavepoint(token2, 'sp"name')
+    await driver.rollbackToSavepoint(token2, 'sp"name')
+    await driver.releaseSavepoint(token2, 'sp"name')
+    await driver.rollbackTransaction(token2)
 
     assert.deepEqual(execs, [
+      'pragma read_uncommitted = true',
+      'begin',
+      'commit',
       'begin',
       'savepoint "sp""name"',
       'rollback to savepoint "sp""name"',
@@ -450,109 +476,77 @@ describe('sqlite driver', () => {
     ])
   })
 
-  it('throws for unknown transaction tokens', async () => {
-    let sqlite = {
-      prepare() {
-        throw new Error('not used')
-      },
-      pragma() {},
-      exec() {},
-    }
+  it('throws for unknown transaction tokens across all transaction-scoped methods', async () => {
+    let driver = new SqliteDatabaseDriver(createFakeClient())
+    let missing = { id: 'tx_missing' }
+    let expected = { message: 'Unknown transaction token: tx_missing' }
 
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-
-    await assert.rejects(
-      () => driver.commitTransaction({ id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.rollbackTransaction({ id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.createSavepoint({ id: 'tx_missing' }, 'sp'),
-      /Unknown transaction token: tx_missing/,
-    )
+    await assert.rejects(() => driver.commitTransaction(missing), expected)
+    await assert.rejects(() => driver.rollbackTransaction(missing), expected)
+    await assert.rejects(() => driver.createSavepoint(missing, 'sp'), expected)
+    await assert.rejects(() => driver.rollbackToSavepoint(missing, 'sp'), expected)
+    await assert.rejects(() => driver.releaseSavepoint(missing, 'sp'), expected)
+    await assert.rejects(() => driver.executeScript('select 1', missing), expected)
+    await assert.rejects(() => driver.hasTable({ name: 'users' }, missing), expected)
+    await assert.rejects(() => driver.hasColumn({ name: 'users' }, 'email', missing), expected)
     await assert.rejects(
       () =>
         driver.execute({
           operation: {
             kind: 'insert',
             table: accounts,
-            values: {
-              id: 1,
-              email: 'a@example.com',
-              status: 'active',
-            },
+            values: { id: 1, email: 'a@example.com', status: 'active' },
           },
-          transaction: { id: 'tx_missing' },
+          transaction: missing,
         }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.hasTable({ name: 'users' }, { id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.hasColumn({ name: 'users' }, 'email', { id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
+      expected,
     )
   })
 
-  it('normalizes non-object rows and count values in reader mode', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: true,
-          all() {
-            return [1, null, { count: '2' }, { count: 'oops' }, { count: 5n }]
-          },
-          run() {
-            throw new Error('not used')
-          },
-        }
+  it('routes statements to all() or run() based on operation kind and statement metadata', async () => {
+    let calls: string[] = []
+    let track = (label: string, extra: Partial<SqliteStatement> = {}): SqliteStatement =>
+      createFakeStatement({
+        all() {
+          calls.push(label + ':all')
+          return [{ ok: 1 }]
+        },
+        run() {
+          calls.push(label + ':run')
+          return { changes: 2, lastInsertRowid: 0 }
+        },
+        ...extra,
+      })
+
+    let throwingColumnNames: SqliteStatement = {
+      ...track('columnNames-throws'),
+      get columnNames(): string[] {
+        throw new Error('not a reader')
       },
-      exec() {},
-      pragma() {},
     }
 
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let result = await driver.execute({
-      operation: {
-        kind: 'count',
-        table: accounts,
-        joins: [],
-        where: [],
-        groupBy: [],
-        having: [],
-      },
-      transaction: undefined,
-    })
+    let statements: SqliteStatement[] = [
+      track('select', { reader: false }), // select always reads even when reader is false
+      track('reader-true', { reader: true }),
+      track('reader-false', { reader: false }),
+      track('columns-nonempty', { columns: () => [{ name: 'ok' }] }),
+      track('columns-empty', { columns: () => [] }),
+      track('columnNames-nonempty', { columnNames: ['ok'] }),
+      track('columnNames-empty', { columnNames: [] }),
+      throwingColumnNames,
+    ]
 
-    assert.deepEqual(result.rows, [{}, {}, { count: 2 }, { count: 'oops' }, { count: 5 }])
-    assert.equal(result.affectedRows, undefined)
-    assert.equal(result.insertId, undefined)
-  })
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare() {
+          let next = statements.shift()
+          assert.ok(next)
+          return next
+        },
+      }),
+    )
 
-  it('returns undefined metadata for run-mode select statements', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: false,
-          all() {
-            return []
-          },
-          run() {
-            return { changes: 3, lastInsertRowid: 7 }
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
-    }
-
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let result = await driver.execute({
+    let selectResult = await driver.execute({
       operation: {
         kind: 'select',
         table: accounts,
@@ -568,164 +562,182 @@ describe('sqlite driver', () => {
       },
       transaction: undefined,
     })
+    assert.deepEqual(selectResult, {
+      rows: [{ ok: 1 }],
+      affectedRows: undefined,
+      insertId: undefined,
+    })
 
-    assert.equal(result.affectedRows, undefined)
-    assert.equal(result.insertId, undefined)
+    let raw = { kind: 'raw' as const, sql: { text: 'select 1', values: [] } }
+    let runRaw = () => driver.execute({ operation: raw, transaction: undefined })
+    assert.deepEqual((await runRaw()).rows, [{ ok: 1 }])
+    assert.equal((await runRaw()).affectedRows, 2)
+    assert.deepEqual((await runRaw()).rows, [{ ok: 1 }])
+    assert.equal((await runRaw()).affectedRows, 2)
+    assert.deepEqual((await runRaw()).rows, [{ ok: 1 }])
+    assert.equal((await runRaw()).affectedRows, 2)
+    assert.equal((await runRaw()).affectedRows, 2)
+
+    assert.deepEqual(calls, [
+      'select:all',
+      'reader-true:all',
+      'reader-false:run',
+      'columns-nonempty:all',
+      'columns-empty:run',
+      'columnNames-nonempty:all',
+      'columnNames-empty:run',
+      'columnNames-throws:run',
+    ])
   })
 
-  it('does not expose insertId for composite primary keys in run mode', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: false,
-          all() {
-            return []
-          },
-          run() {
-            return { changes: 1, lastInsertRowid: 42 }
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
-    }
+  it('normalizes non-object rows, count values, and bigint booleans', async () => {
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare() {
+          return createFakeStatement({
+            reader: true,
+            all() {
+              return [1, null, { count: '2' }, { count: 'oops' }, { count: 5n }]
+            },
+          })
+        },
+      }),
+    )
 
-    let driver = new SqliteDatabaseDriver(sqlite as never)
     let result = await driver.execute({
       operation: {
-        kind: 'insert',
-        table: accountProjects,
-        values: {
-          account_id: 1,
-          project_id: 2,
-          email: 'team@example.com',
-        },
+        kind: 'count',
+        table: accounts,
+        joins: [],
+        where: [],
+        groupBy: [],
+        having: [],
       },
       transaction: undefined,
     })
 
-    assert.equal(result.affectedRows, 1)
-    assert.equal(result.insertId, undefined)
-  })
-
-  it('does not expose insertId for composite primary keys in reader mode', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: true,
-          all() {
-            return [{ account_id: 1, project_id: 2 }]
-          },
-          run() {
-            return { changes: 1, lastInsertRowid: 42 }
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
-    }
-
-    let driver = new SqliteDatabaseDriver(sqlite as never)
-    let result = await driver.execute({
-      operation: {
-        kind: 'insert',
-        table: accountProjects,
-        values: {
-          account_id: 1,
-          project_id: 2,
-          email: 'team@example.com',
-        },
-        returning: ['account_id', 'project_id'],
-      },
-      transaction: undefined,
+    assert.deepEqual(result, {
+      rows: [{}, {}, { count: 2 }, { count: 'oops' }, { count: 5 }],
+      affectedRows: undefined,
+      insertId: undefined,
     })
 
-    assert.equal(result.affectedRows, 1)
-    assert.equal(result.insertId, undefined)
+    let boolColumn = column.boolean().build()
+    let timestampColumn = column.timestamp().build()
+    assert.equal(driver.decodeValue(0n, boolColumn), false)
+    assert.equal(driver.decodeValue(1n, boolColumn), true)
+    assert.equal(driver.decodeValue('not-a-timestamp', timestampColumn), 'not-a-timestamp')
   })
 
-  it('does not expose insertId for non-insert writes', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: false,
-          all() {
-            return []
-          },
-          run() {
-            return { changes: 1, lastInsertRowid: 99 }
-          },
-        }
-      },
-      exec() {},
-      pragma() {},
-    }
+  it('normalizes affectedRows and insertId for single-PK, composite-PK, non-insert, and bigint results', async () => {
+    let nextRows: unknown[] = []
+    let nextRun = { changes: 1 as number | bigint, lastInsertRowid: 42 as unknown }
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare() {
+          return createFakeStatement({
+            all() {
+              return nextRows
+            },
+            run() {
+              return nextRun
+            },
+          })
+        },
+      }),
+    )
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite as never))
-    let result = await db.updateMany(accounts, { status: 'inactive' }, { where: { id: 1 } })
+    // Single-PK insert in run mode preserves lastInsertRowid and normalizes bigint changes
+    nextRun = { changes: 1n, lastInsertRowid: 42 }
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insert',
+          table: accounts,
+          values: { id: 42, email: 'a@example.com', status: 'active' },
+        },
+        transaction: undefined,
+      }),
+      { affectedRows: 1, insertId: 42 },
+    )
 
-    assert.equal(result.affectedRows, 1)
-    assert.equal(result.insertId, undefined)
-  })
+    // Single-PK insertMany with returning uses last returned row's PK
+    nextRows = [{ id: 10 }, { id: 11 }]
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insertMany',
+          table: accounts,
+          values: [
+            { id: 10, email: 'a@example.com', status: 'active' },
+            { id: 11, email: 'b@example.com', status: 'active' },
+          ],
+          returning: ['id'],
+        },
+        transaction: undefined,
+      }),
+      { rows: [{ id: 10 }, { id: 11 }], affectedRows: 2, insertId: 11 },
+    )
 
-  it('normalizes bigint changes from native sqlite clients', async () => {
-    let sqlite = {
-      prepare() {
-        return {
-          reader: false,
-          all() {
-            return []
-          },
-          get() {
-            return undefined
-          },
-          run() {
-            return { changes: 2n, lastInsertRowid: 99n }
-          },
-        }
-      },
-      exec() {},
-    } satisfies SqliteDatabaseClient
+    // Composite-PK insert omits insertId in both run mode and reader mode
+    nextRun = { changes: 1, lastInsertRowid: 42 }
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insert',
+          table: accountProjects,
+          values: { account_id: 1, project_id: 2, email: 'team@example.com' },
+        },
+        transaction: undefined,
+      }),
+      { affectedRows: 1, insertId: undefined },
+    )
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
-    let result = await db.updateMany(accounts, { status: 'inactive' }, { where: { id: 1 } })
+    nextRows = [{ account_id: 1, project_id: 2 }]
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insert',
+          table: accountProjects,
+          values: { account_id: 1, project_id: 2, email: 'team@example.com' },
+          returning: ['account_id', 'project_id'],
+        },
+        transaction: undefined,
+      }),
+      { rows: [{ account_id: 1, project_id: 2 }], affectedRows: 1, insertId: undefined },
+    )
 
-    assert.equal(result.affectedRows, 2)
-    assert.equal(result.insertId, undefined)
+    // Non-insert writes omit insertId and normalize bigint changes
+    nextRun = { changes: 2n, lastInsertRowid: 99n }
+    let db = new Database(driver)
+    let updateResult = await db.updateMany(accounts, { status: 'inactive' }, { where: { id: 1 } })
+    assert.deepEqual(updateResult, { affectedRows: 2, insertId: undefined })
   })
 
   it('normalizes undefined statement values to null for native sqlite clients', async () => {
     let boundValues: unknown[][] = []
-    let sqlite = {
-      prepare() {
-        return {
-          reader: false,
-          all(...values: unknown[]) {
-            boundValues.push(values)
-            return [{ id: 1, email: null, status: 'active' }]
-          },
-          get() {
-            return undefined
-          },
-          run(...values: unknown[]) {
-            boundValues.push(values)
-            return { changes: 1, lastInsertRowid: 1 }
-          },
-        }
-      },
-      exec() {},
-    } satisfies SqliteDatabaseClient
-
-    let driver = new SqliteDatabaseDriver(sqlite)
+    let driver = new SqliteDatabaseDriver(
+      createFakeClient({
+        prepare() {
+          return createFakeStatement({
+            all(...values) {
+              boundValues.push(values)
+              return [{ id: 1, email: null, status: 'active' }]
+            },
+            run(...values) {
+              boundValues.push(values)
+              return { changes: 1, lastInsertRowid: 1 }
+            },
+          })
+        },
+      }),
+    )
 
     await driver.execute({
       operation: {
         kind: 'insert',
         table: accounts,
-        values: {
-          email: undefined,
-          status: 'active',
-        },
+        values: { email: undefined, status: 'active' },
         returning: ['id', 'email', 'status'],
       },
       transaction: undefined,
@@ -734,10 +746,7 @@ describe('sqlite driver', () => {
       operation: {
         kind: 'insert',
         table: accounts,
-        values: {
-          email: undefined,
-          status: 'active',
-        },
+        values: { email: undefined, status: 'active' },
       },
       transaction: undefined,
     })
@@ -748,153 +757,123 @@ describe('sqlite driver', () => {
     ])
   })
 
-  it('supports typed writes, reads, and nested transactions', async () => {
+  async function withNativeAccountsDb(
+    run: (db: Database, driver: SqliteDatabaseDriver) => Promise<void>,
+  ): Promise<void> {
     let sqlite = createNativeSqliteDatabase()
-    sqlite.exec(
-      'create table accounts (id integer primary key, email text not null, status text not null)',
-    )
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
+    try {
+      sqlite.exec(
+        'create table accounts (id integer primary key, email text not null, status text not null)',
+      )
+      let driver = new SqliteDatabaseDriver(sqlite)
+      await run(new Database(driver), driver)
+    } finally {
+      sqlite.close()
+    }
+  }
 
-    await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
+  it('supports typed writes, reads, and nested transactions', async () => {
+    await withNativeAccountsDb(async (db) => {
+      await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
 
-    await db.transaction(async (outerTransaction) => {
-      await outerTransaction
-        .query(accounts)
-        .insert({ id: 2, email: 'b@example.com', status: 'active' })
+      await db.transaction(async (outerTransaction) => {
+        await outerTransaction
+          .query(accounts)
+          .insert({ id: 2, email: 'b@example.com', status: 'active' })
 
-      await outerTransaction
-        .transaction(async (innerTransactionDatabase) => {
-          await innerTransactionDatabase
-            .query(accounts)
-            .insert({ id: 3, email: 'c@example.com', status: 'active' })
+        await outerTransaction
+          .transaction(async (innerTransactionDatabase) => {
+            await innerTransactionDatabase
+              .query(accounts)
+              .insert({ id: 3, email: 'c@example.com', status: 'active' })
 
-          throw new Error('rollback inner')
-        })
-        .catch(() => undefined)
+            throw new Error('rollback inner')
+          })
+          .catch(() => undefined)
+      })
+
+      let rows = await db.query(accounts).orderBy('id', 'asc').all()
+      assert.equal(await db.query(accounts).count(), 2)
+      assert.deepEqual(rows, [
+        { id: 1, email: 'a@example.com', status: 'active' },
+        { id: 2, email: 'b@example.com', status: 'active' },
+      ])
     })
-
-    let rows = await db.query(accounts).orderBy('id', 'asc').all()
-    let count = await db.query(accounts).count()
-
-    assert.equal(count, 2)
-    assert.deepEqual(
-      rows.map((row) => row.id),
-      [1, 2],
-    )
-
-    sqlite.close()
   })
 
   it('supports upsert and returning', async () => {
-    let sqlite = createNativeSqliteDatabase()
-    sqlite.exec(
-      'create table accounts (id integer primary key, email text not null, status text not null)',
-    )
+    await withNativeAccountsDb(async (db) => {
+      await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
+      let result = await db
+        .query(accounts)
+        .upsert(
+          { id: 1, email: 'a@example.com', status: 'inactive' },
+          { conflictTarget: ['id'], returning: ['id', 'status'] },
+        )
 
-    await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
-
-    let result = await db
-      .query(accounts)
-      .upsert(
-        { id: 1, email: 'a@example.com', status: 'inactive' },
-        { conflictTarget: ['id'], returning: ['id', 'status'] },
-      )
-
-    assert.ok('row' in result)
-    if ('row' in result) {
-      assert.equal(result.row?.status, 'inactive')
-    }
-
-    sqlite.close()
+      assert.deepEqual(result, {
+        affectedRows: 1,
+        insertId: 1,
+        row: { id: 1, status: 'inactive' },
+      })
+    })
   })
 
   it('accepts transaction options as best-effort hints', async () => {
-    let sqlite = createNativeSqliteDatabase()
-    sqlite.exec(
-      'create table accounts (id integer primary key, email text not null, status text not null)',
-    )
+    await withNativeAccountsDb(async (db) => {
+      await db.transaction(
+        async (transactionDatabase) => {
+          await transactionDatabase
+            .query(accounts)
+            .insert({ id: 1, email: 'a@example.com', status: 'active' })
+        },
+        { isolationLevel: 'serializable', readOnly: true },
+      )
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
-
-    await db.transaction(
-      async (transactionDatabase) => {
-        await transactionDatabase
-          .query(accounts)
-          .insert({ id: 1, email: 'a@example.com', status: 'active' })
-      },
-      {
-        isolationLevel: 'serializable',
-        readOnly: true,
-      },
-    )
-
-    let rows = await db.query(accounts).all()
-
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].id, 1)
-    sqlite.close()
+      assert.deepEqual(await db.query(accounts).all(), [
+        { id: 1, email: 'a@example.com', status: 'active' },
+      ])
+    })
   })
 
-  it('binds dotted strings in explicit column-to-column queries', async () => {
-    let sqlite = createNativeSqliteDatabase()
-    sqlite.exec(
-      'create table accounts (id integer primary key, email text not null, status text not null)',
-    )
-    sqlite.exec(
-      'create table projects (id integer primary key, account_id integer not null, name text not null)',
-    )
+  it('binds dotted strings as values and treats dotted select aliases as single identifiers', async () => {
+    await withNativeAccountsDb(async (db, driver) => {
+      await driver.executeScript(
+        'create table projects (id integer primary key, account_id integer not null, name text not null)',
+      )
 
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
+      await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
+      await db.query(projects).insert({ id: 10, account_id: 1, name: 'Alpha' })
+      await db.query(projects).insert({ id: 11, account_id: 99, name: 'Beta' })
 
-    await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
-    await db.query(projects).insert({ id: 10, account_id: 1, name: 'Alpha' })
-    await db.query(projects).insert({ id: 11, account_id: 99, name: 'Beta' })
+      let count = await db
+        .query(accounts)
+        .join(projects, eq(accounts.id, projects.account_id))
+        .where(eq(accounts.email, 'accounts.email'))
+        .count()
+      assert.equal(count, 0)
 
-    let count = await db
-      .query(accounts)
-      .join(projects, eq(accounts.id, projects.account_id))
-      .where(eq(accounts.email, 'accounts.email'))
-      .count()
-
-    assert.equal(count, 0)
-    sqlite.close()
-  })
-
-  it('treats dotted select aliases as single identifiers', async () => {
-    let sqlite = createNativeSqliteDatabase()
-    sqlite.exec(
-      'create table accounts (id integer primary key, email text not null, status text not null)',
-    )
-
-    let db = createDatabase(new SqliteDatabaseDriver(sqlite))
-
-    await db.query(accounts).insert({ id: 1, email: 'a@example.com', status: 'active' })
-
-    let rows = await db.query(accounts).select({ 'account.email': accounts.email }).all()
-
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0]['account.email'], 'a@example.com')
-    sqlite.close()
+      let rows = await db.query(accounts).select({ 'account.email': accounts.email }).all()
+      assert.deepEqual(rows, [{ 'account.email': 'a@example.com' }])
+    })
   })
 
   it('executeScript runs multi-statement SQL natively', async () => {
-    let sqlite = createNativeSqliteDatabase()
-    let driver = new SqliteDatabaseDriver(sqlite)
+    await withNativeAccountsDb(async (_db, driver) => {
+      await driver.executeScript(
+        'create table widgets (id integer primary key); insert into widgets values (1); insert into widgets values (2);',
+      )
 
-    await driver.executeScript(
-      'create table widgets (id integer primary key); insert into widgets values (1); insert into widgets values (2);',
-    )
-
-    let rows = sqlite.prepare('select id from widgets order by id asc').all() as Array<{
-      id: number
-    }>
-    assert.deepEqual(
-      rows.map((row) => row.id),
-      [1, 2],
-    )
-    sqlite.close()
+      let result = await driver.execute({
+        operation: {
+          kind: 'raw',
+          sql: { text: 'select id from widgets order by id asc', values: [] },
+        },
+        transaction: undefined,
+      })
+      assert.deepEqual(result.rows, [{ id: 1 }, { id: 2 }])
+    })
   })
 })

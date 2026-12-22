@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/lazy-file",
-  "version": "5.0.8",
+  "version": "5.0.9",
   "description": "Lazy, streaming files for JavaScript",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "repository": {
@@ -46,7 +46,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

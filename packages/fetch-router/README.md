@@ -4,7 +4,7 @@ A minimal, composable router built on the [web Fetch API](https://developer.mozi
 
 ## Features
 
-- **Fetch API**: Built on standard web APIs that work everywhere - Node.js, Bun, Deno, Cloudflare Workers, and browsers
+- **Fetch API**: Built on standard web APIs that work everywhere - Node.js, Bun, Cloudflare Workers, and browsers
 - **Type-Safe Routing**: Leverage TypeScript for compile-time route validation and parameter inference
 - **Typed Request Context**: Carry request-scoped context through routers, controllers, and actions
 - **Declarative Route Maps**: Define your route structure upfront with type-safe route names and request methods
@@ -876,16 +876,50 @@ type AppContext = MiddlewareContext<typeof middleware>
 // context.get(CurrentUser)
 ```
 
+### Not Found and Error Pages
+
+Use `defaultHandler` to respond when no route matches, and `errorHandler` to respond when a route action, action middleware, or the default handler throws. Both run inside the router middleware, so they receive the same context as an action, including values like `context.render`, and their responses pass back through the router middleware like any other response.
+
+```tsx
+import { render } from 'remix/middleware/render'
+import { createRouter } from 'remix/router'
+
+let router = createRouter({
+  middleware: [render()],
+  defaultHandler({ render }) {
+    return render(<NotFoundPage />, { status: 404 })
+  },
+  errorHandler(error, { render }) {
+    console.error(error)
+    return render(<ErrorPage />, { status: 500 })
+  },
+})
+```
+
+Keep error details out of the response body. Log or report the error instead.
+
+The error handler does not run for:
+
+- errors thrown by router middleware, including render errors that the `render()` middleware rethrows after the action returns
+- errors thrown by the error handler itself
+- errors from aborted requests, which reject with the abort reason
+
+Errors thrown while a custom `matcher` matches a request are also passed to the error handler. Because it turns errors into responses, a `try`/`catch` around `next()` in router middleware does not see the errors it handles. Report them in the error handler.
+
+In browsers, `remix/component` loads links and form submissions as frame requests and rejects `5xx` responses, so the error page is shown for full page loads but not for in-app navigation. See the [Errors and Cancellation guide](https://github.com/remix-run/remix/blob/main/packages/remix/guides/14-errors-and-cancellation.md).
+
+Errors that are not handled reject `router.fetch()`. Catch them in the server adapter, for example with the `onError` option of `serve()` from [`node-fetch-server`](https://github.com/remix-run/remix/tree/main/packages/node-fetch-server), and return a static `500` response that does not depend on the failing app. The Node.js server does not call `onError` for client disconnects.
+
 ### Additional Topics
 
 #### Scaling Your Application
 
 - how to spread controllers across multiple files
 
-#### Error Handling and Aborted Requests
+#### Aborted Requests
 
-- wrap `router.fetch()` in a try/catch to handle errors
-- `AbortError` is thrown when a request is aborted
+- when `request.signal` aborts, the router stops running middleware and handlers and rejects with the abort reason once work already in progress settles, even if that work fails with its own error
+- pass `context.request.signal` to `fetch()`, database queries, and other work that should stop when the client disconnects
 
 #### Content Negotiation
 
@@ -1003,6 +1037,27 @@ describe('blog routes', () => {
 ```
 
 No special test harness or mocking required! Just use `fetch()` like you would in production.
+
+## Benchmarks
+
+Average time to dispatch one request compared with [Hono](https://hono.dev). Handlers return a pre-created `Response`, so results measure routing and middleware overhead. Lower is better.
+
+<!-- Update with `pnpm run bench:update-readme` -->
+<!-- benchmarks:start -->
+
+| Scenario                       | `fetch-router` |  `hono` |
+| ------------------------------ | -------------: | ------: |
+| Static route, 100 routes       |         133 ns | 73.3 ns |
+| One param, 100 routes          |         463 ns |  354 ns |
+| One param, 1,000 routes        |         487 ns | 1.90 µs |
+| Not found, 1,000 routes        |        1.33 µs | 1.72 µs |
+| Async handler, 100 routes      |         154 ns |  170 ns |
+| 3 sync middleware, 100 routes  |         236 ns |  382 ns |
+| 3 async middleware, 100 routes |         425 ns |  457 ns |
+
+Measured 2026-11-28 on Apple M5 Pro (Darwin 25.6.0) with Node.js v24.18.0, `fetch-router@1.0.1` (`a6bced7033`), and `hono@4.13.22`.
+
+<!-- benchmarks:end -->
 
 ## Related Packages
 

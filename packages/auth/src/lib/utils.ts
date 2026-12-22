@@ -7,6 +7,19 @@ import type { OAuthTransaction } from './provider.ts'
 const textEncoder = new TextEncoder()
 const returnToBaseURL = 'https://remix.local'
 
+export function constantTimeEqual(left: string, right: string): boolean {
+  let mismatch = left.length === right.length ? 0 : 1
+  let maxLength = Math.max(left.length, right.length)
+
+  for (let index = 0; index < maxLength; index++) {
+    let leftCode = left.charCodeAt(index) || 0
+    let rightCode = right.charCodeAt(index) || 0
+    mismatch |= leftCode ^ rightCode
+  }
+
+  return mismatch === 0
+}
+
 export function createCodeVerifier(): string {
   return createRandomToken(48)
 }

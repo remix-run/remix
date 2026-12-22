@@ -4,7 +4,7 @@ Tiny, standards-aligned data validation for Remix and the wider TypeScript ecosy
 
 - [Standard Schema](https://standardschema.dev/) v1 compatible
 - Sync-first, minimal API surface
-- Runs anywhere JavaScript runs (browser, Node.js, Bun, Deno, Workers)
+- Runs anywhere JavaScript runs (browser, Node.js, Bun, Workers)
 
 ## Quick start
 
@@ -318,6 +318,8 @@ let query = parse(Query, {
   search: 42,
 })
 ```
+
+For `coerce.bigint()`, the maximum string length is 4,096 UTF-16 code units, including surrounding whitespace.
 
 ## Discriminated unions
 

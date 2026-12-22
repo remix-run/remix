@@ -245,45 +245,37 @@ function Clock(handle: Handle) {
 
 Use `handle.signal` for work started this way, because it's only aborted when the component is removed. Pass it to `fetch()` for a one-time load that later renders shouldn't cancel.
 
-Queue a task from render when the work depends on props. The task receives an `AbortSignal` that is aborted when the component renders again or is removed. A task queued from render is queued again on every render, so guard it with the prop value it depends on. Otherwise the task's own `handle.update()` renders again and queues the work again:
+Queue a task from render when post-commit DOM work depends on props. Guard it with the prop value it depends on so unrelated renders don't re-run it:
 
 ```tsx
-import type { Handle } from 'remix/component'
+import { ref, type Handle } from 'remix/component'
 
-function UserCard(handle: Handle<{ userId: string }>) {
-  let user: { name: string } | undefined
-  let error: string | undefined
-  let loadedId: string | undefined
+function ErrorSummary(handle: Handle<{ error?: string }>) {
+  let banner: HTMLDivElement | undefined
+  let lastError: string | undefined
 
   return () => {
-    let { userId } = handle.props
-    let loading = userId !== loadedId
+    let { error } = handle.props
 
-    if (loading) {
-      handle.queueTask(async (signal) => {
-        try {
-          let response = await fetch(`/api/users/${userId}`, { signal })
-          let data = await response.json()
-          if (signal.aborted) return
-          user = data
-          error = undefined
-        } catch (caught) {
-          if (signal.aborted) return
-          error = caught instanceof Error ? caught.message : 'Failed to load user'
-        }
-        loadedId = userId
-        handle.update()
+    if (error && error !== lastError) {
+      handle.queueTask((signal) => {
+        if (signal.aborted) return
+        banner?.focus()
       })
     }
+    lastError = error
 
-    if (loading) return <p>Loading…</p>
-    if (error) return <p role="alert">{error}</p>
-    return <p>{user?.name}</p>
+    if (!error) return null
+    return (
+      <div mix={ref((node) => (banner = node))} role="alert" tabIndex={-1}>
+        {error}
+      </div>
+    )
   }
 }
 ```
 
-When `userId` changes, the next render aborts the previous request and queues one for the new ID. Any other render while a request is in flight also aborts it, and that render queues it again, so only the latest request for the current `userId` completes. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
+A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
 
 ### Abort Signals
 
@@ -437,12 +429,7 @@ A scalar controlled value selects the first matching option; arrays on multiple 
 
 ## Keys
 
-Give list items a `key` when a list can be reordered, filtered, or added to. Elements and components with matching keys are moved instead of recreated, so they keep:
-
-- their DOM nodes
-- component state in setup scope
-- focus and text selection
-- input values the user has typed
+Give each list item a stable `key` so Remix can reuse its DOM nodes and component state when the list changes. Here, `key={item.id}` keeps the text you type in each input with its item when you reverse the list.
 
 ```tsx
 import { on } from 'remix/component'
@@ -476,9 +463,13 @@ function ReorderableList(handle: Handle) {
 }
 ```
 
-Keys can be strings, numbers, or bigints, and must be unique among siblings. Use stable IDs from your data. An array index works only if the list never reorders, and a value created during render, such as `Math.random()`, makes every render look like a new item.
+Keys can be strings, numbers, or bigints and must be unique among siblings. An array index identifies a position, so it can refer to a different item after an insertion, removal, or reorder. A key generated with `Math.random()` makes Remix recreate the item on every render.
 
 `key` exists only in the component tree and isn't rendered to HTML. To keep server-rendered siblings matched to the same live elements when a frame reloads, add a `data-rmx-key` attribute. See [Preserving Client-Owned DOM](#preserving-client-owned-dom).
+
+When keyed rendering or a frame reload moves a single matched element within its parent, Remix uses [`moveBefore()`](https://developer.mozilla.org/en-US/docs/Web/API/Element/moveBefore) where available. A focused input keeps focus and its selection, iframes keep their documents, CSS animations continue, and modal dialogs and popovers stay open. Remix reinserts multi-node fragments, frames, and hydration boundaries. It also uses insertion in browsers without `moveBefore()`. Reinsertion can reset browser state.
+
+A custom element can define [`connectedMoveCallback()`](https://html.spec.whatwg.org/multipage/custom-elements.html#preserving-custom-element-state-when-moved) to skip its usual disconnect and connect callbacks during a native move. Keep DOM edits in that callback within the element. Remix manages the surrounding siblings and boundary markers.
 
 ## Events
 
@@ -594,9 +585,10 @@ function FavoriteToggle(handle: Handle) {
 
 - `&` refers to the element itself, as in `'&:hover'`, `'&::before'`, `'&[aria-pressed="true"]'`, and `'& h2'`.
 - Class names nest directly. `'.label'` styles descendants with the `label` class.
-- Nested keys must start with `&`, `.`, `:`, `[`, or `@`. A bare element selector such as `h2` isn't treated as a selector, so write `'& h2'`.
+- Any key with an object value is emitted as a nested rule, including bare element selectors such as `h2` and selectors that place `&` later such as `'ul:hover &'`.
 - Keys are emitted as written and follow native CSS nesting, so a key without `&` applies to descendants. `':hover'` matches hovered descendants, while `'&:hover'` matches the element itself.
-- `@media`, `@supports`, and other at-rules can nest at any level.
+- Conditional and scoping at-rules (`@media`, `@supports`, `@container`, `@layer`, `@scope`, `@starting-style`) nest at any level and keep the element selector inside them.
+- Other at-rules such as `@keyframes`, `@property`, `@font-face`, and `@page` are emitted before the class rule without wrapping the selector.
 
 Prefer state selectors such as `'&:hover .label'` or `'&[aria-expanded="true"]'` over tracking hover or focus in JavaScript and rendering again. The browser applies them without a render, and they work before the page hydrates.
 
@@ -948,6 +940,51 @@ Consumers listen for it like any DOM event:
 - Put the data consumers need on the event object.
 - Keep state the gesture needs in setup scope, and clean up timers and global listeners in a `remove` listener.
 
+### Mixin Protocol
+
+Objects that hold state, methods, or child helpers alongside a mixin — such as DOM observers or headless UI parts — can implement the `[toMixin]()` protocol (`Mixable`) so callers can pass them directly to `mix`:
+
+```tsx
+import { ref, toMixin } from 'remix/component'
+import type { Handle, Mixable } from 'remix/component'
+
+class ElementSize implements Mixable<Element> {
+  width = 0
+  height = 0
+  #handle: Handle
+
+  constructor(handle: Handle) {
+    this.#handle = handle
+  }
+
+  [toMixin]() {
+    return ref((node, signal) => {
+      let observer = new ResizeObserver(([entry]) => {
+        let { width, height } = entry.contentRect
+        if (this.width === width && this.height === height) return
+        this.width = width
+        this.height = height
+        this.#handle.update()
+      })
+      observer.observe(node)
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+    })
+  }
+}
+
+function Chart(handle: Handle) {
+  let size = new ElementSize(handle)
+
+  return () => (
+    <div mix={size}>{size.width > 0 && <Sparkline width={size.width} height={size.height} />}</div>
+  )
+}
+```
+
+- `[toMixin]()` may return any `MixInput`: a single descriptor, an array of descriptors, a falsy value to attach nothing, or another `Mixable`.
+- `[toMixin]()` runs each time the element renders, so it can return updated mixins or a falsy value as state changes.
+- `toMixin` is backed by `Symbol.for('remix.toMixin')`, so libraries and apps share the same protocol key across module boundaries.
+
 ## Rendering
 
 The same component can render in the browser, on the server, or both:
@@ -1124,6 +1161,8 @@ Frame content can contain other frames and client entries.
 - **In the browser:** `run()` hydrates the client entries inside each frame and waits for frames that are still streaming. A `<Frame>` first rendered in the browser fetches its content through the [frame resolver](#resolving-frames).
 - **Reload:** `frame.reload()` fetches the frame's `src`, reconciles the new content into the DOM, and passes updated props to the client entries inside it.
 - **Removal:** When a frame is removed, its client entries are cleaned up and nested frames are disposed.
+
+With `renderToStream()`, a non-blocking frame's resolved HTML arrives in a `<template>`. The browser runtime swaps it in, so the fallback stays visible when JavaScript cannot run. Render content that must appear without scripts directly in the page or in a blocking frame.
 
 ### Lazy Loading
 
@@ -1537,6 +1576,7 @@ function AccountPage() {
 ```
 
 - Every `data-rmx-src` override must resolve to the document origin, using `document.baseURI` for relative URLs.
+- Links with an explicit `referrerpolicy`, and links or forms with `rel="noreferrer"`, use document navigation so the browser applies their referrer restrictions.
 - Browsers ignore `data-rmx-history` without the client runtime and use their normal history behavior.
 - Scroll and focus controls accept the Navigation API values `"after-transition"` (the default) and `"manual"`. The equivalent options for `navigate()` and `link()` are `resetScroll: 'manual'` and `resetFocus: 'manual'`. Boolean options and `"true"`/`"false"` attribute values are still supported, where `true` means `"after-transition"` and `false` means `"manual"`.
 
@@ -1580,7 +1620,7 @@ function SortSelect(handle: Handle<{ hrefs: Record<string, string> }>) {
 ```
 
 - Both accept the same options: `target` and `src` to load a named frame, `history` (`'push'` or `'replace'`), and `resetScroll` and `resetFocus`. They match the `data-rmx-*` attributes above.
-- `navigate()` returns a promise that settles when the Navigation API transition finishes. Invalid or cross-origin destinations, and targets that don't match a mounted frame, fall back to document navigation.
+- `navigate()` returns a promise that settles when the Navigation API transition finishes. Invalid or cross-origin destinations, and targets that don't match a mounted frame, fall back to document navigation. Both `navigate()` and `link()` accept relative or external URLs, so validate any user-supplied destinations before passing them.
 - On anchors and `<area>` elements, `link()` sets `href` and the matching `data-rmx-*` attributes. On other elements it adds `role="link"`, makes the element focusable, sets `type="button"` on buttons, handles Enter, and opens the destination in a new tab for Ctrl-click, Cmd-click, and middle clicks.
 
 ### Updating the URL
@@ -1623,7 +1663,7 @@ Add `data-rmx-prefetch` to a link to load its destination before navigation:
 
 For application triggers, import `prefetch` from `remix/component` and call `prefetch(src, { target, signal })` or `prefetch(anchor, { signal })`. Anchor calls use the link's navigation source and frame target; they require no prefetch marker and accept no destination overrides. `prefetch()` returns `void`.
 
-Remix skips document-navigation links, downloads, targets other than `_self`, and named-frame links whose frame isn't mounted. Automatic triggers also honor Save-Data and `slow-2g` or `2g` connections; imperative calls bypass that network check.
+Remix skips document-navigation links, downloads, links with an explicit `referrerpolicy` or `rel="noreferrer"`, targets other than `_self`, and named-frame links whose frame isn't mounted. Automatic triggers also honor Save-Data and `slow-2g` or `2g` connections; imperative calls bypass that network check.
 
 HTML requests are same-origin `GET`s with low priority, frame navigation headers, and `X-Remix-Prefetch: true`. Remix skips unsuccessful or non-HTML responses and waits for browser idle time before parsing, with a one-second timeout and a timer fallback.
 
@@ -1633,7 +1673,6 @@ Remix scans the inert HTML and nested template contents for these declarations:
 
 | Declaration in frame HTML                                                 | Generated hint (same URL)           |
 | ------------------------------------------------------------------------- | ----------------------------------- |
-| `<script src="…">`                                                        | `<link rel="prefetch" as="script">` |
 | `<link rel="modulepreload" href="…">`                                     | `<link rel="prefetch" as="script">` |
 | `<link rel="stylesheet" href="…">`                                        | `<link rel="prefetch" as="style">`  |
 | `<link rel="preload" as="script" href="…">`                               | `<link rel="prefetch" as="script">` |
@@ -1642,11 +1681,13 @@ Remix scans the inert HTML and nested template contents for these declarations:
 | `<link rel="preload" as="font" href="…">`                                 | `<link rel="prefetch" as="font">`   |
 | `<link rel="preload" as="fetch" href="…">`                                | `<link rel="prefetch" as="fetch">`  |
 
-Declarations need a nonblank, valid HTTP(S) `src` or `href`, resolved against the response URL and its first `<base href>`. Cross-origin assets are allowed. Script types must be empty, `module`, `text/javascript`, or `application/javascript`.
+Declarations need a nonblank, valid HTTP(S) `src` or `href`, resolved against the response URL and its first `<base href>`. Cross-origin assets are allowed.
 
 All generated hints set `fetchpriority="low"` and preserve applicable CORS, integrity, and referrer settings. Assets already in the current document or being prefetched are deduplicated when their URL, destination, CORS, integrity, and referrer settings match. Preloads with unmatched `media` are discovered but generate no hint; stylesheet links aren't filtered by media. Hints don't execute scripts, apply styles, or follow module imports. Pending hints survive head reconciliation and are removed on load, error, or cancellation by all owners.
 
-Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports. Declare important nonresponsive images and fonts explicitly:
+Responsive image preloads with nonblank `imagesrcset`, track preloads, inline scripts, and other unsupported declarations are excluded from `assets` but remain in the fragment. Remix doesn't discover ordinary images or inspect CSS and JavaScript imports.
+
+`<script src>` elements are also excluded. A frame navigation never loads scripts from fetched HTML, so prefetching them would compete with the stylesheets and modules it does load. If the destination loads a script another way, declare it: use `<link rel="modulepreload" href="…">` for a module that client code imports, so the request matches the import, and `<link rel="preload" as="script" href="…">` for a classic script. A preload for a script that only appears as a `<script src>` tag is downloaded on frame navigation but still never runs. Declare important nonresponsive images and fonts the same way:
 
 ```html
 <link rel="preload" as="image" href="/images/product-hero.jpg" />
@@ -1706,7 +1747,7 @@ prefetchReferences({ frames }) // Discovered assets and selected nested frames
 prefetchReferences({ assets: [], frames }) // Selected nested frames only
 ```
 
-Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
+Pass `{ assets: selected }` to filter asset hints. Only supported original fragment elements are accepted, including those inside templates and manually selected `<script src>` and nonresponsive `<img src>` elements; newly created elements, responsive images, and track preloads are ignored. Selected scripts need a valid HTTP(S) `src` and a type that is empty, `module`, `text/javascript`, or `application/javascript`. See [prefetching nested frames](#prefetching-nested-frames) for selecting frame references.
 
 Returning without delegation skips native asset and nested-frame work. Call the continuation while the hook is active; after it settles or is cancelled, further calls do nothing. Repeated calls deduplicate references. `defaultPrefetch()` awaits the hook and all delegated work, even when the hook doesn't return that work's promise. Speculative failures don't affect navigation.
 
@@ -1817,6 +1858,55 @@ for (let anchor of document.querySelectorAll<HTMLAnchorElement>('a[data-prefetch
 ## Single-Page Applications
 
 When every route runs in the browser and returns a component tree instead of an HTTP response, use `render()` and `run()` from [`remix/spa`](https://github.com/remix-run/remix/blob/main/packages/spa/README.md). Routes keep the router's standard `Request` to `Response` contract, and the runtime reuses frame navigation for links, forms, history traversal, redirects, cancellation, and `data-rmx-target`.
+
+## Portals
+
+`Portal` renders children into `document.body`, letting content escape an ancestor's clipping or stacking context. Import it from `remix/component`:
+
+```tsx
+import { Portal } from 'remix/component'
+
+function SaveStatus() {
+  return () => (
+    <Portal>
+      <p role="status" class="save-status">
+        All changes saved
+      </p>
+    </Portal>
+  )
+}
+```
+
+Pass an `HTMLElement` as `container` to choose another destination in the same document. Use `ref()` to capture the destination and wait until it is available before rendering the Portal:
+
+```tsx
+import { clientEntry, Portal, ref } from 'remix/component'
+import type { Handle } from 'remix/component'
+
+export const Preview = clientEntry(import.meta.url, function Preview(handle: Handle) {
+  let container: HTMLElement | undefined
+
+  return () => (
+    <>
+      <div
+        mix={ref((node) => {
+          container = node
+          handle.update()
+        })}
+      />
+      {container && (
+        <Portal container={container}>
+          <input aria-label="Draft title" defaultValue="Untitled" />
+        </Portal>
+      )}
+    </>
+  )
+})
+```
+
+DOM events bubble through the destination's ancestors. Inherited styles, form ownership, and keyboard navigation also follow the destination DOM. `Portal` only changes placement. Apply positioning and any interaction behaviour to its content.
+
+`Portal` renders nothing on the server and does not render its child components. Inside a [client entry](#client-entries), portal children render in the browser during hydration and subsequent updates. Without a client entry, its content stays absent.
 
 ## Related Packages
 

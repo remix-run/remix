@@ -2,6 +2,18 @@
 
 This is the changelog for [`node-tsx`](https://github.com/remix-run/remix/tree/main/packages/node-tsx). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.2
+
+### Patch Changes
+
+- Fix CommonJS `.ts` files with type-only `import type` or `export type` declarations failing to load on Node.js 24 (`ERR_REQUIRE_CYCLE_MODULE` for package-less files and `SyntaxError: Unexpected token 'export'` in `"type": "commonjs"` packages) due to the synthetic trailing `export {};` emitted by `oxc-transform`. ([#12565](https://github.com/remix-run/remix/pull/12565))
+
+## v1.0.1
+
+### Patch Changes
+
+- Stop `loadModule()` from printing a `module.register()` deprecation warning (`DEP0205`) on Node.js 26. Scoped loaders now register synchronous in-thread hooks with `module.registerHooks()`. ([#12460](https://github.com/remix-run/remix/pull/12460))
+
 ## v1.0.0
 
 ### Major Changes

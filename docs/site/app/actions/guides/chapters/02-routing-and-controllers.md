@@ -3,9 +3,7 @@ title: Routing and Controllers
 description: How route maps, route helpers, controllers, actions, and responses define Remix request handling.
 ---
 
-When a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) reaches a Remix router, Remix matches it against a route, runs the controller action that owns that route, and sends back the Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) the action returns.
-
-This guide covers that route/controller boundary. `app/routes.ts` names the URLs and methods your app accepts, controllers in `app/actions/` implement them, and each action returns the response that becomes the page, redirect, JSON payload, file, or error the browser receives.
+When a Web [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) reaches a Remix router, Remix matches it against a route in `app/routes.ts`, runs the owning controller action in `app/actions/`, and sends back the Web [`Response`](https://developer.mozilla.org/en-US/docs/Web/API/Response) that action returns.
 
 ## Routes as the URL contract
 
@@ -112,6 +110,8 @@ export const routes = route({
 // routes.albums.show  -> GET /albums/:albumId
 ```
 
+The default asset allowlist permits `app/routes.ts` and `app/**/public/**`, so if browser modules import `app/routes.ts`, add composed route files such as `"app/actions/**/routes.ts"` to [`allowFiles`](/assets/#control-what-the-browser-can-reach) too.
+
 `form(...)` creates the common page-plus-submit shape where a page and its action live at the same URL:
 
 ```ts filename=app/routes.ts
@@ -148,7 +148,7 @@ export const routes = route({
 // routes.albums.create -> POST   /albums
 ```
 
-These helpers produce ordinary route maps and leaves, so you can nest them with hand-written definitions. Pass a map to `createController(...)`, then register it with `router.map(...)` just as you would a hand-written map. The [`remix/router` overview](/api/router/) covers the full route builder API.
+These helpers produce ordinary route maps and leaves, so you can nest them with hand-written definitions. Pass a map to `createController(...)`, then register it with `router.map(...)` just as you would a hand-written map. The [`remix/routes` overview](/api/routes/) covers the full route builder API.
 
 ## Controllers and actions
 
@@ -226,7 +226,7 @@ return context.render(<AlbumPage album={album} />);
 
 The result is still an ordinary Web `Response`. An action can render a page, return text or JSON, redirect the browser, send a file, or return an error response.
 
-Expected outcomes such as invalid input, conflicts, and missing records should also return a `Response` with the appropriate status. Reserve thrown errors for unexpected failures. If an action or middleware throws, `router.fetch(...)` rejects so the server boundary can log the error and [return a `500` response](/errors-and-cancellation/#uncaught-server-errors).
+Expected outcomes such as invalid input, conflicts, and missing records should also return a `Response` with the appropriate status. Reserve thrown errors for unexpected failures. If an action throws, the router's [`errorHandler`](/errors-and-cancellation/#router-error-handler) can render a `500` page. Without one, or when router middleware throws, `router.fetch(...)` rejects so the server boundary can log the error and [return a `500` response](/errors-and-cancellation/#uncaught-server-errors).
 
 A text response can be as simple as:
 

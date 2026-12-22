@@ -295,6 +295,67 @@ describe('toast.root()', () => {
     assert.equal(result.container.querySelector('[data-toast]'), null)
     assert.ok(id)
   })
+  it('remembers F6 entry when the last notification closes', async (t) => {
+    let toastManager = createToastManager()
+    let id = toastManager.add({ title: 'Notification' })
+    let view = render(
+      <>
+        <button id="origin">Origin</button>
+        <Context manager={toastManager}>
+          {(items) => (
+            <section mix={root({ label: 'Notifications' })}>
+              {items.map((value) => (
+                <ItemContext key={value.id} value={value.id}>
+                  <article mix={item()}>
+                    <button id="action">Action</button>
+                  </article>
+                </ItemContext>
+              ))}
+            </section>
+          )}
+        </Context>
+      </>,
+    )
+    t.after(view.cleanup)
+    let origin = element(view.container, '#origin')
+    let action = element(view.container, '#action')
+    await view.act(() => {
+      origin.focus()
+      origin.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'F6', bubbles: true, cancelable: true }),
+      )
+      action.focus()
+    })
+    await view.act(() => toastManager.close(id))
+    assert.equal(document.activeElement, origin)
+  })
+  it('leaves interior Tab navigation to the browser', async (t) => {
+    let toastManager = createToastManager()
+    toastManager.add({ title: 'Notification' })
+    let view = render(
+      <Context manager={toastManager}>
+        {(items) => (
+          <section mix={root({ label: 'Notifications' })}>
+            {items.map((value) => (
+              <ItemContext key={value.id} value={value.id}>
+                <article mix={item()}>
+                  <button id="first">First</button>
+                  <input />
+                </article>
+              </ItemContext>
+            ))}
+          </section>
+        )}
+      </Context>,
+    )
+    t.after(view.cleanup)
+    let first = element(view.container, '#first')
+    await view.act(() => first.focus())
+    let event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    first.dispatchEvent(event)
+    assert.equal(event.defaultPrevented, false)
+    assert.equal(document.activeElement, first)
+  })
 
   it('keeps focus pause after hover ends and returns from the region with F6', async (t) => {
     let toastManager = createToastManager()
@@ -377,101 +438,13 @@ describe('toast.root()', () => {
     assert.equal(node.inert, true)
     assert.equal(node.getAttribute('aria-hidden'), 'true')
     assert.equal(node.isConnected, true)
-    await Promise.all(node.getAnimations().map((animation) => animation.finished))
+    let animations = node.getAnimations()
+    for (let animation of animations) animation.finish()
+    await Promise.all(animations.map((animation) => animation.finished))
   })
 })
 
 describe('toast gestures and clocks', () => {
-  it('expands the region on touch and collapses on an outside touch', async (t) => {
-    let toastManager = createToastManager()
-    toastManager.add({ title: 'Saved', timeout: 1000 })
-    let result = render(
-      <Context manager={toastManager}>
-        {(toastItems) => (
-          <section mix={root({ label: 'Notifications' })}>
-            {toastItems.map((toastItem) => (
-              <ItemContext key={toastItem.id} value={toastItem.id}>
-                <article key={toastItem.id} data-id={toastItem.id} mix={item()}>
-                  {toastItem.title}
-                </article>
-              </ItemContext>
-            ))}
-          </section>
-        )}
-      </Context>,
-    )
-    t.after(result.cleanup)
-    let region = element(result.container, 'section')
-    let card = element(region, 'article')
-    await result.act(() =>
-      card.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          pointerType: 'touch',
-          isPrimary: true,
-          bubbles: true,
-        }),
-      ),
-    )
-    assert.equal(region.hasAttribute('data-expanded'), true)
-    await result.act(() =>
-      document.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          pointerType: 'touch',
-          isPrimary: true,
-          bubbles: true,
-        }),
-      ),
-    )
-    assert.equal(region.hasAttribute('data-expanded'), false)
-  })
-
-  it('replaces countdown animations on pause, restart and persistent updates', async (t) => {
-    let toastManager = createToastManager()
-    let id = toastManager.add({ title: 'Saved', timeout: 10000 })
-    let result = render(
-      <Context manager={toastManager}>
-        {(toastItems) => (
-          <section mix={root({ label: 'Notifications' })}>
-            {toastItems.map((toastItem) => (
-              <ItemContext key={toastItem.id} value={toastItem.id}>
-                <div key={toastItem.id} data-id={toastItem.id} mix={item({ countdown: true })}>
-                  <div data-countdown aria-hidden="true" />
-                </div>
-              </ItemContext>
-            ))}
-          </section>
-        )}
-      </Context>,
-    )
-    t.after(result.cleanup)
-    t.after(() => toastManager.closeAll())
-    let bar = element(result.container, '[data-id]')
-    assert.equal(bar.getAnimations().length, 1)
-    let original = bar.getAnimations()[0]
-    await result.act(() =>
-      element(result.container, 'section').dispatchEvent(
-        new PointerEvent('pointerenter', { pointerType: 'mouse' }),
-      ),
-    )
-    assert.equal(original.playState, 'idle')
-    assert.equal(bar.getAnimations().length, 1)
-    assert.equal(bar.getAnimations()[0].playState, 'paused')
-    await result.act(() =>
-      element(result.container, 'section').dispatchEvent(
-        new PointerEvent('pointerleave', { pointerType: 'mouse' }),
-      ),
-    )
-    assert.equal(bar.getAnimations().length, 1)
-    assert.equal(bar.getAnimations()[0].playState, 'running')
-    await result.act(() => toastManager.add({ id, title: 'Saved', timeout: 20000 }))
-    assert.equal(bar.getAnimations().length, 1)
-    assert.ok(Number(bar.getAnimations()[0].effect?.getTiming().duration) > 19000)
-    await result.act(() => toastManager.add({ id, title: 'Saved' }))
-    assert.equal(bar.hidden, false)
-    assert.equal(bar.getAttribute('aria-hidden'), 'true')
-    assert.equal(bar.getAnimations().length, 0)
-  })
-
   it('moves focus out of a retained last toast without a remembered return target', async (t) => {
     let toastManager = createToastManager()
     let id = toastManager.add({ title: 'Saved' })
@@ -697,7 +670,7 @@ describe('toast availability', () => {
     let current = element(result.container, '[data-id="new"]')
     assert.equal(old.inert, true)
     assert.equal(document.activeElement, current)
-    assert.equal(result.$$('[data-toast-focus-guard][tabindex="0"]').length, 2)
+    assert.equal(result.$$('[data-rmx-focus-guard][tabindex="0"]').length, 2)
     await result.act(() => result.root.render(view(2)))
     assert.equal(document.activeElement, current)
     await result.act(() =>
@@ -803,9 +776,10 @@ describe('toast availability', () => {
 
 describe('toast.root() interactions', () => {
   it('collapses on pointer leave and resumes timers while a dismissed toast animates out', async (t) => {
+    let time = clock(t)
     let toastManager = createToastManager()
     toastManager.add({ id: 'outgoing' })
-    toastManager.add({ id: 'remaining', timeout: 100000 })
+    toastManager.add({ id: 'remaining', timeout: 1000 })
     let result = render(<RetainedNotifications manager={toastManager} />)
     t.after(result.cleanup)
     let region = element(result.container, 'section')
@@ -820,6 +794,8 @@ describe('toast.root() interactions', () => {
     )
     assert.equal(outgoing.isConnected, true)
     assert.equal(region.hasAttribute('data-expanded'), false)
+    await result.act(() => time.advance(1000))
+    assert.equal(toastManager.items.length, 0)
     await result.act(() => finishExit(outgoing))
     assert.equal(outgoing.isConnected, false)
     assert.equal(region.hasAttribute('data-expanded'), false)

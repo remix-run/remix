@@ -1,0 +1,12 @@
+{
+  "name": "component-benchmark-vanilla",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:profile": "PROFILE=1 node build.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.27.1"
+  }
+}

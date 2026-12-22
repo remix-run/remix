@@ -1,10 +1,9 @@
 import * as assert from '@remix-run/assert'
-import { beforeEach, describe, it } from '@remix-run/test'
+import { describe, it } from '@remix-run/test'
 import {
   and,
   between,
   column,
-  table,
   eq,
   gt,
   gte,
@@ -17,8 +16,9 @@ import {
   notInList,
   notNull,
   or,
+  table,
 } from '@remix-run/data-table'
-import { type DataManipulationOperation } from '@remix-run/data-table'
+import type { DataManipulationOperation, SqlStatement } from '@remix-run/data-table'
 
 import { createRecordingDriver, TestDatabase } from '../../../data-table/test/recording-driver.ts'
 import { compileMysqlOperation } from './sql-compiler.ts'
@@ -42,492 +42,425 @@ const tasks = table({
   },
 })
 
-let statements: DataManipulationOperation[] = []
-
-const recording = createRecordingDriver({
-  capabilities: {
-    upsert: true,
-    returning: false,
-  },
-  async execute(request) {
-    statements.push(request.operation)
-    return {}
+const invoices = table({
+  name: 'billing.inv`oices',
+  columns: {
+    id: column.integer(),
+    account_id: column.integer(),
   },
 })
 
-const db = new TestDatabase(recording.driver)
+async function captureOperation(
+  run: (db: TestDatabase) => Promise<unknown>,
+): Promise<DataManipulationOperation> {
+  let operations: DataManipulationOperation[] = []
+  let recording = createRecordingDriver({
+    capabilities: {
+      upsert: true,
+      returning: false,
+    },
+    async execute(request) {
+      operations.push(request.operation)
+      return {}
+    },
+  })
+  let db = new TestDatabase(recording.driver)
+
+  await run(db)
+  assert.equal(operations.length, 1)
+  return operations[0]
+}
+
+async function compile(run: (db: TestDatabase) => Promise<unknown>): Promise<SqlStatement> {
+  return compileMysqlOperation(await captureOperation(run))
+}
 
 describe('mysql sql-compiler', () => {
-  beforeEach(() => {
-    statements = []
-  })
-
   describe('select statement', () => {
-    it('compile wildcard selection', async () => {
-      await db.query(accounts).all()
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
+    it('compiles wildcard, aliases, distinct, and wildcard segment paths', async () => {
+      assert.deepEqual(await compile((db) => db.query(accounts).all()), {
         text: 'select * from `accounts`',
         values: [],
       })
+
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(accounts)
+            .select({
+              accountId: accounts.id,
+              accountEmail: accounts.email,
+            })
+            .all(),
+        ),
+        {
+          text: 'select `accounts`.`id` as `accountId`, `accounts`.`email` as `accountEmail` from `accounts`',
+          values: [],
+        },
+      )
+
+      assert.deepEqual(
+        await compile((db) => db.query(accounts).distinct().orderBy('id', 'desc').all()),
+        {
+          text: 'select distinct * from `accounts` order by `id` DESC',
+          values: [],
+        },
+      )
+
+      assert.deepEqual(
+        compileMysqlOperation({
+          kind: 'select',
+          table: accounts,
+          select: [{ column: 'accounts.*', alias: 'allColumns' }],
+          joins: [],
+          where: [],
+          groupBy: [],
+          having: [],
+          orderBy: [],
+          limit: undefined,
+          offset: undefined,
+          distinct: false,
+        }),
+        {
+          text: 'select `accounts`.* as `allColumns` from `accounts`',
+          values: [],
+        },
+      )
     })
 
-    it('compile selected aliases', async () => {
-      await db
-        .query(accounts)
-        .select({
-          accountId: accounts.id,
-          accountEmail: accounts.email,
-        })
-        .all()
+    it('compiles inner, left, and right joins', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).join(tasks, eq(accounts.id, tasks.account_id)).all(),
+        ),
+        {
+          text: 'select * from `accounts` inner join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
+          values: [],
+        },
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select `accounts`.`id` as `accountId`, `accounts`.`email` as `accountEmail` from `accounts`',
-        values: [],
-      })
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).leftJoin(tasks, eq(accounts.id, tasks.account_id)).all(),
+        ),
+        {
+          text: 'select * from `accounts` left join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
+          values: [],
+        },
+      )
+
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).rightJoin(tasks, eq(accounts.id, tasks.account_id)).all(),
+        ),
+        {
+          text: 'select * from `accounts` right join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
+          values: [],
+        },
+      )
     })
 
-    it('compile joins', async () => {
-      await db.query(accounts).join(tasks, eq(accounts.id, tasks.account_id)).all()
+    it('compiles where filters, comparison predicates, null checks, and boolean bindings', async () => {
+      assert.deepEqual(
+        await compile((db) => db.query(accounts).where({ status: 'enabled', deleted: true }).all()),
+        {
+          text: 'select * from `accounts` where ((`status` = ?) and (`deleted` = ?))',
+          values: ['enabled', true],
+        },
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` inner join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
-        values: [],
-      })
-    })
-
-    it('compile left join', async () => {
-      await db.query(accounts).leftJoin(tasks, eq(accounts.id, tasks.account_id)).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` left join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
-        values: [],
-      })
-    })
-
-    it('compile right join', async () => {
-      await db.query(accounts).rightJoin(tasks, eq(accounts.id, tasks.account_id)).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` right join `tasks` on `accounts`.`id` = `tasks`.`account_id`',
-        values: [],
-      })
-    })
-
-    it('compile object where filters', async () => {
-      await db.query(accounts).where({ status: 'enabled' }).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where ((`status` = ?))',
-        values: ['enabled'],
-      })
-    })
-
-    it('compile null where filters', async () => {
-      await db.query(accounts).where({ status: null }).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
+      assert.deepEqual(await compile((db) => db.query(accounts).where({ status: null }).all()), {
         text: 'select * from `accounts` where ((`status` is null))',
         values: [],
       })
+
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(accounts)
+            .where(ne('status', 'disabled'))
+            .where(gt('id', 10))
+            .where(gte('id', 1))
+            .where(lt('id', 20))
+            .where(lte('id', 30))
+            .where(between('id', 2, 9))
+            .where(like('email', '%@example.com'))
+            .where(isNull(accounts.status))
+            .where(notNull(accounts.email))
+            .all(),
+        ),
+        {
+          text: 'select * from `accounts` where (`status` <> ?) and (`id` > ?) and (`id` >= ?) and (`id` < ?) and (`id` <= ?) and (`id` between ? and ?) and (`email` like ?) and (`accounts`.`status` is null) and (`accounts`.`email` is not null)',
+          values: ['disabled', 10, 1, 20, 30, 2, 9, '%@example.com'],
+        },
+      )
     })
 
-    it('compile predicate operators', async () => {
-      await db.query(accounts).where(ne('status', 'disabled')).where(gt('id', 10)).all()
+    it('compiles list predicates and logical combinators', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(accounts)
+            .where(inList('id', [1, 2]))
+            .where(inList('id', []))
+            .where(notInList('id', [3, 4]))
+            .all(),
+        ),
+        {
+          text: 'select * from `accounts` where (`id` in (?, ?)) and (1 = 0) and (`id` not in (?, ?))',
+          values: [1, 2, 3, 4],
+        },
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (`status` <> ?) and (`id` > ?)',
-        values: ['disabled', 10],
-      })
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(accounts)
+            .where(
+              and(
+                eq(accounts.id, 1),
+                or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')),
+              ),
+            )
+            .where(and())
+            .where(or())
+            .all(),
+        ),
+        {
+          text: 'select * from `accounts` where ((`accounts`.`id` = ?) and ((`accounts`.`status` = ?) or (`accounts`.`status` = ?))) and (1 = 1) and (1 = 0)',
+          values: [1, 'enabled', 'disabled'],
+        },
+      )
     })
 
-    it('compile gte/lt/lte/between/like predicates', async () => {
-      await db
-        .query(accounts)
-        .where(gte('id', 1))
-        .where(lt('id', 20))
-        .where(lte('id', 30))
-        .where(between('id', 2, 9))
-        .where(like('email', '%@example.com'))
-        .all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (`id` >= ?) and (`id` < ?) and (`id` <= ?) and (`id` between ? and ?) and (`email` like ?)',
-        values: [1, 20, 30, 2, 9, '%@example.com'],
-      })
+    it('compiles group by, having, ordering, and pagination', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(tasks)
+            .groupBy(tasks.account_id)
+            .having({ account_id: 20 })
+            .orderBy('name', 'asc')
+            .orderBy('id', 'desc')
+            .offset(5)
+            .limit(10)
+            .all(),
+        ),
+        {
+          text: 'select * from `tasks` group by `tasks`.`account_id` having ((`account_id` = ?)) order by `name` ASC, `id` DESC limit ? offset ?',
+          values: [20, 10, 5],
+        },
+      )
     })
 
-    it('compile in-list predicates', async () => {
-      await db
-        .query(accounts)
-        .where(inList('id', [1, 2]))
-        .all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (`id` in (?, ?))',
-        values: [1, 2],
-      })
+    it('escapes embedded backticks and schema-qualified identifiers', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db
+            .query(invoices)
+            .select({ 'inv`id': invoices.id })
+            .join(accounts, eq(accounts.id, invoices.account_id))
+            .all(),
+        ),
+        {
+          text: 'select `billing`.`inv``oices`.`id` as `inv``id` from `billing`.`inv``oices` inner join `accounts` on `accounts`.`id` = `billing`.`inv``oices`.`account_id`',
+          values: [],
+        },
+      )
     })
 
-    it('compile empty in-list predicates', async () => {
-      await db.query(accounts).where(inList('id', [])).all()
+    it('rejects invalid order by directions', async () => {
+      let operation = await captureOperation((db) =>
+        db
+          .query(accounts)
+          .orderBy('id', 'ascending' as 'asc')
+          .all(),
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (1 = 0)',
-        values: [],
-      })
-    })
-
-    it('compile not-in predicates', async () => {
-      await db
-        .query(accounts)
-        .where(notInList('id', [1, 2]))
-        .all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (`id` not in (?, ?))',
-        values: [1, 2],
-      })
-    })
-
-    it('compile logical combinators', async () => {
-      await db
-        .query(accounts)
-        .where(
-          and(
-            eq(accounts.id, 1),
-            or(eq(accounts.status, 'enabled'), eq(accounts.status, 'disabled')),
-          ),
-        )
-        .all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where ((`accounts`.`id` = ?) and ((`accounts`.`status` = ?) or (`accounts`.`status` = ?)))',
-        values: [1, 'enabled', 'disabled'],
-      })
-    })
-
-    it('compile empty logical combinators', async () => {
-      await db.query(accounts).where(and()).where(or()).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (1 = 1) and (1 = 0)',
-        values: [],
-      })
-    })
-
-    it('compile group by and having', async () => {
-      await db.query(tasks).groupBy(tasks.account_id).having({ account_id: 20 }).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `tasks` group by `tasks`.`account_id` having ((`account_id` = ?))',
-        values: [20],
-      })
-    })
-
-    it('compile pagination', async () => {
-      await db.query(accounts).offset(5).limit(10).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` limit ? offset ?',
-        values: [10, 5],
-      })
-    })
-
-    it('compile ordering', async () => {
-      await db.query(accounts).orderBy('email', 'asc').orderBy('id', 'desc').all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` order by `email` ASC, `id` DESC',
-        values: [],
-      })
-    })
-
-    it('reject invalid order by directions', async () => {
-      await db
-        .query(accounts)
-        .orderBy('id', 'ascending' as 'asc')
-        .all()
-
-      assert.throws(() => compileMysqlOperation(statements[0]), {
+      assert.throws(() => compileMysqlOperation(operation), {
         name: 'TypeError',
         message: 'Invalid order by direction: expected "asc" or "desc"',
       })
     })
+  })
 
-    it('compile distinct selection with order by', async () => {
-      await db.query(accounts).distinct().orderBy('id', 'desc').all()
+  describe('count and exists statements', () => {
+    it('compiles count and exists queries', async () => {
+      let expected = {
+        text: 'select count(*) as `count` from (select 1 from `tasks` where ((`account_id` = ?))) as `__dt_count`',
+        values: [1],
+      }
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select distinct * from `accounts` order by `id` DESC',
-        values: [],
-      })
-    })
-
-    it('compile boolean bindings', async () => {
-      await db.query(accounts).where({ deleted: true }).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where ((`deleted` = ?))',
-        values: [true],
-      })
-    })
-
-    it('compile boolean predicates', async () => {
-      await db.query(accounts).where(isNull(accounts.status)).where(notNull(accounts.email)).all()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select * from `accounts` where (`accounts`.`status` is null) and (`accounts`.`email` is not null)',
-        values: [],
-      })
-    })
-
-    it('compile wildcard segment path', () => {
-      let compiled = compileMysqlOperation({
-        kind: 'select',
-        table: accounts,
-        select: [{ column: 'accounts.*', alias: 'allColumns' }],
-        joins: [],
-        where: [],
-        groupBy: [],
-        having: [],
-        orderBy: [],
-        limit: undefined,
-        offset: undefined,
-        distinct: false,
-      })
-
-      assert.deepEqual(compiled, {
-        text: 'select `accounts`.* as `allColumns` from `accounts`',
-        values: [],
-      })
+      assert.deepEqual(
+        await compile((db) => db.query(tasks).where({ account_id: 1 }).count()),
+        expected,
+      )
+      assert.deepEqual(
+        await compile((db) => db.query(tasks).where({ account_id: 1 }).exists()),
+        expected,
+      )
     })
   })
 
-  describe('count - exists statement', () => {
-    it('compile count', async () => {
-      await db.query(tasks).where({ account_id: 1 }).count()
+  describe('insert statements', () => {
+    it('compiles single-row and default-values inserts', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db.create(accounts, {
+            id: 1,
+            email: 'info@remix.run',
+            status: 'enabled',
+          }),
+        ),
+        {
+          text: 'insert into `accounts` (`id`, `email`, `status`) values (?, ?, ?)',
+          values: [1, 'info@remix.run', 'enabled'],
+        },
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select count(*) as `count` from (select 1 from `tasks` where ((`account_id` = ?))) as `__dt_count`',
-        values: [1],
-      })
-    })
-
-    it('compile exists', async () => {
-      await db.query(tasks).where({ account_id: 1 }).exists()
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'select count(*) as `count` from (select 1 from `tasks` where ((`account_id` = ?))) as `__dt_count`',
-        values: [1],
-      })
-    })
-  })
-
-  describe('insert statement', () => {
-    it('compile for one', async () => {
-      await db.create(accounts, {
-        id: 1,
-        email: 'info@remix.run',
-        status: 'enabled',
-      })
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into `accounts` (`id`, `email`, `status`) values (?, ?, ?)',
-        values: [1, 'info@remix.run', 'enabled'],
-      })
-    })
-
-    it('compile for one with default values', async () => {
-      await db.create(accounts, {})
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
+      assert.deepEqual(await compile((db) => db.create(accounts, {})), {
         text: 'insert into `accounts` () values ()',
         values: [],
       })
     })
 
-    it('compile for many', async () => {
-      await db.createMany(accounts, [
-        { id: 1, email: 'info@remix.run', status: 'enabled' },
-        { id: 2, email: 'contact@remix.run', status: 'draft' },
-      ])
+    it('compiles multi-row, sparse, default-only, and empty inserts', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db.createMany(accounts, [
+            { id: 1, email: 'info@remix.run' },
+            { id: 2, status: 'draft' },
+          ]),
+        ),
+        {
+          text: 'insert into `accounts` (`id`, `email`, `status`) values (?, ?, ?), (?, ?, ?)',
+          values: [1, 'info@remix.run', null, 2, null, 'draft'],
+        },
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into `accounts` (`id`, `email`, `status`) values (?, ?, ?), (?, ?, ?)',
-        values: [1, 'info@remix.run', 'enabled', 2, 'contact@remix.run', 'draft'],
-      })
-    })
+      assert.deepEqual(
+        compileMysqlOperation({
+          kind: 'insertMany',
+          table: accounts,
+          values: [{}, {}],
+        }),
+        {
+          text: 'insert into `accounts` () values ()',
+          values: [],
+        },
+      )
 
-    it('compile for many with default values', () => {
-      let compiled = compileMysqlOperation({
-        kind: 'insertMany',
-        table: accounts,
-        values: [{}, {}],
-      })
-      assert.deepEqual(compiled, {
-        text: 'insert into `accounts` () values ()',
-        values: [],
-      })
-    })
-
-    it('compile for many without data', async () => {
-      await db.createMany(accounts, [])
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
+      assert.deepEqual(await compile((db) => db.createMany(accounts, [])), {
         text: 'select 0 where 1 = 0',
         values: [],
       })
     })
   })
 
-  describe('update statement', () => {
-    it('compile for one', async () => {
-      await db.query(accounts).where({ id: 1 }).update({
-        email: 'info@remix.run',
-        status: 'enabled',
-      })
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'update `accounts` set `email` = ?, `status` = ? where ((`id` = ?))',
-        values: ['info@remix.run', 'enabled', 1],
-      })
-    })
-
-    it('compile for many', async () => {
-      await db.updateMany(
-        accounts,
+  describe('update and delete statements', () => {
+    it('compiles update statements', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).where({ id: 1 }).update({
+            email: 'info@remix.run',
+            status: 'enabled',
+          }),
+        ),
         {
-          email: 'info@remix.run',
-          status: 'enabled',
-        },
-        {
-          where: {
-            status: 'disabled',
-          },
+          text: 'update `accounts` set `email` = ?, `status` = ? where ((`id` = ?))',
+          values: ['info@remix.run', 'enabled', 1],
         },
       )
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'update `accounts` set `email` = ?, `status` = ? where ((`status` = ?))',
-        values: ['info@remix.run', 'enabled', 'disabled'],
-      })
-    })
-  })
-
-  describe('upsert statement', () => {
-    it('throws without values', async () => {
-      await db.query(accounts).upsert(
-        {},
-        {
-          conflictTarget: ['id'],
-        },
-      )
-
-      assert.throws(() => compileMysqlOperation(statements[0]))
     })
 
-    it('compile with update columns', async () => {
-      await db.query(accounts).upsert(
-        {
-          status: 'enabled',
-          email: 'info@remix.run',
-        },
-        {
-          conflictTarget: ['id'],
-          update: {
-            email: 'contact@remix.run',
-          },
-        },
-      )
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into `accounts` (`status`, `email`) values (?, ?) on duplicate key update `email` = ?',
-        values: ['enabled', 'info@remix.run', 'contact@remix.run'],
-      })
-    })
-
-    it('compile without update columns', async () => {
-      await db.query(accounts).upsert(
-        {
-          status: 'enabled',
-          email: 'info@remix.run',
-        },
-        {
-          conflictTarget: ['id'],
-          update: {},
-        },
-      )
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'insert into `accounts` (`status`, `email`) values (?, ?) on duplicate key update `id` = `id`',
-        values: ['enabled', 'info@remix.run'],
-      })
-    })
-  })
-
-  describe('delete statement', () => {
-    it('compile for one', async () => {
-      await db.delete(accounts, 10)
-
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
+    it('compiles delete statements', async () => {
+      assert.deepEqual(await compile((db) => db.delete(accounts, 10)), {
         text: 'delete from `accounts` where ((`id` = ?))',
         values: [10],
       })
     })
+  })
 
-    it('compile for many', async () => {
-      await db.deleteMany(accounts, {
-        where: {
-          status: 'enabled',
+  describe('upsert statements', () => {
+    it('throws without values', async () => {
+      let operation = await captureOperation((db) =>
+        db.query(accounts).upsert({}, { conflictTarget: ['id'] }),
+      )
+
+      assert.throws(() => compileMysqlOperation(operation), {
+        message: 'upsert requires at least one value',
+      })
+    })
+
+    it('compiles upsert with explicit, omitted, and empty update columns', async () => {
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).upsert(
+            {
+              status: 'enabled',
+              email: 'info@remix.run',
+            },
+            {
+              conflictTarget: ['id'],
+              update: {
+                email: 'contact@remix.run',
+              },
+            },
+          ),
+        ),
+        {
+          text: 'insert into `accounts` (`status`, `email`) values (?, ?) on duplicate key update `email` = ?',
+          values: ['enabled', 'info@remix.run', 'contact@remix.run'],
         },
-      })
+      )
 
-      let compiled = compileMysqlOperation(statements[0])
-      assert.deepEqual(compiled, {
-        text: 'delete from `accounts` where ((`status` = ?))',
-        values: ['enabled'],
-      })
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).upsert(
+            {
+              status: 'enabled',
+              email: 'info@remix.run',
+            },
+            {
+              conflictTarget: ['id'],
+            },
+          ),
+        ),
+        {
+          text: 'insert into `accounts` (`status`, `email`) values (?, ?) on duplicate key update `status` = ?, `email` = ?',
+          values: ['enabled', 'info@remix.run', 'enabled', 'info@remix.run'],
+        },
+      )
+
+      assert.deepEqual(
+        await compile((db) =>
+          db.query(accounts).upsert(
+            {
+              status: 'enabled',
+              email: 'info@remix.run',
+            },
+            {
+              conflictTarget: ['id'],
+              update: {},
+            },
+          ),
+        ),
+        {
+          text: 'insert into `accounts` (`status`, `email`) values (?, ?) on duplicate key update `id` = `id`',
+          values: ['enabled', 'info@remix.run'],
+        },
+      )
     })
   })
 
-  describe('raw statement', () => {
-    it('compile', () => {
+  describe('raw statements', () => {
+    it('passes through raw SQL and clones bound values', () => {
+      let inputValues = [10, 'active']
       let compiled = compileMysqlOperation({
         kind: 'raw',
         sql: {
           text: 'select * from accounts where id = ? and status = ?',
-          values: [10, 'active'],
+          values: inputValues,
         },
       })
 
@@ -535,18 +468,16 @@ describe('mysql sql-compiler', () => {
         text: 'select * from accounts where id = ? and status = ?',
         values: [10, 'active'],
       })
+      assert.notEqual(compiled.values, inputValues)
     })
   })
 
   describe('error handling', () => {
-    it('throws for unsupported statements', () => {
-      assert.throws(
-        () => compileMysqlOperation({ kind: 'unknown' } as never),
-        /Unsupported operation kind/,
-      )
-    })
+    it('throws for unsupported statements and predicates', () => {
+      assert.throws(() => compileMysqlOperation({ kind: 'unknown' } as never), {
+        message: 'Unsupported operation kind',
+      })
 
-    it('throws for unsupported predicates', () => {
       assert.throws(
         () =>
           compileMysqlOperation({

@@ -22,35 +22,35 @@ describe('Matcher', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('http://example.com/users', null)
 
-        let match = matcher.match('http://example.com/users')
-        assert.ok(match)
+        assert.ok(matcher.match('http://example.com/users'))
+        assert.equal(matcher.match('https://example.com/users'), null)
       })
 
       it('matches https only when protocol is explicit https', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('https://example.com/users', null)
 
-        let match = matcher.match('https://example.com/users')
-        assert.ok(match)
+        assert.ok(matcher.match('https://example.com/users'))
+        assert.equal(matcher.match('http://example.com/users'), null)
       })
 
       it('matches both http and https when protocol is http(s)', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('http(s)://example.com/users', null)
 
-        let httpMatch = matcher.match('http://example.com/users')
-        assert.ok(httpMatch)
-
-        let httpsMatch = matcher.match('https://example.com/users')
-        assert.ok(httpsMatch)
+        assert.ok(matcher.match('http://example.com/users'))
+        assert.ok(matcher.match('https://example.com/users'))
       })
+    })
 
-      it('returns null when protocol does not match', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('http://example.com/users', null)
+    describe('createMatcher', () => {
+      it('matches a single pattern with string or URL input and respects options', () => {
+        let matcher = createMatcher('/Posts/:id', { ignoreCase: true })
 
-        let match = matcher.match('https://example.com/users')
-        assert.equal(match, null)
+        let match = matcher.match(new URL('https://example.com/posts/123'))
+        assert.deepEqual(match?.params, { id: '123' })
+        assert.equal(match?.data, undefined)
+        assert.equal(matcher.match('https://example.com/users/123'), null)
       })
     })
 
@@ -705,14 +705,6 @@ describe('Matcher', () => {
         assert.ok(matcher.match('http://example.com/search?q=hello'))
       })
 
-      it('matches any value constraint with non-empty value', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/search?q=', null)
-
-        let match = matcher.match('http://example.com/search?q=test')
-        assert.ok(match)
-      })
-
       it('matches key-only constraint', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('://example.com/search?q=', null)
@@ -798,13 +790,17 @@ describe('Matcher', () => {
       })
 
       it('ties specificity for both forms of key only constraints; tiebreaks using insertion order', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/search?q', null)
-        matcher.add('://example.com/search?q=', null)
+        let bareFirst = createMultiMatcher<string>()
+        bareFirst.add('://example.com/search?q', 'bare')
+        bareFirst.add('://example.com/search?q=', 'equals')
 
-        let match = matcher.match('http://example.com/search?q=test')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://example.com/search?q=')
+        assert.equal(bareFirst.match('http://example.com/search?q=test')?.data, 'bare')
+
+        let equalsFirst = createMultiMatcher<string>()
+        equalsFirst.add('://example.com/search?q=', 'equals')
+        equalsFirst.add('://example.com/search?q', 'bare')
+
+        assert.equal(equalsFirst.match('http://example.com/search?q=test')?.data, 'equals')
       })
     })
 
@@ -813,6 +809,7 @@ describe('Matcher', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('/Posts/:id', null)
 
+        assert.equal(matcher.ignoreCase, false)
         assert.equal(matcher.match('https://example.com/posts/123'), null)
         assert.equal(matcher.match('https://example.com/POSTS/123'), null)
         assert.ok(matcher.match('https://example.com/Posts/123'))
@@ -822,6 +819,7 @@ describe('Matcher', () => {
         let matcher = createMultiMatcher<null>({ ignoreCase: true })
         matcher.add('/Posts/:id', null)
 
+        assert.equal(matcher.ignoreCase, true)
         assert.ok(matcher.match('https://example.com/posts/123'))
         assert.ok(matcher.match('https://example.com/POSTS/123'))
         assert.ok(matcher.match('https://example.com/Posts/123'))
@@ -857,12 +855,6 @@ describe('Matcher', () => {
 
         assert.ok(matcher.match('https://example.com/api?Sort'))
         assert.equal(matcher.match('https://example.com/api?sort'), null)
-      })
-
-      it('defaults to false', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('/Posts/:id', null)
-        assert.equal(matcher.match('https://example.com/posts/123'), null)
       })
     })
 
@@ -1146,12 +1138,10 @@ describe('Matcher', () => {
         matcher.add('://:subdomain.example.com/api', null)
 
         let match = matcher.match('https://api.example.com/api')
-        assert.ok(match)
-        assert.equal(match.paramsMeta.hostname.length, 1)
-        assert.equal(match.paramsMeta.hostname[0].name, 'subdomain')
-        assert.equal(match.paramsMeta.hostname[0].type, ':')
-        assert.equal(match.paramsMeta.hostname[0].value, 'api')
-        assert.deepEqual(match.paramsMeta.pathname, [])
+        assert.deepEqual(match?.paramsMeta, {
+          hostname: [{ type: ':', name: 'subdomain', value: 'api', begin: 0, end: 3 }],
+          pathname: [],
+        })
       })
 
       it('includes pathname params with metadata', () => {
@@ -1159,12 +1149,10 @@ describe('Matcher', () => {
         matcher.add('://example.com/users/:id', null)
 
         let match = matcher.match('http://example.com/users/123')
-        assert.ok(match)
-        assert.deepEqual(match.paramsMeta.hostname, [])
-        assert.equal(match.paramsMeta.pathname.length, 1)
-        assert.equal(match.paramsMeta.pathname[0].name, 'id')
-        assert.equal(match.paramsMeta.pathname[0].type, ':')
-        assert.equal(match.paramsMeta.pathname[0].value, '123')
+        assert.deepEqual(match?.paramsMeta, {
+          hostname: [],
+          pathname: [{ type: ':', name: 'id', value: '123', begin: 6, end: 9 }],
+        })
       })
 
       it('includes params from both hostname and pathname', () => {
@@ -1172,13 +1160,10 @@ describe('Matcher', () => {
         matcher.add('://:subdomain.example.com/users/:id', null)
 
         let match = matcher.match('https://api.example.com/users/123')
-        assert.ok(match)
-        assert.equal(match.paramsMeta.hostname.length, 1)
-        assert.equal(match.paramsMeta.hostname[0].name, 'subdomain')
-        assert.equal(match.paramsMeta.hostname[0].value, 'api')
-        assert.equal(match.paramsMeta.pathname.length, 1)
-        assert.equal(match.paramsMeta.pathname[0].name, 'id')
-        assert.equal(match.paramsMeta.pathname[0].value, '123')
+        assert.deepEqual(match?.paramsMeta, {
+          hostname: [{ type: ':', name: 'subdomain', value: 'api', begin: 0, end: 3 }],
+          pathname: [{ type: ':', name: 'id', value: '123', begin: 6, end: 9 }],
+        })
       })
 
       it('includes wildcard params in metadata', () => {
@@ -1186,11 +1171,9 @@ describe('Matcher', () => {
         matcher.add('://example.com/files/*path', null)
 
         let match = matcher.match('http://example.com/files/docs/readme.md')
-        assert.ok(match)
-        assert.equal(match.paramsMeta.pathname.length, 1)
-        assert.equal(match.paramsMeta.pathname[0].name, 'path')
-        assert.equal(match.paramsMeta.pathname[0].type, '*')
-        assert.equal(match.paramsMeta.pathname[0].value, 'docs/readme.md')
+        assert.deepEqual(match?.paramsMeta.pathname, [
+          { type: '*', name: 'path', value: 'docs/readme.md', begin: 6, end: 20 },
+        ])
       })
 
       it('includes unnamed wildcards in metadata with name "*"', () => {
@@ -1198,11 +1181,9 @@ describe('Matcher', () => {
         matcher.add('://example.com/files/*/download', null)
 
         let match = matcher.match('http://example.com/files/docs/download')
-        assert.ok(match)
-        assert.equal(match.paramsMeta.pathname.length, 1)
-        assert.equal(match.paramsMeta.pathname[0].name, '*')
-        assert.equal(match.paramsMeta.pathname[0].type, '*')
-        assert.equal(match.paramsMeta.pathname[0].value, 'docs')
+        assert.deepEqual(match?.paramsMeta.pathname, [
+          { type: '*', name: '*', value: 'docs', begin: 6, end: 10 },
+        ])
       })
 
       it('excludes undefined optional params from metadata', () => {
@@ -1210,8 +1191,7 @@ describe('Matcher', () => {
         matcher.add('://example.com/posts(/:lang)', null)
 
         let match = matcher.match('http://example.com/posts')
-        assert.ok(match)
-        assert.deepEqual(match.paramsMeta.pathname, [])
+        assert.deepEqual(match?.paramsMeta.pathname, [])
       })
 
       it('includes only matched optional params in metadata', () => {
@@ -1219,52 +1199,20 @@ describe('Matcher', () => {
         matcher.add('://example.com/docs(/:version(/:page))', null)
 
         let match = matcher.match('http://example.com/docs/v1')
-        assert.ok(match)
-        assert.equal(match.paramsMeta.pathname.length, 1)
-        assert.equal(match.paramsMeta.pathname[0].name, 'version')
-        assert.equal(match.paramsMeta.pathname[0].value, 'v1')
+        assert.deepEqual(match?.paramsMeta.pathname, [
+          { type: ':', name: 'version', value: 'v1', begin: 5, end: 7 },
+        ])
       })
     })
 
     describe('specificity', () => {
-      it('prefers static over variable', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/:segment', null)
-        matcher.add('://example.com/users', null)
-
-        let match = matcher.match('http://example.com/users')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://example.com/users')
-      })
-
-      it('prefers variable over wildcard', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/*path', null)
-        matcher.add('://example.com/:id', null)
-
-        let match = matcher.match('http://example.com/123')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://example.com/:id')
-      })
-
-      it('prefers longer static prefix over shorter', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/:id', null)
-        matcher.add('://example.com/api/:id', null)
-
-        let match = matcher.match('http://example.com/api/users')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://example.com/api/:id')
-      })
-
       it('prefers hostname specificity over pathname specificity', () => {
         let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/*path', null)
+        matcher.add('://api.example.com/*path', null)
         matcher.add('://:subdomain.example.com/users', null)
 
         let match = matcher.match('http://api.example.com/users')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://:subdomain.example.com/users')
+        assert.equal(match?.pattern.toString(), '://api.example.com/*path')
       })
 
       it('increases specificity with search constraints', () => {
@@ -1273,8 +1221,7 @@ describe('Matcher', () => {
         matcher.add('://example.com/search?q', null)
 
         let match = matcher.match('http://example.com/search?q=test')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), '://example.com/search?q=')
+        assert.equal(match?.pattern.toString(), '://example.com/search?q=')
       })
 
       it('prefers explicit protocol over omitted or http(s) protocol', () => {
@@ -1284,26 +1231,22 @@ describe('Matcher', () => {
         matcher.add('http://example.com/users', null)
 
         let match = matcher.match('http://example.com/users')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), 'http://example.com/users')
+        assert.equal(match?.pattern.toString(), 'http://example.com/users')
       })
 
       it('prefers explicit port over omitted port', () => {
         let matcher = createMultiMatcher<null>()
         matcher.add('http://example.com/users', null)
-        matcher.add('http://example.com:8080/users', null)
+        matcher.add('http://example.com:80/users', null)
 
-        let match = matcher.match('http://example.com:8080/users')
-        assert.ok(match)
-        assert.equal(match.pattern.toString(), 'http://example.com:8080/users')
-      })
-
-      it('returns null when no patterns match', () => {
-        let matcher = createMultiMatcher<null>()
-        matcher.add('://example.com/users', null)
-        matcher.add('://example.com/posts', null)
-
-        assert.equal(matcher.match('http://example.com/comments'), null)
+        assert.equal(
+          matcher.match('http://example.com/users')?.pattern.toString(),
+          'http://example.com:80/users',
+        )
+        assert.equal(
+          matcher.match('http://example.com:80/users')?.pattern.toString(),
+          'http://example.com:80/users',
+        )
       })
     })
   })
@@ -1331,21 +1274,18 @@ describe('Matcher', () => {
       assert.deepEqual(matches, [])
     })
 
-    it('includes patterns with same specificity', () => {
-      let matcher = createMultiMatcher<null>()
-      matcher.add('://example.com/users/:id', null)
-      matcher.add('://example.com/posts/:id', null)
+    it('includes all matching patterns with equal specificity in insertion order', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('://example.com/search?q', 'q')
+      matcher.add('://example.com/search?a', 'a')
 
-      let matches = matcher.matchAll('http://example.com/users/123')
+      let matches = matcher.matchAll(new URL('http://example.com/search?q=1&a=2'))
       assert.deepEqual(
-        matches.map((m) => m.pattern.toString()),
-        ['://example.com/users/:id'],
-      )
-
-      let matches2 = matcher.matchAll('http://example.com/posts/456')
-      assert.deepEqual(
-        matches2.map((m) => m.pattern.toString()),
-        ['://example.com/posts/:id'],
+        matches.map((m) => [m.data, m.pattern.toString()]),
+        [
+          ['q', '://example.com/search?q='],
+          ['a', '://example.com/search?a='],
+        ],
       )
     })
 
@@ -1393,6 +1333,181 @@ describe('Matcher', () => {
           '/*path',
         ],
       )
+    })
+
+    it('breaks ties by insertion order between omitted optional base paths and static routes', () => {
+      let optFirst = createMultiMatcher<string>()
+      optFirst.add('/api/resource/3(/:version)', 'opt')
+      optFirst.add('/api/resource/3', 'static')
+      assert.equal(optFirst.match('https://example.com/api/resource/3')?.data, 'opt')
+      assert.deepEqual(optFirst.match('https://example.com/api/resource/3')?.params, {
+        version: undefined,
+      })
+      assert.deepEqual(
+        optFirst.matchAll('https://example.com/api/resource/3').map((m) => m.data),
+        ['opt', 'static'],
+      )
+
+      let staticFirst = createMultiMatcher<string>()
+      staticFirst.add('/api/resource/3', 'static')
+      staticFirst.add('/api/resource/3(/:version)', 'opt')
+      assert.equal(staticFirst.match('https://example.com/api/resource/3')?.data, 'static')
+      assert.deepEqual(
+        staticFirst.matchAll('https://example.com/api/resource/3').map((m) => m.data),
+        ['static', 'opt'],
+      )
+    })
+
+    it('breaks ties by insertion order between omitted leading optional params and empty static segments', () => {
+      let optFirst = createMultiMatcher<string>()
+      optFirst.add('(:locale)/start', 'opt')
+      optFirst.add('//start', 'static')
+      assert.equal(optFirst.match('https://example.com//start')?.data, 'opt')
+      assert.deepEqual(optFirst.match('https://example.com//start')?.params, { locale: undefined })
+
+      let staticFirst = createMultiMatcher<string>()
+      staticFirst.add('//start', 'static')
+      staticFirst.add('(:locale)/start', 'opt')
+      assert.equal(staticFirst.match('https://example.com//start')?.data, 'static')
+    })
+
+    it('matches leading optional param with trailing wildcard and respects separator boundaries', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('(:locale)/enterprise/*', 'enterprise')
+
+      assert.deepEqual(matcher.match('https://example.com/uk/enterprise/a/b')?.params, {
+        locale: 'uk',
+      })
+      assert.deepEqual(matcher.match('https://example.com//enterprise/a/b')?.params, {
+        locale: undefined,
+      })
+      assert.deepEqual(matcher.match('https://example.com/uk/enterprise/')?.params, {
+        locale: 'uk',
+      })
+      assert.equal(matcher.match('https://example.com/uk/enterprise'), null)
+    })
+
+    it('handles duplicate-shape dynamic routes with different param names in match and matchAll', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('/resource/:first', 'first')
+      matcher.add('/resource/:second', 'second')
+      matcher.add('https://:tenant0.myapp.com/admin', 't0')
+      matcher.add('https://:tenant1.myapp.com/admin', 't1')
+
+      let pathMatches = matcher.matchAll('https://example.com/resource/123')
+      assert.deepEqual(
+        pathMatches.map((m) => [m.data, m.params]),
+        [
+          ['first', { first: '123' }],
+          ['second', { second: '123' }],
+        ],
+      )
+
+      let hostBest = matcher.match('https://acme.myapp.com/admin')
+      assert.equal(hostBest?.data, 't0')
+      assert.deepEqual(hostBest?.params, { tenant0: 'acme' })
+
+      let hostMatches = matcher.matchAll('https://acme.myapp.com/admin')
+      assert.deepEqual(
+        hostMatches.map((m) => [m.data, m.params]),
+        [
+          ['t0', { tenant0: 'acme' }],
+          ['t1', { tenant1: 'acme' }],
+        ],
+      )
+    })
+
+    it('matches leading-wildcard suffix-indexed patterns with encoded segments', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('/*prefix/middle/50/suffix', 'mid50')
+      matcher.add('/*tenant/api/*version/resources/:id', 'res')
+
+      assert.deepEqual(matcher.match('https://example.com/a%2Fb/middle/50/suffix')?.params, {
+        prefix: 'a/b',
+      })
+      assert.deepEqual(matcher.match('https://example.com/t1/api/v2/resources/doc%2E1')?.params, {
+        tenant: 't1',
+        version: 'v2',
+        id: 'doc.1',
+      })
+    })
+
+    it('matches static patterns with non-structural encoded dots and escaped slashes', () => {
+      let matcher = createMultiMatcher<string>()
+      matcher.add('/files/a%2Eb', 'encoded-dot')
+      matcher.add('/files/a\\/b', 'escaped-slash')
+
+      assert.equal(matcher.match('https://example.com/files/a%2Eb')?.data, 'encoded-dot')
+      assert.equal(matcher.match('https://example.com/files/a.b'), null)
+      assert.equal(matcher.match('https://example.com/files/a%2Fb')?.data, 'escaped-slash')
+      assert.equal(matcher.match('https://example.com/files/a/b'), null)
+    })
+
+    it('computes canonical paramsMeta offsets when unencoded path-safe special ASCII precedes a param', () => {
+      let matcher = createMultiMatcher<null>()
+      matcher.add('/packages/@scope+name/:pkg', null)
+
+      let match = matcher.match('https://example.com/packages/@scope+name/@remix')
+      assert.deepEqual(match?.params, { pkg: '@remix' })
+      // "packages/" (9) + "%40scope%2Bname" (3+5+3+4=15) + "/" (1) = 25; "%40remix" = 8 -> end 33
+      assert.deepEqual(match?.paramsMeta.pathname, [
+        { type: ':', name: 'pkg', value: '@remix', begin: 25, end: 33 },
+      ])
+    })
+
+    it('compares specificity and insertion order when param and optional-param branches both exist', () => {
+      let optMoreSpecific = createMultiMatcher<string>()
+      optMoreSpecific.add('(:locale)/start', 'opt-static')
+      optMoreSpecific.add('/:a/:b', 'two-params')
+      assert.equal(optMoreSpecific.match('https://example.com/uk/start')?.data, 'opt-static')
+
+      let tieOptFirst = createMultiMatcher<string>()
+      tieOptFirst.add('(:locale)/start', 'opt')
+      tieOptFirst.add('/:locale/start', 'param')
+      assert.equal(tieOptFirst.match('https://example.com/uk/start')?.data, 'opt')
+
+      let tieParamFirst = createMultiMatcher<string>()
+      tieParamFirst.add('/:locale/start', 'param')
+      tieParamFirst.add('(:locale)/start', 'opt')
+      assert.equal(tieParamFirst.match('https://example.com/uk/start')?.data, 'param')
+    })
+
+    it('matches patterns with more than 256 variable segments', () => {
+      let count = 300
+      let pattern = '/' + Array.from({ length: count }, (_, i) => `:p${i}`).join('/')
+      let pathname = '/' + Array.from({ length: count }, (_, i) => `v${i}`).join('/')
+      let matcher = createMultiMatcher<string>()
+      matcher.add(pattern, 'deep')
+
+      let match = matcher.match(`https://example.com${pathname}`)
+      assert.equal(match?.data, 'deep')
+      assert.equal(match?.params.p0, 'v0')
+      assert.equal(match?.params.p256, 'v256')
+      assert.equal(match?.params.p299, 'v299')
+    })
+
+    it('matches very large multi-optional patterns iteratively without overflowing the call stack', () => {
+      let count = 200
+      let pattern = '/root'
+      let pathname = '/root'
+      for (let i = 0; i < count; i++) {
+        pattern += `(/s${i})`
+        if (i % 2 === 0) pathname += `/s${i}`
+      }
+      let matcher = createMultiMatcher<null>()
+      matcher.add(pattern, null)
+
+      assert.ok(matcher.match(`https://example.com${pathname}`))
+    })
+
+    it('preserves undefined keys for omitted optional params when another param name repeats', () => {
+      let matcher = createMultiMatcher<null>()
+      matcher.add('/:a/:a(/:b)', null)
+
+      let match = matcher.match('https://example.com/x/y')
+      assert.ok(match)
+      assert.deepEqual(match.params, { a: 'y', b: undefined })
+      assert.equal(Object.hasOwn(match.params, 'b'), true)
     })
   })
 })

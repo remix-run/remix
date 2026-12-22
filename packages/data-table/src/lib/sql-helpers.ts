@@ -133,6 +133,14 @@ export function quoteTableRef(table: TableRef, quoteIdentifier: QuoteIdentifier)
 
 /**
  * Converts a JavaScript value into a SQL literal string.
+ *
+ * Do not use `quoteLiteral()` to interpolate values into queries on MySQL or
+ * MySQL-compatible databases in their default SQL mode.
+ *
+ * Bind untrusted values on any database. Import `sql` or `rawSql` from
+ * `remix/data-table` and use the `sql` tagged template or `rawSql(text, values)`
+ * with placeholders in the SQL text and a separate array of values.
+ *
  * @param value Value to serialize.
  * @param options Serialization options.
  * @param options.booleansAsIntegers When `true`, booleans render as `1`/`0`.

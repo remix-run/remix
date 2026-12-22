@@ -24,78 +24,51 @@ describe('redis session storage integration', { skip: !integrationEnabled }, () 
     await client.quit()
   })
 
-  it('does not use unknown session IDs by default', async () => {
-    let storage = createRedisSessionStorage(client)
-    let session = await storage.read('unknown')
+  it('handles unknown session IDs according to useUnknownIds', async () => {
+    let defaultStorage = createRedisSessionStorage(client)
+    let unknownDefault = await defaultStorage.read('unknown')
+    assert.notEqual(unknownDefault.id, 'unknown')
 
-    assert.notEqual(session.id, 'unknown')
-  })
-
-  it('uses unknown session IDs if enabled', async () => {
-    let storage = createRedisSessionStorage(client, { useUnknownIds: true })
-    let session = await storage.read('unknown')
-
-    assert.equal(session.id, 'unknown')
+    let reuseStorage = createRedisSessionStorage(client, { useUnknownIds: true })
+    let unknownReused = await reuseStorage.read('unknown')
+    assert.equal(unknownReused.id, 'unknown')
   })
 
   it('persists session data across requests', async () => {
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let cookie1 = await storage.save(session1)
+    assert.equal(cookie1, session1.id)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    assert.equal(session2.get('count'), 1)
+    session2.set('count', 2)
+    let cookie2 = await storage.save(session2)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 3)
+    let session3 = await storage.read(cookie2)
+    assert.equal(session3.get('count'), 2)
   })
 
-  it('clears session data when the session is destroyed', async () => {
+  it('clears session data and removes the redis key when destroyed', async () => {
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let cookie1 = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    session2.destroy()
+    let destroyedCookie = await storage.save(session2)
 
-    async function requestDestroy(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.destroy()
+    assert.equal(session2.destroyed, true)
+    assert.equal(destroyedCookie, '')
+    assert.equal(await client.get('session:' + session1.id), null)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
-
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
-
-    let response3 = await requestDestroy(response2.cookie)
-    assert.ok(response3.session.destroyed)
-
-    let response4 = await requestIndex(response3.cookie)
-    assert.equal(response4.session.get('count'), 1)
-    assert.notEqual(response4.session.id, response3.session.id)
+    let fromOldCookie = await storage.read(cookie1)
+    assert.notEqual(fromOldCookie.id, session1.id)
+    assert.equal(fromOldCookie.get('count'), undefined)
   })
 
   it('does not set a cookie when session data is not changed', async () => {
@@ -106,77 +79,45 @@ describe('redis session storage integration', { skip: !integrationEnabled }, () 
 
     assert.equal(session.dirty, false)
     assert.equal(cookie, null)
+    assert.equal(await client.get('session:' + session.id), null)
   })
 
   it('makes flash data available only on the next request', async () => {
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
+    let session1 = await storage.read(null)
+    session1.flash('message', 'success!')
+    assert.equal(session1.get('message'), undefined)
+    let cookie1 = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    assert.equal(session2.get('message'), 'success!')
+    let cookie2 = await storage.save(session2)
 
-    async function requestFlash(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.flash('message', 'success!')
-
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
-
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('message'), undefined)
-
-    let response2 = await requestFlash(response1.cookie)
-    assert.equal(response2.session.get('message'), undefined)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('message'), 'success!')
-
-    let response4 = await requestIndex(response3.cookie)
-    assert.equal(response4.session.get('message'), undefined)
+    let session3 = await storage.read(cookie2)
+    assert.equal(session3.get('message'), undefined)
   })
 
-  it('deletes old session data when the id is regenerated and the deleteOldSession option is true', async () => {
+  it('deletes old session data when the id is regenerated with deleteOldSession', async () => {
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let oldCookie = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(oldCookie)
+    session2.regenerateId(true)
+    let newCookie = await storage.save(session2)
 
-    async function requestLoginAndDeleteOldSession(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.regenerateId(true)
+    assert.notEqual(session2.id, session1.id)
+    assert.equal(await client.get('session:' + session1.id), null)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let fromNew = await storage.read(newCookie)
+    assert.equal(fromNew.get('count'), 1)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestLoginAndDeleteOldSession(response1.cookie)
-    assert.notEqual(response2.session.id, response1.session.id)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 2)
-
-    let response4 = await requestIndex(response1.cookie)
-    assert.equal(response4.session.get('count'), 1, 'old session data should be deleted')
+    let fromOld = await storage.read(oldCookie)
+    assert.notEqual(fromOld.id, session1.id)
+    assert.equal(fromOld.get('count'), undefined)
   })
 
   it('sets key expiration when ttl is configured', async () => {
@@ -189,6 +130,6 @@ describe('redis session storage integration', { skip: !integrationEnabled }, () 
     assert.equal(cookie, session.id)
 
     let ttl = await client.ttl('session:' + session.id)
-    assert.ok(ttl > 0)
+    assert.ok(ttl > 0 && ttl <= 300)
   })
 })

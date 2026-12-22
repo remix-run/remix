@@ -1,6 +1,6 @@
 import * as assert from 'remix/assert'
-import { describe, it } from 'remix/test'
 import { createRoot } from 'remix/component'
+import { describe, it } from 'remix/test'
 
 import { CodeBlockCopyButtons } from './public/code-block-copy.tsx'
 
@@ -9,16 +9,10 @@ describe('CodeBlockCopyButtons', () => {
     let attemptedCopies: string[] = []
     let firstCopy = Promise.withResolvers<void>()
     let lastCopy = Promise.resolve()
-    let clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText(text: string) {
-          attemptedCopies.push(text)
-          lastCopy = attemptedCopies.length === 1 ? firstCopy.promise : Promise.resolve()
-          return lastCopy
-        },
-      },
+    t.mock.method(navigator.clipboard, 'writeText', (text: string) => {
+      attemptedCopies.push(text)
+      lastCopy = attemptedCopies.length === 1 ? firstCopy.promise : Promise.resolve()
+      return lastCopy
     })
 
     let content = document.createElement('div')
@@ -34,18 +28,13 @@ describe('CodeBlockCopyButtons', () => {
 
     let behaviorContainer = document.createElement('div')
     let root = createRoot(behaviorContainer)
-    let codeBlocks = getElement('test-code-blocks')
-    let copyButton = codeBlocks.querySelector<HTMLButtonElement>('[data-code-block-copy]')
-    if (!copyButton) throw new Error('Missing code block copy button')
+    let codeBlocks = document.getElementById('test-code-blocks')
+    let copyButton = codeBlocks?.querySelector<HTMLButtonElement>('[data-code-block-copy]')
+    if (!codeBlocks || !copyButton) throw new Error('Missing code block fixture elements')
 
     t.after(() => {
       root.dispose()
       content.remove()
-      if (clipboardDescriptor) {
-        Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
-      } else {
-        Reflect.deleteProperty(navigator, 'clipboard')
-      }
     })
 
     root.render(<CodeBlockCopyButtons rootId="test-code-blocks" />)
@@ -72,9 +61,3 @@ describe('CodeBlockCopyButtons', () => {
     assert.equal(copyButton.hasAttribute('data-copied'), false)
   })
 })
-
-function getElement(id: string): HTMLElement {
-  let element = document.getElementById(id)
-  if (!element) throw new Error(`Missing test element #${id}`)
-  return element
-}

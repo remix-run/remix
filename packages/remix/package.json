@@ -1,6 +1,6 @@
 {
   "name": "remix",
-  "version": "3.3.0",
+  "version": "3.5.0",
   "description": "The Remix web framework",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -21,7 +21,8 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=24.3.0"
+    "node": ">=24.3.0",
+    "bun": ">=1.4.3"
   },
   "exports": {
     ".": {
@@ -34,10 +35,16 @@
     },
     "./auth": "./src/auth.ts",
     "./auth/webauthn-client": "./src/auth/webauthn-client.ts",
+    "./bun-hmr": "./src/bun-hmr.ts",
+    "./bun-hmr/runtime": "./src/bun-hmr/runtime.ts",
+    "./bun-hmr/types": {
+      "types": "./src/bun-hmr/types.d.ts"
+    },
     "./cli": "./src/cli.ts",
     "./component": "./src/component.ts",
     "./component-hmr": "./src/component-hmr.ts",
     "./component-hmr/assets": "./src/component-hmr/assets.ts",
+    "./component-hmr/bun-hmr": "./src/component-hmr/bun-hmr.ts",
     "./component-hmr/node": "./src/component-hmr/node.ts",
     "./component-hmr/runtime/browser": "./src/component-hmr/runtime/browser.ts",
     "./component-hmr/runtime/server": "./src/component-hmr/runtime/server.ts",
@@ -166,6 +173,17 @@
         "types": "./dist/auth/webauthn-client.d.ts",
         "default": "./dist/auth/webauthn-client.js"
       },
+      "./bun-hmr": {
+        "types": "./dist/bun-hmr.d.ts",
+        "default": "./dist/bun-hmr.js"
+      },
+      "./bun-hmr/runtime": {
+        "types": "./dist/bun-hmr/runtime.d.ts",
+        "default": "./dist/bun-hmr/runtime.js"
+      },
+      "./bun-hmr/types": {
+        "types": "./dist/bun-hmr/types.d.ts"
+      },
       "./cli": {
         "types": "./dist/cli.d.ts",
         "default": "./dist/cli.js"
@@ -181,6 +199,10 @@
       "./component-hmr/assets": {
         "types": "./dist/component-hmr/assets.d.ts",
         "default": "./dist/component-hmr/assets.js"
+      },
+      "./component-hmr/bun-hmr": {
+        "types": "./dist/component-hmr/bun-hmr.d.ts",
+        "default": "./dist/component-hmr/bun-hmr.js"
       },
       "./component-hmr/node": {
         "types": "./dist/component-hmr/node.d.ts",
@@ -641,7 +663,8 @@
     "@remix-run/spa": "workspace:^",
     "@remix-run/static-middleware": "workspace:^",
     "@remix-run/multiple-import-maps-polyfill": "workspace:^",
-    "@remix-run/csp-middleware": "workspace:^"
+    "@remix-run/csp-middleware": "workspace:^",
+    "@remix-run/bun-hmr": "workspace:^"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-type-only-exports.ts .",
@@ -676,10 +699,12 @@
     }
   },
   "sideEffects": [
+    "./src/bun-hmr/runtime.ts",
     "./src/cli-entry.ts",
     "./src/component-hmr/node.ts",
     "./src/node-hmr/runtime.ts",
     "./src/node-tsx.ts",
+    "./dist/bun-hmr/runtime.js",
     "./dist/cli-entry.js",
     "./dist/component-hmr/node.js",
     "./dist/node-hmr/runtime.js",

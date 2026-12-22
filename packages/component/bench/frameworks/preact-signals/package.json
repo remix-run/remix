@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild index.tsx --bundle --minify --outfile=dist/index.js --format=esm",
+    "build": "node build.mjs",
+    "build:profile": "PROFILE=1 node build.mjs",
     "dev": "esbuild index.tsx --bundle --minify --outfile=dist/index.js --format=esm --watch"
   },
   "dependencies": {
     "@preact/signals": "^2.0.4",
     "esbuild": "^0.27.1",
-    "preact": "^10.29.1"
+    "preact": "^10.29.1",
+    "preact-render-to-string": "^6.5.13"
   }
 }

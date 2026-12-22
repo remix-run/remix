@@ -1,7 +1,7 @@
 import { createMixin, renderMixinElement, type MixinFactory } from './mixin.ts'
 import { navigate } from '../navigation.ts'
 import { on } from './on-mixin.ts'
-import type { ElementProps } from '../core/vnode.ts'
+import type { ElementProps } from '../vnode.ts'
 
 import type { NavigationOptions } from '../navigation.ts'
 
@@ -20,6 +20,9 @@ const nativeLinkHostTypes = new Set(['a', 'area'])
 
 /**
  * Adds client-side navigation behavior to anchor-like elements.
+ *
+ * `href` can be a relative path or an external URL; applications should validate any user-supplied
+ * destinations before passing them to `link()`.
  */
 export const link: MixinFactory<
   HTMLElement,

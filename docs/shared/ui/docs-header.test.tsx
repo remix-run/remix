@@ -40,7 +40,7 @@ describe('createDocsNavigationLinks', () => {
 })
 
 describe('DocsHeader', () => {
-  it('renders the Remix brand and a native mobile menu', async () => {
+  it('renders the Remix brand, native mobile menu, and responsive search trigger', async () => {
     let html = await renderToString(
       <DocsHeader brandLabel="Remix Docs" navigationLinks={navigationLinks} />,
     )
@@ -48,6 +48,9 @@ describe('DocsHeader', () => {
     assert.doesNotMatch(html, /id="docs-navigation-toggle"/)
     assert.match(html, /id="site-menu-toggle"[^>]*popovertarget="site-primary-navigation"/)
     assert.match(html, /id="site-primary-navigation"[^>]*popover="auto"/)
+    assert.match(html, /&:popover-open \{\s*display: flex;/)
+    assert.doesNotMatch(html, /@starting-style/)
+    assert.doesNotMatch(html, /transition-behavior: allow-discrete/)
     assert.equal(html.match(/>Guides<\/a>/g)?.length, 2)
     assert.equal(html.match(/href="\/guides"[^>]*aria-current="location"/g)?.length, 2)
     assert.match(
@@ -55,25 +58,6 @@ describe('DocsHeader', () => {
       /id="docs-brand"[^>]*href="https:\/\/remix\.run"[^>]*aria-label="Remix Docs"/,
     )
     assert.equal(html.match(/id="docs-search-button"/g)?.length, 1)
-    assert.doesNotMatch(html, /class="[^"]*site-header/)
-    assert.doesNotMatch(html, /\[object Object\]/)
-  })
-
-  it('shows the mobile menu only while its popover is open, without animating', async () => {
-    let html = await renderToString(
-      <DocsHeader brandLabel="Remix Docs" navigationLinks={navigationLinks} />,
-    )
-
-    assert.match(html, /&:popover-open \{\s*display: flex;/)
-    assert.doesNotMatch(html, /@starting-style/)
-    assert.doesNotMatch(html, /transition-behavior: allow-discrete/)
-  })
-
-  it('renders one responsive search trigger for Pagefind focus ownership', async () => {
-    let html = await renderToString(
-      <DocsHeader brandLabel="Remix Docs" navigationLinks={navigationLinks} />,
-    )
-
     assert.doesNotMatch(html, /<button[^>]*disabled/)
     assert.doesNotMatch(html, /id="docs-search-compact"/)
     assert.doesNotMatch(html, /<pagefind-modal-trigger/)
@@ -83,6 +67,8 @@ describe('DocsHeader', () => {
     assert.match(html, /id="docs-search-button"[^>]*aria-keyshortcuts="Meta\+K Control\+K"/)
     assert.match(html, /href="\/icons\.svg#search"/)
     assert.match(html, /<kbd[^>]*>⌘<\/kbd><kbd[^>]*>K<\/kbd>/)
+    assert.doesNotMatch(html, /class="[^"]*site-header/)
+    assert.doesNotMatch(html, /\[object Object\]/)
   })
 
   it('renders the compact search trigger when enabled', async () => {

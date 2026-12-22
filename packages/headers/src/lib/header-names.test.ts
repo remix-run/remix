@@ -3,7 +3,7 @@ import { describe, it } from '@remix-run/test'
 
 import { canonicalHeaderName } from './header-names.ts'
 
-describe('normalizeHeaderName', () => {
+describe('canonicalHeaderName', () => {
   it('handles common headers correctly', () => {
     assert.equal(canonicalHeaderName('content-type'), 'Content-Type')
     assert.equal(canonicalHeaderName('content-length'), 'Content-Length')

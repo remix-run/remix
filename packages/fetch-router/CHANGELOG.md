@@ -2,6 +2,39 @@
 
 This is the changelog for [`fetch-router`](https://github.com/remix-run/remix/tree/main/packages/fetch-router). It follows [semantic versioning](https://semver.org/).
 
+## v1.1.1
+
+### Patch Changes
+
+- Fix middleware leaving a downstream `Response.body` stream open when it throws after calling `next()` or returns a replacement `Response` after a request abort. Abandoned downstream response bodies are now cancelled with the rejection reason (whether or not the request aborted), while leaving a thrown `Response` intact for outer error boundaries on non-aborted requests. ([#12531](https://github.com/remix-run/remix/pull/12531))
+
+- The `ContextKey` type is now exported, so libraries that export context keys created with `createContextKey()` can emit portable declarations instead of failing with TypeScript error TS2883. ([#12518](https://github.com/remix-run/remix/pull/12518))
+
+## v1.1.0
+
+### Minor Changes
+
+- The router no longer races middleware and handlers against `request.signal`. It still stops running middleware and handlers once the request aborts, and `router.fetch()` still rejects with the abort reason, even if the work in progress fails with its own error, but only after that work settles. Previously `router.fetch()` and each middleware's `await next()` rejected the moment the request aborted, while the handler kept running in the background. Middleware cleanup that runs when `next()` rejects, such as rolling back a transaction, now runs after the handler finishes. Responses that arrive after the request aborted still have their bodies cancelled. Requests through async handlers and middleware are about a third faster because the router no longer adds an abort listener to async requests or wraps each async layer in another promise. ([#12446](https://github.com/remix-run/remix/pull/12446))
+
+  Work that should stop when the client disconnects needs the signal passed to it:
+
+  ```diff
+    router.get(routes.search, async ({ request, url }) => {
+  -   let results = await fetch(searchApi(url))
+  +   let results = await fetch(searchApi(url), { signal: request.signal })
+      return Response.json(await results.json())
+    })
+  ```
+
+  See the [decision doc](https://github.com/remix-run/remix/blob/main/decisions/011-cooperative-request-aborts.md) for the reasoning.
+
+### Patch Changes
+
+- `createRouter()` dispatches requests significantly faster in our benchmarks, especially for static routes and middleware chains. Routes are indexed by request method with a direct lookup for plain static pathnames, `RequestContext` lazily creates `url`, context storage, and bound `get`/`has`/`set` helpers on first use, and synchronous handlers and middleware skip per-layer promise overhead. Routing behavior is unchanged, and routers configured with a custom `matcher` continue to use it for every request. ([#12434](https://github.com/remix-run/remix/pull/12434))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`route-pattern@1.1.0`](https://github.com/remix-run/remix/releases/tag/route-pattern@1.1.0)
+
 ## v1.0.1
 
 ### Patch Changes
