@@ -107,6 +107,7 @@
     "./middleware/form-data/future": "./src/form-data-middleware/future.ts",
     "./middleware/logger": "./src/logger-middleware.ts",
     "./middleware/method-override": "./src/method-override-middleware.ts",
+    "./middleware/rate-limit": "./src/rate-limit-middleware.ts",
     "./middleware/render": "./src/render-middleware.ts",
     "./middleware/session": "./src/session-middleware.ts",
     "./middleware/static": "./src/static-middleware.ts",
@@ -451,6 +452,10 @@
         "types": "./dist/method-override-middleware.d.ts",
         "default": "./dist/method-override-middleware.js"
       },
+      "./middleware/rate-limit": {
+        "types": "./dist/rate-limit-middleware.d.ts",
+        "default": "./dist/rate-limit-middleware.js"
+      },
       "./middleware/render": {
         "types": "./dist/render-middleware.d.ts",
         "default": "./dist/render-middleware.js"
@@ -659,7 +664,8 @@
     "@remix-run/static-middleware": "workspace:^",
     "@remix-run/multiple-import-maps-polyfill": "workspace:^",
     "@remix-run/csp-middleware": "workspace:^",
-    "@remix-run/bun-hmr": "workspace:^"
+    "@remix-run/bun-hmr": "workspace:^",
+    "@remix-run/rate-limit-middleware": "workspace:^"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-type-only-exports.ts .",
