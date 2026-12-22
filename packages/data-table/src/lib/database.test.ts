@@ -382,23 +382,27 @@ describe('queries', () => {
 
   it('throws for a relation defined for a different source table before loading any relation', async () => {
     let projectTasks = hasMany(projects, tasks)
-    let recording = createRecordingDriver({
-      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
-    })
-    let db = createTestDatabase(recording.driver)
 
-    await assert.rejects(
-      () =>
-        db
-          .query(accounts)
-          .with({ projects: accountProjects, tasks: projectTasks as never })
-          .all(),
-      queryError('Relation "tasks" is not defined for source table "accounts"'),
-    )
-    assert.deepEqual(
-      recording.requests.map((request) => request.operation.kind),
-      ['select'],
-    )
+    for (let concurrentQueries of [false, true]) {
+      let recording = createRecordingDriver({
+        capabilities: { concurrentQueries },
+        execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
+      })
+      let db = createTestDatabase(recording.driver)
+
+      await assert.rejects(
+        () =>
+          db
+            .query(accounts)
+            .with({ projects: accountProjects, tasks: projectTasks as never })
+            .all(),
+        queryError('Relation "tasks" is not defined for source table "accounts"'),
+      )
+      assert.deepEqual(
+        recording.requests.map((request) => request.operation.kind),
+        ['select'],
+      )
+    }
   })
 
   it(
@@ -411,8 +415,8 @@ describe('queries', () => {
         .query(accounts)
         .with({ projects: accountProjects, invoices: accountInvoices })
         .all()
-      // Neither query has been answered yet, so this settles only if both are running together.
-      await relationQueries.bothStarted
+      // Neither query has been answered yet, so both have started only if they run together.
+      await Promise.race([relationQueries.bothStarted, loading])
       relationQueries.answer()
 
       assert.deepEqual(await loading, [
@@ -434,9 +438,9 @@ describe('queries', () => {
       .query(accounts)
       .with({ projects: accountProjects, invoices: accountInvoices })
       .all()
-    await relationQueries.firstStarted
+    await Promise.race([relationQueries.firstStarted, loading])
     relationQueries.answer()
-    await relationQueries.bothStarted
+    await Promise.race([relationQueries.bothStarted, loading])
     relationQueries.answer()
     await loading
 
@@ -457,9 +461,9 @@ describe('queries', () => {
         .with({ projects: accountProjects, invoices: accountInvoices })
         .all(),
     )
-    await relationQueries.firstStarted
+    await Promise.race([relationQueries.firstStarted, loading])
     relationQueries.answer()
-    await relationQueries.bothStarted
+    await Promise.race([relationQueries.bothStarted, loading])
     relationQueries.answer()
     await loading
 
@@ -1417,7 +1421,7 @@ function createTestDatabase(driver: DatabaseDriver) {
 }
 
 // Answers the account query at once and holds each project and invoice query until `answer()`,
-// recording when each one starts and is answered, so a test can tell which ran together.
+// which answers the held queries last-started first. Records when each one starts and is answered.
 function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
   let events: string[] = []
   let held: Array<() => void> = []
@@ -1465,7 +1469,7 @@ function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
     firstStarted: firstStarted.promise,
     bothStarted: bothStarted.promise,
     answer() {
-      for (let resolve of held.splice(0)) {
+      for (let resolve of held.splice(0).reverse()) {
         resolve()
       }
     },

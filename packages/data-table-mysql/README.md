@@ -52,7 +52,7 @@ The driver binds parameters itself instead of using mysql2's placeholder substit
 - `migrationLock: true`
 - `concurrentQueries: true` for a pool, `false` for a single connection
 
-With a pool, the relations of one `with()` load at the same time, each on its own connection. Inside a transaction, and on a database created from a single connection, they load one after another.
+With a pool, the relations of one `with()` load at the same time, each on its own connection. A `with()` of several relations asks the pool for that many connections at once, and rejects on a pool that can neither supply nor queue them, such as one with `waitForConnections: false`. Inside a transaction, and on a database created from a single connection, they load one after another.
 
 ## Advanced Usage
 

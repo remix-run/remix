@@ -126,8 +126,8 @@ function createFakePool(
 describe('postgres driver', () => {
   describe('capabilities', () => {
     it('reports concurrent queries for a pool and not for a single client', () => {
-      let pooled = new PostgresDatabaseDriver(createFakePool().pool as never)
-      let single = new PostgresDatabaseDriver(createFakeClient().client as never)
+      let pooled = new PostgresDatabaseDriver(new pg.Pool())
+      let single = new PostgresDatabaseDriver(new pg.Client())
 
       assert.equal(pooled.capabilities.concurrentQueries, true)
       assert.equal(single.capabilities.concurrentQueries, false)

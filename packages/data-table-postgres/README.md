@@ -51,7 +51,7 @@ Migration runs reserve one connection for the PostgreSQL advisory lock, migratio
 - `migrationLock: true`
 - `concurrentQueries: true` for a pool, `false` for a single client
 
-With a pool, the relations of one `with()` load at the same time, each on its own connection. Inside a transaction, and on a database created from a single client, they load one after another.
+With a pool, the relations of one `with()` load at the same time, each on its own connection. A `with()` of several relations asks the pool for that many connections at once, and rejects if `connectionTimeoutMillis` passes before the pool can supply them. Inside a transaction, and on a database created from a single client, they load one after another.
 
 ## Advanced Usage
 
