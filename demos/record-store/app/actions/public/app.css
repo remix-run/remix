@@ -135,6 +135,8 @@
 
   ::view-transition-group(root),
   ::view-transition-group(record-store-page),
+  ::view-transition-group(album-details-card),
+  ::view-transition-group(album-details-content),
   ::view-transition-group(now-playing-bar),
   ::view-transition-old(now-playing-bar),
   ::view-transition-new(now-playing-bar) {
@@ -142,16 +144,35 @@
     animation: none;
   }
 
-  ::view-transition-group(now-playing-bar) {
+  ::view-transition-group(album-details-card) {
+    z-index: 1;
+  }
+
+  ::view-transition-old(album-details-card) {
+    animation: none;
+    opacity: 0;
+  }
+
+  ::view-transition-new(album-details-card) {
+    animation: none;
+    mix-blend-mode: normal;
+    height: 100%;
+  }
+
+  ::view-transition-group(album-details-content) {
     z-index: 2;
   }
 
   ::view-transition-group(album-cover) {
-    z-index: 1;
+    z-index: 3;
     animation-duration: 300ms;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     border-radius: 8px;
     overflow: clip;
+  }
+
+  ::view-transition-group(now-playing-bar) {
+    z-index: 4;
   }
 
   ::view-transition-old(album-cover),
@@ -181,22 +202,30 @@
     }
   }
 
-  ::view-transition-old(record-store-page) {
+  ::view-transition-old(record-store-page),
+  ::view-transition-old(album-details-content) {
     animation-name: record-store-page-fade-out;
-    animation-duration: 150ms;
+    animation-duration: 100ms;
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     animation-fill-mode: both;
     mix-blend-mode: normal;
   }
 
-  ::view-transition-new(record-store-page) {
+  ::view-transition-new(record-store-page),
+  ::view-transition-new(album-details-content) {
     animation-name: record-store-page-fade-in;
     animation-duration: 150ms;
     /* Starts when the old snapshot reaches zero opacity. Fill mode keeps it hidden until then. */
-    animation-delay: 150ms;
+    animation-delay: 100ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
     animation-fill-mode: both;
     mix-blend-mode: normal;
+  }
+
+  ::view-transition-new(album-details-content) {
+    /* Let the morphing cover lead, then finish together with the 300ms cover transition. */
+    animation-duration: 160ms;
+    animation-delay: 140ms;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -205,7 +234,9 @@
     ::view-transition-old(*),
     ::view-transition-new(*),
     ::view-transition-old(record-store-page),
-    ::view-transition-new(record-store-page) {
+    ::view-transition-new(record-store-page),
+    ::view-transition-old(album-details-content),
+    ::view-transition-new(album-details-content) {
       animation: none;
     }
   }

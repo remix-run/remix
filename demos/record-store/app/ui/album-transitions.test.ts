@@ -5,79 +5,64 @@ import { describe, it } from 'remix/test'
 
 import {
   albumCoverTransition,
-  getAlbumTransitionType,
+  getAlbumTransitionTypes,
   transitionView,
 } from './album-transitions.ts'
 
 describe('album transitions', () => {
-  it('selects the incoming cover for push and replace navigations', () => {
-    assert.equal(
-      getAlbumTransitionType({
+  it('selects album-to-album and the incoming cover for push and replace navigations between albums', () => {
+    assert.deepEqual(
+      getAlbumTransitionTypes({
         navigationType: 'push',
         fromSlug: 'overpass-stereo',
         toSlug: 'night-freight',
       }),
-      'album-cover-night-freight',
+      ['album-to-album', 'album-cover-night-freight'],
     )
-    assert.equal(
-      getAlbumTransitionType({
+    assert.deepEqual(
+      getAlbumTransitionTypes({
         navigationType: 'replace',
         fromSlug: 'night-freight',
         toSlug: 'velvet-static',
       }),
-      'album-cover-velvet-static',
+      ['album-to-album', 'album-cover-velvet-static'],
     )
   })
 
-  it('returns the outgoing faceout on Back even when the destination has another cover', () => {
-    assert.equal(
-      getAlbumTransitionType({
+  it('fades details without morphing covers on Back/Forward traversal between two album pages', () => {
+    assert.deepEqual(
+      getAlbumTransitionTypes({
         navigationType: 'traverse',
-        fromIndex: 1,
-        currentIndex: 0,
         fromSlug: 'night-freight',
         toSlug: 'overpass-stereo',
       }),
-      'album-cover-night-freight',
+      ['album-to-album'],
     )
   })
 
-  it('opens the incoming cover on Forward and treats missing history indices as ordinary navigation', () => {
-    assert.equal(
-      getAlbumTransitionType({
+  it('morphs cover on Back/Forward traversal between an album page and another page', () => {
+    assert.deepEqual(
+      getAlbumTransitionTypes({
         navigationType: 'traverse',
-        fromIndex: 0,
-        currentIndex: 1,
-        fromSlug: 'overpass-stereo',
-        toSlug: 'night-freight',
+        fromSlug: 'night-freight',
       }),
-      'album-cover-night-freight',
+      ['album-cover-night-freight'],
     )
-    assert.equal(
-      getAlbumTransitionType({
+    assert.deepEqual(
+      getAlbumTransitionTypes({
         navigationType: 'traverse',
-        fromSlug: 'overpass-stereo',
         toSlug: 'night-freight',
       }),
-      'album-cover-night-freight',
+      ['album-cover-night-freight'],
     )
   })
 
-  it('uses the available cover when the preferred side is missing and omits type without covers', () => {
-    assert.equal(
-      getAlbumTransitionType({ navigationType: 'push', fromSlug: 'night-freight' }),
-      'album-cover-night-freight',
+  it('uses the available cover when the preferred side is missing and omits types without covers', () => {
+    assert.deepEqual(
+      getAlbumTransitionTypes({ navigationType: 'push', fromSlug: 'night-freight' }),
+      ['album-cover-night-freight'],
     )
-    assert.equal(
-      getAlbumTransitionType({
-        navigationType: 'traverse',
-        fromIndex: 1,
-        currentIndex: 0,
-        toSlug: 'night-freight',
-      }),
-      'album-cover-night-freight',
-    )
-    assert.equal(getAlbumTransitionType({ navigationType: 'push' }), undefined)
+    assert.deepEqual(getAlbumTransitionTypes({ navigationType: 'push' }), [])
   })
 
   it('applies transition types when starting a view transition', async () => {

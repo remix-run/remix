@@ -11,21 +11,27 @@ export function albumCoverTransition(slug: Album['slug']): CSSMixinDescriptor {
   return css(styles)
 }
 
-export function getAlbumTransitionType(options: {
+export function getAlbumTransitionTypes(options: {
   navigationType?: ResolveFrameOptions['navigationType']
-  fromIndex?: number
-  currentIndex?: number
   fromSlug?: string | null
   toSlug?: string | null
-}): string | undefined {
-  let goingBack =
-    options.navigationType === 'traverse' &&
-    options.fromIndex != null &&
-    options.currentIndex != null &&
-    options.currentIndex < options.fromIndex
-  // Back returns the outgoing faceout to its card; forward navigation opens the next cover.
-  let slug = goingBack ? (options.fromSlug ?? options.toSlug) : (options.toSlug ?? options.fromSlug)
-  return slug ? `album-cover-${slug}` : undefined
+}): string[] {
+  let { navigationType, fromSlug, toSlug } = options
+  let types: string[] = []
+
+  if (fromSlug && toSlug && fromSlug !== toSlug) {
+    types.push('album-to-album')
+  }
+
+  // Back/Forward between two album pages just fades instead of morphing covers.
+  if (!(navigationType === 'traverse' && fromSlug && toSlug)) {
+    let slug = toSlug ?? fromSlug
+    if (slug) {
+      types.push(`album-cover-${slug}`)
+    }
+  }
+
+  return types
 }
 
 export async function transitionView(
