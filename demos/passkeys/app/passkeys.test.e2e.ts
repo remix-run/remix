@@ -6,6 +6,8 @@ import { startTestServer } from '../test/helpers.ts'
 
 // Chromium's virtual authenticator stands in for a platform authenticator such as Touch ID or
 // Windows Hello. It creates real key pairs and signs real assertions, and approves every prompt.
+// Other browsers have no equivalent, so this demo leaves out the shared playwright.config.ts and runs
+// on the test runner's default browser, Chromium.
 async function addVirtualAuthenticator(page: Page): Promise<() => Promise<void>> {
   let cdp = await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable')

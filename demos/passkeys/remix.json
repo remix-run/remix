@@ -21,10 +21,5 @@
     "migrations": {
       "directory": "./db/migrations"
     }
-  },
-  "test": {
-    "playwright": {
-      "configFile": "./playwright.config.ts"
-    }
   }
 }
