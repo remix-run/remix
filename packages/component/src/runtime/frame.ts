@@ -2545,8 +2545,10 @@ function subscribeFrameTemplate(id: string, listener: FrameTemplateListener): ()
   }
 }
 
-const COMPLETE_TEMPLATE_WITH_ID_PATTERN =
-  /<template\b[^>]*\bid=(?:"[^"]+"|'[^']+')[^>]*>[\s\S]*?<\/template>/gi
+// Only templates the server marks as frame content are lifted out; an application's own
+// `<template id>` elements stay in the streamed HTML.
+const COMPLETE_FRAME_TEMPLATE_PATTERN =
+  /<template\b(?=[^>]*\sdata-rmx-frame\b)[^>]*\bid=(?:"[^"]+"|'[^']+')[^>]*>[\s\S]*?<\/template>/gi
 
 async function renderFrameStream(
   stream: ReadableStream<Uint8Array>,
@@ -2582,7 +2584,7 @@ async function renderFrameStream(
         let previousLength = html.length
         buffer += decoder.decode(value, { stream: true })
         let cursor = 0
-        for (let match of buffer.matchAll(COMPLETE_TEMPLATE_WITH_ID_PATTERN)) {
+        for (let match of buffer.matchAll(COMPLETE_FRAME_TEMPLATE_PATTERN)) {
           html += buffer.slice(cursor, match.index)
           cursor = match.index + match[0].length
 
@@ -2594,7 +2596,7 @@ async function renderFrameStream(
           }
         }
 
-        // Hold the unfinished template, including an opening tag split between chunks.
+        // Hold the first unfinished template, including an opening tag split between chunks.
         let tail = buffer.slice(cursor)
         let opening = tail.lastIndexOf('<')
         let pending =
@@ -2602,7 +2604,11 @@ async function renderFrameStream(
           '<template'.startsWith(tail.slice(opening, opening + '<template'.length).toLowerCase())
             ? opening
             : tail.length
-        for (let match of tail.matchAll(/<template/gi)) pending = match.index
+        for (let match of tail.matchAll(/<template\b/gi)) {
+          if (/<\/template>/i.test(tail.slice(match.index))) continue
+          pending = Math.min(pending, match.index)
+          break
+        }
         html += tail.slice(0, pending)
         buffer = tail.slice(pending)
         if (html.length === previousLength) continue
