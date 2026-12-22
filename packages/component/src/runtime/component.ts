@@ -56,7 +56,8 @@ export interface Handle<Props = Record<string, never>, ContextValue = NoContext>
   update(): Promise<AbortSignal>
 
   /**
-   * Schedules a task to run after the next update.
+   * Schedules a task to run after the next update. Rejections are ignored once
+   * the task's signal has aborted.
    *
    * @param task Work receiving a signal aborted on the next render or component removal.
    */

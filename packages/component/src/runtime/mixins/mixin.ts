@@ -3,6 +3,7 @@ import {
   activeSchedulerUpdateParents,
   DIRECT_EVENT,
   flattenMixInput,
+  ignoreAbortedRejection,
   sharedAbortError,
   invariant,
   isMixable,
@@ -174,6 +175,7 @@ export interface MixinHandle<
   update(): Promise<AbortSignal>
   /**
    * Queues work after pending DOM updates and commit-phase callbacks.
+   * Rejections are ignored once the task's signal has aborted.
    *
    * @param task Callback receiving the bound host and its runtime lifetime signal.
    */
@@ -900,7 +902,8 @@ class HostMixinRuntime implements MixinRuntime {
       this.#scheduler.enqueueTasks([
         () => {
           invariant(this.#boundNode)
-          task(this.#boundNode, this.#getLifetime())
+          let signal = this.#getLifetime()
+          ignoreAbortedRejection(task(this.#boundNode, signal), signal)
         },
       ])
     })

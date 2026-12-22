@@ -71,8 +71,8 @@ export function withResolvers<T = unknown>(): [
 }
 
 // Collects unhandled rejections for the rest of the test. Browsers report unhandled rejections in
-// the order the promises were rejected, so the returned function resolves once every rejection
-// made before the call has been reported.
+// the order the promises were rejected, so awaiting two sentinel rounds ensures both direct
+// rejections and rejections rethrown after promise assimilation have been reported.
 export function trackUnhandledRejections(t: TestContext): () => Promise<unknown[]> {
   let reasons: unknown[] = []
   let sentinels = new Map<unknown, () => void>()
@@ -83,17 +83,25 @@ export function trackUnhandledRejections(t: TestContext): () => Promise<unknown[
     (event) => {
       event.preventDefault()
       let resolve = sentinels.get(event.reason)
-      if (resolve) resolve()
-      else reasons.push(event.reason)
+      if (resolve) {
+        sentinels.delete(event.reason)
+        resolve()
+      } else {
+        reasons.push(event.reason)
+      }
     },
     { signal: controller.signal },
   )
-  return async () => {
+  let waitForSentinel = async () => {
     let sentinel = new Error('Unhandled rejection sentinel')
     let { promise, resolve } = Promise.withResolvers<void>()
     sentinels.set(sentinel, resolve)
     void Promise.reject(sentinel)
     await promise
+  }
+  return async () => {
+    await waitForSentinel()
+    await waitForSentinel()
     return reasons
   }
 }

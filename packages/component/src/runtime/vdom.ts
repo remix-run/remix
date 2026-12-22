@@ -25,6 +25,7 @@ import {
   DIRECT_EVENT,
   Fragment,
   FRAME_NODE,
+  ignoreAbortedRejection,
   invariant,
   isEmptyChild,
   isMixinDescriptor,
@@ -233,7 +234,7 @@ class ComponentInstance<C = NoContext> implements ComponentHandle<C> {
     let out = new Array<() => void>(tasks.length)
     for (let i = 0; i < tasks.length; i++) {
       let task = tasks[i]
-      out[i] = () => task(resolved)
+      out[i] = () => ignoreAbortedRejection(task(resolved), resolved)
     }
     tasks.length = 0
     return out

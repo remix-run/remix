@@ -277,4 +277,8 @@ In the browser, [`remix/component`](../src/component/README.md) provides an `Abo
 - **Element refs:** `(node, signal)` in `ref(...)` aborts when the element is removed.
 - **Component lifetime:** `handle.signal` aborts when the component unmounts.
 
-Pass the signal to `fetch()` or `addEventListener()`, and remember that an aborted `fetch()` rejects its promise. For timers, listen for `abort` and call `clearTimeout()` or `clearInterval()`. See [async work and cancellation](/interactivity/#optimistic-updates-and-cancellation-with-handle-signal) and [element refs](/interactivity/#refs-attrs-and-dom-lifecycle) for complete examples.
+Pass the signal to `fetch()` or `addEventListener()`. If an `on()` handler or queued task rejects after its own signal aborts, Remix ignores the rejection, so you don't need a `try`/`catch` just for cancellation. Catch errors when you want to show or report a real failure.
+
+Catch aborts yourself in `ref()` callbacks, or when you use a different signal, such as the one from `await handle.update()` in an event handler.
+
+For timers, listen for `abort` and call `clearTimeout()` or `clearInterval()`. See [async work and cancellation](/interactivity/#optimistic-updates-and-cancellation-with-handle-signal) and [element refs](/interactivity/#refs-attrs-and-dom-lifecycle) for complete examples.

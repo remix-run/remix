@@ -1,5 +1,10 @@
 import type { MixinDescriptor, MixinType } from './mixin.ts'
-import { DIRECT_EVENT, sharedAbortError, type ElementProps } from '../vnode.ts'
+import {
+  DIRECT_EVENT,
+  ignoreAbortedRejection,
+  sharedAbortError,
+  type ElementProps,
+} from '../vnode.ts'
 import type { EnsureEvent, EventMap } from '../event-types.ts'
 
 type SignaledListener<event extends Event> = (
@@ -49,7 +54,7 @@ export class OnBinding {
       this.controller.abort(reentryError)
     }
     let controller = (this.controller = new AbortController())
-    void this.handler(event, controller.signal)
+    ignoreAbortedRejection(this.handler(event, controller.signal), controller.signal)
   }
 
   attach(node: Element) {
@@ -162,7 +167,8 @@ const onMixinType = Object.assign(onMixinSetup, {
 })
 
 /**
- * Attaches a typed DOM event handler through the mixin system.
+ * Attaches a typed DOM event handler through the mixin system. Rejections
+ * are ignored once the handler's signal has aborted.
  *
  * @param type Event type to listen for.
  * @param handler Event handler.

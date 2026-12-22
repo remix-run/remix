@@ -275,7 +275,7 @@ function ErrorSummary(handle: Handle<{ error?: string }>) {
 }
 ```
 
-A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. Catch errors inside async tasks, as described in [Abort Signals](#abort-signals).
+A render-queued task's `AbortSignal` aborts when the component renders again or is removed, so it fits post-commit DOM work and short tasks that a newer render should supersede. For slower async work keyed by a prop, such as `fetch()`, keep an `AbortController` in setup scope and abort it when the prop changes or `handle.signal` aborts so unrelated parent renders don't cancel it. After a re-render, Remix ignores any rejection from the task, including real failures. Catch errors inside work that should outlive a render.
 
 ### Abort Signals
 
@@ -288,7 +288,7 @@ Pass the signal with the narrowest lifetime to `fetch()` and other cancellable w
 | The signal resolved by `handle.update()` | The component renders again, or is removed             |
 | `handle.signal`                          | The component is removed                               |
 
-Remix doesn't handle a rejected async event handler or queued task, and aborting a `fetch()` rejects it. Catch errors inside async work, and check `signal.aborted` before using a result.
+If an `on()` handler or queued task rejects after its own signal aborts, Remix ignores the rejection. Other rejections are reported as unhandled, so catch errors you want to handle. Also catch aborts in `ref()` callbacks and when using a different signal, such as one from `handle.update()` in an event handler. Check `signal.aborted` before using a result.
 
 ### Context
 
