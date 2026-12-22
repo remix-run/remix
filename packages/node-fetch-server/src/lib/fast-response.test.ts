@@ -138,6 +138,21 @@ describe('FastResponse', () => {
     assert.equal(await paramsRes.text(), 'a=1&b=2')
   })
 
+  it('streams JSON as text and rejects a second read', async () => {
+    let response = FastResponse.json({ ok: true })
+    let reader = response.textStream().getReader()
+    assert.deepEqual(await reader.read(), { done: false, value: '{"ok":true}' })
+    assert.equal((await reader.read()).done, true)
+    assert.equal(response.bodyUsed, true)
+    assert.throws(() => response.textStream(), TypeError)
+  })
+
+  it('returns an empty text stream for a null body without consuming it', async () => {
+    let response = new FastResponse(null)
+    assert.equal((await response.textStream().getReader().read()).done, true)
+    assert.equal(response.bodyUsed, false)
+  })
+
   it('creates redirect and error responses matching native Response', () => {
     let redirect = FastResponse.redirect('https://EXAMPLE.COM:443/a/../next', 301)
     assert.equal(redirect.status, 301)
@@ -618,6 +633,7 @@ describe('FastResponse', () => {
     assert.equal(await r2.text(), 'text-ok')
     assert.equal(sentResponses[1].bodyUsed, true)
     assert.throws(() => sentResponses[1].clone(), TypeError)
+    assert.throws(() => sentResponses[1].textStream(), TypeError)
   })
 
   it('cancels ReadableStream bodies on HEAD requests via sendResponse()', async (t) => {

@@ -271,7 +271,7 @@ let server = await serve({
 })
 ```
 
-`FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true`, `new Response(res.body, res)` works natively) and lazily materializes a native `Response` if body inspection or cloning methods (`.body`, `.clone()`, `.text()`, `.json()`, `.arrayBuffer()`, `.bytes()`, `.blob()`, `.formData()`) are accessed.
+`FastResponse` inherits from `Response.prototype` (`instanceof Response` is `true`, `new Response(res.body, res)` works natively) and lazily materializes a native `Response` if body inspection or cloning methods (`.body`, `.clone()`, `.text()`, `.textStream()`, `.json()`, `.arrayBuffer()`, `.bytes()`, `.blob()`, `.formData()`) are accessed.
 
 ### Custom Node.js Servers (`createRequestListener`)
 

@@ -323,6 +323,24 @@ export class FastResponse implements Response {
     return this.#materialize().text()
   }
 
+  /**
+   * Decodes the response body as UTF-8 without buffering the entire body.
+   *
+   * @returns A stream of text chunks, or an empty stream for a null body
+   */
+  textStream(): ReadableStream<string> {
+    if (this.bodyUsed) throw new TypeError('Body is unusable: Body has already been read')
+    let body = this.body
+    if (body === null) {
+      return new ReadableStream({
+        start(controller) {
+          controller.close()
+        },
+      })
+    }
+    return body.pipeThrough(new TextDecoderStream())
+  }
+
   #syncNativeHeaders(): Response {
     let native = this.#materialize()
     if (this.#headers !== undefined && this.#headers !== native.headers) {
