@@ -1,5 +1,5 @@
-import * as assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import * as assert from 'remix/assert'
+import { describe, it } from 'remix/test'
 
 import { latency } from './actions/frames/controller.tsx'
 import { router } from './router.ts'
@@ -24,8 +24,6 @@ describe('router', () => {
       chunks,
       (html) => html.includes('Loading sidebar…') && html.includes('Loading activity…'),
     )
-    assert.ok(initial.includes('Loading sidebar…'))
-    assert.ok(initial.includes('Loading activity…'))
     assert.ok(!initial.includes('This content is rendered by <code>/frames/sidebar</code>.'))
     assert.ok(!initial.includes('Rendered by <code>/frames/activity</code>'))
     assert.equal(countTemplates(initial), 0)
@@ -35,7 +33,6 @@ describe('router', () => {
       html.includes('This content is rendered by <code>/frames/sidebar</code>.'),
     )
     assert.ok(sidebar.includes('<template'))
-    assert.ok(sidebar.includes('This content is rendered by <code>/frames/sidebar</code>.'))
     assert.ok(!sidebar.includes('Rendered by <code>/frames/activity</code>'))
     assert.ok(!sidebar.includes('Nested frame with a hydrated counter:'))
 
@@ -43,7 +40,6 @@ describe('router', () => {
     let activity = await readUntil(chunks, (html) =>
       html.includes('Rendered by <code>/frames/activity</code>'),
     )
-    assert.ok(activity.includes('Rendered by <code>/frames/activity</code>'))
     assert.ok(activity.includes('Loading detail…'))
     assert.ok(!activity.includes('Nested frame with a hydrated counter:'))
 
@@ -51,14 +47,12 @@ describe('router', () => {
     let detail = await readUntil(chunks, (html) =>
       html.includes('Nested frame with a hydrated counter:'),
     )
-    assert.ok(detail.includes('Nested frame with a hydrated counter:'))
     assert.ok(detail.includes('Loading server time…'))
     assert.ok(!detail.includes('Server time'))
     assert.ok(!detail.includes('<\\/template'))
 
     gate(1200).resolve()
     let time = await readUntil(chunks, (html) => html.includes('Server time'))
-    assert.ok(time.includes('Server time'))
     assert.ok(time.includes('In a frame'))
     assert.ok(!time.includes('<\\/template'))
   })

@@ -2,17 +2,18 @@ import * as cp from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
+
 import {
   createPublishPlan,
   fetchDocsReleaseTags,
   getDocsReleaseTag,
   getReleaseNotes,
   isPackageVersionPublished,
-  type PublishCandidate,
-  type RegistryRequest,
 } from './publish.ts'
+import type { PublishCandidate, RegistryRequest } from './publish.ts'
 
 function makePackage(packageName: string): PublishCandidate {
   return {
@@ -27,14 +28,16 @@ function withReleaseRepository(run: (cwd: string, git: (...args: string[]) => st
 
   function git(...args: string[]) {
     return cp
-      .execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      .execFileSync(
+        'git',
+        ['-c', 'user.name=Test Bot', '-c', 'user.email=test@example.com', ...args],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      )
       .trim()
   }
 
   try {
     git('init')
-    git('config', 'user.name', 'Test Bot')
-    git('config', 'user.email', 'test@example.com')
     git('commit', '--allow-empty', '-m', 'Initial release')
     run(cwd, git)
   } finally {
@@ -51,7 +54,7 @@ function withShallowReleaseCheckout(
   let cwd = path.join(root, 'checkout')
   try {
     cp.execFileSync('git', ['clone', '--bare', source, remote], { stdio: 'pipe' })
-    cp.execFileSync('git', ['clone', '--no-tags', '--depth=1', `file://${remote}`, cwd], {
+    cp.execFileSync('git', ['clone', '--no-tags', '--depth=1', pathToFileURL(remote).href, cwd], {
       stdio: 'pipe',
     })
     function git(...args: string[]) {
@@ -236,14 +239,35 @@ Beta 9 changes`,
     assert.equal(notes, 'Current changes')
   })
 
-  it('returns null when the target changelog entry is missing', async () => {
-    let notes = await getReleaseNotes({
-      entries: [],
-      targetVersion: '1.0.0',
-      isVersionPublished: async () => false,
-    })
+  it('returns null when the target changelog entry is missing and includes all entries when none were published', async () => {
+    assert.equal(
+      await getReleaseNotes({
+        entries: [],
+        targetVersion: '1.0.0',
+        isVersionPublished: async () => false,
+      }),
+      null,
+    )
 
-    assert.equal(notes, null)
+    assert.equal(
+      await getReleaseNotes({
+        entries: [
+          { version: '0.2.0', body: 'Second changes' },
+          { version: '0.1.0', body: 'Initial changes' },
+        ],
+        targetVersion: '0.2.0',
+        isVersionPublished: async () => false,
+      }),
+      `This release includes all previously unpublished changelog entries.
+
+## v0.1.0
+
+Initial changes
+
+## v0.2.0
+
+Second changes`,
+    )
   })
 })
 
@@ -319,20 +343,28 @@ describe('createPublishPlan', () => {
     )
   })
 
-  it('fails when a package cannot be mapped to a workspace directory', () => {
+  it('fails on unmapped workspace directories and dependency cycles', () => {
     assert.throws(
       () =>
         createPublishPlan({
           packages: [makePackage('@remix-run/unknown')],
           prereleaseDirNames: new Set(),
-          getDirectoryName() {
-            return null
-          },
-          getDependencies() {
-            return []
-          },
+          getDirectoryName: () => null,
+          getDependencies: () => [],
         }),
       /Could not map package "@remix-run\/unknown" to a workspace directory/,
+    )
+
+    assert.throws(
+      () =>
+        createPublishPlan({
+          packages: [makePackage('@remix-run/a'), makePackage('@remix-run/b')],
+          prereleaseDirNames: new Set(),
+          getDirectoryName: (name) => name.slice('@remix-run/'.length),
+          getDependencies: (name) =>
+            name === '@remix-run/a' ? ['@remix-run/b'] : ['@remix-run/a'],
+        }),
+      /Detected a dependency cycle while planning publication of @remix-run\/a/,
     )
   })
 })

@@ -30,6 +30,7 @@ describe('Toast custom position example', () => {
     assert.ok(older.getBoundingClientRect().top > newer.getBoundingClientRect().bottom)
 
     await result.act(() => button(newer, 'Dismiss notification').click())
+    await finishAnimations(region)
     await waitFor(() => assert.equal(newer.isConnected, false))
     assert.equal(older.isConnected, true)
   })

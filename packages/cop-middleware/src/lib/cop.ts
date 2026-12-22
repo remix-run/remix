@@ -135,7 +135,12 @@ function isSafeMethod(method: string): boolean {
 }
 
 /**
- * Creates middleware that rejects unsafe cross-origin requests.
+ * Creates middleware that rejects unsafe cross-origin browser requests using `Sec-Fetch-Site`
+ * and `Origin` headers.
+ *
+ * Unsafe requests without either `Sec-Fetch-Site` or `Origin` are allowed by default so older
+ * clients and non-browser callers do not fail closed. Use `csrf()` from `remix/middleware/csrf`
+ * when synchronizer-token enforcement is required.
  *
  * @param options Cross-origin protection options.
  * @returns Middleware that validates request origin headers.

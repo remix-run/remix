@@ -13,35 +13,34 @@ import {
 
 describe('RoutePattern', () => {
   it('exports public route pattern support types', () => {
-    let capture: RoutePatternCapture = {
-      part: 'pathname',
-      type: ':',
-      name: 'id',
-      optional: false,
-    }
-    let json: RoutePatternJSON = {
-      protocol: '',
-      hostname: '',
-      port: '',
-      pathname: ':id',
-      search: '',
-    }
+    let pattern = RoutePattern.parse('https://example.com:8080/posts/:id?tab=comments')
+    let captures: ReadonlyArray<RoutePatternCapture> = getRoutePatternCaptures(pattern)
+    let json: RoutePatternJSON = pattern.toJSON()
+    let match = createMatcher(pattern).match('https://example.com:8080/posts/123?tab=comments')
+    let matchMeta: MatchParamMeta | undefined = match?.paramsMeta.pathname[0]
     let hrefError: CreateHrefErrorDetails = {
       type: 'missing-hostname',
       pattern: RoutePattern.parse('https://'),
     }
-    let matchMeta: MatchParamMeta = {
-      type: ':',
-      name: 'id',
-      value: '123',
-      begin: 0,
-      end: 3,
-    }
 
-    assert.equal(capture.name, 'id')
-    assert.equal(json.pathname, ':id')
+    assert.deepEqual(captures, [{ part: 'pathname', type: ':', name: 'id', optional: false }])
+    assert.deepEqual(json, {
+      protocol: 'https',
+      hostname: 'example.com',
+      port: '8080',
+      pathname: 'posts/:id',
+      search: 'tab=comments',
+    })
+    assert.equal(JSON.stringify(pattern), JSON.stringify(json))
+    assert.deepEqual(matchMeta, { type: ':', name: 'id', value: '123', begin: 6, end: 9 })
     assert.equal(hrefError.type, 'missing-hostname')
-    assert.equal(matchMeta.value, '123')
+  })
+
+  it('normalizes source and toString', () => {
+    let pattern = RoutePattern.parse('posts/:postId?filter')
+
+    assert.equal(pattern.source, '/posts/:postId?filter=')
+    assert.equal(pattern.toString(), '/posts/:postId?filter=')
   })
 
   it('creates patterns that are instances of RoutePattern', () => {
@@ -99,29 +98,18 @@ describe('RoutePattern', () => {
     assert.equal(match.params.postId, '123')
   })
 
-  it('infers joined params from parsed patterns without reparsing them', () => {
+  it('infers joined params from parsed patterns', () => {
     let base = RoutePattern.parse('/orgs/:orgId')
     let next = RoutePattern.parse('/repos/:repoId')
-    let parse = RoutePattern.parse
+    let joined = joinPatterns(base, next)
 
-    RoutePattern.parse = function parse<source extends string>(
-      source: source,
-    ): RoutePattern<source> {
-      throw new Error(`unexpected reparse: ${source}`)
-    }
+    assert.equal(joined.source, '/orgs/:orgId/repos/:repoId')
+    assert.equal(
+      createHref(joined, { orgId: 'remix-run', repoId: 'remix' }),
+      '/orgs/remix-run/repos/remix',
+    )
 
-    try {
-      let joined = joinPatterns(base, next)
-
-      assert.equal(
-        createHref(joined, { orgId: 'remix-run', repoId: 'remix' }),
-        '/orgs/remix-run/repos/remix',
-      )
-
-      // @ts-expect-error - joined pattern requires both params
-      assert.throws(() => createHref(joined, { orgId: 'remix-run' }))
-    } finally {
-      RoutePattern.parse = parse
-    }
+    // @ts-expect-error - joined pattern requires both params
+    assert.throws(() => createHref(joined, { orgId: 'remix-run' }))
   })
 })

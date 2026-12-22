@@ -22,7 +22,33 @@ describe('specificity', () => {
       assert.notEqual(matchB, null, `Pattern B "${patterns[1]}" should match URL "${parsed}"`)
 
       assert.equal(Specificity.compare(matchA!, matchB!), expected)
+      assert.equal(Specificity.compare(matchB!, matchA!), expected === 0 ? 0 : -expected)
     }
+
+    describe('protocol and port', () => {
+      it('ranks explicit protocol higher than http(s) and omitted protocol', () => {
+        assertCompare(['https://example.com', 'http(s)://example.com'], 'https://example.com', 1)
+        assertCompare(['https://example.com', '://example.com'], 'https://example.com', 1)
+        assertCompare(['http(s)://example.com', '://example.com'], 'https://example.com', 0)
+      })
+
+      it('ranks explicit port higher than omitted port', () => {
+        assertCompare(['http://example.com:80', 'http://example.com'], 'http://example.com', 1)
+      })
+
+      it('ranks protocol over port and port over hostname', () => {
+        assertCompare(
+          ['http://:sub.example.com', '://api.example.com:80'],
+          'http://api.example.com',
+          1,
+        )
+        assertCompare(
+          ['http://:sub.example.com:80', 'http://api.example.com'],
+          'http://api.example.com',
+          1,
+        )
+      })
+    })
 
     describe('hostname', () => {
       it('ranks static higher than variable', () => {
@@ -63,6 +89,10 @@ describe('specificity', () => {
 
       it('ranks back-to-back wildcards with static content higher', () => {
         assertCompare(['https://*-*.com', 'https://*.com'], 'https://ab-cd.com', 1)
+      })
+
+      it('ignores zero-length wildcard captures following another capture in the same label', () => {
+        assertCompare(['https://:sub*tail.com', 'https://:sub.com'], 'https://api.com', 0)
       })
     })
 
@@ -200,6 +230,57 @@ describe('specificity', () => {
       assert.throws(
         () => Specificity.compare(match1!, match2!),
         /Cannot compare matches for different URLs/,
+      )
+    })
+  })
+
+  describe('predicates and sort comparators', () => {
+    function matchPattern(pattern: string, url: URL): Match {
+      let matcher = createMultiMatcher()
+      matcher.add(pattern, null)
+      let match = matcher.match(url)
+      assert.notEqual(match, null)
+      return match!
+    }
+
+    it('supports lessThan, greaterThan, and equal', () => {
+      let url = new URL('https://example.com/posts/123')
+      let staticMatch = matchPattern('https://example.com/posts/123', url)
+      let varMatch = matchPattern('https://example.com/posts/:id', url)
+      let otherVarMatch = matchPattern('https://example.com/posts/:slug', url)
+
+      assert.equal(Specificity.greaterThan(staticMatch, varMatch), true)
+      assert.equal(Specificity.greaterThan(varMatch, staticMatch), false)
+      assert.equal(Specificity.lessThan(varMatch, staticMatch), true)
+      assert.equal(Specificity.lessThan(staticMatch, varMatch), false)
+      assert.equal(Specificity.equal(varMatch, otherVarMatch), true)
+      assert.equal(Specificity.equal(staticMatch, varMatch), false)
+    })
+
+    it('sorts matches with ascending and descending comparators', () => {
+      let url = new URL('https://example.com/posts/123')
+      let wildcardMatch = matchPattern('https://example.com/posts/*', url)
+      let varMatch = matchPattern('https://example.com/posts/:id', url)
+      let staticMatch = matchPattern('https://example.com/posts/123', url)
+
+      let asc = [staticMatch, wildcardMatch, varMatch].sort(Specificity.ascending)
+      assert.deepEqual(
+        asc.map((m) => m.pattern.source),
+        [
+          'https://example.com/posts/*',
+          'https://example.com/posts/:id',
+          'https://example.com/posts/123',
+        ],
+      )
+
+      let desc = [wildcardMatch, varMatch, staticMatch].sort(Specificity.descending)
+      assert.deepEqual(
+        desc.map((m) => m.pattern.source),
+        [
+          'https://example.com/posts/123',
+          'https://example.com/posts/:id',
+          'https://example.com/posts/*',
+        ],
       )
     })
   })

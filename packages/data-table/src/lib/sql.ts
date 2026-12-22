@@ -93,8 +93,9 @@ export function isSqlStatement(value: unknown): value is SqlStatement {
 /**
  * Creates a composable SQL statement from text and parameter values.
  *
- * The text is used as supplied. Pass dynamic data through `values` or
- * {@link sql} interpolation.
+ * The text is executed as supplied without escaping. Do not pass or concatenate
+ * untrusted input into `text`; bind dynamic data through `values` or {@link sql}
+ * interpolation.
  *
  * @param text SQL text containing placeholders expected by the target database.
  * @param values Placeholder values.

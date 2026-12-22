@@ -1,6 +1,6 @@
 {
   "name": "@remix-run/headers",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "A toolkit for working with HTTP headers in JavaScript",
   "author": "Michael Jackson <mjijackson@gmail.com>",
   "license": "MIT",
@@ -123,7 +123,7 @@
     "clean": "git clean -fdX",
     "prepublishOnly": "pnpm run build",
     "test": "remix test",
-    "test:bun": "bun x --bun remix test",
+    "test:bun": "bun x --bun remix test --type server --type e2e",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

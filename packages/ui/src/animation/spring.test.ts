@@ -4,120 +4,41 @@ import { describe, it } from '@remix-run/test'
 import { spring } from './spring.ts'
 
 describe('spring', () => {
-  describe('interface', () => {
-    it('returns an iterator', () => {
-      let s = spring()
-      expect(typeof s.next).toBe('function')
+  it('exposes WAAPI options, CSS serialization, and an iterator', () => {
+    let s = spring()
 
-      let result = s.next()
-      expect(result).toHaveProperty('value')
-      expect(result).toHaveProperty('done')
-    })
+    expect(s.duration).toBeGreaterThan(0)
+    expect(s.duration).toBeLessThan(20000)
+    expect(s.easing).toMatch(/^linear\(.*\)$/)
+    expect(s.toString()).toBe(`${s.duration}ms ${s.easing}`)
+    expect(`transform ${s}`).toBe(`transform ${s.duration}ms ${s.easing}`)
+    expect({ ...s }).toEqual({ duration: s.duration, easing: s.easing })
 
-    it('has duration property', () => {
-      let s = spring()
-      expect(typeof s.duration).toBe('number')
-      expect(s.duration).toBeGreaterThan(0)
-      expect(s.duration).toBeLessThan(20000)
-    })
-
-    it('has easing property', () => {
-      let s = spring()
-      expect(typeof s.easing).toBe('string')
-      expect(s.easing).toMatch(/^linear\(/)
-      expect(s.easing).toMatch(/\)$/)
-    })
-
-    it('has toString that returns CSS value', () => {
-      let s = spring()
-      let str = s.toString()
-      expect(str).toMatch(/^\d+ms linear\(/)
-      expect(str).toMatch(/\)$/)
-    })
-
-    it('can be spread for WAAPI', () => {
-      let s = spring()
-      let spread = { ...s }
-      expect(spread).toHaveProperty('duration')
-      expect(spread).toHaveProperty('easing')
-      expect(typeof spread.duration).toBe('number')
-      expect(typeof spread.easing).toBe('string')
-    })
-
-    it('works in template literals', () => {
-      let s = spring()
-      let css = `transform ${s}`
-      expect(css).toMatch(/^transform \d+ms linear\(/)
-    })
+    let first = s.next()
+    expect(first.done).toBe(false)
+    expect(first.value).toBeCloseTo(0, 1)
   })
 
-  describe('presets', () => {
-    it('accepts bouncy preset', () => {
-      let s = spring('bouncy')
-      expect(s.duration).toBeGreaterThan(0)
-    })
+  it('defaults to snappy, exposes preset defaults, and supports overrides', () => {
+    expect(spring.presets).toHaveProperty('smooth')
+    expect(spring.presets).toHaveProperty('snappy')
+    expect(spring.presets.bouncy).toEqual({ duration: 400, bounce: 0.3 })
 
-    it('accepts snappy preset', () => {
-      let s = spring('snappy')
-      expect(s.duration).toBeGreaterThan(0)
-    })
-
-    it('accepts smooth preset', () => {
-      let s = spring('smooth')
-      expect(s.duration).toBeGreaterThan(0)
-    })
-
-    it('defaults to snappy when no args', () => {
-      let defaultSpring = spring()
-      let snappySpring = spring('snappy')
-      expect(defaultSpring.duration).toBe(snappySpring.duration)
-    })
-
-    it('allows duration override on presets', () => {
-      let s = spring('bouncy', { duration: 1000 })
-      // Should be longer than default bouncy
-      expect(s.duration).toBeGreaterThan(spring('bouncy').duration)
-    })
-
-    it('exposes preset defaults via spring.presets', () => {
-      expect(spring.presets).toHaveProperty('smooth')
-      expect(spring.presets).toHaveProperty('snappy')
-      expect(spring.presets).toHaveProperty('bouncy')
-      expect(spring.presets.bouncy).toEqual({ duration: 400, bounce: 0.3 })
-    })
-  })
-
-  describe('custom options', () => {
-    it('accepts custom duration', () => {
-      let short = spring({ duration: 100 })
-      let long = spring({ duration: 500 })
-      expect(long.duration).toBeGreaterThan(short.duration)
-    })
-
-    it('accepts custom bounce', () => {
-      let s = spring({ bounce: 0.5 })
-      expect(s.duration).toBeGreaterThan(0)
-    })
-
-    it('accepts custom velocity', () => {
-      let s = spring({ velocity: 5 })
-      expect(s.duration).toBeGreaterThan(0)
-    })
+    expect(spring().duration).toBe(spring('snappy').duration)
+    expect(spring().easing).toBe(spring('snappy').easing)
+    expect(spring('bouncy', { duration: 1000 }).duration).toBeGreaterThan(spring('bouncy').duration)
+    expect(spring({ duration: 500 }).duration).toBeGreaterThan(spring({ duration: 100 }).duration)
   })
 
   describe('physics invariants', () => {
-    it('starts near 0', () => {
+    it('starts near 0 and ends at 1 when iteration completes', () => {
       let s = spring()
       let first = s.next().value
-      expect(first).toBeCloseTo(0, 1)
-    })
-
-    it('ends at 1 when iteration completes', () => {
-      let s = spring()
-      let last = 0
+      let last = first
       for (let value of s) {
         last = value
       }
+      expect(first).toBeCloseTo(0, 1)
       expect(last).toBe(1)
     })
 
@@ -130,16 +51,11 @@ describe('spring', () => {
       expect(maxValue).toBeGreaterThan(1)
     })
 
-    it('critically damped (bounce = 0) never overshoots', () => {
-      let s = spring({ bounce: 0 })
-      for (let value of s) {
-        expect(value).toBeLessThanOrEqual(1.001) // tiny tolerance for float precision
+    it('critically damped (bounce = 0) and overdamped (bounce < 0) never overshoot', () => {
+      for (let value of spring({ bounce: 0 })) {
+        expect(value).toBeLessThanOrEqual(1.001)
       }
-    })
-
-    it('overdamped (bounce < 0) never overshoots', () => {
-      let s = spring({ bounce: -0.5 })
-      for (let value of s) {
+      for (let value of spring({ bounce: -0.5 })) {
         expect(value).toBeLessThanOrEqual(1.001)
       }
     })
@@ -164,20 +80,13 @@ describe('spring', () => {
     })
   })
 
-  describe('spring.transition helper', () => {
-    it('formats single property', () => {
-      let result = spring.transition('transform', 'bouncy')
-      expect(result).toMatch(/^transform \d+ms linear\(/)
-    })
-
-    it('formats multiple properties', () => {
-      let result = spring.transition(['transform', 'opacity'], 'snappy')
-      expect(result).toMatch(/^transform \d+ms linear\(.+\), opacity \d+ms linear\(/)
-    })
-
-    it('accepts custom options', () => {
-      let result = spring.transition('width', { duration: 500, bounce: 0.2 })
-      expect(result).toMatch(/^width \d+ms linear\(/)
-    })
+  it('formats single, multiple, and custom spring.transition declarations', () => {
+    expect(spring.transition('transform', 'bouncy')).toBe(`transform ${spring('bouncy')}`)
+    expect(spring.transition(['transform', 'opacity'], 'snappy')).toBe(
+      `transform ${spring('snappy')}, opacity ${spring('snappy')}`,
+    )
+    expect(spring.transition('width', { duration: 500, bounce: 0.2 })).toBe(
+      `width ${spring({ duration: 500, bounce: 0.2 })}`,
+    )
   })
 })

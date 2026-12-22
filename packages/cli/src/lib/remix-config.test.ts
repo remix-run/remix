@@ -11,26 +11,21 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 describe('Remix config loading', () => {
   it('loads an explicit config file or searches upward from a directory', async () => {
-    let rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-discovery-'))
-    let nestedDir = path.join(rootDir, 'app', 'actions')
-    let configPath = path.join(rootDir, 'project.jsonc')
+    await withTempDir('remix-config-discovery-', async (rootDir) => {
+      let nestedDir = path.join(rootDir, 'app', 'actions')
+      let configPath = path.join(rootDir, 'project.jsonc')
 
-    try {
       await fs.mkdir(nestedDir, { recursive: true })
       await fs.writeFile(path.join(rootDir, 'remix.json'), '{ "doctor": { "strict": true } }')
       await fs.writeFile(configPath, '{ "doctor": { "strict": false } }')
 
       assert.deepEqual(await loadConfig(nestedDir), { doctor: { strict: true } })
       assert.deepEqual(await loadConfig(configPath), { doctor: { strict: false } })
-    } finally {
-      await fs.rm(rootDir, { recursive: true, force: true })
-    }
+    })
   })
 
   it('parses asset configuration and resolves its root from the config file', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-assets-'))
-
-    try {
+    await withTempDir('remix-config-assets-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({
@@ -56,15 +51,11 @@ describe('Remix config loading', () => {
         files: { extensions: ['.svg', '.png'] },
         rootDir: path.dirname(cwd),
       })
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects incomplete asset configuration with a source location', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-assets-invalid-'))
-
-    try {
+    await withTempDir('remix-config-assets-invalid-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         ['{', '  "assets": {', '    "basePath": "/assets"', '  }', '}'].join('\n'),
@@ -74,66 +65,34 @@ describe('Remix config loading', () => {
         () => loadConfig(cwd),
         /Expected an array of strings at assets\.allowFiles/,
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
-  it('treats a missing default config as empty', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-missing-default-'))
-
-    try {
+  it('treats missing, empty, or comments-only default configs as empty', async () => {
+    await withTempDir('remix-config-empty-', async (cwd) => {
       assert.deepEqual(await loadRemixConfig(cwd, undefined), {})
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
-  })
 
-  it('treats an empty or comments-only config as empty', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-empty-'))
-
-    try {
       await fs.writeFile(path.join(cwd, 'remix.json'), '', 'utf8')
       assert.deepEqual(await loadRemixConfig(cwd, undefined), {})
 
       await fs.writeFile(path.join(cwd, 'remix.json'), '// nothing configured yet\n', 'utf8')
       assert.deepEqual(await loadRemixConfig(cwd, undefined), {})
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('ignores a UTF-8 byte order mark', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-bom-'))
-
-    try {
-      await fs.writeFile(path.join(cwd, 'remix.json'), '﻿{ "test": { "watch": true } }', 'utf8')
-      assert.deepEqual(await loadRemixConfig(cwd, undefined), { test: { watch: true } })
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
-  })
-
-  it('parses doctor strict mode', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-doctor-'))
-
-    try {
+    await withTempDir('remix-config-bom-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
-        JSON.stringify({ doctor: { strict: true } }),
+        '\uFEFF{ "test": { "watch": true } }',
         'utf8',
       )
-
-      assert.deepEqual(await loadRemixConfig(cwd, undefined), { doctor: { strict: true } })
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+      assert.deepEqual(await loadRemixConfig(cwd, undefined), { test: { watch: true } })
+    })
   })
 
   it('parses built-in database configurations', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-db-'))
-
-    try {
+    await withTempDir('remix-config-db-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({
@@ -163,15 +122,11 @@ describe('Remix config loading', () => {
         journalTable: 'app_migrations',
       })
       assert.equal(config.db?.seed, path.join(cwd, 'db/seed.sql'))
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects unsupported database adapter types', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-db-module-'))
-
-    try {
+    await withTempDir('remix-config-db-module-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({ db: { adapter: { type: 'module', module: './app/database.ts' } } }),
@@ -182,15 +137,11 @@ describe('Remix config loading', () => {
         () => loadRemixConfig(cwd, undefined),
         /Expected one of: sqlite, postgres, mysql at db\.adapter\.type/,
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('parses postgres and mysql database configurations', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-db-server-'))
-
-    try {
+    await withTempDir('remix-config-db-server-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({
@@ -206,7 +157,12 @@ describe('Remix config loading', () => {
         'utf8',
       )
       let postgres = await loadRemixConfig(cwd, undefined)
-      assert.equal(postgres.db?.adapter.type, 'postgres')
+      assert.deepEqual(postgres.db?.adapter, {
+        type: 'postgres',
+        connectionString: { env: 'DATABASE_URL' },
+        maintenanceDatabase: 'postgres',
+        template: 'template0',
+      })
 
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
@@ -223,16 +179,17 @@ describe('Remix config loading', () => {
         'utf8',
       )
       let mysql = await loadRemixConfig(cwd, undefined)
-      assert.equal(mysql.db?.adapter.type, 'mysql')
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+      assert.deepEqual(mysql.db?.adapter, {
+        type: 'mysql',
+        uri: { env: 'DATABASE_URL' },
+        characterSet: 'utf8mb4',
+        collation: 'utf8mb4_unicode_ci',
+      })
+    })
   })
 
   it('rejects invalid database configuration with a source location', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-db-invalid-'))
-
-    try {
+    await withTempDir('remix-config-db-invalid-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         ['{', '  "db": {', '    "adapter": { "type": "sqlite" }', '  }', '}'].join('\n'),
@@ -242,15 +199,11 @@ describe('Remix config loading', () => {
         () => loadRemixConfig(cwd, undefined),
         /Expected an object at db\.adapter\.filename|Expected a string at db\.adapter\.filename/,
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects invalid doctor strict values', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-doctor-invalid-'))
-
-    try {
+    await withTempDir('remix-config-doctor-invalid-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({ doctor: { strict: 'yes' } }),
@@ -261,15 +214,11 @@ describe('Remix config loading', () => {
         () => loadRemixConfig(cwd, undefined),
         /Expected a boolean at doctor\.strict/,
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects a missing explicitly selected config', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-missing-explicit-'))
-
-    try {
+    await withTempDir('remix-config-missing-explicit-', async (cwd) => {
       await assert.rejects(
         () => loadRemixConfig(cwd, 'missing.json'),
         (error: unknown) => {
@@ -278,17 +227,14 @@ describe('Remix config loading', () => {
           return true
         },
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('parses JSONC and resolves paths from a custom config directory', async () => {
-    let rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-paths-'))
-    let cwd = path.join(rootDir, 'project')
-    let configDir = path.join(rootDir, 'config')
+    await withTempDir('remix-config-paths-', async (rootDir) => {
+      let cwd = path.join(rootDir, 'project')
+      let configDir = path.join(rootDir, 'config')
 
-    try {
       await fs.mkdir(cwd)
       await fs.mkdir(configDir)
       await fs.writeFile(
@@ -320,15 +266,11 @@ describe('Remix config loading', () => {
       )
       assert.equal(config.test?.coverage?.dir, path.join(configDir, 'coverage'))
       assert.deepEqual(config.test?.coverage?.include, ['../config/src/**'])
-    } finally {
-      await fs.rm(rootDir, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects unknown properties with a source location', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-unknown-'))
-
-    try {
+    await withTempDir('remix-config-unknown-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         ['{', '  "test": {', '    "concurrancy": 2', '  }', '}'].join('\n'),
@@ -344,15 +286,11 @@ describe('Remix config loading', () => {
           return true
         },
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects malformed JSONC with a source location', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-malformed-'))
-
-    try {
+    await withTempDir('remix-config-malformed-', async (cwd) => {
       await fs.writeFile(path.join(cwd, 'remix.json'), '{\n  "test": { nope }\n}', 'utf8')
 
       await assert.rejects(
@@ -363,15 +301,11 @@ describe('Remix config loading', () => {
           return true
         },
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('validates nested values', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-invalid-value-'))
-
-    try {
+    await withTempDir('remix-config-invalid-value-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         JSON.stringify({ test: { playwright: { projects: 'chromium' } } }),
@@ -382,15 +316,11 @@ describe('Remix config loading', () => {
         () => loadRemixConfig(cwd, undefined),
         /Expected an array of strings at test\.playwright\.projects/,
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('rejects invalid test-name patterns at their source location', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-invalid-only-'))
-
-    try {
+    await withTempDir('remix-config-invalid-only-', async (cwd) => {
       await fs.writeFile(
         path.join(cwd, 'remix.json'),
         ['{', '  "test": {', '    "only": ["/checkout/z"]', '  }', '}'].join('\n'),
@@ -406,15 +336,11 @@ describe('Remix config loading', () => {
           return true
         },
       )
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('treats a pattern whose trailing slash is escaped as a plain pattern', async () => {
-    let cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-config-escaped-only-'))
-
-    try {
+    await withTempDir('remix-config-escaped-only-', async (cwd) => {
       // "/a\\/" has no closing delimiter (the trailing slash is escaped), so it
       // falls back to a case-insensitive plain pattern instead of a literal.
       await fs.writeFile(
@@ -424,9 +350,7 @@ describe('Remix config loading', () => {
       )
 
       assert.deepEqual(await loadRemixConfig(cwd, undefined), { test: { only: ['/a\\/'] } })
-    } finally {
-      await fs.rm(cwd, { recursive: true, force: true })
-    }
+    })
   })
 
   it('declares its JSON Schema dialect without an unpublished identifier', async () => {
@@ -438,6 +362,19 @@ describe('Remix config loading', () => {
     assert.equal('$id' in schema, false)
   })
 })
+
+async function withTempDir(
+  prefix: string,
+  callback: (dir: string) => Promise<void>,
+): Promise<void> {
+  let dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
+
+  try {
+    await callback(dir)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
 
 function getErrorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined

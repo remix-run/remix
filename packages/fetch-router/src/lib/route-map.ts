@@ -47,6 +47,9 @@ export class Route<
   /**
    * Build a URL href for this route using the given route params and href options.
    *
+   * Parameter encoding and structural checks are best-effort hardening, not a substitute for
+   * validating untrusted inputs.
+   *
    * @param args Route params and href options
    * @returns The built URL href
    */

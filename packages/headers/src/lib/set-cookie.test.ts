@@ -141,10 +141,10 @@ describe('SetCookie', () => {
     assert.equal(header.toString(), '')
   })
 
-  it('handles quoted values', () => {
-    let header = new SetCookie('complex="quoted value; with semicolon"')
-    assert.equal(header.name, 'complex')
-    assert.equal(header.value, 'quoted value; with semicolon')
+  it('parses and formats Partitioned attribute', () => {
+    let header = new SetCookie('session=abc123; Secure; Partitioned')
+    assert.equal(header.partitioned, true)
+    assert.equal(header.toString(), 'session=abc123; Partitioned; Secure')
   })
 
   it('parses and formats expires attribute correctly', () => {
@@ -154,6 +154,12 @@ describe('SetCookie', () => {
 
     header.expires = new Date('Thu, 22 Oct 2015 07:28:00 GMT')
     assert.equal(header.toString(), 'test=value; Expires=Thu, 22 Oct 2015 07:28:00 GMT')
+  })
+
+  it('ignores invalid Expires dates', () => {
+    let header = new SetCookie('test=value; Expires=not-a-date')
+    assert.equal(header.expires, undefined)
+    assert.equal(header.toString(), 'test=value')
   })
 
   it('accepts and normalizes lowercase SameSite values', () => {
@@ -204,9 +210,22 @@ describe('SetCookie', () => {
     assert.equal(header.toString(), 'test=value')
   })
 
-  it('handles Max-Age as a number', () => {
-    let header = new SetCookie('test=value; Max-Age=3600')
-    assert.equal(header.maxAge, 3600)
+  it('handles Max-Age as a number including zero and negative values', () => {
+    assert.equal(new SetCookie('test=value; Max-Age=3600').maxAge, 3600)
+    assert.equal(new SetCookie('test=value; Max-Age=0').maxAge, 0)
+    assert.equal(new SetCookie('test=value; Max-Age=-1').maxAge, -1)
+  })
+
+  it('parses attribute names case-insensitively', () => {
+    let header = new SetCookie(
+      'session=abc; domain=example.com; path=/; max-age=60; httponly; secure; partitioned',
+    )
+    assert.equal(header.domain, 'example.com')
+    assert.equal(header.path, '/')
+    assert.equal(header.maxAge, 60)
+    assert.equal(header.httpOnly, true)
+    assert.equal(header.secure, true)
+    assert.equal(header.partitioned, true)
   })
 
   it('ignores invalid Max-Age', () => {

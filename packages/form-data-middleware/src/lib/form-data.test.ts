@@ -11,44 +11,53 @@ import {
   type FileUploadHandler,
 } from '@remix-run/form-data-parser'
 import { createRouter } from '@remix-run/fetch-router'
-import type { ContextEntries, Middleware, RequestContext } from '@remix-run/fetch-router'
+import type { Middleware } from '@remix-run/fetch-router'
 
-import { formData } from './form-data.ts'
+import { formData, type FormDataOptions } from './form-data.ts'
 
-type FormDataState = {
-  isDefined: boolean
-  isFormData: boolean
-  isEmpty: boolean
-}
+const BOUNDARY = '----WebKitFormBoundary1234567890'
 
 // Native File normalizes some MIME types differently across runtimes (for example
 // Bun adds charset for text types and rewrites application/javascript), so derive
-// the input type from the current runtime before asserting the response headers.
+// the input type from the current runtime before asserting file types.
 function normalizeFileType(type: string): string {
   return new File([''], '', { type }).type
 }
 
-function getFormDataState<params extends Record<string, any>, entries extends ContextEntries>(
-  context: RequestContext<params, entries>,
-): FormDataState {
-  let formData = context.get(FormData)
-  if (formData == null) {
-    return {
-      isDefined: false,
-      isFormData: false,
-      isEmpty: false,
-    }
-  }
+function multipartRequest(
+  parts: string[][],
+  contentType = `multipart/form-data; boundary=${BOUNDARY}`,
+): Request {
+  let body = [...parts.flatMap((lines) => [`--${BOUNDARY}`, ...lines]), `--${BOUNDARY}--`].join(
+    '\r\n',
+  )
+  return new Request('https://remix.run/', {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body,
+  })
+}
 
-  return {
-    isDefined: true,
-    isFormData: formData instanceof FormData,
-    isEmpty: formData.entries().next().done === true,
-  }
+async function assertLimitNotSuppressed(
+  options: FormDataOptions,
+  request: Request,
+  errorClass: new (...args: any[]) => Error,
+) {
+  let handlerCalled = false
+  let router = createRouter({
+    middleware: [formData({ ...options, suppressErrors: true })],
+  })
+  router.post('/', () => {
+    handlerCalled = true
+    return new Response('ok')
+  })
+
+  await assert.rejects(() => router.fetch(request), errorClass)
+  assert.equal(handlerCalled, false)
 }
 
 describe('formData middleware', () => {
-  it('parses mixed-case urlencoded media types with parameters', async () => {
+  it('parses urlencoded form data including mixed-case media types with parameters', async () => {
     let router = createRouter({ middleware: [formData()] })
     router.post('/', (context) => Response.json(context.formData.getAll('tag')))
 
@@ -58,584 +67,267 @@ describe('formData middleware', () => {
       body: 'tag=red&tag=green',
     })
 
+    assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), ['red', 'green'])
   })
 
-  it('runs the upload handler for mixed-case multipart media types', async () => {
-    let router = createRouter({
-      middleware: [formData({ uploadHandler: async (upload) => `stored: ${await upload.text()}` })],
+  it('parses multipart form data with text fields and uploaded files', async () => {
+    let router = createRouter({ middleware: [formData()] })
+    router.post('/', async (context) => {
+      assert.equal(context.get(FormData), context.formData)
+      let file = context.formData.get('file')
+      return Response.json({
+        name: context.formData.get('name'),
+        file:
+          file instanceof File
+            ? { name: file.name, type: file.type, content: await file.text() }
+            : null,
+      })
     })
-    router.post('/', (context) => Response.json(context.formData.get('file')))
 
-    let body = new FormData()
-    body.set('file', new File(['hello'], 'example.txt'))
-    let request = new Request('https://remix.run/', { method: 'POST', body })
-    let contentType = request.headers.get('Content-Type')
-    assert.ok(contentType)
-    request.headers.set(
-      'Content-Type',
-      contentType.replace('multipart/form-data', 'Multipart/Form-Data'),
+    let fileType = normalizeFileType('text/plain')
+    let response = await router.fetch(
+      multipartRequest([
+        ['Content-Disposition: form-data; name="name"', '', 'test'],
+        [
+          'Content-Disposition: form-data; name="file"; filename="test.txt"',
+          `Content-Type: ${fileType}`,
+          '',
+          'hello file',
+        ],
+      ]),
     )
 
-    let response = await router.fetch(request)
-
-    assert.equal(await response.json(), 'stored: hello')
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      name: 'test',
+      file: { name: 'test.txt', type: fileType, content: 'hello file' },
+    })
   })
 
-  it('does not suppress limits for mixed-case form media types', async () => {
-    let router = createRouter({ middleware: [formData({ maxParts: 1, suppressErrors: true })] })
-    router.post('/', () => new Response('ok'))
+  it('provides an empty FormData for GET and HEAD requests even with a form Content-Type', async () => {
+    let headFormData: FormData | undefined
+    let router = createRouter({ middleware: [formData()] })
+
+    router.get('/', (context) =>
+      Response.json({
+        isFormData: context.formData instanceof FormData,
+        entries: [...context.formData],
+      }),
+    )
+    router.head('/', (context) => {
+      headFormData = context.formData
+      return new Response(null)
+    })
+
+    // A malformed multipart header proves GET/HEAD bypass parsing rather than falling through.
+    let getResponse = await router.fetch('https://remix.run/', {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    assert.equal(getResponse.status, 200)
+    assert.deepEqual(await getResponse.json(), { isFormData: true, entries: [] })
+
+    let headResponse = await router.fetch('https://remix.run/', {
+      method: 'HEAD',
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    assert.equal(headResponse.status, 200)
+    assert.ok(headFormData instanceof FormData)
+    assert.deepEqual([...headFormData], [])
+  })
+
+  it('provides an empty FormData without consuming the body for non-form media types', async () => {
+    let router = createRouter({ middleware: [formData()] })
+    router.post('/', async (context) =>
+      Response.json({
+        entries: [...context.formData],
+        body: await context.request.text(),
+      }),
+    )
+
+    let cases = [
+      { headers: {} as Record<string, string>, body: 'plain' },
+      { headers: { 'Content-Type': 'application/json' }, body: '{"a":1}' },
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded-extra' }, body: 'tag=red' },
+    ]
+
+    for (let { headers, body } of cases) {
+      let response = await router.fetch('https://remix.run/', { method: 'POST', headers, body })
+      assert.deepEqual(await response.json(), { entries: [], body })
+    }
+  })
+
+  it('throws FormDataParseError on malformed multipart bodies by default', async () => {
+    let handlerCalled = false
+    let router = createRouter({ middleware: [formData()] })
+    router.post('/', () => {
+      handlerCalled = true
+      return new Response('ok')
+    })
 
     await assert.rejects(
       () =>
         router.fetch('https://remix.run/', {
           method: 'POST',
-          headers: { 'Content-Type': 'Application/X-Www-Form-Urlencoded' },
-          body: 'tag=red&tag=green',
+          headers: { 'Content-Type': 'multipart/form-data' },
+          body: 'invalid',
         }),
-      MaxPartsExceededError,
+      FormDataParseError,
     )
+    assert.equal(handlerCalled, false)
   })
 
-  it('ignores media types that only start with the urlencoded media type', async () => {
-    let router = createRouter({ middleware: [formData()] })
-    router.post('/', async (context) =>
-      Response.json({
-        fields: [...context.formData],
-        body: await context.request.text(),
-      }),
-    )
-
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded-extra' },
-      body: 'tag=red',
-    })
-
-    assert.deepEqual(await response.json(), { fields: [], body: 'tag=red' })
-  })
-
-  it('parses application/x-www-form-urlencoded form data from the request body', async () => {
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.post('/', (context) => {
-      let entries = Object.fromEntries(context.formData.entries())
-      return Response.json(entries)
-    })
-
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: 'name=test',
-    })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), { name: 'test' })
-  })
-
-  it('parses multipart/form-data form data from the request body', async () => {
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.post('/', (context) => {
-      let entries = Object.fromEntries(context.get(FormData).entries())
-      return Response.json(entries)
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: [
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="name"',
-        '',
-        'test',
-        `--${boundary}--`,
-      ].join('\r\n'),
-    })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), { name: 'test' })
-  })
-
-  it('stores uploaded files in context.get(FormData) on a multipart/form-data request', async () => {
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.post('/', (context) => {
-      let file1 = context.get(FormData).get('file1')
-      let file2 = context.get(FormData).get('file2')
-
-      return Response.json({
-        file1: {
-          isFile: file1 instanceof File,
-          name: file1 instanceof File ? file1.name : null,
-          type: file1 instanceof File ? file1.type : null,
-        },
-        file2: {
-          isFile: file2 instanceof File,
-          name: file2 instanceof File ? file2.name : null,
-          type: file2 instanceof File ? file2.type : null,
-        },
-      })
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-    let fileType = normalizeFileType('text/plain')
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: [
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
-        `Content-Type: ${fileType}`,
-        '',
-        'test 1',
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file2"; filename="test2.txt"',
-        `Content-Type: ${fileType}`,
-        '',
-        'test 2',
-        `--${boundary}--`,
-      ].join('\r\n'),
-    })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      file1: {
-        isFile: true,
-        name: 'test1.txt',
-        type: fileType,
-      },
-      file2: {
-        isFile: true,
-        name: 'test2.txt',
-        type: fileType,
-      },
-    })
-  })
-
-  it('provides an empty FormData for GET requests', async () => {
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.get('/', (context) => Response.json(getFormDataState(context)))
-
-    let response = await router.fetch('https://remix.run/')
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      isDefined: true,
-      isFormData: true,
-      isEmpty: true,
-    })
-  })
-
-  it('provides an empty FormData for HEAD requests', async () => {
-    let formDataState: FormDataState | undefined
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.head('/', (context) => {
-      formDataState = getFormDataState(context)
-      return new Response(null)
-    })
-
-    let response = await router.fetch('https://remix.run/', { method: 'HEAD' })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(formDataState, {
-      isDefined: true,
-      isFormData: true,
-      isEmpty: true,
-    })
-  })
-
-  it('throws when the request body is malformed multipart/form-data', async () => {
-    let router = createRouter({
-      middleware: [formData()],
-    })
-
-    router.post('/', (context) => Response.json(context.get(FormData)))
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-        body: 'invalid',
-      })
-    }, FormDataParseError)
-  })
-
-  it('suppresses parse errors when suppressErrors is true', async () => {
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true })],
-    })
-
-    router.post('/', (context) => {
-      let entries = Object.fromEntries(context.get(FormData).entries())
-      return Response.json(entries)
-    })
-
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-      body: 'invalid',
-    })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {})
-  })
-
-  it('sets context.get(FormData) to an empty FormData when parse errors are suppressed', async () => {
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true })],
-    })
-
+  it('suppresses parse errors and provides an empty FormData when suppressErrors is true', async () => {
+    let router = createRouter({ middleware: [formData({ suppressErrors: true })] })
     router.post('/', (context) =>
-      // Explicitly check that FormData exists in request context
       Response.json({
-        isDefined: context.has(FormData),
-        isFormData: context.get(FormData) instanceof FormData,
-        isEmpty: context.get(FormData).entries().next().done,
+        hasKey: context.has(FormData),
+        sameInstance: context.get(FormData) === context.formData,
+        isFormData: context.formData instanceof FormData,
+        entries: [...context.formData],
       }),
     )
 
     let response = await router.fetch('https://remix.run/', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
+      headers: { 'Content-Type': 'multipart/form-data' },
       body: 'invalid',
     })
 
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), {
-      isDefined: true,
+      hasKey: true,
+      sameInstance: true,
       isFormData: true,
-      isEmpty: true,
+      entries: [],
     })
   })
 
-  it('does not suppress maxFiles errors when suppressErrors is true', async () => {
-    let actionCalled = false
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true, maxFiles: 1 })],
-    })
-
-    router.post('/', () => {
-      actionCalled = true
-      return new Response('ok')
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
+  it('does not suppress multipart limit errors when suppressErrors is true', async () => {
+    await assertLimitNotSuppressed(
+      { maxFiles: 1 },
+      multipartRequest([
+        [
           'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
           'Content-Type: text/plain',
           '',
           'test1',
-          `--${boundary}`,
+        ],
+        [
           'Content-Disposition: form-data; name="file2"; filename="test2.txt"',
           'Content-Type: text/plain',
           '',
           'test2',
-          `--${boundary}--`,
-        ].join('\r\n'),
-      })
-    }, MaxFilesExceededError)
+        ],
+      ]),
+      MaxFilesExceededError,
+    )
 
-    assert.equal(actionCalled, false)
-  })
-
-  it('does not suppress maxHeaderSize errors when suppressErrors is true', async () => {
-    let actionCalled = false
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true, maxHeaderSize: 4 * 1024 })],
-    })
-
-    router.post('/', () => {
-      actionCalled = true
-      return new Response('ok')
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
+    await assertLimitNotSuppressed(
+      { maxHeaderSize: 4 * 1024 },
+      multipartRequest([
+        [
           'Content-Disposition: form-data; name="field1"',
-          'X-Large-Header: ' + 'X'.repeat(6 * 1024),
+          `X-Large-Header: ${'X'.repeat(6 * 1024)}`,
           '',
           'value1',
-          `--${boundary}--`,
-        ].join('\r\n'),
-      })
-    }, MaxHeaderSizeExceededError)
+        ],
+      ]),
+      MaxHeaderSizeExceededError,
+    )
 
-    assert.equal(actionCalled, false)
-  })
-
-  it('does not suppress maxFileSize errors when suppressErrors is true', async () => {
-    let actionCalled = false
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true, maxFileSize: 4 })],
-    })
-
-    router.post('/', () => {
-      actionCalled = true
-      return new Response('ok')
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
+    await assertLimitNotSuppressed(
+      { maxFileSize: 4 },
+      multipartRequest([
+        [
           'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
           'Content-Type: text/plain',
           '',
           'hello',
-          `--${boundary}--`,
-        ].join('\r\n'),
-      })
-    }, MaxFileSizeExceededError)
+        ],
+      ]),
+      MaxFileSizeExceededError,
+    )
 
-    assert.equal(actionCalled, false)
-  })
-
-  it('does not suppress maxParts errors when suppressErrors is true', async () => {
-    let actionCalled = false
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true, maxParts: 2 })],
-    })
-
-    router.post('/', () => {
-      actionCalled = true
-      return new Response('ok')
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
+    await assertLimitNotSuppressed(
+      { maxParts: 1 },
+      new Request('https://remix.run/', {
         method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
-          'Content-Disposition: form-data; name="field1"',
-          '',
-          'value1',
-          `--${boundary}`,
-          'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
-          'Content-Type: text/plain',
-          '',
-          'test1',
-          `--${boundary}`,
-          'Content-Disposition: form-data; name="field2"',
-          '',
-          'value2',
-          `--${boundary}--`,
-        ].join('\r\n'),
-      })
-    }, MaxPartsExceededError)
+        headers: { 'Content-Type': 'Application/X-Www-Form-Urlencoded' },
+        body: 'tag=red&tag=green',
+      }),
+      MaxPartsExceededError,
+    )
 
-    assert.equal(actionCalled, false)
-  })
-
-  it('does not suppress maxTotalSize errors when suppressErrors is true', async () => {
-    let actionCalled = false
-    let router = createRouter({
-      middleware: [formData({ suppressErrors: true, maxTotalSize: 9 })],
-    })
-
-    router.post('/', () => {
-      actionCalled = true
-      return new Response('ok')
-    })
-
-    let boundary = '----WebKitFormBoundary1234567890'
-
-    await assert.rejects(async () => {
-      await router.fetch('https://remix.run/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
-          'Content-Disposition: form-data; name="field1"',
-          '',
-          'hello',
-          `--${boundary}`,
+    await assertLimitNotSuppressed(
+      { maxTotalSize: 9 },
+      multipartRequest([
+        ['Content-Disposition: form-data; name="field1"', '', 'hello'],
+        [
           'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
           'Content-Type: text/plain',
           '',
           'world',
-          `--${boundary}--`,
-        ].join('\r\n'),
+        ],
+      ]),
+      MaxTotalSizeExceededError,
+    )
+  })
+
+  it('invokes a custom uploadHandler for file uploads including mixed-case multipart media types', async (t) => {
+    let seen: Array<{ fieldName: string; name: string; type: string; content: string }> = []
+    let uploadHandler = t.mock.fn<FileUploadHandler>(async (upload) => {
+      let content = await upload.text()
+      seen.push({
+        fieldName: upload.fieldName,
+        name: upload.name,
+        type: upload.type,
+        content,
       })
-    }, MaxTotalSizeExceededError)
-
-    assert.equal(actionCalled, false)
-  })
-
-  it('invokes a custom `uploadHandler` for file uploads', async (t) => {
-    let uploadHandler = t.mock.fn<FileUploadHandler>()
-
-    let router = createRouter({
-      middleware: [formData({ uploadHandler })],
+      return `stored:${content}`
     })
 
-    router.post('/', () => new Response('home'))
+    let router = createRouter({ middleware: [formData({ uploadHandler })] })
+    router.post('/', (context) =>
+      Response.json({
+        file1: context.formData.get('file1'),
+        file2: context.formData.get('file2'),
+      }),
+    )
 
-    let boundary = '----WebKitFormBoundary1234567890'
     let fileType = normalizeFileType('text/plain')
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: [
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
-        `Content-Type: ${fileType}`,
-        '',
-        'test 1',
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file2"; filename="test2.txt"',
-        `Content-Type: ${fileType}`,
-        '',
-        'test 2',
-        `--${boundary}--`,
-      ].join('\r\n'),
-    })
-
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), 'home')
-
-    assert.equal(uploadHandler.mock.calls.length, 2)
-
-    let call0 = uploadHandler.mock.calls[0]
-    let upload1 = call0.arguments[0]
-    assert.equal(upload1.fieldName, 'file1')
-    assert.equal(upload1.name, 'test1.txt')
-    assert.equal(upload1.type, fileType)
-    assert.equal(await upload1.text(), 'test 1')
-
-    let call1 = uploadHandler.mock.calls[1]
-    let upload2 = call1.arguments[0]
-    assert.equal(upload2.fieldName, 'file2')
-    assert.equal(upload2.name, 'test2.txt')
-    assert.equal(upload2.type, fileType)
-    assert.equal(await upload2.text(), 'test 2')
-  })
-
-  it('is a no-op when FormData has already been parsed by an earlier middleware', async (t) => {
-    let firstUploadHandler = t.mock.fn<FileUploadHandler>((upload) => `first:${upload.name}`)
-    let secondUploadHandler = t.mock.fn<FileUploadHandler>((upload) => `second:${upload.name}`)
-
-    let router = createRouter({
-      middleware: [
-        formData({ uploadHandler: firstUploadHandler }),
-        formData({ uploadHandler: secondUploadHandler }),
-      ],
-    })
-
-    router.post('/', (context) =>
-      Response.json({
-        file: context.get(FormData).get('file'),
-      }),
+    let response = await router.fetch(
+      multipartRequest(
+        [
+          [
+            'Content-Disposition: form-data; name="file1"; filename="test1.txt"',
+            `Content-Type: ${fileType}`,
+            '',
+            'test 1',
+          ],
+          [
+            'Content-Disposition: form-data; name="file2"; filename="test2.txt"',
+            `Content-Type: ${fileType}`,
+            '',
+            'test 2',
+          ],
+        ],
+        `Multipart/Form-Data; boundary=${BOUNDARY}`,
+      ),
     )
-
-    let boundary = '----WebKitFormBoundary1234567890'
-    let response = await router.fetch('https://remix.run/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: [
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file"; filename="test.txt"',
-        'Content-Type: text/plain',
-        '',
-        'test',
-        `--${boundary}--`,
-      ].join('\r\n'),
-    })
 
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), {
-      file: 'first:test.txt',
+      file1: 'stored:test 1',
+      file2: 'stored:test 2',
     })
-    assert.equal(firstUploadHandler.mock.calls.length, 1)
-    assert.equal(secondUploadHandler.mock.calls.length, 0)
+    assert.deepEqual(seen, [
+      { fieldName: 'file1', name: 'test1.txt', type: fileType, content: 'test 1' },
+      { fieldName: 'file2', name: 'test2.txt', type: fileType, content: 'test 2' },
+    ])
   })
 
-  it('installs context.formData when FormData was already parsed by an earlier middleware', async () => {
-    let parsedFormData = new FormData()
-    parsedFormData.set('name', 'test')
-
-    let setFormData: Middleware<{ key: typeof FormData; value: FormData }> = (context, next) => {
-      context.set(FormData, parsedFormData)
-      return next()
-    }
-
-    let router = createRouter({
-      middleware: [setFormData, formData()],
-    })
-
-    router.post('/', (context) =>
-      Response.json({
-        name: context.formData.get('name'),
-      }),
-    )
-
-    let response = await router.fetch('https://remix.run/', { method: 'POST' })
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      name: 'test',
-    })
-  })
-
-  it('is a no-op when FormData has already been parsed by earlier request pipeline middleware', async (t) => {
+  it('is a no-op when FormData has already been parsed by earlier middleware', async (t) => {
     let globalUploadHandler = t.mock.fn<FileUploadHandler>((upload) => `global:${upload.name}`)
     let routeUploadHandler = t.mock.fn<FileUploadHandler>((upload) => `route:${upload.name}`)
 
@@ -646,33 +338,49 @@ describe('formData middleware', () => {
     router.post('/', {
       middleware: [formData({ uploadHandler: routeUploadHandler })],
       handler(context) {
-        return Response.json({
-          file: context.get(FormData).get('file'),
-        })
+        return Response.json({ file: context.formData.get('file') })
       },
     })
 
-    let boundary = '----WebKitFormBoundary1234567890'
+    let response = await router.fetch(
+      multipartRequest([
+        [
+          'Content-Disposition: form-data; name="file"; filename="test.txt"',
+          'Content-Type: text/plain',
+          '',
+          'test',
+        ],
+      ]),
+    )
+
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { file: 'global:test.txt' })
+    assert.equal(globalUploadHandler.mock.calls.length, 1)
+    assert.equal(routeUploadHandler.mock.calls.length, 0)
+  })
+
+  it('installs context.formData when FormData was set by earlier middleware without the property', async () => {
+    let parsedFormData = new FormData()
+    parsedFormData.set('name', 'pre-parsed')
+
+    let setFormData: Middleware<{ key: typeof FormData; value: FormData }> = (context, next) => {
+      context.set(FormData, parsedFormData)
+      return next()
+    }
+
+    let router = createRouter({
+      middleware: [setFormData, formData()],
+    })
+
+    router.post('/', (context) => Response.json({ name: context.formData.get('name') }))
+
     let response = await router.fetch('https://remix.run/', {
       method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      },
-      body: [
-        `--${boundary}`,
-        'Content-Disposition: form-data; name="file"; filename="test.txt"',
-        'Content-Type: text/plain',
-        '',
-        'test',
-        `--${boundary}--`,
-      ].join('\r\n'),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'name=ignored',
     })
 
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), {
-      file: 'global:test.txt',
-    })
-    assert.equal(globalUploadHandler.mock.calls.length, 1)
-    assert.equal(routeUploadHandler.mock.calls.length, 0)
+    assert.deepEqual(await response.json(), { name: 'pre-parsed' })
   })
 })

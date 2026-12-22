@@ -38,9 +38,12 @@ interface TestFixture extends RunnableOptions {
 type TestSuitesGlobal = typeof globalThis & { __testSuites?: SuiteFixture[] }
 
 describe('runTests lifecycle hook failures', () => {
-  it('restores property and accessor mocks after test and cleanup failures and continues', async () => {
+  it('restores property, accessor, and method mocks after test and cleanup failures and continues', async () => {
     let target = {
       value: 1,
+      method() {
+        return 'original'
+      },
       get accessor() {
         return 1
       },
@@ -69,6 +72,7 @@ describe('runTests lifecycle hook failures', () => {
                 throw new Error('cleanup failed')
               })
               t.mock.property(target, 'value', 2)
+              t.mock.method(target, 'method', () => 'mocked')
               t.mock.getter(target, 'accessor', () => 2)
               t.after(() => {
                 order.push('second cleanup')
@@ -81,6 +85,7 @@ describe('runTests lifecycle hook failures', () => {
             name: 'next test',
             fn() {
               assert.deepEqual(Object.getOwnPropertyDescriptors(target), descriptors)
+              assert.equal(target.method(), 'original')
             },
           },
         ],
@@ -611,103 +616,7 @@ describe('runTests timeouts and signals', () => {
 })
 
 describe('runTests only filtering', () => {
-  it('focuses it.only across the entire test module', async () => {
-    let ran: string[] = []
-
-    let results = await runWithSuites([
-      {
-        name: 'first suite',
-        tests: [
-          {
-            name: 'unfocused sibling',
-            fn() {
-              ran.push('unfocused sibling')
-            },
-          },
-          {
-            name: 'focused test',
-            only: true,
-            fn() {
-              ran.push('focused test')
-            },
-          },
-        ],
-      },
-      {
-        name: 'second suite',
-        beforeAll: [
-          {
-            fn() {
-              ran.push('second suite beforeAll')
-            },
-          },
-        ],
-        tests: [
-          {
-            name: 'unfocused cross-suite test',
-            fn() {
-              ran.push('unfocused cross-suite test')
-            },
-          },
-        ],
-      },
-    ])
-
-    assert.deepEqual(ran, ['focused test'])
-    assert.equal(results.passed, 1)
-    assert.equal(results.skipped, 2)
-    assert.deepEqual(
-      results.tests.map((test) => [test.suiteName, test.name, test.status]),
-      [
-        ['first suite', 'unfocused sibling', 'skipped'],
-        ['first suite', 'focused test', 'passed'],
-        ['second suite', 'unfocused cross-suite test', 'skipped'],
-      ],
-    )
-  })
-
-  it('runs it.only tests from multiple suites', async () => {
-    let ran: string[] = []
-
-    let results = await runWithSuites([
-      {
-        name: 'first suite',
-        tests: [
-          {
-            name: 'first focused test',
-            only: true,
-            fn() {
-              ran.push('first focused test')
-            },
-          },
-        ],
-      },
-      {
-        name: 'second suite',
-        tests: [
-          {
-            name: 'unfocused test',
-            fn() {
-              ran.push('unfocused test')
-            },
-          },
-          {
-            name: 'second focused test',
-            only: true,
-            fn() {
-              ran.push('second focused test')
-            },
-          },
-        ],
-      },
-    ])
-
-    assert.deepEqual(ran, ['first focused test', 'second focused test'])
-    assert.equal(results.passed, 2)
-    assert.equal(results.skipped, 1)
-  })
-
-  it('runs the union of describe.only suites and it.only tests', async () => {
+  it('runs the union of describe.only suites and it.only tests across suites and skips unfocused hooks', async () => {
     let ran: string[] = []
 
     let results = await runWithSuites([
@@ -715,53 +624,46 @@ describe('runTests only filtering', () => {
         name: 'focused suite',
         only: true,
         tests: [
-          {
-            name: 'suite-focused test',
-            fn() {
-              ran.push('suite-focused test')
-            },
-          },
-          {
-            name: 'suite-focused sibling',
-            fn() {
-              ran.push('suite-focused sibling')
-            },
-          },
+          { name: 'suite-focused test', fn: () => void ran.push('suite-focused test') },
+          { name: 'suite-focused sibling', fn: () => void ran.push('suite-focused sibling') },
         ],
       },
       {
         name: 'test-focused suite',
         tests: [
+          { name: 'unfocused sibling', fn: () => void ran.push('unfocused sibling') },
+          { name: 'focused test', only: true, fn: () => void ran.push('focused test') },
+        ],
+      },
+      {
+        name: 'second test-focused suite',
+        tests: [
           {
-            name: 'unfocused sibling',
-            fn() {
-              ran.push('unfocused sibling')
-            },
-          },
-          {
-            name: 'focused test',
+            name: 'second focused test',
             only: true,
-            fn() {
-              ran.push('focused test')
-            },
+            fn: () => void ran.push('second focused test'),
           },
         ],
       },
       {
         name: 'unfocused suite',
+        beforeAll: [{ fn: () => void ran.push('unfocused suite beforeAll') }],
         tests: [
           {
             name: 'unfocused cross-suite test',
-            fn() {
-              ran.push('unfocused cross-suite test')
-            },
+            fn: () => void ran.push('unfocused cross-suite test'),
           },
         ],
       },
     ])
 
-    assert.deepEqual(ran, ['suite-focused test', 'suite-focused sibling', 'focused test'])
-    assert.equal(results.passed, 3)
+    assert.deepEqual(ran, [
+      'suite-focused test',
+      'suite-focused sibling',
+      'focused test',
+      'second focused test',
+    ])
+    assert.equal(results.passed, 4)
     assert.equal(results.skipped, 2)
     assert.deepEqual(
       results.tests.map((test) => [test.suiteName, test.name, test.status]),
@@ -770,12 +672,13 @@ describe('runTests only filtering', () => {
         ['focused suite', 'suite-focused sibling', 'passed'],
         ['test-focused suite', 'unfocused sibling', 'skipped'],
         ['test-focused suite', 'focused test', 'passed'],
+        ['second test-focused suite', 'second focused test', 'passed'],
         ['unfocused suite', 'unfocused cross-suite test', 'skipped'],
       ],
     )
   })
 
-  it('focuses tests matching --only patterns by full test name', async () => {
+  it('focuses tests and suites matching --only patterns by full test name or suite name', async () => {
     let ran: string[] = []
 
     let results = await runWithSuites(
@@ -783,76 +686,43 @@ describe('runTests only filtering', () => {
         {
           name: 'math',
           tests: [
-            {
-              name: 'adds numbers',
-              fn() {
-                ran.push('adds')
-              },
-            },
-            {
-              name: 'subtracts numbers',
-              fn() {
-                ran.push('subtracts')
-              },
-            },
+            { name: 'adds numbers', fn: () => void ran.push('adds') },
+            { name: 'subtracts numbers', fn: () => void ran.push('subtracts') },
           ],
         },
-      ],
-      { only: [{ source: 'math > adds', flags: '' }] },
-    )
-
-    assert.deepEqual(ran, ['adds'])
-    assert.equal(results.passed, 1)
-    assert.equal(results.skipped, 1)
-    assert.deepEqual(
-      results.tests.map((test) => [test.name, test.status]),
-      [
-        ['adds numbers', 'passed'],
-        ['subtracts numbers', 'skipped'],
-      ],
-    )
-  })
-
-  it('focuses suites matching --only patterns by suite name', async () => {
-    let ran: string[] = []
-
-    let results = await runWithSuites(
-      [
         {
           name: 'focused suite',
           tests: [
-            {
-              name: 'first test',
-              fn() {
-                ran.push('first')
-              },
-            },
-            {
-              name: 'second test',
-              fn() {
-                ran.push('second')
-              },
-            },
+            { name: 'first test', fn: () => void ran.push('first') },
+            { name: 'second test', fn: () => void ran.push('second') },
           ],
         },
         {
           name: 'regular suite',
-          tests: [
-            {
-              name: 'third test',
-              fn() {
-                ran.push('third')
-              },
-            },
-          ],
+          tests: [{ name: 'third test', fn: () => void ran.push('third') }],
         },
       ],
-      { only: [{ source: '^focused suite$', flags: '' }] },
+      {
+        only: [
+          { source: 'math > adds', flags: '' },
+          { source: '^focused suite$', flags: '' },
+        ],
+      },
     )
 
-    assert.deepEqual(ran, ['first', 'second'])
-    assert.equal(results.passed, 2)
-    assert.equal(results.skipped, 1)
+    assert.deepEqual(ran, ['adds', 'first', 'second'])
+    assert.equal(results.passed, 3)
+    assert.equal(results.skipped, 2)
+    assert.deepEqual(
+      results.tests.map((test) => [test.suiteName, test.name, test.status]),
+      [
+        ['math', 'adds numbers', 'passed'],
+        ['math', 'subtracts numbers', 'skipped'],
+        ['focused suite', 'first test', 'passed'],
+        ['focused suite', 'second test', 'passed'],
+        ['regular suite', 'third test', 'skipped'],
+      ],
+    )
   })
 
   it('unions --only patterns with authored .only modifiers', async () => {
@@ -863,36 +733,15 @@ describe('runTests only filtering', () => {
         {
           name: 'authored suite',
           only: true,
-          tests: [
-            {
-              name: 'runs from describe.only',
-              fn() {
-                ran.push('describe.only')
-              },
-            },
-          ],
+          tests: [{ name: 'runs from describe.only', fn: () => void ran.push('describe.only') }],
         },
         {
           name: 'pattern suite',
-          tests: [
-            {
-              name: 'runs from --only',
-              fn() {
-                ran.push('--only')
-              },
-            },
-          ],
+          tests: [{ name: 'runs from --only', fn: () => void ran.push('--only') }],
         },
         {
           name: 'regular suite',
-          tests: [
-            {
-              name: 'does not run',
-              fn() {
-                ran.push('regular')
-              },
-            },
-          ],
+          tests: [{ name: 'does not run', fn: () => void ran.push('regular') }],
         },
       ],
       { only: [{ source: 'pattern suite > runs', flags: '' }] },
@@ -903,28 +752,15 @@ describe('runTests only filtering', () => {
     assert.equal(results.skipped, 1)
   })
 
-  it('skips every test when --only patterns do not match', async () => {
+  it('skips every test and suite hook when --only patterns do not match', async () => {
     let ran: string[] = []
 
     let results = await runWithSuites(
       [
         {
           name: 'suite',
-          beforeAll: [
-            {
-              fn() {
-                ran.push('beforeAll')
-              },
-            },
-          ],
-          tests: [
-            {
-              name: 'test',
-              fn() {
-                ran.push('test')
-              },
-            },
-          ],
+          beforeAll: [{ fn: () => void ran.push('beforeAll') }],
+          tests: [{ name: 'test', fn: () => void ran.push('test') }],
         },
       ],
       { only: [{ source: 'missing', flags: '' }] },
@@ -941,84 +777,234 @@ describe('runTests only filtering', () => {
 })
 
 describe('runTests skip and todo reasons', () => {
-  it('preserves suite skip reasons on skipped test results', async () => {
+  it('preserves suite and test skip/todo reasons and omits empty skip reasons', async () => {
     let results = await runWithSuites([
       {
-        name: 'suite',
+        name: 'skipped suite',
         skip: 'requires database credentials',
+        tests: [{ name: 'test', fn() {} }],
+      },
+      {
+        name: 'pending tests',
         tests: [
-          {
-            name: 'test',
-            fn() {},
-          },
+          { name: 'skipped test', skip: 'needs a fixture', fn() {} },
+          { name: 'todo test', todo: 'needs retry coverage', fn() {} },
+          { name: 'empty reason', skip: '', fn() {} },
         ],
       },
-    ])
-
-    assert.equal(results.skipped, 1)
-    assert.equal(results.tests[0]?.status, 'skipped')
-    assert.equal(results.tests[0]?.reason, 'requires database credentials')
-  })
-
-  it('preserves test skip and todo reasons on pending test results', async () => {
-    let results = await runWithSuites([
       {
-        name: 'suite',
-        tests: [
-          {
-            name: 'skipped test',
-            skip: 'needs a fixture',
-            fn() {},
-          },
-          {
-            name: 'todo test',
-            todo: 'needs retry coverage',
-            fn() {},
-          },
-        ],
-      },
-    ])
-
-    assert.equal(results.skipped, 1)
-    assert.equal(results.todo, 1)
-    assert.equal(results.tests[0]?.status, 'skipped')
-    assert.equal(results.tests[0]?.reason, 'needs a fixture')
-    assert.equal(results.tests[1]?.status, 'todo')
-    assert.equal(results.tests[1]?.reason, 'needs retry coverage')
-  })
-
-  it('preserves todo suite reasons on placeholder results', async () => {
-    let results = await runWithSuites([
-      {
-        name: 'suite',
+        name: 'todo suite',
         todo: 'waiting on design',
         tests: [],
       },
     ])
 
-    assert.equal(results.todo, 1)
-    assert.equal(results.tests[0]?.name, '')
-    assert.equal(results.tests[0]?.status, 'todo')
-    assert.equal(results.tests[0]?.reason, 'waiting on design')
+    assert.equal(results.skipped, 3)
+    assert.equal(results.todo, 2)
+    assert.deepEqual(
+      results.tests.map((test) => [test.suiteName, test.name, test.status, test.reason]),
+      [
+        ['skipped suite', 'test', 'skipped', 'requires database credentials'],
+        ['pending tests', 'skipped test', 'skipped', 'needs a fixture'],
+        ['pending tests', 'todo test', 'todo', 'needs retry coverage'],
+        ['pending tests', 'empty reason', 'skipped', undefined],
+        ['todo suite', '', 'todo', 'waiting on design'],
+      ],
+    )
+  })
+})
+
+describe('runTests history quota recovery', () => {
+  it('backs off once for aggregated cleanup quota errors before afterEach without replaying cleanup', async () => {
+    let cleanups = 0
+    let backoffs = 0
+    let results = await runWithSuites(
+      [
+        {
+          name: 'suite',
+          afterEach: [
+            {
+              fn() {
+                assert.equal(backoffs, 1)
+              },
+            },
+          ],
+          tests: [
+            {
+              name: 'cleanup failures',
+              fn(t) {
+                function cleanup() {
+                  cleanups++
+                  throw new DOMException(
+                    'Attempt to use history.replaceState() more than 100 times per 10 seconds',
+                    'SecurityError',
+                  )
+                }
+                t.after(cleanup)
+                t.after(cleanup)
+                t.after(() => {
+                  throw new Error('other cleanup failure')
+                })
+              },
+            },
+          ],
+        },
+      ],
+      {
+        async onHistoryQuotaExceeded() {
+          backoffs++
+        },
+      },
+    )
+    assert.equal(cleanups, 2)
+    assert.equal(backoffs, 1)
+    assert.equal(results.failed, 1)
+    assert.match(results.tests[0].error?.message ?? '', /history.replaceState/)
+    assert.match(results.tests[0].error?.message ?? '', /other cleanup failure/)
+    assert.ok(!results.tests[0].error?.message.includes('afterEach failed'))
   })
 
-  it('treats an empty string skip reason as skipped without a displayed reason', async () => {
-    let results = await runWithSuites([
+  it('bounds retries and backs off again before continuing after a repeated quota failure', async () => {
+    let attempts = 0
+    let backoffs = 0
+    let results = await runWithSuites(
+      [
+        {
+          name: 'suite',
+          tests: [
+            {
+              name: 'too many updates',
+              fn() {
+                attempts++
+                throw new DOMException(
+                  'Attempt to use history.pushState() more than 100 times per 10 seconds',
+                  'SecurityError',
+                )
+              },
+            },
+            {
+              name: 'next test',
+              fn() {
+                assert.equal(backoffs, 2)
+              },
+            },
+          ],
+        },
+      ],
+      {
+        async onHistoryQuotaExceeded() {
+          backoffs++
+        },
+      },
+    )
+    assert.equal(attempts, 2)
+    assert.equal(results.failed, 1)
+    assert.equal(results.passed, 1)
+    assert.match(results.tests[0].error?.message ?? '', /history.pushState/)
+  })
+
+  it('reports unrelated SecurityErrors and quota errors without browser recovery normally', async () => {
+    let backoffs = 0
+    let aggregateAttempts = 0
+    let otherError = await runWithSuites(
+      [
+        {
+          name: 'suite',
+          tests: [
+            {
+              name: 'invalid URL',
+              fn() {
+                throw new DOMException('Invalid URL', 'SecurityError')
+              },
+            },
+            {
+              name: 'mixed errors',
+              fn() {
+                if (++aggregateAttempts > 1) return
+                throw new AggregateError([
+                  new DOMException(
+                    'Attempt to use history.replaceState() more than 100 times per 10 seconds',
+                    'SecurityError',
+                  ),
+                  new Error('unrelated failure'),
+                ])
+              },
+            },
+          ],
+        },
+      ],
+      {
+        async onHistoryQuotaExceeded() {
+          backoffs++
+        },
+      },
+    )
+    let noRecovery = await runWithSuites([
       {
         name: 'suite',
         tests: [
           {
-            name: 'skipped test',
-            skip: '',
-            fn() {},
+            name: 'server test',
+            fn() {
+              throw new DOMException(
+                'Attempt to use history.replaceState() more than 100 times per 10 seconds',
+                'SecurityError',
+              )
+            },
           },
         ],
       },
     ])
+    assert.equal(backoffs, 0)
+    assert.equal(aggregateAttempts, 1)
+    assert.equal(otherError.failed, 2)
+    assert.equal(noRecovery.failed, 1)
+  })
 
-    assert.equal(results.skipped, 1)
-    assert.equal(results.tests[0]?.status, 'skipped')
-    assert.equal(results.tests[0]?.reason, undefined)
+  it('retries only the beforeAll hook that exhausted the quota', async () => {
+    let firstHook = 0
+    let attempts = 0
+    let backoffs = 0
+    let results = await runWithSuites(
+      [
+        {
+          name: 'suite',
+          beforeAll: [
+            {
+              fn() {
+                firstHook++
+              },
+            },
+            {
+              fn() {
+                if (++attempts === 1)
+                  throw new DOMException(
+                    'Attempt to use history.replaceState() more than 100 times per 10 seconds',
+                    'SecurityError',
+                  )
+              },
+            },
+          ],
+          tests: [
+            {
+              name: 'test',
+              fn() {
+                assert.equal(firstHook, 1)
+              },
+            },
+          ],
+        },
+      ],
+      {
+        async onHistoryQuotaExceeded() {
+          backoffs++
+        },
+      },
+    )
+    assert.equal(attempts, 2)
+    assert.equal(backoffs, 1)
+    assert.equal(results.passed, 1)
+    assert.equal(results.failed, 0)
   })
 })
 

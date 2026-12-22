@@ -69,27 +69,33 @@ function extractFixtureRecord(lcov: string): string {
 }
 
 describe('coverage parity', () => {
-  // The bun test job only runs `--type server`, so it can't spawn browser/e2e
-  // sub-runs (Playwright is Node-only). The Node test job covers parity.
-  it('all three runners produce identical coverage for the fixture', { skip: IS_BUN }, async () => {
-    await fsp.rm(PARITY_DIR, { recursive: true, force: true })
+  // These subprocesses explicitly run Node to compare its V8 coverage with Chromium's
+  // coverage. The Node test job covers parity, so Bun does not repeat those runs.
+  it(
+    'all three runners produce identical coverage for the fixture',
+    { skip: IS_BUN },
+    async (t) => {
+      await fsp.rm(PARITY_DIR, { recursive: true, force: true })
+      t.after(() => fsp.rm(PARITY_DIR, { recursive: true, force: true }))
 
-    let records = new Map(
-      await Promise.all(
-        RUNS.map(async (spec) => {
-          let dir = path.join(PARITY_DIR, spec.type)
-          await runWithCoverage(spec, dir)
-          let lcov = await fsp.readFile(path.join(dir, 'lcov.info'), 'utf-8')
-          return [spec.type, extractFixtureRecord(lcov)] as const
-        }),
-      ),
-    )
+      let records = new Map(
+        await Promise.all(
+          RUNS.map(async (spec) => {
+            let dir = path.join(PARITY_DIR, spec.type)
+            await runWithCoverage(spec, dir)
+            let lcov = await fsp.readFile(path.join(dir, 'lcov.info'), 'utf-8')
+            return [spec.type, extractFixtureRecord(lcov)] as const
+          }),
+        ),
+      )
 
-    let server = records.get('server')!
-    let browser = records.get('browser')!
-    let e2e = records.get('e2e')!
+      let server = records.get('server')!
+      let browser = records.get('browser')!
+      let e2e = records.get('e2e')!
 
-    assert.equal(browser, server, 'browser fixture coverage differs from server')
-    assert.equal(e2e, server, 'e2e fixture coverage differs from server')
-  })
+      assert.match(server, /^DA:\d+,[1-9]/m)
+      assert.equal(browser, server, 'browser fixture coverage differs from server')
+      assert.equal(e2e, server, 'e2e fixture coverage differs from server')
+    },
+  )
 })

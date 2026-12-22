@@ -2,6 +2,28 @@
 
 This is the changelog for [`static-middleware`](https://github.com/remix-run/remix/tree/main/packages/static-middleware). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Fixed `staticFiles()` rejecting legitimate files and directories inside the root whose names start with `..` (such as `..foo.txt` or `..dir/file.txt`) while continuing to block directory traversal and sibling-prefix escapes. ([#12563](https://github.com/remix-run/remix/pull/12563))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.1`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.1)
+  - [`fs@1.0.2`](https://github.com/remix-run/remix/releases/tag/fs@1.0.2)
+  - [`html-template@1.0.1`](https://github.com/remix-run/remix/releases/tag/html-template@1.0.1)
+  - [`response@1.0.5`](https://github.com/remix-run/remix/releases/tag/response@1.0.5)
+
+## v1.0.4
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.1.0`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.1.0)
+  - [`fs@1.0.1`](https://github.com/remix-run/remix/releases/tag/fs@1.0.1)
+  - [`mime@1.0.1`](https://github.com/remix-run/remix/releases/tag/mime@1.0.1)
+  - [`response@1.0.4`](https://github.com/remix-run/remix/releases/tag/response@1.0.4)
+
 ## v1.0.3
 
 ### Patch Changes

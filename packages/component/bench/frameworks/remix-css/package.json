@@ -1,0 +1,14 @@
+{
+  "name": "component-benchmark-remix-css",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:profile": "PROFILE=1 node build.mjs",
+    "dev": "esbuild index.tsx --bundle --minify --outfile=dist/index.js --format=esm --watch"
+  },
+  "dependencies": {
+    "@remix-run/component": "workspace:^",
+    "esbuild": "^0.27.1"
+  }
+}

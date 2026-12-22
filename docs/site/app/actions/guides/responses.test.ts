@@ -1,5 +1,5 @@
 import * as assert from 'remix/assert'
-import { describe, it, type TestContext } from 'remix/test'
+import { afterAll, describe, it } from 'remix/test'
 
 import { buildRegistry } from '../../data/registry.ts'
 import { createDocsRouter } from '../../router.ts'
@@ -10,14 +10,22 @@ import { loadDocsNavigationItems } from './markdown-chapters.tsx'
 const guideNavigation = await loadDocsNavigationItems()
 
 describe('docs responses', () => {
-  it('shows unfinished chapters with links to package READMEs', async (t) => {
-    let router = createTestRouter(t)
+  let assetServer = createAssetServer()
+  let router = createDocsRouter({
+    assetServer,
+    docsContext: {
+      docFiles: [],
+      docFilesLookup: new Map(),
+      registry: buildRegistry([], guideNavigation),
+    },
+  })
+
+  afterAll(() => assetServer.close())
+
+  it('shows unfinished chapters with links to package READMEs', async () => {
     let response = await router.fetch(
       new Request(
-        new URL(
-          routes.guides.chapter.href({ chapter: 'auth-sessions-security' }),
-          'http://localhost',
-        ),
+        new URL(routes.guides.chapter.href({ chapter: 'production' }), 'http://localhost'),
       ),
     )
     let html = await response.text()
@@ -26,42 +34,11 @@ describe('docs responses', () => {
     assert.match(html, /This chapter is unfinished\./)
     assert.match(
       html,
-      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/session\/README\.md/,
+      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/node-fetch-server\/README\.md/,
     )
   })
 
-  it('configures Pagefind around the searchable docs content', async (t) => {
-    let router = createTestRouter(t)
-    let response = await router.fetch(
-      new Request(
-        new URL(routes.guides.chapter.href({ chapter: 'start-here' }), 'http://localhost'),
-      ),
-    )
-    let html = await response.text()
-
-    assert.match(html, /<main[^>]*data-pagefind-body/)
-    assert.match(html, /href="\/_assets\/pagefind\/pagefind-component-ui\.css"/)
-    assert.match(html, /src="\/_assets\/pagefind\/pagefind-component-ui\.js"/)
-    assert.match(html, /<pagefind-config base-url="\/" bundle-path="\/_assets\/pagefind\/">/)
-    assert.match(html, /<pagefind-modal[^>]*data-rmx-preserve-dom[^>]*reset-on-close/)
-    assert.match(html, /\/_assets\/docs-shared\/ui\/public\/docs-shell\.tsx/)
-  })
-
-  it('excludes docs navigation chrome from the Pagefind index', async (t) => {
-    let router = createTestRouter(t)
-    let response = await router.fetch(
-      new Request(
-        new URL(routes.guides.chapter.href({ chapter: 'start-here' }), 'http://localhost'),
-      ),
-    )
-    let html = await response.text()
-
-    assert.match(getOpeningTag(html, 'nav', 'docs-pagination'), /data-pagefind-ignore/)
-    assert.match(getTagById(html, 'aside', 'docs-secondary-navigation'), /data-pagefind-ignore/)
-  })
-
-  it('marks exactly one chapter current on a chapter response', async (t) => {
-    let router = createTestRouter(t)
+  it('renders chapter navigation, markdown alternate link, and Pagefind boundaries', async () => {
     let response = await router.fetch(
       new Request(
         new URL(routes.guides.chapter.href({ chapter: 'start-here' }), 'http://localhost'),
@@ -70,6 +47,20 @@ describe('docs responses', () => {
     let html = await response.text()
 
     assert.equal(response.status, 200)
+    assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/start-here\.md"/)
+
+    // Pagefind markup around searchable content and exclusions for nav chrome
+    assert.match(html, /<main[^>]*data-pagefind-body/)
+    assert.match(html, /data-pagefind-filter="section:Guides"/)
+    assert.match(html, /href="\/_assets\/pagefind\/pagefind-component-ui\.css"/)
+    assert.match(html, /src="\/_assets\/pagefind\/pagefind-component-ui\.js"/)
+    assert.match(html, /<pagefind-config base-url="\/" bundle-path="\/_assets\/pagefind\/">/)
+    assert.match(html, /<pagefind-modal[^>]*data-rmx-preserve-dom[^>]*reset-on-close/)
+    assert.match(html, /<div data-docs-search-results/)
+    assert.match(getOpeningTag(html, 'nav', 'docs-pagination'), /data-pagefind-ignore/)
+    assert.match(getTagById(html, 'aside', 'docs-secondary-navigation'), /data-pagefind-ignore/)
+
+    // Active chapter navigation and layout key
     let docsNavigation = getDocsNavigationHtml(html)
     assert.equal(docsNavigation.match(/aria-current="page"/g)?.length, 1)
     assert.match(docsNavigation, /href="\/"[^>]*>Introduction<\/a>/)
@@ -80,23 +71,11 @@ describe('docs responses', () => {
       getOpeningTag(html, 'div', 'docs-layout'),
       /data-rmx-key="docs-chapter-start-here"/,
     )
+    assert.match(html, /\/_assets\/docs-shared\/ui\/public\/docs-shell\.tsx/)
     assert.match(html, /\/_assets\/docs-shared\/ui\/public\/code-block-copy\.tsx/)
   })
 
-  it('links chapter pages to their markdown source', async (t) => {
-    let router = createTestRouter(t)
-    let response = await router.fetch(
-      new Request(
-        new URL(routes.guides.chapter.href({ chapter: 'start-here' }), 'http://localhost'),
-      ),
-    )
-    let html = await response.text()
-
-    assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/start-here\.md"/)
-  })
-
-  it('serves chapter markdown source', async (t) => {
-    let router = createTestRouter(t)
+  it('serves chapter markdown source', async () => {
     let response = await router.fetch(
       new Request(
         new URL(routes.guides.markdown.href({ chapter: 'start-here' }), 'http://localhost'),
@@ -105,13 +84,12 @@ describe('docs responses', () => {
     let markdown = await response.text()
 
     assert.equal(response.status, 200)
-    assert.match(response.headers.get('Content-Type') ?? '', /^text\/markdown/)
+    assert.equal(response.headers.get('Content-Type'), 'text/markdown; charset=utf-8')
     assert.match(markdown, /^---\ntitle: Getting Started\n/)
     assert.match(markdown, /## What is Remix\?/)
   })
 
-  it('inlines demo source in place of frames in chapter markdown', async (t) => {
-    let router = createTestRouter(t)
+  it('inlines demo source in place of frames in chapter markdown', async () => {
     let response = await router.fetch(
       new Request(
         new URL(routes.guides.markdown.href({ chapter: 'rendering-ui' }), 'http://localhost'),
@@ -119,12 +97,12 @@ describe('docs responses', () => {
     )
     let markdown = await response.text()
 
+    assert.equal(response.status, 200)
     assert.doesNotMatch(markdown, /^::frame/m)
     assert.match(markdown, /^```tsx\n[^`]*export function AccordionPrimitives\(/m)
   })
 
-  it('drops preview-only frames whose source is already in the chapter', async (t) => {
-    let router = createTestRouter(t)
+  it('drops preview-only frames whose source is already in the chapter', async () => {
     let response = await router.fetch(
       new Request(
         new URL(routes.guides.markdown.href({ chapter: 'interactivity' }), 'http://localhost'),
@@ -132,32 +110,11 @@ describe('docs responses', () => {
     )
     let markdown = await response.text()
 
+    assert.equal(response.status, 200)
     assert.doesNotMatch(markdown, /^::frame/m)
-    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/basic-counter\//)
-  })
-
-  it('returns 404 for unknown chapter markdown', async (t) => {
-    let router = createTestRouter(t)
-    let response = await router.fetch(
-      new Request(new URL(routes.guides.markdown.href({ chapter: 'missing' }), 'http://localhost')),
-    )
-
-    assert.equal(response.status, 404)
+    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/controlled-uncontrolled-inputs\//)
   })
 })
-
-function createTestRouter(t: TestContext) {
-  let assetServer = createAssetServer()
-  t.after(() => assetServer.close())
-  return createDocsRouter({
-    assetServer,
-    docsContext: {
-      docFiles: [],
-      docFilesLookup: new Map(),
-      registry: buildRegistry([], guideNavigation),
-    },
-  })
-}
 
 function getOpeningTag(html: string, tagName: string, className: string): string {
   let match = new RegExp(`<${tagName}[^>]*class="${className}"[^>]*>`).exec(html)

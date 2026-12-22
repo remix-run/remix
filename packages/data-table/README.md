@@ -168,6 +168,8 @@ let page = await db.findMany(orders, {
 - `['column', 'asc' | 'desc']`
 - `[['columnA', 'asc'], ['columnB', 'desc']]`
 
+Predicates passed to `where()`, `having()`, `join()`, `leftJoin()`, `rightJoin()`, `and()`, `or()`, and relation `where()` modifiers must be created with the operator helpers (`eq()`, `and()`, `or()`, `isNull()`, `notNull()`, etc.) from the same loaded copy of the package. Plain objects (including copied or deserialized predicates and objects with a `type` property) are treated as column equality filters, non-plain-object inputs throw `DataTableQueryError`, and `join()`/`leftJoin()`/`rightJoin()` reject non-predicate objects.
+
 ### Create helpers
 
 ```ts
@@ -584,7 +586,7 @@ let result = await db.exec(sql`select id, email from users where ${condition} ${
 
 For hand-built, copied, or deserialized statements, and statements from another loaded copy of the package, use `rawSql(statement.text, statement.values)` imported alongside the composing `sql`. Otherwise, the statement object is passed as a parameter value.
 
-For SQL passed to `rawSql` or directly to `db.exec()`, supply dynamic values through the separate parameter array.
+SQL text passed to `rawSql()`, `db.exec()`, or `db.executeScript()` is executed as supplied without escaping. Never pass or concatenate untrusted input into the SQL text argument; supply dynamic values through the separate parameter array or `sql` template interpolations.
 
 Each parameter in a `rawSql` or `db.exec()` values array binds exactly one value. Pass strings, numbers, bigints, booleans, `null`, `Date` objects, and binary data as a `Buffer` or typed array. Write JSON as text with `JSON.stringify(value)`, and give an `IN` list one placeholder per item. To bind a whole array as one PostgreSQL array parameter, wrap it in `rawSql`:
 
@@ -710,6 +712,8 @@ run its callback with a `DatabaseDriver` bound to the connection that owns the l
 `Database`, `DatabaseDriver`, and the supporting driver protocol types are all exported directly
 from `remix/data-table`. Transaction callbacks receive a transaction-scoped `Database`, so custom
 subclass methods are intentionally unavailable inside the callback.
+
+The `remix/data-table/sql-helpers` import path is deprecated and will be removed in the next major release of Data Table. Data Table reserves `/internal/*` import paths for implementation code shared with the built-in database adapters.
 
 ## Related Packages
 

@@ -1,2 +1,5 @@
 .last-args.json
 .remix-prev-results.json
+frameworks/*/dist
+*.bench-results.json
+report.html

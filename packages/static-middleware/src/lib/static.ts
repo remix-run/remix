@@ -215,5 +215,10 @@ async function resolveContainedPath(
 
 function isContainedPath(rootPath: string, targetPath: string): boolean {
   let relativePath = path.relative(rootPath, targetPath)
-  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
+  return (
+    relativePath === '' ||
+    (relativePath !== '..' &&
+      !relativePath.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relativePath))
+  )
 }

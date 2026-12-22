@@ -8,39 +8,12 @@ import {
   inspectControllerOwnership,
   type OwnershipRouteNode,
 } from './controller-ownership.ts'
-import { loadRouteManifest } from './route-map.ts'
 
 describe('controller ownership', () => {
   it('does not plan a root owner when the root route map has no direct leaf routes', () => {
     let subtrees = buildOwnedSubtrees([
-      {
-        children: [
-          {
-            children: [],
-            key: 'index',
-            kind: 'route',
-            method: 'GET',
-            name: 'main.index',
-          },
-        ],
-        key: 'main',
-        kind: 'group',
-        name: 'main',
-      },
-      {
-        children: [
-          {
-            children: [],
-            key: 'login',
-            kind: 'route',
-            method: 'GET',
-            name: 'auth.login',
-          },
-        ],
-        key: 'auth',
-        kind: 'group',
-        name: 'auth',
-      },
+      groupNode('main', [routeNode('main.index', 'index')]),
+      groupNode('auth', [routeNode('auth.login', 'login')]),
     ])
 
     assert.deepEqual(
@@ -51,49 +24,14 @@ describe('controller ownership', () => {
 
   it('plans nested directories without planning controllers for route maps with no direct leaves', () => {
     let tree = [
-      {
-        children: [
-          {
-            children: [
-              {
-                children: [],
-                key: 'index',
-                kind: 'route',
-                method: 'GET',
-                name: 'auth.forgotPassword.index',
-              },
-              {
-                children: [],
-                key: 'action',
-                kind: 'route',
-                method: 'POST',
-                name: 'auth.forgotPassword.action',
-              },
-            ],
-            key: 'forgotPassword',
-            kind: 'group',
-            name: 'auth.forgotPassword',
-          },
-          {
-            children: [
-              {
-                children: [],
-                key: 'index',
-                kind: 'route',
-                method: 'GET',
-                name: 'auth.resetPassword.index',
-              },
-            ],
-            key: 'resetPassword',
-            kind: 'group',
-            name: 'auth.resetPassword',
-          },
-        ],
-        key: 'auth',
-        kind: 'group',
-        name: 'auth',
-      },
-    ] satisfies OwnershipRouteNode[]
+      groupNode('auth', [
+        groupNode('auth.forgotPassword', [
+          routeNode('auth.forgotPassword.index', 'index'),
+          routeNode('auth.forgotPassword.action', 'action', 'POST'),
+        ]),
+        groupNode('auth.resetPassword', [routeNode('auth.resetPassword.index', 'index')]),
+      ]),
+    ]
     let subtrees = buildOwnedSubtrees(tree)
     let directories = buildRouteDirectories(tree)
 
@@ -108,8 +46,11 @@ describe('controller ownership', () => {
   })
 
   it('uses the first supported controller file without inspecting unrelated files', async () => {
-    let routeManifest = await loadRouteManifest(getFixturePath('doctor-duplicate-owner'))
-    let ownership = await inspectControllerOwnership(routeManifest.appRoot, routeManifest.tree)
+    let tree = [
+      routeNode('home', 'home'),
+      groupNode('contact', [routeNode('contact.index', 'index')]),
+    ]
+    let ownership = await inspectControllerOwnership(getFixturePath('doctor-duplicate-owner'), tree)
     let root = ownership.subtrees.find((subtree) => subtree.routeName === '<root>')
     let contact = ownership.subtrees.find((subtree) => subtree.routeName === 'contact')
 
@@ -120,8 +61,15 @@ describe('controller ownership', () => {
   })
 
   it('checks expected nested directories and controller files', async () => {
-    let routeManifest = await loadRouteManifest(getFixturePath('routes-tree'))
-    let ownership = await inspectControllerOwnership(routeManifest.appRoot, routeManifest.tree)
+    let tree = [
+      routeNode('home', 'home'),
+      groupNode('auth', [
+        groupNode('auth.login', [routeNode('auth.login.index', 'index')]),
+        routeNode('auth.logout', 'logout', 'POST'),
+      ]),
+      groupNode('admin', [groupNode('admin.users', [routeNode('admin.users.index', 'index')])]),
+    ]
+    let ownership = await inspectControllerOwnership(getFixturePath('routes-tree'), tree)
     let admin = ownership.routeDirectories.find((directory) => directory.routeName === 'admin')
     let auth = ownership.subtrees.find((subtree) => subtree.routeName === 'auth')
     let authLogin = ownership.subtrees.find((subtree) => subtree.routeName === 'auth.login')
@@ -136,8 +84,11 @@ describe('controller ownership', () => {
   })
 
   it('reports expected directories and controllers as absent without scanning their contents', async () => {
-    let routeManifest = await loadRouteManifest(getFixturePath('doctor-missing'))
-    let ownership = await inspectControllerOwnership(routeManifest.appRoot, routeManifest.tree)
+    let tree = [
+      routeNode('home', 'home'),
+      groupNode('contact', [routeNode('contact.index', 'index')]),
+    ]
+    let ownership = await inspectControllerOwnership(getFixturePath('doctor-missing'), tree)
     let contactDirectory = ownership.routeDirectories.find(
       (directory) => directory.routeName === 'contact',
     )
@@ -153,8 +104,14 @@ describe('controller ownership', () => {
   })
 
   it('normalizes camelCase route keys to kebab-case disk segments', async () => {
-    let routeManifest = await loadRouteManifest(getFixturePath('doctor-camel-case-keys'))
-    let ownership = await inspectControllerOwnership(routeManifest.appRoot, routeManifest.tree)
+    let tree = [
+      routeNode('userSettings', 'userSettings'),
+      groupNode('auth', [
+        groupNode('auth.forgotPassword', [routeNode('auth.forgotPassword.index', 'index')]),
+        groupNode('auth.resetPassword', [routeNode('auth.resetPassword.index', 'index')]),
+      ]),
+    ]
+    let ownership = await inspectControllerOwnership(getFixturePath('doctor-camel-case-keys'), tree)
     let forgotPassword = ownership.subtrees.find(
       (subtree) => subtree.routeName === 'auth.forgotPassword',
     )
@@ -171,8 +128,12 @@ describe('controller ownership', () => {
   })
 
   it('ignores unrelated directories and files under app/actions', async () => {
-    let routeManifest = await loadRouteManifest(getFixturePath('doctor-clean'))
-    let ownership = await inspectControllerOwnership(routeManifest.appRoot, routeManifest.tree)
+    let tree = [
+      routeNode('home', 'home'),
+      routeNode('about', 'about'),
+      groupNode('contact', [routeNode('contact.index', 'index')]),
+    ]
+    let ownership = await inspectControllerOwnership(getFixturePath('doctor-clean'), tree)
     let contact = ownership.routeDirectories.find((directory) => directory.routeName === 'contact')
 
     assert.ok(contact)
@@ -181,3 +142,12 @@ describe('controller ownership', () => {
     assert.equal(ownership.subtrees.length, 2)
   })
 })
+
+function routeNode(name: string, key: string, method = 'GET'): OwnershipRouteNode {
+  return { children: [], key, kind: 'route', method, name }
+}
+
+function groupNode(name: string, children: OwnershipRouteNode[]): OwnershipRouteNode {
+  let key = name.split('.').at(-1) ?? name
+  return { children, key, kind: 'group', name }
+}

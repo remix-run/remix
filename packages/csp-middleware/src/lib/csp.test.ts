@@ -134,12 +134,13 @@ describe('csp', () => {
       { headers: { 'Content-Security-Policy': "connect-src 'none'" } },
     )
     router.get('/json', () => json)
+    router.get('/plain', () => new Response('no-content-type'))
     router.get(
       '/',
       () =>
         new Response('Unavailable', {
           status: 503,
-          headers: { 'Content-Type': 'text/html; charset=UTF-8' },
+          headers: { 'Content-Type': 'TEXT/HTML; charset=UTF-8' },
         }),
     )
 
@@ -147,6 +148,9 @@ describe('csp', () => {
     assert.equal(untouched, json)
     assert.equal(untouched.headers.get('Content-Security-Policy'), "connect-src 'none'")
     assert.equal(untouched.headers.get('Reporting-Endpoints'), null)
+    let plain = await router.fetch('https://example.com/plain')
+    assert.equal(plain.headers.get('Content-Security-Policy'), null)
+    assert.equal(plain.headers.get('Reporting-Endpoints'), null)
     let html = await router.fetch('https://example.com/')
     assert.equal(html.status, 503)
     assert.equal(html.headers.get('Content-Security-Policy'), "default-src 'self'")
@@ -282,7 +286,7 @@ describe('csp', () => {
     let response = await router.fetch('https://example.com/')
     let nonce = await response.text()
 
-    assert.ok(nonce)
+    assert.match(nonce, /^[A-Za-z0-9+/]{22}==$/)
     assert.equal(
       response.headers.get('Content-Security-Policy'),
       `object-src 'none', style-src 'nonce-${nonce}', script-src 'nonce-${nonce}'; report-to enforced`,
@@ -356,12 +360,53 @@ describe('csp', () => {
     inheritCspNonce(request, 'document-nonce')
     let internal = await router.fetch(request)
     let independent = await router.fetch(request.clone())
+    let independentNonce = await independent.text()
     assert.equal(await internal.text(), 'document-nonce')
     assert.equal(
       internal.headers.get('Content-Security-Policy'),
       "script-src 'nonce-document-nonce'",
     )
-    assert.notEqual(await independent.text(), 'document-nonce')
+    assert.notEqual(independentNonce, 'document-nonce')
+    assert.equal(
+      independent.headers.get('Content-Security-Policy'),
+      `script-src 'nonce-${independentNonce}'`,
+    )
+  })
+
+  it('returns undefined from getCspNonce without middleware and skips empty policy headers', async () => {
+    let bareRouter = createRouter()
+    bareRouter.get('/', (context) => {
+      assert.equal(getCspNonce(context), undefined)
+      return new Response('ok')
+    })
+    assert.equal((await bareRouter.fetch('https://example.com/')).status, 200)
+
+    let factoryRanBeforeHandler = false
+    let emptyPolicyRouter = createRouter({
+      middleware: [
+        csp({
+          policy({ nonce }) {
+            assert.match(nonce, /^[A-Za-z0-9+/]{22}==$/)
+            factoryRanBeforeHandler = true
+            return {}
+          },
+        }),
+      ],
+    })
+    emptyPolicyRouter.get('/html', (context) => {
+      assert.equal(factoryRanBeforeHandler, true)
+      return new Response(getCspNonce(context), { headers: { 'Content-Type': 'text/html' } })
+    })
+    emptyPolicyRouter.get('/json', (context) => Response.json({ nonce: getCspNonce(context) }))
+
+    let html = await emptyPolicyRouter.fetch('https://example.com/html')
+    assert.match(await html.text(), /^[A-Za-z0-9+/]{22}==$/)
+    assert.equal(html.headers.get('Content-Security-Policy'), null)
+
+    let json = await emptyPolicyRouter.fetch('https://example.com/json')
+    let payload = (await json.json()) as { nonce: string }
+    assert.match(payload.nonce, /^[A-Za-z0-9+/]{22}==$/)
+    assert.equal(json.headers.get('Content-Security-Policy'), null)
   })
 
   it('does not wait for or consume a streaming response body', async () => {

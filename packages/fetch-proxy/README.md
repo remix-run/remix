@@ -76,7 +76,7 @@ Since proxying is done via `fetch` rather than raw HTTP messages, some encoding 
 
 The incoming `Accept-Encoding` request header describes the final client, so it is not forwarded to the target server.
 
-Connection-specific request headers, including any fields named by `Connection`, are removed before forwarding. Incoming `Content-Length` and `Transfer-Encoding` are also removed so the outgoing `fetch` determines framing for the streamed body. This applies to custom `fetch` functions as well.
+The proxy removes connection-specific headers from requests and responses, including fields named by `Connection`. It ignores malformed field names in `Connection` and still removes fields with valid names. It also removes the incoming request's `Content-Length` so the outgoing `fetch` can determine framing for the streamed body. This applies to custom `fetch` functions as well.
 
 Since `fetch` can decompress upstream responses and does not expose raw HTTP transfer framing, `fetch-proxy` strips response headers that may no longer describe the returned body: `Content-Encoding`, related `Content-Length`, and `Transfer-Encoding`.
 

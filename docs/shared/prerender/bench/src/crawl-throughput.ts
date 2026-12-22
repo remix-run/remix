@@ -57,7 +57,7 @@ async function runOnce(router: ReturnType<typeof createRouter>): Promise<number>
 }
 
 function stats(samples: number[]): { min: number; median: number; max: number; mean: number } {
-  let sorted = [...samples].sort((a, b) => a - b)
+  let sorted = samples.toSorted((a, b) => a - b)
   let mid = Math.floor(sorted.length / 2)
   return {
     min: sorted[0],

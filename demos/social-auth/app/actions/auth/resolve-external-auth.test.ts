@@ -30,6 +30,24 @@ describe('resolve external auth helper', () => {
     assert.equal(resolved.authAccount.user_id, 2)
   })
 
+  it('does not link an unverified Google email to an existing user', async () => {
+    let resolved = await resolveExternalAuth(db, {
+      provider: 'google',
+      account: { provider: 'google', providerAccountId: 'google-unverified-1' },
+      profile: {
+        sub: 'google-unverified-1',
+        email: 'user@example.com',
+        email_verified: false,
+        name: 'Unverified User',
+      },
+      tokens: { accessToken: 'token', tokenType: 'bearer' },
+    })
+
+    assert.notEqual(resolved.user.id, 2)
+    assert.equal(resolved.user.email, null)
+    assert.equal(resolved.authAccount.user_id, resolved.user.id)
+  })
+
   it('updates an existing linked external account on later logins', async () => {
     let first = await resolveExternalAuth(db, {
       provider: 'github',
