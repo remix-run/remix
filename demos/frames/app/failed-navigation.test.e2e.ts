@@ -38,6 +38,7 @@ function unavailable(body = 'Service unavailable') {
 // Fails a link to /time and holds the error document's response until the browser abandons its
 // request, so a load that isn't stopped can't finish first.
 async function failWithPendingErrorDocument(t: TestContext) {
+  let documentReceived = Promise.withResolvers<void>()
   let documentAborted = Promise.withResolvers<void>()
   let release = Promise.withResolvers<void>()
   t.after(() => release.resolve())
@@ -45,6 +46,7 @@ async function failWithPendingErrorDocument(t: TestContext) {
     if (url.pathname === routes.time.href()) {
       if (request.headers.has('X-Remix-Frame')) return unavailable()
       request.signal.addEventListener('abort', () => documentAborted.resolve(), { once: true })
+      documentReceived.resolve()
       return release.promise.then(() => unavailable())
     }
     if (request.headers.has('X-Remix-Frame') && requests.includes('GET /time document')) {
@@ -52,31 +54,35 @@ async function failWithPendingErrorDocument(t: TestContext) {
     }
   })
   // Playwright waits for a pending document load before its own actions, and evaluating script
-  // during one closes Chromium. Measure the link and mark the document before the load starts.
+  // during one closes Chromium. Measure the links and mark the document before the load starts.
+  let failingLink = await page.getByRole('link', { name: 'Server time demo' }).boundingBox()
   let link = await page.getByRole('link', { name: 'Navigation scroll behavior' }).boundingBox()
-  if (!link) throw new Error('Expected a visible link')
+  if (!failingLink || !link) throw new Error('Expected visible links')
   let homeIndex = await page.evaluate(() => {
     Reflect.set(window, 'documentBeforeFailure', true)
-    return window.navigation.currentEntry?.index
+    return window.navigation.currentEntry?.index ?? -1
   })
-  let documentRequest = page.waitForRequest(
-    (request) =>
-      request.isNavigationRequest() && new URL(request.url()).pathname === routes.time.href(),
-  )
-  await page.getByRole('link', { name: 'Server time demo' }).click()
-  await documentRequest
+  // Clicking a locator waits for the load it starts to commit, which the held response prevents.
+  await page.mouse.click(...center(failingLink))
+  // The browser reports the request before sending it. Interrupting the load any earlier could
+  // cancel it before the server sees it, so the server could never see it abandoned either.
+  await documentReceived.promise
 
   return {
     page,
     requests,
     homeIndex,
-    linkPoint: { x: link.x + link.width / 2, y: link.y + link.height / 2 },
+    linkPoint: center(link),
     // A load that isn't stopped keeps waiting for the held response, so this doesn't resolve.
     async documentStopped() {
       await documentAborted.promise
       release.resolve()
     },
   }
+}
+
+function center(box: { x: number; y: number; width: number; height: number }): [number, number] {
+  return [box.x + box.width / 2, box.y + box.height / 2]
 }
 
 async function loadsDocumentWhenNavigateErrorReloads(
@@ -102,6 +108,10 @@ async function loadsDocumentWhenNavigateErrorReloads(
   assert.equal(new URL(page.url()).pathname, routes.time.href())
   assert.deepEqual(requests, ['GET /time frame', 'GET /time document'])
 }
+
+// Some tests wait for a page or server signal that has no timeout of its own. Without a deadline, a
+// regression would stall the whole run instead of failing the test.
+const deadline = { timeout: 60_000 }
 
 describe('failed frame navigation', () => {
   it('loads a failed GET as a document and follows its redirect without adding a history entry', async (t) => {
@@ -187,7 +197,7 @@ describe('failed frame navigation', () => {
     assert.deepEqual(requests, ['GET /time frame'])
   })
 
-  it('lets code awaiting the failed navigation start another one', async (t) => {
+  it('lets code awaiting the failed navigation start another one', deadline, async (t) => {
     let { page, requests } = await serveNavigation(t, routes.home.href(), (url) => {
       if (url.pathname === routes.time.href()) return unavailable()
     })
@@ -219,53 +229,60 @@ describe('failed frame navigation', () => {
     assert.deepEqual(requests, ['GET /time frame'])
   })
 
-  it('returns to the previous page when a navigateerror listener goes back', async (t) => {
-    let documentAborted = Promise.withResolvers<void>()
-    let release = Promise.withResolvers<void>()
-    let homeRequested = Promise.withResolvers<void>()
-    t.after(() => release.resolve())
-    let { page, requests } = await serveNavigation(t, routes.home.href(), (url, request) => {
-      if (url.pathname === routes.time.href()) {
-        if (request.headers.has('X-Remix-Frame')) return unavailable()
-        request.signal.addEventListener('abort', () => documentAborted.resolve(), { once: true })
-        return release.promise.then(() => unavailable())
-      }
-      if (url.pathname === routes.home.href() && request.headers.has('X-Remix-Frame')) {
-        homeRequested.resolve()
-        return router.fetch(request)
-      }
-    })
-    let homeIndex = await page.evaluate(() => {
-      Reflect.set(window, 'documentBeforeFailure', true)
-      window.navigation.addEventListener('navigateerror', () => history.back(), { once: true })
-      return window.navigation.currentEntry?.index
-    })
-    await page.getByRole('link', { name: 'Server time demo' }).click()
+  it(
+    'returns to the previous page when a navigateerror listener goes back',
+    deadline,
+    async (t) => {
+      let documentAborted = Promise.withResolvers<void>()
+      let release = Promise.withResolvers<void>()
+      let homeRequested = Promise.withResolvers<void>()
+      t.after(() => release.resolve())
+      let { page, requests } = await serveNavigation(t, routes.home.href(), (url, request) => {
+        if (url.pathname === routes.time.href()) {
+          if (request.headers.has('X-Remix-Frame')) return unavailable()
+          request.signal.addEventListener('abort', () => documentAborted.resolve(), { once: true })
+          return release.promise.then(() => unavailable())
+        }
+        if (url.pathname === routes.home.href() && request.headers.has('X-Remix-Frame')) {
+          homeRequested.resolve()
+          return router.fetch(request)
+        }
+      })
+      let homeIndex = await page.evaluate(() => {
+        Reflect.set(window, 'documentBeforeFailure', true)
+        window.navigation.addEventListener('navigateerror', () => history.back(), { once: true })
+        return window.navigation.currentEntry?.index
+      })
+      await page.getByRole('link', { name: 'Server time demo' }).click()
 
-    // The traversal renders the previous page only after any document load has stopped. Wait for
-    // the server to see both before touching the page.
-    await homeRequested.promise
-    if (requests.includes('GET /time document')) await documentAborted.promise
-    release.resolve()
-    await page.waitForFunction(
-      (index) =>
-        window.navigation.currentEntry?.index === index && window.navigation.transition === null,
-      homeIndex,
-    )
-    await page.getByRole('heading', { name: 'Full-stack Frames' }).waitFor()
-    assert.equal(await page.evaluate(() => Reflect.get(window, 'documentBeforeFailure')), true)
-    assert.equal(requests[0], 'GET /time frame')
-    assert.equal(requests.at(-1), 'GET / frame')
-  })
+      // The traversal renders the previous page only after any document load has stopped. Wait for
+      // the server to see both before touching the page.
+      await homeRequested.promise
+      if (requests.includes('GET /time document')) await documentAborted.promise
+      release.resolve()
+      await page.waitForFunction(
+        (index) =>
+          window.navigation.currentEntry?.index === index && window.navigation.transition === null,
+        homeIndex,
+      )
+      await page.getByRole('heading', { name: 'Full-stack Frames' }).waitFor()
+      assert.equal(await page.evaluate(() => Reflect.get(window, 'documentBeforeFailure')), true)
+      assert.equal(requests[0], 'GET /time frame')
+      assert.equal(requests.at(-1), 'GET / frame')
+    },
+  )
 
-  it('keeps the page reached by a link while the error document loads', async (t) => {
-    let { page, requests, linkPoint, documentStopped } = await failWithPendingErrorDocument(t)
-    await page.mouse.click(linkPoint.x, linkPoint.y)
+  it('keeps the page reached by a link while the error document loads', deadline, async (t) => {
+    let { page, requests, homeIndex, linkPoint, documentStopped } =
+      await failWithPendingErrorDocument(t)
+    await page.mouse.click(...linkPoint)
     await documentStopped()
 
     await page.getByRole('heading', { name: 'Navigation scroll behavior' }).waitFor()
     assert.equal(new URL(page.url()).pathname, routes.scrollRestoration.href())
     assert.equal(await page.evaluate(() => Reflect.get(window, 'documentBeforeFailure')), true)
+    // The link replaced the failed entry, so Back returns to the page before the failure.
+    assert.equal(await page.evaluate(() => window.navigation.currentEntry?.index), homeIndex + 1)
     assert.deepEqual(requests, [
       'GET /time frame',
       'GET /time document',
@@ -273,7 +290,7 @@ describe('failed frame navigation', () => {
     ])
   })
 
-  it('keeps the page reached by Back while the error document loads', async (t) => {
+  it('keeps the page reached by Back while the error document loads', deadline, async (t) => {
     let { page, requests, homeIndex, documentStopped } = await failWithPendingErrorDocument(t)
     // Chromium reports the stopped document load as the result of going back.
     await page.goBack({ waitUntil: 'commit' }).catch(() => {})
@@ -349,43 +366,47 @@ describe('failed frame navigation', () => {
     assert.deepEqual(requests, ['GET /time frame', 'GET /time document'])
   })
 
-  it('keeps the current document when a fetch override reports a 5xx while offline', async (t) => {
-    let { page, requests } = await serveNavigation(t, routes.home.href(), () => undefined)
-    await page.evaluate(() => {
-      let fetch = window.fetch
-      window.fetch = (...args) =>
-        fetch(...args).catch(() => new Response('Offline', { status: 503 }))
-    })
-    await page.context().setOffline(true)
-    let navigations = await page
-      .getByRole('link', { name: 'Server time demo' })
-      .evaluate((link) => {
-        if (!(link instanceof HTMLAnchorElement)) throw new Error('Expected a link')
-        return new Promise<string[]>((resolve) => {
-          window.navigation.addEventListener(
-            'navigateerror',
-            () => {
-              let navigations: string[] = []
-              window.navigation.addEventListener('navigate', (next) =>
-                navigations.push(`${next.navigationType} ${next.destination.url}`),
-              )
-              // The runtime decides whether to load the document in the task after the failure.
-              let { port1, port2 } = new MessageChannel()
-              port1.onmessage = () => resolve(navigations)
-              port2.postMessage(null)
-            },
-            { once: true },
-          )
-          link.click()
-        })
+  it(
+    'keeps the current document when a fetch override reports a 5xx while offline',
+    deadline,
+    async (t) => {
+      let { page, requests } = await serveNavigation(t, routes.home.href(), () => undefined)
+      await page.evaluate(() => {
+        let fetch = window.fetch
+        window.fetch = (...args) =>
+          fetch(...args).catch(() => new Response('Offline', { status: 503 }))
       })
+      await page.context().setOffline(true)
+      let navigations = await page
+        .getByRole('link', { name: 'Server time demo' })
+        .evaluate((link) => {
+          if (!(link instanceof HTMLAnchorElement)) throw new Error('Expected a link')
+          return new Promise<string[]>((resolve) => {
+            window.navigation.addEventListener(
+              'navigateerror',
+              () => {
+                let navigations: string[] = []
+                window.navigation.addEventListener('navigate', (next) =>
+                  navigations.push(`${next.navigationType} ${next.destination.url}`),
+                )
+                // The runtime decides whether to load the document in the task after the failure.
+                let { port1, port2 } = new MessageChannel()
+                port1.onmessage = () => resolve(navigations)
+                port2.postMessage(null)
+              },
+              { once: true },
+            )
+            link.click()
+          })
+        })
 
-    assert.deepEqual(navigations, [])
-    await page.getByRole('heading', { name: 'Full-stack Frames' }).waitFor()
-    assert.deepEqual(requests, [])
-  })
+      assert.deepEqual(navigations, [])
+      await page.getByRole('heading', { name: 'Full-stack Frames' }).waitFor()
+      assert.deepEqual(requests, [])
+    },
+  )
 
-  it('keeps a named frame failure in the current document', async (t) => {
+  it('keeps a named frame failure in the current document', deadline, async (t) => {
     let { page, requests } = await serveNavigation(t, routes.reloadScope.href(), (url) => {
       if (url.pathname === '/unavailable') return unavailable()
     })
@@ -417,42 +438,46 @@ describe('failed frame navigation', () => {
     assert.deepEqual(requests, ['GET /unavailable reload-scope-blocking'])
   })
 
-  it('sends a failed POST once and makes no document request to the action', async (t) => {
-    let { page, requests } = await serveNavigation(t, routes.scrollRestoration.href(), (url) => {
-      if (url.pathname === routes.newsletterSignup.href()) {
-        return new Response('<p role="alert">Subscription failed</p>', {
-          status: 500,
-          headers: { 'Content-Type': 'text/html' },
-        })
-      }
-    })
-    await page.getByLabel('Email address').fill('reader@example.com')
-    let result = await page
-      .getByRole('button', { name: 'Subscribe with replace' })
-      .evaluate((button) => {
-        if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a submit button')
-        return new Promise<{ error: string; navigations: string[] }>((resolve) => {
-          window.navigation.addEventListener(
-            'navigateerror',
-            (event) => {
-              let navigations: string[] = []
-              window.navigation.addEventListener('navigate', (next) =>
-                navigations.push(`${next.navigationType} ${next.destination.url}`),
-              )
-              // The runtime decides whether to load the document in the task after the failure.
-              let { port1, port2 } = new MessageChannel()
-              port1.onmessage = () => resolve({ error: event.message, navigations })
-              port2.postMessage(null)
-            },
-            { once: true },
-          )
-          button.click()
-        })
+  it(
+    'sends a failed POST once and makes no document request to the action',
+    deadline,
+    async (t) => {
+      let { page, requests } = await serveNavigation(t, routes.scrollRestoration.href(), (url) => {
+        if (url.pathname === routes.newsletterSignup.href()) {
+          return new Response('<p role="alert">Subscription failed</p>', {
+            status: 500,
+            headers: { 'Content-Type': 'text/html' },
+          })
+        }
       })
+      await page.getByLabel('Email address').fill('reader@example.com')
+      let result = await page
+        .getByRole('button', { name: 'Subscribe with replace' })
+        .evaluate((button) => {
+          if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a submit button')
+          return new Promise<{ error: string; navigations: string[] }>((resolve) => {
+            window.navigation.addEventListener(
+              'navigateerror',
+              (event) => {
+                let navigations: string[] = []
+                window.navigation.addEventListener('navigate', (next) =>
+                  navigations.push(`${next.navigationType} ${next.destination.url}`),
+                )
+                // The runtime decides whether to load the document in the task after the failure.
+                let { port1, port2 } = new MessageChannel()
+                port1.onmessage = () => resolve({ error: event.message, navigations })
+                port2.postMessage(null)
+              },
+              { once: true },
+            )
+            button.click()
+          })
+        })
 
-    assert.match(result.error, /Failed to resolve frame: 500/)
-    assert.deepEqual(result.navigations, [])
-    await page.getByRole('heading', { name: 'Newsletter form navigation' }).waitFor()
-    assert.deepEqual(requests, ['POST /scroll-restoration/newsletter frame'])
-  })
+      assert.match(result.error, /Failed to resolve frame: 500/)
+      assert.deepEqual(result.navigations, [])
+      await page.getByRole('heading', { name: 'Newsletter form navigation' }).waitFor()
+      assert.deepEqual(requests, ['POST /scroll-restoration/newsletter frame'])
+    },
+  )
 })
