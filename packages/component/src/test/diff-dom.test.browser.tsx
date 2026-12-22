@@ -1,7 +1,7 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { invariant } from '../runtime/vnode.ts'
-import { diffNodes } from '../runtime/diff-dom.ts'
+import { diffNodes, trackFormEdits } from '../runtime/diff-dom.ts'
 import type { FrameContext } from '../runtime/frame.ts'
 import { setClientEntryBoundaryOwner, type ClientEntryIdentity } from '../runtime/frame-runtime.ts'
 
@@ -1077,7 +1077,9 @@ describe('diffNodes', () => {
     })
 
     it('keeps a radio edit back to its default when an earlier sibling becomes checked', () => {
+      trackFormEdits(document)
       let form = document.createElement('form')
+      document.body.append(form)
       function radios(checked: string) {
         return ['C', 'B', 'A']
           .map(
@@ -1098,6 +1100,714 @@ describe('diffNodes', () => {
       expect(new FormData(form).get('side')).toBe('C')
       diffDom(form, radios('B'))
       expect(new FormData(form).get('side')).toBe('B')
+      form.remove()
+    })
+
+    it('keeps an untouched radio group on its default as the default moves back and forth', () => {
+      let form = document.createElement('form')
+      function radios(checked: string) {
+        return ['yes', 'no']
+          .map(
+            (value) =>
+              `<input type="radio" name="answer" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = radios('no')
+
+      for (let value of ['yes', 'no', 'yes', 'no']) {
+        diffDom(form, radios(value))
+        expect(new FormData(form).get('answer')).toBe(value)
+      }
+      diffDom(form, radios(''))
+      expect(new FormData(form).get('answer')).toBe(null)
+    })
+
+    it('leaves radio state in preserved DOM to its owner', () => {
+      let form = document.createElement('form')
+      let widget =
+        '<div data-rmx-preserve-dom><input type="radio" name="tone" value="warm" checked></div>'
+      form.innerHTML = `<p>Old</p>${widget}`
+      let radio = form.querySelector('input')
+      invariant(radio)
+      radio.checked = false
+
+      diffDom(form, `<p>New</p>${widget}`)
+      expect(radio.checked).toBe(false)
+
+      diffDom(form, `<p>New</p>${widget}<input type="radio" name="tone" value="cool">`)
+      expect(radio.checked).toBe(false)
+    })
+
+    it('keeps a radio choice by value when choices are inserted before it', () => {
+      let form = document.createElement('form')
+      function radios(values: string[]) {
+        return values
+          .map(
+            (value) =>
+              `<input type="radio" name="size" value="${value}" ${value === 'M' ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = radios(['M', 'L'])
+      form.querySelector<HTMLInputElement>('input[value="L"]')?.click()
+
+      diffDom(form, radios(['S', 'M', 'L']))
+
+      expect(new FormData(form).get('size')).toBe('L')
+    })
+
+    it('keeps a keyed radio whose value changes in place', () => {
+      let form = document.createElement('form')
+      function plans(version: number) {
+        return (
+          `<input type="radio" name="plan" value="basic-v${version}" data-rmx-key="basic" checked>` +
+          `<input type="radio" name="plan" value="pro-v${version}" data-rmx-key="pro">`
+        )
+      }
+      form.innerHTML = plans(1)
+      let pro = form.querySelectorAll('input')[1]
+      pro.click()
+
+      diffDom(form, plans(2))
+
+      expect(pro.checked).toBe(true)
+      expect(new FormData(form).get('plan')).toBe('pro-v2')
+    })
+
+    it('shows the default when a new radio replaces the chosen one', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<input type="radio" name="size" value="S" checked>' +
+        '<input type="radio" name="size" value="M">' +
+        '<input type="radio" name="size" value="L">'
+      form.querySelector<HTMLInputElement>('input[value="L"]')?.click()
+
+      diffDom(
+        form,
+        '<input type="radio" name="size" value="S" checked>' +
+          '<input type="radio" name="size" value="M">' +
+          '<input type="radio" name="size" value="XL">',
+      )
+
+      expect(new FormData(form).get('size')).toBe('S')
+    })
+
+    it('keeps a radio choice when the diff recreates its form', () => {
+      // Form attributes only associate connected inputs.
+      let container = document.createElement('div')
+      document.body.append(container)
+      function page(wrapper: string) {
+        return (
+          `<${wrapper}><form id="order"></form></${wrapper}>` +
+          '<input type="radio" form="order" name="size" value="S" checked>' +
+          '<input type="radio" form="order" name="size" value="M">'
+        )
+      }
+      container.innerHTML = page('div')
+      let medium = container.querySelectorAll('input')[1]
+      medium.click()
+
+      diffDom(container, page('section'))
+
+      let form = container.querySelector('form')
+      invariant(form)
+      expect(new FormData(form).get('size')).toBe('M')
+      container.remove()
+    })
+
+    it('leaves radio groups the diff did not change', () => {
+      let form = document.createElement('form')
+      let tips =
+        '<input type="radio" name="tip" value="10" checked><input type="radio" name="tip" value="15">'
+      form.innerHTML = `<p>One</p>${tips}`
+      for (let radio of form.querySelectorAll('input')) radio.checked = false
+
+      diffDom(form, `<p>Two</p>${tips}`)
+
+      expect(new FormData(form).get('tip')).toBe(null)
+    })
+
+    describe('radios in keyed rows with numbered names', () => {
+      function row(key: string, index: number, checked = 'S') {
+        let radios = ['S', 'M', 'L']
+          .map(
+            (value) =>
+              `<input type="radio" name="items[${index}][size]" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')
+        return `<fieldset data-rmx-key="${key}" id="${key}">${radios}</fieldset>`
+      }
+      function sizes(form: HTMLFormElement) {
+        return Array.from(
+          form.querySelectorAll('fieldset'),
+          (fieldset) =>
+            `${fieldset.id}:${fieldset.querySelector('input:checked')?.getAttribute('value')}`,
+        )
+      }
+      function pick(form: HTMLFormElement, key: string, value: string) {
+        form.querySelector<HTMLInputElement>(`#${key} input[value="${value}"]`)?.click()
+      }
+
+      it('keeps a choice in its row when an earlier row is removed', () => {
+        let form = document.createElement('form')
+        form.innerHTML = row('apple', 0) + row('pear', 1) + row('plum', 2)
+        pick(form, 'pear', 'L')
+
+        diffDom(form, row('pear', 0) + row('plum', 1))
+        expect(sizes(form)).toEqual(['pear:L', 'plum:S'])
+
+        diffDom(form, row('pear', 0) + row('plum', 1, 'M'))
+        expect(sizes(form)).toEqual(['pear:L', 'plum:M'])
+      })
+
+      it("does not move a removed row's choice to the row renamed into its place", () => {
+        let form = document.createElement('form')
+        form.innerHTML = row('apple', 0) + row('pear', 1)
+        pick(form, 'apple', 'L')
+
+        diffDom(form, row('pear', 0))
+
+        expect(sizes(form)).toEqual(['pear:S'])
+      })
+
+      it('keeps each choice in its row when rows swap', () => {
+        let form = document.createElement('form')
+        form.innerHTML = row('apple', 0) + row('pear', 1)
+        pick(form, 'apple', 'M')
+        pick(form, 'pear', 'L')
+
+        diffDom(form, row('pear', 0) + row('apple', 1))
+
+        expect(sizes(form)).toEqual(['pear:L', 'apple:M'])
+      })
+
+      it('keeps a choice in its row when a row is inserted before it', () => {
+        let form = document.createElement('form')
+        form.innerHTML = row('apple', 0) + row('pear', 1)
+        pick(form, 'apple', 'M')
+
+        diffDom(form, row('kiwi', 0) + row('apple', 1) + row('pear', 2))
+
+        expect(sizes(form)).toEqual(['kiwi:S', 'apple:M', 'pear:S'])
+      })
+    })
+
+    it('does not carry a radio edit into the group that reuses its element', () => {
+      trackFormEdits(document)
+      let form = document.createElement('form')
+      document.body.append(form)
+      function group(name: string, checked: string) {
+        return ['a', 'b']
+          .map(
+            (value) =>
+              `<input type="radio" name="${name}" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = group('q1', '') + group('q2', 'a')
+      form.querySelector<HTMLInputElement>('input[name="q1"][value="b"]')?.click()
+
+      diffDom(form, group('q2', 'a') + group('q3', 'b'))
+      expect(new FormData(form).get('q2')).toBe('a')
+
+      diffDom(form, group('q2', 'b') + group('q3', 'b'))
+      expect(new FormData(form).get('q2')).toBe('b')
+      form.remove()
+    })
+
+    it('keeps radio choices in their forms when the radios swap places', () => {
+      let container = document.createElement('div')
+      document.body.append(container)
+      function radios(form: string, values: string[]) {
+        return values
+          .map(
+            (value, index) =>
+              `<input type="radio" form="${form}" name="r" value="${value}" ${index === 0 ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      container.innerHTML =
+        '<form id="swap-a"></form><form id="swap-b"></form><div>' +
+        radios('swap-a', ['1', '2']) +
+        radios('swap-b', ['3', '4']) +
+        '</div>'
+      let region = container.querySelector('div')
+      invariant(region)
+      region.querySelectorAll('input')[1].click()
+      region.querySelectorAll('input')[3].click()
+
+      diffDom(region, radios('swap-b', ['3', '4']) + radios('swap-a', ['1', '2']))
+
+      let [a, b] = container.querySelectorAll('form')
+      expect([new FormData(a).get('r'), new FormData(b).get('r')]).toEqual(['2', '4'])
+      container.remove()
+    })
+
+    it('leaves radios outside a frame range to their owner', () => {
+      let parent = document.createElement('div')
+      parent.innerHTML =
+        '<input type="radio" name="tone" value="warm" checked>' +
+        '<!-- start --><input type="radio" name="tone" value="other"><!-- end -->'
+      let [outside, inside] = parent.querySelectorAll('input')
+      outside.checked = false
+      let [, start, , end] = parent.childNodes
+      let template = document.createElement('template')
+      template.innerHTML = '<input type="radio" name="tone" value="other2">'
+
+      diffNodes([inside], Array.from(template.content.childNodes), {
+        registry: { instances: new WeakMap() },
+        data: {},
+        regionParent: parent,
+        regionTailRef: end,
+      } as any)
+
+      expect(start.nextSibling).toBe(inside)
+      expect(outside.checked).toBe(false)
+    })
+
+    describe('radio questions in a keyed form', () => {
+      function question(name: string, checked = '') {
+        return `<fieldset>${['yes', 'no']
+          .map(
+            (value) =>
+              `<input type="radio" name="${name}" value="${value}" ${value === checked ? 'checked' : ''}>`,
+          )
+          .join('')}</fieldset>`
+      }
+      function survey(...questions: string[]) {
+        return `<form data-rmx-key="survey">${questions.join('')}</form>`
+      }
+      function answers(container: HTMLElement) {
+        let form = container.querySelector('form')
+        invariant(form)
+        let data = new FormData(form)
+        return ['q0', 'q1', 'q2', 'q3'].map((name) => `${name}:${data.get(name) ?? '-'}`)
+      }
+
+      it('keeps an answer on its question when an earlier question is removed', () => {
+        let container = document.createElement('div')
+        container.innerHTML = survey(question('q1'), question('q2'), question('q3'))
+        container.querySelector<HTMLInputElement>('input[name="q2"][value="yes"]')?.click()
+
+        diffDom(container, survey(question('q2'), question('q3')))
+
+        expect(answers(container)).toEqual(['q0:-', 'q1:-', 'q2:yes', 'q3:-'])
+      })
+
+      it('keeps an answer on its question when a question is inserted before it', () => {
+        let container = document.createElement('div')
+        container.innerHTML = survey(question('q1'), question('q2'))
+        container.querySelector<HTMLInputElement>('input[name="q1"][value="no"]')?.click()
+
+        diffDom(container, survey(question('q0'), question('q1'), question('q2')))
+
+        expect(answers(container)).toEqual(['q0:-', 'q1:no', 'q2:-', 'q3:-'])
+      })
+
+      it("does not move a removed question's answer onto the next one", () => {
+        let container = document.createElement('div')
+        container.innerHTML = survey(question('q1'), question('q2', 'no'))
+        container.querySelector<HTMLInputElement>('input[name="q1"][value="yes"]')?.click()
+
+        diffDom(container, survey(question('q2', 'no')))
+
+        expect(answers(container)).toEqual(['q0:-', 'q1:-', 'q2:no', 'q3:-'])
+      })
+
+      it('keeps a choice when a keyed row loses or gains another radio group', () => {
+        let form = document.createElement('form')
+        function row(...groups: [string, string[]][]) {
+          return `<fieldset data-rmx-key="apple">${groups
+            .map(([name, values]) =>
+              values
+                .map(
+                  (value, index) =>
+                    `<input type="radio" name="items[0][${name}]" value="${value}" ${index === 0 ? 'checked' : ''}>`,
+                )
+                .join(''),
+            )
+            .join('')}</fieldset>`
+        }
+        let size: [string, string[]] = ['size', ['S', 'M']]
+        let color: [string, string[]] = ['color', ['red', 'blue']]
+        form.innerHTML = row(size, color)
+        form.querySelector<HTMLInputElement>('input[value="blue"]')?.click()
+
+        diffDom(form, row(color))
+        expect(new FormData(form).get('items[0][color]')).toBe('blue')
+
+        diffDom(form, row(size, color))
+        expect(new FormData(form).get('items[0][color]')).toBe('blue')
+        expect(new FormData(form).get('items[0][size]')).toBe('S')
+      })
+
+      it("does not give a removed keyed row's choice to a new row with its field names", () => {
+        let form = document.createElement('form')
+        function row(key: string) {
+          return `<fieldset data-rmx-key="${key}">${['S', 'L']
+            .map(
+              (value) =>
+                `<input type="radio" name="items[0][size]" value="${value}" ${value === 'S' ? 'checked' : ''}>`,
+            )
+            .join('')}</fieldset>`
+        }
+        form.innerHTML = row('apple')
+        form.querySelector<HTMLInputElement>('input[value="L"]')?.click()
+
+        diffDom(form, row('kiwi'))
+
+        expect(new FormData(form).get('items[0][size]')).toBe('S')
+      })
+    })
+
+    it('keeps an unkeyed choice in a group that also has keyed rows', () => {
+      let form = document.createElement('form')
+      function rows(keys: string[]) {
+        return (
+          '<label><input type="radio" name="ship" value="">None</label><ul>' +
+          keys
+            .map(
+              (key, index) =>
+                `<li data-rmx-key="${key}"><input type="radio" name="ship" value="${key}" ${index === 0 ? 'checked' : ''}></li>`,
+            )
+            .join('') +
+          '</ul>'
+        )
+      }
+      form.innerHTML = rows(['a', 'b'])
+      form.querySelector<HTMLInputElement>('input[value=""]')?.click()
+
+      diffDom(form, rows(['a', 'b', 'c']))
+
+      expect(new FormData(form).get('ship')).toBe('')
+    })
+
+    describe('radio selections the response does not move', () => {
+      let entry = { h: { x: { moduleUrl: '/entry.js', exportName: 'Entry', props: {} } } }
+      function radio(name: string, value: string, checked = false) {
+        return `<input type="radio" name="${name}" value="${value}"${checked ? ' checked' : ''}>`
+      }
+      function setup(html: string) {
+        let form = document.createElement('form')
+        form.innerHTML = html
+        let frame = form.querySelector<HTMLElement>('#frame')
+        invariant(frame)
+        return { form, frame }
+      }
+
+      it('keeps a choice made in a live client entry', () => {
+        let { form, frame } = setup(
+          `<div id="frame"><div data-rmx-key="a">${radio('r', 'a', true)}</div><!-- rmx:h:x -->${radio('r', 'c')}<!-- /rmx:h --></div>`,
+        )
+        let start = Array.from(frame.childNodes).find((node) => node instanceof Comment)
+        invariant(start instanceof Comment)
+        attachClientEntryOwner(start)
+        form.querySelector<HTMLInputElement>('input[value="c"]')?.click()
+
+        diffDom(
+          frame,
+          `<div data-rmx-key="a">${radio('r', 'a', true)}</div><!-- rmx:h:x -->${radio('r', 'c')}<!-- /rmx:h --><div data-rmx-key="b">${radio('r', 'b')}</div>`,
+          entry,
+        )
+
+        expect(new FormData(form).get('r')).toBe('c')
+      })
+
+      it('keeps the selection of a live client entry over a page default', () => {
+        let { form, frame } = setup(
+          `${radio('r', 'a', true)}<div id="frame"><!-- rmx:h:x -->${radio('r', 'c', true)}<!-- /rmx:h --></div>`,
+        )
+        let start = frame.firstChild
+        invariant(start instanceof Comment)
+        attachClientEntryOwner(start)
+
+        diffDom(
+          frame,
+          `<!-- rmx:h:x -->${radio('r', 'c', true)}<!-- /rmx:h -->${radio('r', 'b')}`,
+          entry,
+        )
+
+        expect(new FormData(form).get('r')).toBe('c')
+      })
+
+      it('keeps the frame default when the group changes next to a later page default', () => {
+        let { form, frame } = setup(
+          `<div id="frame"><p>Loading</p></div>${radio('ship', 'pickup', true)}`,
+        )
+        let short = radio('ship', 'ups', true) + radio('ship', 'fedex')
+        let long = short + radio('ship', 'dhl')
+
+        let results = [short, long, short, long].map((html) => {
+          diffDom(frame, html)
+          return new FormData(form).get('ship')
+        })
+
+        expect(results).toEqual(['ups', 'ups', 'ups', 'ups'])
+      })
+
+      it('keeps a page radio that a script checked when the frame changes the group', () => {
+        let { form, frame } = setup(
+          `${radio('ship', 'pickup', true)}<div id="frame"><p>Loading</p></div>`,
+        )
+        diffDom(frame, radio('ship', 'ups', true) + radio('ship', 'fedex'))
+        let pickup = form.querySelector<HTMLInputElement>('input[value="pickup"]')
+        invariant(pickup)
+        pickup.checked = true
+
+        diffDom(frame, radio('ship', 'ups', true) + radio('ship', 'fedex') + radio('ship', 'dhl'))
+
+        expect(new FormData(form).get('ship')).toBe('pickup')
+      })
+
+      it('keeps a preserved radio that won at parse time', () => {
+        let form = document.createElement('form')
+        let widget = `<div data-rmx-preserve-dom>${radio('tone', 'warm', true)}</div>`
+        form.innerHTML = radio('tone', 'cool', true) + widget
+
+        diffDom(form, radio('tone', 'cool', true) + radio('tone', 'neutral') + widget)
+
+        expect(new FormData(form).get('tone')).toBe('warm')
+      })
+
+      it('keeps a cleared group cleared until the response checks a radio', () => {
+        let form = document.createElement('form')
+        form.innerHTML = radio('tip', '10', true) + radio('tip', '15')
+        form.querySelectorAll('input')[1].click()
+        for (let input of form.querySelectorAll('input')) input.checked = false
+
+        diffDom(form, radio('tip', '10', true) + radio('tip', '15') + radio('tip', '20'))
+        expect(new FormData(form).get('tip')).toBe(null)
+
+        diffDom(form, radio('tip', '10') + radio('tip', '15') + radio('tip', '20', true))
+        expect(new FormData(form).get('tip')).toBe('20')
+      })
+
+      it('keeps a choice in a keyed row that moves to another parent', () => {
+        let form = document.createElement('form')
+        let row = `<fieldset data-rmx-key="b">${radio('q', 'S', true)}${radio('q', 'L')}</fieldset>`
+        form.innerHTML = `<div>${row}</div>`
+        form.querySelector<HTMLInputElement>('input[value="L"]')?.click()
+
+        diffDom(form, `<section>${row}</section>`)
+
+        expect(new FormData(form).get('q')).toBe('L')
+      })
+    })
+
+    it('finds a form by id when it has a field named id', () => {
+      let container = document.createElement('div')
+      document.body.append(container)
+      let radios =
+        '<input type="radio" form="record-f" name="r" value="1"><input type="radio" form="record-f" name="r" value="2">'
+      let form = (id: string) =>
+        `<form id="${id}"><input type="hidden" name="id" value="42"></form>`
+      container.innerHTML = radios + form('record-f')
+      container.querySelectorAll('input')[1].click()
+
+      diffDom(container, radios + form('record-g') + form('record-f'))
+
+      let owner = container.querySelector<HTMLFormElement>('#record-f')
+      invariant(owner)
+      expect(new FormData(owner).get('r')).toBe('2')
+      container.remove()
+    })
+
+    describe('radios linked to a form by id', () => {
+      function radios(form: string, values: string[]) {
+        return values
+          .map((value) => `<input type="radio" form="${form}" name="r" value="${value}">`)
+          .join('')
+      }
+
+      it('keeps a choice when another form takes its form element', () => {
+        let container = document.createElement('div')
+        document.body.append(container)
+        container.innerHTML = radios('taken-f', ['1', '2']) + '<form id="taken-f"></form>'
+        container.querySelectorAll('input')[1].click()
+
+        diffDom(
+          container,
+          radios('taken-f', ['1', '2']) + '<form id="taken-g"></form><form id="taken-f"></form>',
+        )
+
+        let form = container.querySelector<HTMLFormElement>('#taken-f')
+        invariant(form)
+        expect(new FormData(form).get('r')).toBe('2')
+        container.remove()
+      })
+
+      it("keeps each form's choice when the form elements swap", () => {
+        let container = document.createElement('div')
+        document.body.append(container)
+        let html = radios('owner-a', ['1', '2']) + radios('owner-b', ['1', '2'])
+        container.innerHTML = html + '<form id="owner-a"></form><form id="owner-b"></form>'
+        let inputs = container.querySelectorAll('input')
+        inputs[1].click()
+        inputs[2].click()
+
+        diffDom(container, html + '<form id="owner-b"></form><form id="owner-a"></form>')
+
+        let a = container.querySelector<HTMLFormElement>('#owner-a')
+        let b = container.querySelector<HTMLFormElement>('#owner-b')
+        invariant(a && b)
+        expect([new FormData(a).get('r'), new FormData(b).get('r')]).toEqual(['2', '1'])
+        container.remove()
+      })
+
+      it('keeps a choice when a radio from elsewhere joins the group', () => {
+        let container = document.createElement('div')
+        document.body.append(container)
+        container.innerHTML =
+          '<div id="frame"><form id="joined-a"><input type="radio" name="r" value="1"><input type="radio" name="r" value="2"></form></div>' +
+          '<input type="radio" form="joined-b" name="r" value="3">'
+        let frame = container.querySelector<HTMLElement>('#frame')
+        invariant(frame)
+        frame.querySelectorAll('input')[1].click()
+
+        diffDom(
+          frame,
+          '<form id="joined-b"><input type="radio" name="r" value="1"><input type="radio" name="r" value="2"></form>',
+        )
+
+        let form = container.querySelector<HTMLFormElement>('#joined-b')
+        invariant(form)
+        expect(new FormData(form).get('r')).toBe('2')
+        container.remove()
+      })
+    })
+
+    it('restores a default outside a frame range when the range removes the choice', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<input type="radio" name="ship" value="none" checked>' +
+        '<!-- start --><input type="radio" name="ship" value="ups"><input type="radio" name="ship" value="fedex"><!-- end -->'
+      form.querySelector<HTMLInputElement>('input[value="fedex"]')?.click()
+      let end = form.lastChild
+      invariant(end instanceof Comment)
+      let range = Array.from(form.childNodes).slice(2, 4)
+      let template = document.createElement('template')
+      template.innerHTML =
+        '<input type="radio" name="ship" value="ups"><input type="radio" name="ship" value="dhl">'
+
+      diffNodes(range, Array.from(template.content.childNodes), {
+        registry: { instances: new WeakMap() },
+        data: {},
+        regionParent: form,
+        regionTailRef: end,
+      } as any)
+
+      expect(new FormData(form).get('ship')).toBe('none')
+    })
+
+    it('applies the last checked attribute when a range starts at the first child', () => {
+      let form = document.createElement('form')
+      form.innerHTML = '<!-- end --><input type="radio" name="r" value="a">'
+      let end = form.firstChild
+      invariant(end instanceof Comment)
+      let template = document.createElement('template')
+      template.innerHTML =
+        '<input type="radio" name="r" value="b" checked><input type="radio" name="r" value="c" checked>'
+
+      diffNodes([], Array.from(template.content.childNodes), {
+        registry: { instances: new WeakMap() },
+        data: {},
+        regionParent: form,
+        regionTailRef: end,
+      } as any)
+
+      expect(new FormData(form).get('r')).toBe('c')
+    })
+
+    it('leaves radios in a live client entry to their component', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<!-- rmx:h:old --><input type="radio" name="plan" value="custom" checked><!-- /rmx:h -->' +
+        '<input type="radio" name="plan" value="basic">'
+      let start = form.firstChild
+      invariant(start instanceof Comment)
+      attachClientEntryOwner(start)
+      let custom = form.querySelector('input')
+      invariant(custom)
+      custom.checked = false
+
+      diffDom(
+        form,
+        '<!-- rmx:h:new --><input type="radio" name="plan" value="custom" checked><!-- /rmx:h -->' +
+          '<input type="radio" name="plan" value="basic-2">',
+        { h: { new: { moduleUrl: '/entry.js', exportName: 'Entry', props: {} } } },
+      )
+
+      expect(custom.checked).toBe(false)
+    })
+
+    it('does not turn a chosen radio into a checked checkbox', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<input type="radio" name="ship" value="std" checked><input type="radio" name="ship" value="express">'
+      form.querySelectorAll('input')[1].click()
+
+      diffDom(
+        form,
+        '<input type="text" name="email"><input type="checkbox" name="terms" value="yes">',
+      )
+
+      expect(new FormData(form).get('terms')).toBe(null)
+    })
+
+    it('keeps a keyed radio chosen when another radio takes its old value', () => {
+      let form = document.createElement('form')
+      function radios(values: number[]) {
+        return ['a', 'b', 'c']
+          .map(
+            (key, index) =>
+              `<input type="radio" name="r" data-rmx-key="${key}" value="${values[index]}" ${index === 0 ? 'checked' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = radios([1, 2, 3])
+      let b = form.querySelectorAll('input')[1]
+      b.click()
+
+      diffDom(form, radios([2, 3, 4]))
+
+      expect(b.checked).toBe(true)
+      expect(new FormData(form).get('r')).toBe('3')
+    })
+
+    it('shows the default when the chosen radio becomes disabled', () => {
+      let form = document.createElement('form')
+      function sizes(disabled: string) {
+        return ['S', 'M']
+          .map(
+            (value) =>
+              `<input type="radio" name="size" value="${value}" ${value === 'S' ? 'checked' : ''} ${value === disabled ? 'disabled' : ''}>`,
+          )
+          .join('')
+      }
+      form.innerHTML = sizes('')
+      form.querySelectorAll('input')[1].click()
+
+      diffDom(form, sizes('M'))
+
+      expect(new FormData(form).get('size')).toBe('S')
+    })
+
+    it('shows the default when the chosen radio is removed', () => {
+      let form = document.createElement('form')
+      form.innerHTML =
+        '<input type="radio" name="size" value="S" checked>' +
+        '<input type="radio" name="size" value="M">' +
+        '<input type="radio" name="size" value="L">'
+      form.querySelector<HTMLInputElement>('input[value="L"]')?.click()
+
+      diffDom(
+        form,
+        '<input type="radio" name="size" value="S" checked>' +
+          '<input type="radio" name="size" value="M">',
+      )
+
+      expect(new FormData(form).get('size')).toBe('S')
     })
 
     it('preserves current input value when incoming html changes value', () => {
@@ -1111,6 +1821,186 @@ describe('diffNodes', () => {
 
       expect(input.value).toBe('user')
       expect(input.defaultValue).toBe('server-next')
+    })
+
+    it('does not morph a hidden input into a text field', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="hidden" name="id" value="1">'
+      let hidden = container.querySelector('input')
+
+      diffDom(container, '<input type="text" name="title" value="Blue Train">')
+      let text = container.querySelector('input')
+      invariant(text)
+      expect(text).not.toBe(hidden)
+      expect(text.value).toBe('Blue Train')
+
+      diffDom(container, '<input name="artist" value="Coltrane">')
+      expect(container.querySelector('input')).toBe(text)
+      expect(text.value).toBe('Coltrane')
+
+      text.value = 'typed'
+      diffDom(container, '<input type="hidden" name="id" value="2">')
+      expect(container.querySelector('input')?.value).toBe('2')
+    })
+
+    it('does not morph a keyed hidden input into a text field', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="hidden" data-rmx-key="title" value="1">'
+
+      diffDom(container, '<input type="text" data-rmx-key="title" value="2">')
+      let text = container.querySelector('input')
+      invariant(text)
+      expect(text.value).toBe('2')
+
+      diffDom(container, '<input type="text" data-rmx-key="title" value="3">')
+      expect(container.querySelector('input')).toBe(text)
+      expect(text.value).toBe('3')
+    })
+
+    it('does not carry a range value into a text field', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="range" name="volume">'
+
+      diffDom(container, '<input type="text" name="volume">')
+
+      expect(container.querySelector('input')?.value).toBe('')
+    })
+
+    it('keeps an input whose type client code owns', () => {
+      let container = document.createElement('div')
+      let html =
+        '<input type="text" name="w" value="10" data-rmx-preserve-dom>' +
+        '<input type="hidden" name="o" data-rmx-preserve-attrs="type">'
+      container.innerHTML = html
+      let [widget, revealed] = container.querySelectorAll('input')
+      widget.type = 'hidden'
+      revealed.type = 'text'
+      revealed.value = 'typed'
+
+      diffDom(container, html)
+
+      let [nextWidget, nextRevealed] = container.querySelectorAll('input')
+      expect(nextWidget).toBe(widget)
+      expect(nextRevealed).toBe(revealed)
+      expect(widget.type).toBe('hidden')
+      expect(revealed.value).toBe('typed')
+    })
+
+    it('keeps a client-typed input when the response stops preserving its type', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="hidden" name="o" data-rmx-preserve-attrs="type">'
+      let input = container.querySelector('input')
+      invariant(input)
+      input.type = 'text'
+      input.value = 'typed'
+
+      diffDom(container, '<input type="text" name="o">')
+
+      expect(container.querySelector('input')).toBe(input)
+      expect(input.value).toBe('typed')
+    })
+
+    it('does not reuse an unrelated input for one whose type client code owns', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<input type="hidden" name="id" value="5"><input name="title" value="Old" data-rmx-preserve-dom>'
+
+      diffDom(container, '<input name="title" value="" data-rmx-preserve-dom>')
+
+      let inputs = container.querySelectorAll('input')
+      expect(inputs.length).toBe(1)
+      expect(inputs[0].name).toBe('title')
+    })
+
+    it('follows a new value in an untouched email field that allows several addresses', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="email" name="to" multiple value="a@example.com">'
+      let input = container.querySelector('input')
+      invariant(input)
+
+      diffDom(container, '<input type="email" name="to" multiple value="b@example.com">')
+      expect(input.value).toBe('b@example.com')
+
+      input.value = 'c@example.com'
+      diffDom(container, '<input type="email" name="to" multiple value="d@example.com">')
+      expect(input.value).toBe('c@example.com')
+    })
+
+    it('keeps an edited email field that allows several addresses', () => {
+      trackFormEdits(document)
+      let container = document.createElement('div')
+      document.body.append(container)
+      container.innerHTML = '<input type="email" name="to" multiple value="a@example.com">'
+      let input = container.querySelector('input')
+      invariant(input)
+      // A trailing space is stripped from the value, which then still matches the default.
+      input.value = 'a@example.com '
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+
+      diffDom(container, '<input type="email" name="to" multiple value="c@example.com">')
+
+      expect(input.value).toBe('a@example.com')
+      container.remove()
+    })
+
+    it('shows the value of an email field that gains the multiple attribute', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="email" name="to">'
+
+      diffDom(container, '<input type="email" name="to" value="a@example.com" multiple>')
+
+      expect(container.querySelector('input')?.value).toBe('a@example.com')
+    })
+
+    it('recomputes an untouched range value when its limits change', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="range" min="0" max="10" value="50">'
+
+      diffDom(container, '<input type="range" min="0" max="100" value="50">')
+
+      expect(container.querySelector('input')?.value).toBe('50')
+    })
+
+    it('recomputes a preserved value attribute when the type changes', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="date" value="soon" data-rmx-preserve-attrs="value">'
+
+      diffDom(container, '<input type="text" value="later" data-rmx-preserve-attrs="value">')
+
+      expect(container.querySelector('input')?.value).toBe('soon')
+    })
+
+    it('recomputes an untouched value when the type changes', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="date" name="when" value="soon">'
+
+      diffDom(container, '<input type="text" name="when" value="soon">')
+
+      expect(container.querySelector('input')?.value).toBe('soon')
+    })
+
+    it('keeps typed text when a password field is revealed', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="password" name="password">'
+      let input = container.querySelector('input')
+      invariant(input)
+      input.value = 'secret'
+
+      diffDom(container, '<input type="text" name="password">')
+
+      expect(container.querySelector('input')).toBe(input)
+      expect(input.value).toBe('secret')
+    })
+
+    it('applies new range limits before the value', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<input type="range" min="0" max="10" value="5">'
+      let input = container.querySelector('input')
+      invariant(input)
+
+      diffDom(container, '<input type="range" value="50" min="0" max="100">')
+
+      expect(input.value).toBe('50')
     })
 
     it('does not carry typed input into a different field when siblings reorder', () => {
@@ -1537,14 +2427,346 @@ describe('diffNodes', () => {
     it('updates the implicit selection after a disabled optgroup', () => {
       let container = document.createElement('div')
       let group = '<optgroup disabled><option>A</option></optgroup>'
-      container.innerHTML = `<select>${group}<option>B</option><option>C</option></select>`
+      let html = `<select>${group}<option>B</option><option>C</option></select>`
+      container.innerHTML = html
       let select = container.querySelector('select')
       invariant(select)
-      // Chromium and Firefox select B here. WebKit's parser leaves the disabled A selected.
+      // WebKit's parser leaves the disabled A selected. Chromium and Firefox select B.
+      select.selectedIndex = 0
+
+      diffDom(container, html)
+      expect(select.value).toBe('A')
 
       diffDom(container, `<select>${group}<option>B</option><option selected>C</option></select>`)
+      expect(select.value).toBe('C')
+    })
+
+    it('keeps the implicit selection of a disabled select', () => {
+      let form = document.createElement('form')
+      let select = '<select name="format"><option>LP</option><option>EP</option></select>'
+      form.innerHTML = `<fieldset disabled>${select}</fieldset><select name="speed" disabled><option>33</option><option>45</option></select>`
+
+      diffDom(
+        form,
+        `<fieldset disabled>${select}</fieldset><select name="speed" disabled><option>33</option><option>45</option></select>`,
+      )
+      diffDom(
+        form,
+        `<fieldset>${select}</fieldset><select name="speed"><option>33</option><option>45</option></select>`,
+      )
+
+      let data = new FormData(form)
+      expect(data.get('format')).toBe('LP')
+      expect(data.get('speed')).toBe('33')
+    })
+
+    it('keeps an edited selection when a frame renders the options', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option>A</option><option>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+
+      diffDom(select, '<option>A</option><option>B</option><option selected>C</option>')
+
+      expect(select.value).toBe('B')
+    })
+
+    it('keeps a chosen keyed option whose label changes in place', () => {
+      let container = document.createElement('div')
+      function slots(left: number) {
+        return `<select><option data-rmx-key="9">09:00 (5 left)</option><option data-rmx-key="10">10:00 (${left} left)</option></select>`
+      }
+      container.innerHTML = slots(3)
+      let select = container.querySelector('select')
+      invariant(select)
+      select.selectedIndex = 1
+
+      diffDom(container, slots(2))
+
+      expect(select.value).toBe('10:00 (2 left)')
+    })
+
+    it('shows the default when a new list replaces the chosen option', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option value="" selected>Choose</option><option>AL</option><option>CA</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'CA'
+
+      diffDom(
+        container,
+        '<select><option value="" selected>Choose</option><option>AB</option><option>BC</option></select>',
+      )
+
+      expect(select.value).toBe('')
+    })
+
+    it('keeps a disabled default selected in an edited list box', () => {
+      let container = document.createElement('div')
+      let html =
+        '<select multiple size="3"><option selected disabled>Base</option><option>B</option><option>C</option></select>'
+      container.innerHTML = html
+      let select = container.querySelector('select')
+      invariant(select)
+      select.options[2].selected = true
+
+      diffDom(container, html)
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['Base', 'C'])
+    })
+
+    it('treats options wrapped inside a disabled optgroup as disabled', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<select><option>A</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      let next =
+        '<select><optgroup disabled label="G"><div><option>A</option></div></optgroup><option>C</option></select>'
+      let template = document.createElement('template')
+      template.innerHTML = next
+      // Only engines with customizable selects keep the wrapper.
+      if (!template.content.querySelector('optgroup > div')) return
+
+      diffDom(container, next)
 
       expect(select.value).toBe('C')
+    })
+
+    it('shows the default when a cleared list box becomes a dropdown', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select size="3"><option>A</option><option selected>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.selectedIndex = -1
+      select.dispatchEvent(new Event('input', { bubbles: true }))
+
+      diffDom(
+        container,
+        '<select><option>A</option><option>B</option><option selected>C</option></select>',
+      )
+
+      expect(select.value).toBe('C')
+    })
+
+    it('sees a reset after an edited form moves into a shadow root', () => {
+      trackFormEdits(document)
+      let form = document.createElement('form')
+      form.innerHTML = '<select><option>A</option><option>B</option></select>'
+      document.body.append(form)
+      let select = form.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+      select.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+      let host = document.createElement('div')
+      document.body.append(host)
+      host.attachShadow({ mode: 'open' }).append(form)
+      form.reset()
+
+      diffDom(form, '<select><option>A</option><option selected>B</option></select>')
+
+      expect(select.value).toBe('B')
+      host.remove()
+    })
+
+    it('keeps a list box cleared down to its disabled default', () => {
+      let container = document.createElement('div')
+      let html =
+        '<select multiple size="3"><option selected disabled>Base</option><option selected>B</option><option>C</option></select>'
+      container.innerHTML = html
+      let select = container.querySelector('select')
+      invariant(select)
+      select.options[1].selected = false
+
+      diffDom(container, html)
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['Base'])
+    })
+
+    it('shows the defaults when the only option chosen in a list box becomes disabled', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select multiple size="3"><option selected>A</option><option>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.options[0].selected = false
+      select.options[2].selected = true
+
+      diffDom(
+        container,
+        '<select multiple size="3"><option selected>A</option><option>B</option><option disabled>C</option></select>',
+      )
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['A'])
+    })
+
+    it('selects a disabled default the response adds to an edited list box', () => {
+      let container = document.createElement('div')
+      let options =
+        '<option selected disabled>Base</option><option>B</option><option selected>C</option>'
+      container.innerHTML = `<select multiple size="4">${options}</select>`
+      let select = container.querySelector('select')
+      invariant(select)
+      select.options[1].selected = true
+
+      diffDom(
+        container,
+        `<select multiple size="4">${options}<option selected disabled>New</option></select>`,
+      )
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual([
+        'Base',
+        'B',
+        'C',
+        'New',
+      ])
+    })
+
+    it('shows the default when the chosen option becomes disabled', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option>A</option><option>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+
+      diffDom(
+        container,
+        '<select><option>A</option><option disabled>B</option><option>C</option></select>',
+      )
+
+      expect(select.value).toBe('A')
+    })
+
+    it('shows the default when a cleared multiple select becomes a dropdown', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select multiple size="3"><option selected>A</option><option>B</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.options[0].selected = false
+
+      diffDom(container, '<select><option>A</option><option selected>B</option></select>')
+
+      expect(select.value).toBe('B')
+    })
+
+    it('keeps an edited selection when a frame renders options inside a wrapper', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><div><option>A</option><option>B</option><option>C</option></div></select>'
+      let select = container.querySelector('select')
+      let wrapper = select?.querySelector('div')
+      invariant(select)
+      // Only engines with customizable selects keep the wrapper.
+      if (!wrapper) return
+      select.value = 'B'
+
+      diffDom(wrapper, '<option>A</option><option>B</option><option selected>C</option>')
+
+      expect(select.value).toBe('B')
+    })
+
+    it('shows the chosen option in selectedcontent', () => {
+      let container = document.createElement('div')
+      document.body.append(container)
+      let html =
+        '<select><button><selectedcontent></selectedcontent></button><option>A</option><option>B</option><option>C</option></select>'
+      container.innerHTML = html
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'C'
+      let content = select.querySelector('selectedcontent')
+      // Only engines with customizable selects fill selectedcontent.
+      if (content?.textContent !== 'C') return container.remove()
+
+      diffDom(container, html)
+
+      expect(select.querySelector('selectedcontent')?.textContent).toBe('C')
+      container.remove()
+    })
+
+    it('tracks edits in a shadow root that a form moves into after rendering', () => {
+      trackFormEdits(document)
+      let host = document.createElement('div')
+      document.body.append(host)
+      let shadow = host.attachShadow({ mode: 'open' })
+      let form = document.createElement('form')
+      form.innerHTML = '<select><option>A</option><option>B</option></select>'
+      shadow.append(form)
+      let select = form.querySelector('select')
+      invariant(select)
+      for (let value of ['B', 'A']) {
+        select.value = value
+        select.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+      }
+      form.reset()
+
+      diffDom(form, '<select><option>A</option><option selected>B</option></select>')
+
+      expect(select.value).toBe('B')
+      host.remove()
+    })
+
+    it('shows the default when the chosen option is removed instead of its neighbor', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option>A</option><option>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+
+      diffDom(container, '<select><option>A</option><option>C</option></select>')
+
+      expect(select.value).toBe('A')
+    })
+
+    it('follows new defaults after the chosen option is removed', () => {
+      trackFormEdits(document)
+      let form = document.createElement('form')
+      document.body.append(form)
+      form.innerHTML = '<select><option>A</option><option>B</option><option>C</option></select>'
+      let select = form.querySelector('select')
+      invariant(select)
+      select.value = 'B'
+      select.dispatchEvent(new Event('input', { bubbles: true }))
+
+      diffDom(form, '<select><option>A</option><option>C</option></select>')
+      expect(select.value).toBe('A')
+      diffDom(form, '<select><option>A</option><option selected>C</option></select>')
+      expect(select.value).toBe('C')
+      form.remove()
+    })
+
+    it('uses the last selected attribute as the default', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select><option selected>A</option><option selected>B</option><option>C</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+      expect(select.value).toBe('B')
+
+      diffDom(
+        container,
+        '<select><option selected>A</option><option>B</option><option selected>C</option></select>',
+      )
+
+      expect(select.value).toBe('C')
+    })
+
+    it('leaves a list box without a selected option empty', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select size="3"><option selected>A</option><option>B</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+
+      diffDom(container, '<select size="3"><option>A</option><option>B</option></select>')
+
+      expect(select.selectedIndex).toBe(-1)
     })
 
     it('submits the new implicit default when the first option becomes disabled', () => {
@@ -1587,23 +2809,48 @@ describe('diffNodes', () => {
       expect(select.options[1].defaultSelected).toBe(true)
     })
 
-    it('updates multiple select defaults while preserving edits to individual options', () => {
+    it('keeps the choices of an edited multiple select by value', () => {
       let container = document.createElement('div')
       container.innerHTML =
-        '<form><select multiple><option>A</option><option selected>B</option></select></form>'
+        '<form><select multiple><option>A</option><option selected>B</option><option>C</option></select></form>'
       let form = container.querySelector('form')
       let select = container.querySelector('select')
       invariant(form && select)
       select.options[0].selected = true
+      select.options[1].selected = false
+      select.options[2].selected = true
 
       diffDom(
         container,
-        '<form><select multiple><option>A</option><option>B</option></select></form>',
+        '<form><select multiple><option>D</option><option>A</option><option selected>B</option><option>C</option></select></form>',
       )
 
-      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['A'])
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['A', 'C'])
       form.reset()
-      expect(select.selectedOptions.length).toBe(0)
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['B'])
+    })
+
+    it('updates an untouched multiple select to the new defaults', () => {
+      let container = document.createElement('div')
+      container.innerHTML =
+        '<select multiple><option selected>A</option><option>B</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+
+      diffDom(container, '<select multiple><option>A</option><option selected>B</option></select>')
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['B'])
+    })
+
+    it('drops the implicit selection when a select becomes multiple', () => {
+      let container = document.createElement('div')
+      container.innerHTML = '<select><option>A</option><option>B</option></select>'
+      let select = container.querySelector('select')
+      invariant(select)
+
+      diffDom(container, '<select multiple><option>A</option><option selected>B</option></select>')
+
+      expect(Array.from(select.selectedOptions, (option) => option.value)).toEqual(['B'])
     })
 
     it('preserves current popover visibility when incoming html removes popover', () => {
