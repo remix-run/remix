@@ -56,6 +56,20 @@ describe('serializePattern', () => {
     assertRoundTrip('/?q=1')
     assertRoundTrip('/?q=1&q=2')
   })
+
+  it('round-trips through parsePattern identically', () => {
+    let sources = [
+      'http(s)://:tenant.example.com:8080/api(/v:major(.:minor))/*path?filter=&sort=asc&q=hello+world',
+      '/a\\:b/c\\*d/e\\(f\\)/g\\\\h',
+      '://a\\*b.c\\(d\\).example.com/',
+    ]
+
+    for (let source of sources) {
+      let first = partsOf(source)
+      let serialized = serializePattern(first)
+      assert.deepEqual(partsOf(serialized), first)
+    }
+  })
 })
 
 describe('serializeProtocol', () => {

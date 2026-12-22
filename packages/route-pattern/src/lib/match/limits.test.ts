@@ -154,6 +154,18 @@ describe('matcher resource limits', () => {
       () => createMultiMatcher({ limits: { maxMatcherSize: -1 } }),
       new RangeError('maxMatcherSize must be a non-negative safe integer'),
     )
+    assert.throws(
+      () => createMultiMatcher({ limits: { maxPatternSize: 1.5 } }),
+      new RangeError('maxPatternSize must be a non-negative safe integer'),
+    )
+    assert.throws(
+      () => createMultiMatcher({ limits: { maxMatchWork: Number.NaN } }),
+      new RangeError('maxMatchWork must be a non-negative safe integer'),
+    )
+    assert.throws(
+      () => createMultiMatcher({ limits: { maxMatcherSize: Number.POSITIVE_INFINITY } }),
+      new RangeError('maxMatcherSize must be a non-negative safe integer'),
+    )
   })
 })
 

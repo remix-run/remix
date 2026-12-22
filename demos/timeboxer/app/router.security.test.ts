@@ -13,73 +13,38 @@ describe('security middleware', () => {
   it('rejects auth mutations with missing or invalid CSRF tokens', async () => {
     let anonymousSession = await createAnonymousSession()
 
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       formRequest(routes.auth.signup.action.href(), {
         cookie: anonymousSession.cookie,
+        csrfToken,
         fields: {
-          username: uniqueUsername('missing-signup'),
+          username: uniqueUsername('csrf-signup'),
           password: 'password123',
         },
         method: 'POST',
       }),
-      'missing',
     )
 
-    await assertCsrfRejection(
-      formRequest(routes.auth.signup.action.href(), {
-        cookie: anonymousSession.cookie,
-        csrfToken: 'invalid-token',
-        fields: {
-          username: uniqueUsername('invalid-signup'),
-          password: 'password123',
-        },
-        method: 'POST',
-      }),
-      'invalid',
-    )
-
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       formRequest(routes.auth.login.action.href(), {
         cookie: anonymousSession.cookie,
+        csrfToken,
         fields: {
-          username: 'missing-login',
+          username: 'csrf-login',
           password: 'password123',
         },
         method: 'POST',
       }),
-      'missing',
-    )
-
-    await assertCsrfRejection(
-      formRequest(routes.auth.login.action.href(), {
-        cookie: anonymousSession.cookie,
-        csrfToken: 'invalid-token',
-        fields: {
-          username: 'invalid-login',
-          password: 'password123',
-        },
-        method: 'POST',
-      }),
-      'invalid',
     )
 
     let authenticatedSession = await createAuthenticatedSession()
 
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       formRequest(routes.auth.logout.href(), {
         cookie: authenticatedSession.cookie,
+        csrfToken,
         method: 'POST',
       }),
-      'missing',
-    )
-
-    await assertCsrfRejection(
-      formRequest(routes.auth.logout.href(), {
-        cookie: authenticatedSession.cookie,
-        csrfToken: 'invalid-token',
-        method: 'POST',
-      }),
-      'invalid',
     )
   })
 
@@ -87,26 +52,16 @@ describe('security middleware', () => {
     let session = await createAuthenticatedSession()
     let schedule = await createSchedule(session, 'csrf baseline schedule')
 
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       jsonRequest(routes.schedules.create.href(), {
-        body: { name: 'missing csrf schedule' },
+        body: { name: 'csrf schedule' },
         cookie: session.cookie,
+        csrfToken,
         method: 'POST',
       }),
-      'missing',
     )
 
-    await assertCsrfRejection(
-      jsonRequest(routes.schedules.create.href(), {
-        body: { name: 'invalid csrf schedule' },
-        cookie: session.cookie,
-        csrfToken: 'invalid-token',
-        method: 'POST',
-      }),
-      'invalid',
-    )
-
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       jsonRequest(routes.schedules.update.href({ scheduleId: String(schedule.id) }), {
         body: {
           name: schedule.name,
@@ -114,40 +69,17 @@ describe('security middleware', () => {
           blocks: [],
         },
         cookie: session.cookie,
+        csrfToken,
         method: 'PUT',
       }),
-      'missing',
     )
 
-    await assertCsrfRejection(
-      jsonRequest(routes.schedules.update.href({ scheduleId: String(schedule.id) }), {
-        body: {
-          name: schedule.name,
-          baseRevision: schedule.revision,
-          blocks: [],
-        },
-        cookie: session.cookie,
-        csrfToken: 'invalid-token',
-        method: 'PUT',
-      }),
-      'invalid',
-    )
-
-    await assertCsrfRejection(
+    await assertCsrfProtected((csrfToken) =>
       jsonRequest(routes.schedules.destroy.href({ scheduleId: String(schedule.id) }), {
         cookie: session.cookie,
+        csrfToken,
         method: 'DELETE',
       }),
-      'missing',
-    )
-
-    await assertCsrfRejection(
-      jsonRequest(routes.schedules.destroy.href({ scheduleId: String(schedule.id) }), {
-        cookie: session.cookie,
-        csrfToken: 'invalid-token',
-        method: 'DELETE',
-      }),
-      'invalid',
     )
   })
 
@@ -165,19 +97,21 @@ describe('security middleware', () => {
         method: 'POST',
       }),
     )
-
     assert.equal(signupResponse.status, 303)
 
-    let session = await createAuthenticatedSession()
+    let cookie = mergeCookie(anonymousSession.cookie, signupResponse.headers)
+    let homeResponse = await router.fetch(pageRequest(routes.home.index.href(), { cookie }))
+    cookie = mergeCookie(cookie, homeResponse.headers)
+    let csrfToken = extractCsrfToken(await homeResponse.text())
+
     let createScheduleResponse = await router.fetch(
       jsonRequest(routes.schedules.create.href(), {
         body: { name: 'valid csrf schedule' },
-        cookie: session.cookie,
-        csrfToken: session.csrfToken,
+        cookie,
+        csrfToken,
         method: 'POST',
       }),
     )
-
     assert.equal(createScheduleResponse.status, 201)
   })
 })
@@ -243,6 +177,11 @@ async function createSchedule(session: SessionFixture, name: string) {
     name: string
     revision: number
   }
+}
+
+async function assertCsrfProtected(buildRequest: (csrfToken?: string) => Request) {
+  await assertCsrfRejection(buildRequest(undefined), 'missing')
+  await assertCsrfRejection(buildRequest('invalid-token'), 'invalid')
 }
 
 async function assertCsrfRejection(request: Request, reason: 'invalid' | 'missing') {

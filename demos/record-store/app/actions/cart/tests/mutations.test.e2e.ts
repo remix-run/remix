@@ -3,7 +3,9 @@ import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it, type TestContext } from 'remix/test'
 import type { Locator, Page } from 'playwright'
 
-import { createTestRouter } from '../../../../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../../../../test/helpers.ts'
+
+const router = await createTestRouter({ albumIds: [1, 2, 3] })
 
 describe('cart submissions', () => {
   it('keeps cart buttons idle while the Records navigation loads the catalog', async (t) => {
@@ -117,7 +119,6 @@ describe('cart submissions', () => {
   })
 
   it('redirects native toggles to the initiating page and flashes errors on the matching album once', async (t) => {
-    let router = await createTestRouter({ albumIds: [1, 2, 3] })
     let server = await createTestServer((request) => router.fetch(request))
     let runtimePage = await t.serve(server)
     let browser = runtimePage.context().browser()
@@ -997,18 +998,12 @@ describe('cart submissions', () => {
     await page.clock.fastForward(2000)
     await page.goBack()
     await page.getByRole('heading', { name: 'Shopping Cart', exact: true }).waitFor()
-    await page.evaluate(async () => {
-      let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-      if (!script) throw new Error('Missing app entry')
-      let { app } = await import(script.src)
-      await app.ready()
-    })
+    await waitForAppReady(page)
     assert.equal(await page.getByRole('button', { name: 'Undo', exact: true }).count(), 0)
     assert.equal(restores, 0)
   })
 
   it('flashes native validation once, then updates and removes albums while staying on /cart', async (t) => {
-    let router = await createTestRouter()
     let mutations: string[] = []
     let server = await createTestServer(async (request) => {
       let method =
@@ -1088,7 +1083,6 @@ async function serveCart(
   path = '/cart',
   freezeTime = false,
 ): Promise<Page> {
-  let router = await createTestRouter({ albumIds: [1, 2, 3] })
   let page = await t.serve(
     await createTestServer(async (request) => {
       if (new URL(request.url).pathname === '/cart/api/add') return router.fetch(request)
@@ -1100,12 +1094,7 @@ async function serveCart(
   }
   if (freezeTime) await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
   await page.goto(path)
-  await page.evaluate(async () => {
-    let script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
-    if (!script) throw new Error('Missing app entry')
-    let { app } = await import(script.src)
-    await app.ready()
-  })
+  await waitForAppReady(page)
   if (freezeTime) await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'))
   return page
 }

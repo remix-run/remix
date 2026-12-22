@@ -4,24 +4,6 @@ import { designSystem } from './design-system.ts'
 
 const { tokens, theme } = designSystem
 
-export const pageReset = css({
-  '& *': {
-    margin: 0,
-    padding: 0,
-    boxSizing: 'border-box',
-  },
-  '& button, & input, & textarea, & select': {
-    font: 'inherit',
-  },
-  '& h1, & h2, & h3, & h4, & h5, & h6': {
-    fontWeight: tokens.typography.weight.semibold,
-    lineHeight: tokens.typography.lineHeight.heading,
-  },
-  '& a': {
-    color: 'inherit',
-  },
-})
-
 export const page = css({
   margin: 0,
   width: '100vw',

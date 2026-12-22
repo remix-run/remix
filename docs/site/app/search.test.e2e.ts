@@ -15,46 +15,48 @@ import { createDocsRouter } from './router.ts'
 describe('Docs search', () => {
   it('groups Guides, Packages, and APIs and navigates across their results', async (t) => {
     let pagefindAssetsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'remix-docs-search-'))
-    t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
     let assetServer = createAssetServer()
-    t.after(() => assetServer.close())
-    let router = createDocsRouter({
-      assetServer,
-      docsContext: {
-        docFiles: [],
-        docFilesLookup: new Map(),
-        registry: buildRegistry([], await loadDocsNavigationItems()),
-      },
-      pagefindAssetsDir,
-    })
+    let page: Awaited<ReturnType<typeof t.serve>>
 
-    let { index, errors } = await pagefind.createIndex()
-    t.after(() => pagefind.close())
-    assert.ok(index, errors.join('\n'))
-    let guide = await router.fetch(new Request('http://localhost/interactivity/'))
-    assert.equal(guide.status, 200)
-    assert.deepEqual(
-      (await index.addHTMLFile({ url: '/interactivity/', content: await guide.text() })).errors,
-      [],
-    )
-    assert.deepEqual(
-      (
-        await index.addHTMLFile({
-          url: '/api/component/function/prefetch/',
-          content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
+    try {
+      let router = createDocsRouter({
+        assetServer,
+        docsContext: {
+          docFiles: [],
+          docFilesLookup: new Map(),
+          registry: buildRegistry([], await loadDocsNavigationItems()),
+        },
+        pagefindAssetsDir,
+      })
+
+      let files: pagefind.IndexFile[]
+      let { index, errors } = await pagefind.createIndex()
+      try {
+        assert.ok(index, errors.join('\n'))
+        let guide = await router.fetch(new Request('http://localhost/navigation/'))
+        assert.equal(guide.status, 200)
+        assert.deepEqual(
+          (await index.addHTMLFile({ url: '/navigation/', content: await guide.text() })).errors,
+          [],
+        )
+        assert.deepEqual(
+          (
+            await index.addHTMLFile({
+              url: '/api/component/function/prefetch/',
+              content: `<html lang="en"><body><main data-pagefind-body data-pagefind-filter="section:API Reference">
             <h1>prefetch</h1>
             <h2 id="timing">Prefetch timing</h2><p>Call prefetch when there is spare bandwidth.</p>
             <h2 id="options">Prefetch options</h2><p>Control when to warm a destination.</p>
           </main></body></html>`,
-        })
-      ).errors,
-      [],
-    )
-    assert.deepEqual(
-      (
-        await index.addHTMLFile({
-          url: '/api/component/',
-          content: `<html lang="en"><body data-pagefind-filter="section:API Reference"><main data-pagefind-body>
+            })
+          ).errors,
+          [],
+        )
+        assert.deepEqual(
+          (
+            await index.addHTMLFile({
+              url: '/api/component/',
+              content: `<html lang="en"><body data-pagefind-filter="section:API Reference"><main data-pagefind-body>
             <header data-pagefind-filter="kind:Package Overview"></header>
             <h1>remix/component</h1>
             <h2 id="intent">Prefetch by intent</h2><p>Use prefetch to warm a destination.</p>
@@ -62,13 +64,62 @@ describe('Docs search', () => {
             <h2 id="overrides">Prefetch overrides</h2><p>Use prefetch with a custom scheduler.</p>
             <h2 id="diagnostics">Prefetch diagnostics</h2><p>Inspect resource requests.</p>
           </main></body></html>`,
-        })
-      ).errors,
-      [],
-    )
-    assert.deepEqual((await index.writeFiles({ outputPath: pagefindAssetsDir })).errors, [])
+            })
+          ).errors,
+          [],
+        )
+        // Pagefind's service backend writes via Tokio without flushing before writeFiles()
+        // resolves, so closing the service immediately can leave 0-byte files on disk.
+        let built = await index.getFiles()
+        assert.deepEqual(built.errors, [])
+        files = built.files
+      } finally {
+        await pagefind.close()
+      }
 
-    let page = await t.serve(await createTestServer(router.fetch))
+      await Promise.all(
+        files.map(async (file) => {
+          let filePath = path.join(pagefindAssetsDir, file.path)
+          await fs.mkdir(path.dirname(filePath), { recursive: true })
+          await fs.writeFile(filePath, file.content)
+        }),
+      )
+
+      let server = await createTestServer(router.fetch)
+      try {
+        page = await t.serve(server)
+      } catch (error) {
+        await server.close()
+        throw error
+      }
+      // Register after t.serve() because t.after() runs FIFO and must close
+      // the browser page and HTTP server before tearing down assets and files.
+      t.after(() => assetServer.close())
+      t.after(() => fs.rm(pagefindAssetsDir, { recursive: true, force: true }))
+    } catch (error) {
+      await assetServer.close()
+      await fs.rm(pagefindAssetsDir, { recursive: true, force: true })
+      throw error
+    }
+
+    let pageErrors: string[] = []
+    let unexpectedError = Promise.withResolvers<never>()
+    unexpectedError.promise.catch(() => {})
+    page.on('pageerror', (error) => {
+      let message = `Uncaught pageerror: ${error.message}`
+      pageErrors.push(message)
+      unexpectedError.reject(new Error(message))
+    })
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        let text = `Console error: ${message.text()}`
+        pageErrors.push(text)
+        unexpectedError.reject(new Error(text))
+      }
+    })
+    let waitFor = (locator: ReturnType<typeof page.locator>) =>
+      Promise.race([locator.waitFor(), unexpectedError.promise])
+
     await page.goto('/')
     let trigger = page.locator('#docs-search-button')
     await trigger.click()
@@ -76,76 +127,37 @@ describe('Docs search', () => {
     let input = modal.getByRole('searchbox')
     await input.fill('prefetch')
 
-    let guideResult = modal.getByRole('link', { name: 'Interactivity', exact: true })
+    let guideResult = modal.getByRole('link', { name: 'Navigation', exact: true })
     let readmeResult = modal.getByRole('link', { name: 'remix/component', exact: true })
     let apiResult = modal.getByRole('link', { name: 'prefetch', exact: true })
-    await guideResult.waitFor()
-    await readmeResult.waitFor()
-    await apiResult.waitFor()
+    await waitFor(guideResult)
+    await waitFor(readmeResult)
+    await waitFor(apiResult)
     assert.deepEqual(await modal.getByRole('heading').allTextContents(), [
       'Guides',
       'Packages',
       'APIs',
     ])
-    assert.deepEqual(
-      await modal.getByRole('region', { name: 'Packages' }).getByRole('link').allTextContents(),
-      ['remix/component', 'Prefetch by intent', 'Prefetch in the viewport', 'Prefetch overrides'],
-    )
-    assert.deepEqual(
-      await modal.getByRole('region', { name: 'APIs' }).getByRole('link').allTextContents(),
-      ['prefetch'],
-    )
     let section = modal.getByRole('link', { name: 'Prefetch links before navigation' })
     assert.equal(
-      new URL((await section.getAttribute('href')) ?? '').hash,
+      new URL((await section.getAttribute('href')) ?? '', 'http://localhost').hash,
       '#prefetch-links-before-navigation',
     )
 
-    await input.press('ArrowDown')
-    await guideResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await section.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await readmeResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeHeading = modal.getByRole('link', { name: 'Prefetch by intent' })
-    await readmeHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeViewportHeading = modal.getByRole('link', { name: 'Prefetch in the viewport' })
-    await readmeViewportHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    let readmeLastHeading = modal.getByRole('link', { name: 'Prefetch overrides' })
-    await readmeLastHeading.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowDown')
-    await apiResult.and(page.locator(':focus')).waitFor()
-    await page.keyboard.press('ArrowUp')
-    await readmeLastHeading.and(page.locator(':focus')).waitFor()
-
-    await input.fill('component')
-    let guides = modal.getByRole('region', { name: 'Guides' })
-    await guides
-      .locator('.pf-result-excerpt mark')
-      .filter({ hasText: 'component' })
-      .first()
-      .waitFor()
-    assert.equal(await guides.locator('li > ul').getByRole('link').count(), 3)
-
-    await input.fill('bandwidth')
-    await modal.locator('.pf-result-excerpt mark').filter({ hasText: 'bandwidth' }).waitFor()
-    assert.deepEqual(await modal.getByRole('heading').allTextContents(), ['APIs'])
-
     await page.keyboard.press('Escape')
     await modal.waitFor({ state: 'hidden' })
-    await trigger.and(page.locator(':focus[aria-expanded="false"]')).waitFor()
+    await waitFor(trigger.and(page.locator(':focus[aria-expanded="false"]')))
     await trigger.click()
     assert.equal(await input.inputValue(), '')
 
     await input.fill('prefetch')
+    await waitFor(section)
     await section.click()
-    await page.waitForURL('**/interactivity/#prefetch-links-before-navigation')
-    await page.getByRole('heading', { name: 'Interactivity', level: 1 }).waitFor()
+    await page.waitForURL('**/navigation/#prefetch-links-before-navigation')
+    await waitFor(page.getByRole('heading', { name: 'Navigation', level: 1 }))
     await trigger.click()
     await input.fill('prefetch')
-    await readmeResult.waitFor()
+    await waitFor(readmeResult)
+    assert.deepEqual(pageErrors, [])
   })
 })

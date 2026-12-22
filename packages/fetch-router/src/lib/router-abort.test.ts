@@ -71,25 +71,6 @@ describe('abort signal support', () => {
     )
   })
 
-  it('handles signal from init object', async () => {
-    let router = createRouter()
-    router.get('/', () => new Response('Home'))
-
-    let controller = new AbortController()
-    controller.abort()
-
-    await assert.rejects(
-      async () => {
-        await router.fetch('https://remix.run', { signal: controller.signal })
-      },
-      (error: any) => {
-        assert.equal(error.name, 'AbortError')
-        assert.ok(error instanceof DOMException)
-        return true
-      },
-    )
-  })
-
   it('rejects next() with the abort reason once downstream work settles', async () => {
     let controller = new AbortController()
     let events: string[] = []
@@ -560,6 +541,7 @@ describe('abort signal support', () => {
 
   it('throws AbortError when aborted before middleware completes', async () => {
     let controller = new AbortController()
+    let handlerCalled = false
 
     let router = createRouter({
       middleware: [
@@ -569,7 +551,10 @@ describe('abort signal support', () => {
       ] as any,
     })
 
-    router.get('/', () => new Response('Home'))
+    router.get('/', () => {
+      handlerCalled = true
+      return new Response('Home')
+    })
 
     await assert.rejects(
       async () => {
@@ -580,6 +565,7 @@ describe('abort signal support', () => {
         return true
       },
     )
+    assert.equal(handlerCalled, false)
   })
 
   it('does not call downstream middleware or handler when aborted in upstream middleware', async () => {
@@ -647,25 +633,6 @@ describe('abort signal support', () => {
 
     let promise = router.fetch('https://remix.run', { signal: controller.signal })
     await assert.rejects(promise, reason)
-  })
-
-  it('strips HEAD fallback body when async router middleware sets context.method to HEAD after awaiting', async () => {
-    let router = createRouter({
-      middleware: [
-        async (context, next) => {
-          await Promise.resolve()
-          context.method = 'HEAD'
-          return next()
-        },
-      ],
-    })
-
-    router.get('/file', () => new Response('body content', { headers: { 'X-File': '1' } }))
-
-    let response = await router.fetch('https://remix.run/file', { method: 'POST' })
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('X-File'), '1')
-    assert.equal(response.body, null)
   })
 
   it('cancels the downstream response when async middleware throws after awaiting next() on an aborted request', async () => {

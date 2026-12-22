@@ -2,6 +2,14 @@
 
 This is the changelog for [`fs`](https://github.com/remix-run/remix/tree/main/packages/fs). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.2
+
+### Patch Changes
+
+- Fix file descriptor leaks in `openLazyFile()` streams. Canceling a stream before it finished, for example when a client aborted a download served by `staticFiles()` or `createFileResponse()`, left the file open for the life of the process, as did discarding a stream without reading it, for example when `compression()` replaced a file response with a `406 Not Acceptable`. Repeated requests could exhaust available file descriptors. File streams now open the file on the first read and close it when canceled. ([#12507](https://github.com/remix-run/remix/pull/12507))
+
+- Fix reading empty slices of files opened with `openLazyFile()`. Reading a zero-length slice such as `file.slice(0, 0)`, or any slice of an empty file, failed with an `ERR_OUT_OF_RANGE` error when its content was read with `.text()`, `.bytes()`, `.arrayBuffer()`, or `.stream()`. Empty slices now read as empty content, matching `Blob.slice()`. ([#11985](https://github.com/remix-run/remix/pull/11985))
+
 ## v1.0.1
 
 ### Patch Changes

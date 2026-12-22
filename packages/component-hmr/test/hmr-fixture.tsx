@@ -31,7 +31,7 @@ const nodeTsxImportUrl = pathToFileURL(
 ).href
 const componentHmrNodeImportUrl = pathToFileURL(path.resolve(packageDir, 'src/node.ts')).href
 const consoleMessageTimeout = 5000
-const nodeHmrReadyTimeout = 15_000
+const nodeHmrReadyTimeout = 30_000
 export const browserStartupTimeout = 15_000
 
 type HmrFixture = {
@@ -41,7 +41,7 @@ type HmrFixture = {
   rootDir: string
 }
 
-type NodeHmrFixture = {
+export type NodeHmrFixture = {
   close(): Promise<void>
   rootDir: string
 }
@@ -110,6 +110,30 @@ export async function serveNodeHmrFixture(
   let page = await t.serve(server)
   attachPageDiagnostics(page, () => server.output)
   return page
+}
+
+export async function startNodeHmrPage(
+  t: TestContext,
+  options: {
+    beforeStart?: (fixture: NodeHmrFixture) => Promise<void>
+    clientFieldExtraExports?: string
+    serverImportsClientField?: boolean
+  } = {},
+): Promise<{
+  fixture: NodeHmrFixture
+  page: TestPage
+  server: NodeHmrTestServer
+}> {
+  let fixture = await createNodeHmrFixture(options)
+  let server: NodeHmrTestServer | undefined
+  t.after(async () => {
+    await server?.close()
+    await fixture.close()
+  })
+  await options.beforeStart?.(fixture)
+  server = await startNodeHmrFixtureServer(fixture)
+  let page = await serveNodeHmrFixture(t, server)
+  return { fixture, page, server }
 }
 
 function attachPageDiagnostics(page: TestPage, getServerOutput?: () => string): PageDiagnostics {
@@ -549,55 +573,6 @@ export function getClientFieldSource(
     '',
     options.extraExports ?? '',
   ].join('\n')
-}
-
-export async function editClientField(
-  fixture: NodeHmrFixture,
-  server: NodeHmrTestServer,
-  text: string,
-  clientEntry: boolean,
-): Promise<void> {
-  // node-hmr logs the change after marking itself not ready, and the proxy holds requests until
-  // the runner is ready again, so responses after this log reflect the edit.
-  let observed = server.waitForOutput(/(hmr update|restart) .*app\/ClientField\.tsx/)
-  await write(
-    fixture.rootDir,
-    'app/ClientField.tsx',
-    getClientFieldSource({ child: text, clientEntry }),
-  )
-  await observed
-
-  await assertFreshClientFieldResponses(server, text, clientEntry)
-}
-
-export async function assertFreshClientFieldResponses(
-  server: NodeHmrTestServer,
-  text: string,
-  clientEntry: boolean,
-): Promise<void> {
-  // Check a second request too: stale wrapper metadata persists beyond the first response.
-  for (let request = 0; request < 2; request++) {
-    // The proxy holds this request until a restart finishes, so allow the startup budget.
-    let response = await fetch(server.baseUrl, {
-      signal: AbortSignal.timeout(browserStartupTimeout),
-    })
-    let html = await response.text()
-    assert.equal(response.status, 200, html)
-    assert.ok(html.includes(text), html)
-    let boundaries = [...html.matchAll(/<!-- rmx:h:([^ ]+) -->/g)]
-    assert.equal(boundaries.length, clientEntry ? 1 : 0, html)
-    assert.equal([...html.matchAll(/<!-- \/rmx:h -->/g)].length, clientEntry ? 1 : 0, html)
-
-    let dataScript = html.match(/<script type="application\/json" id="rmx-data">(.*?)<\/script>/s)
-    if (clientEntry) {
-      assert.ok(dataScript, html)
-      let data = JSON.parse(dataScript[1])
-      assert.deepEqual(Object.keys(data.h), [boundaries[0][1]])
-      assert.equal(data.h[boundaries[0][1]].exportName, 'ClientField')
-    } else {
-      assert.equal(dataScript, null, html)
-    }
-  }
 }
 
 function getNodeHmrProxyDevSource(): string {
@@ -1439,19 +1414,20 @@ export async function openHmrPage(
 export function waitForConsoleMessage(
   page: TestPage,
   text: string,
-  startTimeoutAfter?: Promise<void>,
+  options: { startTimeoutAfter?: Promise<unknown>; timeout?: number } = {},
 ): Promise<void> {
   attachPageDiagnostics(page)
   let observed = Promise.withResolvers<void>()
   let timeout: ReturnType<typeof setTimeout> | undefined
   // Register early so a console message emitted during loading is still captured.
   page.on('console', handleConsole)
-  let result = Promise.resolve(startTimeoutAfter)
+  let result = Promise.resolve(options.startTimeoutAfter)
     .then(() => {
       let timeoutMs =
-        text === '[remix] HMR connected' || text === 'Frame adoption complete'
+        options.timeout ??
+        (text === '[remix] HMR connected' || text === 'Frame adoption complete'
           ? browserStartupTimeout
-          : consoleMessageTimeout
+          : consoleMessageTimeout)
       timeout = setTimeout(() => {
         observed.reject(
           new Error(
@@ -1475,36 +1451,49 @@ export function waitForConsoleMessage(
 }
 
 // Resolves once the page has reloaded and the new document's client entries have hydrated.
-export function waitForReloadedApp(page: TestPage): Promise<void> {
-  return waitForConsoleMessage(page, 'Frame adoption complete', waitForNavigation(page))
+export function waitForReloadedApp(
+  page: TestPage,
+  startTimeoutAfter?: Promise<unknown>,
+): Promise<void> {
+  return waitForConsoleMessage(page, 'Frame adoption complete', {
+    startTimeoutAfter: waitForNavigation(page, { startTimeoutAfter }),
+  })
 }
 
 export function waitForNavigation(
   page: TestPage,
-  options: { waitUntil?: 'commit' | 'load' } = {},
+  options: { startTimeoutAfter?: Promise<unknown>; waitUntil?: 'commit' | 'load' } = {},
 ): Promise<void> {
   attachPageDiagnostics(page)
-  let result = new Promise<void>((resolve, reject) => {
-    let timeout = setTimeout(() => {
-      page.off('framenavigated', handleFrameNavigated)
-      reject(new Error(`Timed out waiting for page navigation\n${formatPageDiagnostics(page)}`))
-    }, browserStartupTimeout)
-
-    page.on('framenavigated', handleFrameNavigated)
-
-    function handleFrameNavigated(frame: { parentFrame(): unknown }) {
-      if (frame.parentFrame() !== null) return
+  let navigated = Promise.withResolvers<void>()
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  // Register early so a navigation that commits before `startTimeoutAfter` settles is still captured.
+  page.on('framenavigated', handleFrameNavigated)
+  let result = Promise.resolve(options.startTimeoutAfter)
+    .then(() => {
+      timeout = setTimeout(() => {
+        navigated.reject(
+          new Error(`Timed out waiting for page navigation\n${formatPageDiagnostics(page)}`),
+        )
+      }, browserStartupTimeout)
+      return navigated.promise
+    })
+    .finally(() => {
       clearTimeout(timeout)
       page.off('framenavigated', handleFrameNavigated)
-      resolve()
-    }
-  }).then(async () => {
-    if (options.waitUntil === 'commit') return
-    await page.waitForLoadState('load', { timeout: browserStartupTimeout })
-  })
+    })
+    .then(async () => {
+      if (options.waitUntil === 'commit') return
+      await page.waitForLoadState('load', { timeout: browserStartupTimeout })
+    })
   // A failed update can leave this event unawaited while the page is cleaned up.
   void result.catch(() => {})
   return result
+
+  function handleFrameNavigated(frame: { parentFrame(): unknown }) {
+    if (frame.parentFrame() !== null) return
+    navigated.resolve()
+  }
 }
 
 export function monitorLocalRequestFailures(

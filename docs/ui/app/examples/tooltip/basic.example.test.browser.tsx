@@ -32,6 +32,7 @@ describe('Tooltip example', () => {
   })
 
   it('opens on hover after the delay and points the arrow at the trigger', async (t) => {
+    let timers = t.useFakeTimers()
     let result = await mount(
       t,
       <div style="padding: 48px 0">
@@ -46,7 +47,8 @@ describe('Tooltip example', () => {
       trigger.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' })),
     )
     assert.equal(popup.matches('[data-open]'), false)
-    await waitFor(() => assert.equal(popup.matches('[data-open]'), true))
+    await result.act(() => timers.advance(600))
+    await t.waitFor(() => assert.equal(popup.matches('[data-open]'), true))
 
     let triggerRect = trigger.getBoundingClientRect()
     let arrowRect = arrow.getBoundingClientRect()

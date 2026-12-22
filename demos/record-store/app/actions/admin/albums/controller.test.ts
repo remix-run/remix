@@ -10,7 +10,7 @@ import {
 import { albums } from '../../../data/schema.ts'
 import { db } from '../../../db.ts'
 
-const router = await createTestRouter()
+const router = await createTestRouter({ albumIds: [1] })
 
 describe('admin albums handlers', () => {
   it('POST /admin/albums creates an album with a placeholder when no cover is uploaded', async () => {
@@ -37,7 +37,7 @@ describe('admin albums handlers', () => {
     let response = await router.fetch(createRequest)
 
     assert.equal(response.status, 302)
-    assert.ok(response.headers.get('Location')?.includes('/admin/albums'))
+    assert.equal(response.headers.get('Location'), '/admin/albums')
 
     let album = await db.findOne(albums, { where: { slug: 'test-album' } })
     assert.ok(album)

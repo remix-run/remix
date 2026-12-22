@@ -115,7 +115,8 @@ function htmlHelper(strings: TemplateStringsArray, ...values: Interpolation[]): 
  *
  * To interpolate raw HTML without escaping, use `html.raw` as a template tag.
  * This has the same semantics as `String.raw` but for HTML snippets that have
- * already been escaped or are from trusted sources.
+ * already been escaped or are from trusted sources. Only use `html.raw` with
+ * trusted or already-sanitized content; it does not escape its interpolations.
  *
  * ```ts
  * let icon = '<b>OK</b>'

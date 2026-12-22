@@ -3,7 +3,8 @@ import * as s from 'remix/data-schema'
 import * as fd from 'remix/data-schema/experimental/form'
 import { minLength } from 'remix/data-schema/checks'
 
-export const authCardStyle = css({ maxWidth: '500px', margin: '2rem auto' })
+// The top margin leaves room for the player bar, which slides over the page.
+export const authCardStyle = css({ maxWidth: '500px', margin: '4.5rem auto 2rem' })
 
 export const RegistrationForm = fd.object({
   name: fd.text(s.string()),

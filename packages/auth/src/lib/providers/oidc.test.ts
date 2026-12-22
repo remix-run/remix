@@ -1,5 +1,5 @@
 import * as assert from '@remix-run/assert'
-import { afterEach, describe, it } from '@remix-run/test'
+import { describe, it } from '@remix-run/test'
 
 import { createCookie } from '@remix-run/cookie'
 import { createRouter } from '@remix-run/fetch-router'
@@ -9,45 +9,34 @@ import { session as sessionMiddleware } from '@remix-run/session-middleware'
 import { finishExternalAuth } from '../finish-external-auth.ts'
 import { startExternalAuth } from '../start-external-auth.ts'
 import { createRequest, mockFetch } from '../test-utils.ts'
+import { createCodeChallenge } from '../utils.ts'
+import type { OIDCAuthProfile, OIDCAuthProviderOptions } from './oidc.ts'
 import { createOIDCAuthProvider } from './oidc.ts'
 
-describe('oidc provider', () => {
-  afterEach(() => {
-    globalThis.fetch = fetch
-  })
+const DEFAULT_METADATA = {
+  issuer: 'https://issuer.example.com',
+  authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
+  token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
+  userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
+}
 
-  it('discovers metadata and caches it across login requests', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
+describe('oidc provider', () => {
+  it('discovers metadata, normalizes trailing issuer slashes, and caches across requests', async () => {
     let discoveryRequests = 0
-    let provider = createOIDCAuthProvider({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
-    })
+    let provider = createProvider({ issuer: 'https://issuer.example.com/' })
     let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      let url = toUrlString(input)
 
       if (url === 'https://issuer.example.com/.well-known/openid-configuration') {
         discoveryRequests += 1
-        return Response.json({
-          issuer: 'https://issuer.example.com',
-          authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-          token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
-          userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
-        })
+        return Response.json(DEFAULT_METADATA)
       }
 
       throw new Error(`Unexpected fetch: ${url}`)
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
+      let router = createSessionRouter()
       router.get('/login/oidc', (context) => startExternalAuth(provider, context))
 
       let response1 = await router.fetch('https://app.example.com/login/oidc')
@@ -68,42 +57,23 @@ describe('oidc provider', () => {
   })
 
   it('retries discovery after a failed metadata request', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
     let discoveryRequests = 0
-    let provider = createOIDCAuthProvider({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
-    })
+    let provider = createProvider()
     let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      let url = toUrlString(input)
 
       if (url === 'https://issuer.example.com/.well-known/openid-configuration') {
         discoveryRequests += 1
-
-        if (discoveryRequests === 1) {
-          return Response.json({}, { status: 500 })
-        }
-
-        return Response.json({
-          issuer: 'https://issuer.example.com',
-          authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-          token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
-          userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
-        })
+        return discoveryRequests === 1
+          ? Response.json({}, { status: 500 })
+          : Response.json(DEFAULT_METADATA)
       }
 
       throw new Error(`Unexpected fetch: ${url}`)
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
+      let router = createSessionRouter()
       router.get('/login/oidc', (context) => startExternalAuth(provider, context))
 
       await assert.rejects(
@@ -123,81 +93,83 @@ describe('oidc provider', () => {
     }
   })
 
-  it('includes authorizationParams in the authorization URL', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
-    let provider = createOIDCAuthProvider({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
-      authorizationParams: {
-        prompt: 'login',
-        audience: 'https://api.example.com',
-      },
-    })
+  it('uses a custom discoveryUrl and rejects metadata missing required endpoints', async () => {
+    let requestedUrls: string[] = []
     let restoreFetch = mockFetch(async (input) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      let url = toUrlString(input)
+      requestedUrls.push(url)
 
-      if (url === 'https://issuer.example.com/.well-known/openid-configuration') {
-        return Response.json({
-          issuer: 'https://issuer.example.com',
-          authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-          token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
-          userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
-        })
+      if (url === 'https://config.example.com/openid-config.json') {
+        return Response.json(DEFAULT_METADATA)
       }
 
-      throw new Error(`Unexpected fetch: ${url}`)
+      return Response.json({
+        issuer: 'https://issuer.example.com',
+        authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
+      })
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
+      let customProvider = createProvider({
+        discoveryUrl: 'https://config.example.com/openid-config.json',
       })
+      let brokenProvider = createProvider()
+      let router = createSessionRouter()
+      router.get('/login/custom', (context) => startExternalAuth(customProvider, context))
+      router.get('/login/broken', (context) => startExternalAuth(brokenProvider, context))
 
-      router.get('/login/oidc', (context) => startExternalAuth(provider, context))
+      let customResponse = await router.fetch('https://app.example.com/login/custom')
+      assert.equal(customResponse.status, 302)
 
-      let response = await router.fetch('https://app.example.com/login/oidc')
-      let location = new URL(response.headers.get('Location')!)
-
-      assert.equal(location.searchParams.get('prompt'), 'login')
-      assert.equal(location.searchParams.get('audience'), 'https://api.example.com')
-      assert.equal(location.searchParams.get('client_id'), 'client-id')
+      await assert.rejects(
+        () => router.fetch('https://app.example.com/login/broken'),
+        new Error('OIDC metadata for "oidc" did not include a token_endpoint.'),
+      )
+      assert.deepEqual(requestedUrls, [
+        'https://config.example.com/openid-config.json',
+        'https://issuer.example.com/.well-known/openid-configuration',
+      ])
     } finally {
       restoreFetch()
     }
   })
 
-  it('uses metadata override without discovery', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
-    let fetchCalls = 0
-    let provider = createOIDCAuthProvider({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
-      metadata: {
-        issuer: 'https://issuer.example.com',
-        authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-        token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
-        userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
+  it('includes authorizationParams without allowing overrides of core OAuth parameters', async () => {
+    let provider = createProvider({
+      metadata: DEFAULT_METADATA,
+      authorizationParams: {
+        prompt: 'login',
+        audience: 'https://api.example.com',
+        client_id: 'attacker-client',
+        response_type: 'token',
+        state: 'fixed-state',
+        code_challenge_method: 'plain',
       },
     })
+    let router = createSessionRouter()
+    router.get('/login/oidc', (context) => startExternalAuth(provider, context))
+
+    let response = await router.fetch('https://app.example.com/login/oidc')
+    let location = new URL(response.headers.get('Location')!)
+
+    assert.equal(location.searchParams.get('prompt'), 'login')
+    assert.equal(location.searchParams.get('audience'), 'https://api.example.com')
+    assert.equal(location.searchParams.get('client_id'), 'client-id')
+    assert.equal(location.searchParams.get('response_type'), 'code')
+    assert.notEqual(location.searchParams.get('state'), 'fixed-state')
+    assert.equal(location.searchParams.get('code_challenge_method'), 'S256')
+  })
+
+  it('uses metadata override without discovery', async () => {
+    let fetchCalls = 0
+    let provider = createProvider({ metadata: DEFAULT_METADATA })
     let restoreFetch = mockFetch(async (input) => {
       fetchCalls += 1
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      throw new Error(`Unexpected fetch: ${url}`)
+      throw new Error(`Unexpected fetch: ${toUrlString(input)}`)
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
+      let router = createSessionRouter()
       router.get('/login/oidc', (context) => startExternalAuth(provider, context))
 
       let response = await router.fetch('https://app.example.com/login/oidc')
@@ -210,15 +182,10 @@ describe('oidc provider', () => {
     }
   })
 
-  it('completes callback, normalizes claims, and applies mapProfile', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
-    let provider = createOIDCAuthProvider({
+  it('completes callback, verifies PKCE, normalizes claims, and applies mapProfile', async () => {
+    let expectedChallenge: string | null = null
+    let provider = createProvider({
       name: 'company-sso',
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
       mapProfile({ claims }) {
         return {
           sub: claims.sub,
@@ -228,22 +195,18 @@ describe('oidc provider', () => {
       },
     })
     let restoreFetch = mockFetch(async (input, init) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      let url = toUrlString(input)
 
       if (url === 'https://issuer.example.com/.well-known/openid-configuration') {
-        return Response.json({
-          issuer: 'https://issuer.example.com',
-          authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-          token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
-          userinfo_endpoint: 'https://issuer.example.com/oauth2/v1/userinfo',
-        })
+        return Response.json(DEFAULT_METADATA)
       }
 
       if (url === 'https://issuer.example.com/oauth2/v1/token') {
-        let body = new URLSearchParams(init?.body as string)
+        let body = new URLSearchParams(String(init?.body ?? ''))
+        let verifier = body.get('code_verifier')
         assert.equal(body.get('code'), 'good-code')
-        assert.equal(typeof body.get('code_verifier'), 'string')
+        assert.ok(typeof verifier === 'string' && verifier.length > 0)
+        assert.equal(await createCodeChallenge(verifier), expectedChallenge)
         return Response.json({
           access_token: 'oidc-access-token',
           token_type: 'Bearer',
@@ -263,10 +226,7 @@ describe('oidc provider', () => {
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
+      let router = createSessionRouter()
       router.get('/login/oidc', (context) => startExternalAuth(provider, context))
       router.get('/auth/oidc/callback', async (context) => {
         let { result } = await finishExternalAuth(provider, context)
@@ -274,7 +234,10 @@ describe('oidc provider', () => {
       })
 
       let loginResponse = await router.fetch('https://app.example.com/login/oidc')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
+      let loginLocation = new URL(loginResponse.headers.get('Location')!)
+      let state = loginLocation.searchParams.get('state')
+      expectedChallenge = loginLocation.searchParams.get('code_challenge')
+
       let response = await router.fetch(
         createRequest(
           `https://app.example.com/auth/oidc/callback?code=good-code&state=${state}`,
@@ -284,15 +247,8 @@ describe('oidc provider', () => {
 
       assert.deepEqual(await response.json(), {
         provider: 'company-sso',
-        account: {
-          provider: 'company-sso',
-          providerAccountId: 'user-1',
-        },
-        profile: {
-          sub: 'user-1',
-          email: 'user@example.com',
-          handle: 'user.one',
-        },
+        account: { provider: 'company-sso', providerAccountId: 'user-1' },
+        profile: { sub: 'user-1', email: 'user@example.com', handle: 'user.one' },
         tokens: {
           accessToken: 'oidc-access-token',
           tokenType: 'Bearer',
@@ -304,71 +260,95 @@ describe('oidc provider', () => {
     }
   })
 
-  it('fails when metadata does not include a userinfo endpoint', async () => {
-    let cookie = createCookie('__session', { secrets: ['secret1'] })
-    let storage = createMemorySessionStorage()
-    let provider = createOIDCAuthProvider({
-      issuer: 'https://issuer.example.com',
-      clientId: 'client-id',
-      clientSecret: 'client-secret',
-      redirectUri: 'https://app.example.com/auth/oidc/callback',
+  it('fails when metadata omits userinfo_endpoint or userinfo omits a valid sub claim', async () => {
+    let noUserinfoProvider = createProvider({
       metadata: {
-        issuer: 'https://issuer.example.com',
-        authorization_endpoint: 'https://issuer.example.com/oauth2/v1/authorize',
-        token_endpoint: 'https://issuer.example.com/oauth2/v1/token',
+        issuer: DEFAULT_METADATA.issuer,
+        authorization_endpoint: DEFAULT_METADATA.authorization_endpoint,
+        token_endpoint: DEFAULT_METADATA.token_endpoint,
       },
     })
-    let restoreFetch = mockFetch(async (input, init) => {
-      let url =
-        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    let missingSubProvider = createProvider({ metadata: DEFAULT_METADATA })
+    let restoreFetch = mockFetch(async (input) => {
+      let url = toUrlString(input)
 
       if (url === 'https://issuer.example.com/oauth2/v1/token') {
-        let body = new URLSearchParams(init?.body as string)
-        assert.equal(body.get('code'), 'good-code')
-        return Response.json({
-          access_token: 'oidc-access-token',
-          token_type: 'Bearer',
-        })
+        return Response.json({ access_token: 'oidc-access-token', token_type: 'Bearer' })
+      }
+
+      if (url === 'https://issuer.example.com/oauth2/v1/userinfo') {
+        return Response.json({ email: 'user@example.com' })
       }
 
       throw new Error(`Unexpected fetch: ${url}`)
     })
 
     try {
-      let router = createRouter({
-        middleware: [sessionMiddleware(cookie, storage)],
-      })
-
-      router.get('/login/oidc', (context) => startExternalAuth(provider, context))
-      router.get('/auth/oidc/callback', async (context) => {
-        try {
-          let { result } = await finishExternalAuth(provider, context)
-          return Response.json(result)
-        } catch (error) {
-          return Response.json(
-            {
-              error: error instanceof Error ? error.message : 'unknown',
-            },
-            { status: 400 },
-          )
-        }
-      })
-
-      let loginResponse = await router.fetch('https://app.example.com/login/oidc')
-      let state = new URL(loginResponse.headers.get('Location')!).searchParams.get('state')
-      let response = await router.fetch(
-        createRequest(
-          `https://app.example.com/auth/oidc/callback?code=good-code&state=${state}`,
-          loginResponse,
-        ),
+      let router = createSessionRouter()
+      router.get('/login/no-ui', (context) => startExternalAuth(noUserinfoProvider, context))
+      router.get('/cb/no-ui', async (context) =>
+        Response.json(await finishExternalAuth(noUserinfoProvider, context)),
+      )
+      router.get('/login/no-sub', (context) => startExternalAuth(missingSubProvider, context))
+      router.get('/cb/no-sub', async (context) =>
+        Response.json(await finishExternalAuth(missingSubProvider, context)),
       )
 
-      assert.equal(response.status, 400)
-      assert.deepEqual(await response.json(), {
-        error: 'OIDC provider "oidc" did not publish a userinfo_endpoint.',
-      })
+      let login1 = await router.fetch('https://app.example.com/login/no-ui')
+      let state1 = new URL(login1.headers.get('Location')!).searchParams.get('state')
+      await assert.rejects(
+        () =>
+          router.fetch(
+            createRequest(
+              `https://app.example.com/cb/no-ui?code=good-code&state=${state1}`,
+              login1,
+            ),
+          ),
+        new Error('OIDC provider "oidc" did not publish a userinfo_endpoint.'),
+      )
+
+      let login2 = await router.fetch('https://app.example.com/login/no-sub')
+      let state2 = new URL(login2.headers.get('Location')!).searchParams.get('state')
+      await assert.rejects(
+        () =>
+          router.fetch(
+            createRequest(
+              `https://app.example.com/cb/no-sub?code=good-code&state=${state2}`,
+              login2,
+            ),
+          ),
+        new Error('OIDC provider "oidc" did not return a valid "sub" claim.'),
+      )
     } finally {
       restoreFetch()
     }
   })
 })
+
+function createProvider<
+  profile extends OIDCAuthProfile = OIDCAuthProfile,
+  name extends string = 'oidc',
+>(overrides: Partial<OIDCAuthProviderOptions<profile, name>> = {}) {
+  return createOIDCAuthProvider<profile, name>({
+    issuer: 'https://issuer.example.com',
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    redirectUri: 'https://app.example.com/auth/oidc/callback',
+    ...overrides,
+  })
+}
+
+function createSessionRouter() {
+  return createRouter({
+    middleware: [
+      sessionMiddleware(
+        createCookie('__session', { secrets: ['secret1'] }),
+        createMemorySessionStorage(),
+      ),
+    ],
+  })
+}
+
+function toUrlString(input: RequestInfo | URL): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+}

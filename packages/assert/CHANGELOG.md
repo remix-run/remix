@@ -1,3 +1,11 @@
+## v1.0.1
+
+### Patch Changes
+
+- Fixed `expect().toThrow(Error)` and `expect().rejects.toThrow(Error)` so throwing or rejecting with a non-`Error` value fails with an `AssertionError` instead of treating `Error` as a validator function and falsely passing. ([#12564](https://github.com/remix-run/remix/pull/12564))
+
+  Fixed `expect().toHaveProperty()` so checking properties on primitive values or traversing through primitive segments fails with an `AssertionError` instead of throwing a `TypeError`.
+
 ## v1.0.0
 
 ### Major Changes

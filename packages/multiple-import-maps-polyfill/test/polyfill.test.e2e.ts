@@ -1,6 +1,7 @@
 import * as assert from '@remix-run/assert'
 import { createTestServer } from '@remix-run/node-fetch-server/test'
 import { describe, it } from '@remix-run/test'
+import type { Page } from 'playwright'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,13 +12,13 @@ const lexerPath = fileURLToPath(import.meta.resolve('es-module-lexer/minimal/js'
 declare global {
   interface Window {
     continuePreloadTest(): void
+    declarativeModuleExecuted?: boolean
     moduleExecutions: Record<string, number>
   }
 }
 
 describe('multiple import map polyfill', () => {
   it('resolves relative paths and scoped imports using the supplied parent URL', async (t) => {
-    let requests = new Set<string>()
     let sources: Record<string, string> = {
       '/app/relative.js': 'export let value = "document"',
       '/feature/relative.js': 'export let value = "parent"',
@@ -25,12 +26,9 @@ describe('multiple import map polyfill', () => {
       '/feature/shared.js': 'export let value = "feature"',
       '/feature/late.js': 'export let value = "late"',
     }
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.add(url.pathname)
-        if (url.pathname === '/')
-          return html(`<!doctype html><html><head>
+    let { server, requests } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') {
+        return html(`<!doctype html><html><head>
         <base href="/app/">
         <script type="importmap">${JSON.stringify({
           imports: { 'es-module-lexer/minimal/js': '/vendor/es-module-lexer.js' },
@@ -60,12 +58,10 @@ describe('multiple import map polyfill', () => {
         }
         document.body.dataset.ready = 'true'
         </script></body></html>`)
-        if (url.pathname.startsWith('/dist/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js')
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        return javascript(sources[url.pathname] ?? 'throw new Error("Unexpected module")')
-      }),
-    )
+      }
+      return javascript(sources[pathname] ?? 'throw new Error("Unexpected module")')
+    })
+    let page = await t.serve(server)
     await page.goto('/')
     await page.locator('body[data-ready="true"]').waitFor()
     assert.equal(await page.locator('body').textContent(), 'document,parent,app,feature,late')
@@ -76,27 +72,11 @@ describe('multiple import map polyfill', () => {
   })
 
   it('preloads only the requested modules and reuses their fetches', async (t) => {
-    let requests = new Map<string, number>()
-    let sourceFetches = new Map<string, number>()
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
-        if (request.headers.get('Sec-Fetch-Dest') === 'empty') {
-          sourceFetches.set(url.pathname, (sourceFetches.get(url.pathname) ?? 0) + 1)
-        }
-
-        if (url.pathname === '/') return html(preloadDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return javascript(modules[url.pathname] ?? 'throw new Error("Module not found")', {
-          status: url.pathname in modules ? 200 : 404,
-        })
-      }),
-    )
+    let { server, requests, sourceFetches } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(preloadDocument)
+      return moduleResponse(pathname)
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#preloaded').waitFor({ state: 'attached' })
@@ -124,21 +104,11 @@ describe('multiple import map polyfill', () => {
   })
 
   it('ignores preload failures and reports them when importing', async (t) => {
-    let requests = new Map<string, number>()
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
-
-        if (url.pathname === '/') return html(preloadFailureDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    let { server, requests } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(preloadFailureDocument)
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#preload-failure-result').waitFor({ state: 'attached' })
@@ -151,27 +121,11 @@ describe('multiple import map polyfill', () => {
   })
 
   it('loads JavaScript graphs and preloads modules through import maps appended at runtime', async (t) => {
-    let requests = new Map<string, number>()
-    let sourceFetches = new Map<string, number>()
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
-        if (request.headers.get('Sec-Fetch-Dest') === 'empty') {
-          sourceFetches.set(url.pathname, (sourceFetches.get(url.pathname) ?? 0) + 1)
-        }
-
-        if (url.pathname === '/') return html(testDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return javascript(modules[url.pathname] ?? 'throw new Error("Module not found")', {
-          status: url.pathname in modules ? 200 : 404,
-        })
-      }),
-    )
+    let { server, requests, sourceFetches } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(testDocument)
+      return moduleResponse(pathname)
+    })
+    let page = await t.serve(server)
     await page.goto('/')
     await page.locator('#result').waitFor({ state: 'attached' })
     assert.equal(
@@ -198,23 +152,11 @@ describe('multiple import map polyfill', () => {
   })
 
   it('uses native loading when supported and the polyfill for late maps otherwise', async (t) => {
-    let requests = new Map<string, number>()
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
-
-        if (url.pathname === '/') return html(helperDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return javascript(modules[url.pathname] ?? 'throw new Error("Module not found")', {
-          status: url.pathname in modules ? 200 : 404,
-        })
-      }),
-    )
+    let { server, requests } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(helperDocument)
+      return moduleResponse(pathname)
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#helper-result').waitFor({ state: 'attached' })
@@ -232,22 +174,19 @@ describe('multiple import map polyfill', () => {
     assert.equal(requests.get('/vendor/es-module-lexer.js') ?? 0, supportsMultiple ? 0 : 1)
   })
 
-  it('starts loading the polyfill when support detection returns false', async (t) => {
-    let requests = new Map<string, number>()
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        requests.set(url.pathname, (requests.get(url.pathname) ?? 0) + 1)
+  it('runs feature detection once and starts loading the polyfill when unsupported', async (t) => {
+    let { server, requests } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(detectionDocument)
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
-        if (url.pathname === '/') return html(detectionDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    // Retriggering the detection iframe's early onload after setting srcdoc ran the feature test
+    // in the initial about:blank document, and the srcdoc navigation canceled its module import.
+    let failedRequests: string[] = []
+    page.on('requestfailed', (request) => {
+      failedRequests.push(`${request.url()}: ${request.failure()?.errorText}`)
+    })
 
     let browserName = page.context().browser()?.browserType().name()
     let supportsMultiple = browserName !== 'firefox'
@@ -261,68 +200,30 @@ describe('multiple import map polyfill', () => {
 
     assert.equal(await page.locator('#support').textContent(), String(supportsMultiple))
     assert.equal(requests.get('/dist/lib/core.js') ?? 0, supportsMultiple ? 0 : 1)
-  })
-
-  it('runs feature detection once', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(detectionDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
-
-    // Retriggering the detection iframe's early onload after setting srcdoc ran the feature test
-    // in the initial about:blank document, and the srcdoc navigation canceled its module import.
-    let failedRequests: string[] = []
-    page.on('requestfailed', (request) => {
-      failedRequests.push(`${request.url()}: ${request.failure()?.errorText}`)
-    })
-    await page.goto('/')
-    await page.locator('#support').waitFor({ state: 'attached' })
-
     assert.deepEqual(failedRequests, [])
   })
 
   it('detects support when Trusted Types enforcement allows its policy', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') {
-          return html(trustedTypesDocument, {
-            headers: {
-              'Content-Security-Policy':
-                "script-src 'self' 'nonce-n0nce' blob:; connect-src 'self' blob:; require-trusted-types-for 'script'; trusted-types remix/multiple-import-maps-polyfill",
-            },
-          })
-        }
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/csp-module.js') {
-          return javascript("export { value } from '/csp-dependency.js'")
-        }
-        if (url.pathname === '/csp-dependency.js') {
-          return javascript("export let value = 'csp'")
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
-
-    await page.addInitScript(() => {
-      let violations: string[] = []
-      Reflect.set(window, 'cspViolations', violations)
-      document.addEventListener('securitypolicyviolation', (event) => {
-        violations.push(`${event.effectiveDirective}: ${event.blockedURI}`)
-      })
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') {
+        return html(trustedTypesDocument, {
+          headers: {
+            'Content-Security-Policy':
+              "script-src 'self' 'nonce-n0nce' blob:; connect-src 'self' blob:; require-trusted-types-for 'script'; trusted-types remix/multiple-import-maps-polyfill",
+          },
+        })
+      }
+      if (pathname === '/csp-module.js') {
+        return javascript("export { value } from '/csp-dependency.js'")
+      }
+      if (pathname === '/csp-dependency.js') {
+        return javascript("export let value = 'csp'")
+      }
+      return new Response('Not Found', { status: 404 })
     })
+    let page = await t.serve(server)
+
+    await recordCspViolations(page)
     await page.goto('/')
     await page.locator('#support, #error').waitFor({ state: 'attached' })
 
@@ -335,60 +236,40 @@ describe('multiple import map polyfill', () => {
   })
 
   it('loads module graphs under a Content Security Policy without eval or Wasm', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') {
-          return html(strictCspDocument, {
-            headers: { 'Content-Security-Policy': "script-src 'self' 'nonce-n0nce' blob:" },
-          })
-        }
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/csp-entry.js') {
-          return javascript(
-            "import { value } from './csp-static.js'; export { value }; export let load = () => import('./csp-dynamic.js')",
-          )
-        }
-        if (url.pathname === '/csp-static.js') return javascript("export let value = 'static'")
-        if (url.pathname === '/csp-dynamic.js') return javascript("export let value = 'dynamic'")
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
-
-    await page.addInitScript(() => {
-      let violations: string[] = []
-      Reflect.set(window, 'cspViolations', violations)
-      document.addEventListener('securitypolicyviolation', (event) => {
-        violations.push(`${event.effectiveDirective}: ${event.blockedURI}`)
-      })
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') {
+        return html(strictCspDocument, {
+          headers: { 'Content-Security-Policy': "script-src 'self' 'nonce-n0nce' blob:" },
+        })
+      }
+      if (pathname === '/csp-entry.js') {
+        return javascript(
+          "import { value } from './csp-static.js'; export { value }; export let load = () => import('./csp-dynamic.js')",
+        )
+      }
+      if (pathname === '/csp-static.js') return javascript("export let value = 'static'")
+      if (pathname === '/csp-dynamic.js') return javascript("export let value = 'dynamic'")
+      return new Response('Not Found', { status: 404 })
     })
+    let page = await t.serve(server)
+
+    await recordCspViolations(page)
     await page.goto('/')
     await page.locator('#result, #error').waitFor({ state: 'attached' })
 
-    assert.equal(await page.locator('#result, #error').textContent(), 'static:dynamic:0')
+    assert.equal(await page.locator('#result, #error').textContent(), 'static:dynamic')
     assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'cspViolations')), [])
   })
 
   it('rejects non-JavaScript module responses', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(nonJavaScriptDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/data.json') {
-          return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(nonJavaScriptDocument)
+      if (pathname === '/data.json') {
+        return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#error').waitFor({ state: 'attached' })
@@ -399,35 +280,28 @@ describe('multiple import map polyfill', () => {
   })
 
   it('resolves native module types through import maps appended at runtime', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(nativeModuleTypesDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/native-module-types.js') {
-          return javascript(`
-            import staticData from 'static-data' with { type: 'json' }
-            export let staticValue = staticData.value
-            export let dynamicValue = (await import('dynamic-data', { with: { type: 'json' } })).default.value
-          `)
-        }
-        if (url.pathname === '/static-data.json') {
-          return new Response('{"value":"static"}', {
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        if (url.pathname === '/dynamic-data.json') {
-          return new Response('{"value":"dynamic"}', {
-            headers: { 'Content-Type': 'application/json' },
-          })
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(nativeModuleTypesDocument)
+      if (pathname === '/native-module-types.js') {
+        return javascript(`
+          import staticData from 'static-data' with { type: 'json' }
+          export let staticValue = staticData.value
+          export let dynamicValue = (await import('dynamic-data', { with: { type: 'json' } })).default.value
+        `)
+      }
+      if (pathname === '/static-data.json') {
+        return new Response('{"value":"static"}', {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (pathname === '/dynamic-data.json') {
+        return new Response('{"value":"dynamic"}', {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#result, #error').waitFor({ state: 'attached' })
@@ -435,26 +309,19 @@ describe('multiple import map polyfill', () => {
   })
 
   it('rewrites static Wasm source imports through import maps appended at runtime', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(wasmSourceDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/wasm-source.js') {
-          return javascript("import source adder from 'static-wasm'; export { adder }")
-        }
-        if (url.pathname === '/static.hash.wasm') {
-          return new Response(wasmBytes, {
-            headers: { 'Content-Type': 'application/wasm' },
-          })
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(wasmSourceDocument)
+      if (pathname === '/wasm-source.js') {
+        return javascript("import source adder from 'static-wasm'; export { adder }")
+      }
+      if (pathname === '/static.hash.wasm') {
+        return new Response(wasmBytes, {
+          headers: { 'Content-Type': 'application/wasm' },
+        })
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#result').waitFor({ state: 'attached' })
@@ -462,24 +329,17 @@ describe('multiple import map polyfill', () => {
   })
 
   it('applies integrity metadata from late import maps', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(integrityDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        if (url.pathname === '/integrity.js') {
-          return javascript("export const value = 'integrity'")
-        }
-        if (url.pathname === '/invalid-integrity.js') {
-          return javascript("export const value = 'invalid-integrity'")
-        }
-        return new Response('Not Found', { status: 404 })
-      }),
-    )
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(integrityDocument)
+      if (pathname === '/integrity.js') {
+        return javascript("export const value = 'integrity'")
+      }
+      if (pathname === '/invalid-integrity.js') {
+        return javascript("export const value = 'invalid-integrity'")
+      }
+      return new Response('Not Found', { status: 404 })
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#integrity').waitFor({ state: 'attached' })
@@ -487,21 +347,15 @@ describe('multiple import map polyfill', () => {
   })
 
   it('does not process declarative module scripts appended after initialization', async (t) => {
-    let page = await t.serve(
-      await createTestServer(async (request) => {
-        let url = new URL(request.url)
-        if (url.pathname === '/') return html(declarativeDocument)
-        if (url.pathname === '/dist/index.js') return file('dist/index.js')
-        if (url.pathname.startsWith('/dist/lib/')) return file(url.pathname.slice(1))
-        if (url.pathname === '/vendor/es-module-lexer.js') {
-          return javascript(await fs.readFile(lexerPath, 'utf8'))
-        }
-        return javascript('globalThis.declarativeModuleExecuted = true')
-      }),
-    )
+    let { server } = await createPolyfillServer((pathname) => {
+      if (pathname === '/') return html(declarativeDocument)
+      return moduleResponse(pathname)
+    })
+    let page = await t.serve(server)
 
     await page.goto('/')
     await page.locator('#ready').waitFor({ state: 'attached' })
+    assert.equal(await page.evaluate(() => window.declarativeModuleExecuted), true)
     assert.equal(await page.locator('#global').textContent(), 'undefined')
     assert.equal(await page.locator('script[noshim]').count(), 0)
   })
@@ -686,7 +540,12 @@ const declarativeDocument = `
     let script = document.createElement('script')
     script.type = 'module'
     script.src = '/declarative.js'
+    let loaded = new Promise((resolve, reject) => {
+      script.addEventListener('load', resolve, { once: true })
+      script.addEventListener('error', reject, { once: true })
+    })
     document.head.append(script)
+    await loaded
     document.body.insertAdjacentHTML(
       'beforeend',
       '<div id="ready"></div><div id="global">' + typeof globalThis.importShim + '</div>',
@@ -788,14 +647,12 @@ const strictCspDocument = `
   <script type="module" nonce="n0nce">
     import { importShim } from '/dist/index.js'
 
-    let violations = 0
-    document.addEventListener('securitypolicyviolation', () => violations++)
     try {
       let module = await importShim('/csp-entry.js')
       let dynamic = await module.load()
       let result = document.createElement('div')
       result.id = 'result'
-      result.textContent = module.value + ':' + dynamic.value + ':' + violations
+      result.textContent = module.value + ':' + dynamic.value
       document.body.append(result)
     } catch (error) {
       let result = document.createElement('div')
@@ -1021,6 +878,41 @@ const wasmBytes = new Uint8Array([
   0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b, 0x00, 0x0a, 0x04, 0x6e,
   0x61, 0x6d, 0x65, 0x02, 0x03, 0x01, 0x00, 0x00,
 ])
+
+async function createPolyfillServer(route: (pathname: string) => Response | Promise<Response>) {
+  let requests = new Map<string, number>()
+  let sourceFetches = new Map<string, number>()
+  let server = await createTestServer(async (request) => {
+    let { pathname } = new URL(request.url)
+    requests.set(pathname, (requests.get(pathname) ?? 0) + 1)
+    if (request.headers.get('Sec-Fetch-Dest') === 'empty') {
+      sourceFetches.set(pathname, (sourceFetches.get(pathname) ?? 0) + 1)
+    }
+
+    if (pathname.startsWith('/dist/')) return file(pathname.slice(1))
+    if (pathname === '/vendor/es-module-lexer.js') {
+      return javascript(await fs.readFile(lexerPath, 'utf8'))
+    }
+    return route(pathname)
+  })
+  return { server, requests, sourceFetches }
+}
+
+function moduleResponse(pathname: string): Response {
+  return javascript(modules[pathname] ?? 'throw new Error("Module not found")', {
+    status: pathname in modules ? 200 : 404,
+  })
+}
+
+async function recordCspViolations(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    let violations: string[] = []
+    Reflect.set(window, 'cspViolations', violations)
+    document.addEventListener('securitypolicyviolation', (event) => {
+      violations.push(`${event.effectiveDirective}: ${event.blockedURI}`)
+    })
+  })
+}
 
 async function file(relativePath: string): Promise<Response> {
   return javascript(await fs.readFile(path.join(packageDirectory, relativePath), 'utf8'))

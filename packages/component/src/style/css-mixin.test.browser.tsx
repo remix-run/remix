@@ -1,5 +1,6 @@
 import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
+import type { Handle } from '../runtime/component.ts'
 import { createRoot } from '../runtime/vdom.ts'
 import { invariant } from '../runtime/vnode.ts'
 import { createMixin } from '../runtime/mixins/mixin.ts'
@@ -71,10 +72,14 @@ describe('css mixin', () => {
     expect(classNames.some((name) => name.startsWith('rmxc-'))).toBe(true)
   })
 
-  it('supports keyframes and nested media rules', () => {
+  it('supports keyframes and nested media rules', (t) => {
     let container = document.createElement('div')
     document.body.appendChild(container)
     let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
 
     root.render(
       <div
@@ -362,6 +367,72 @@ describe('css mixin', () => {
     container.remove()
   })
 
+  it('updates className independently of css mixin output', () => {
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(
+      <div mix={[css({ color: 'rgb(255, 0, 0)' })]} className="first">
+        Hello
+      </div>,
+    )
+    let div = container.querySelector('div')
+    invariant(div instanceof HTMLDivElement)
+    expect(div.className).toContain('first')
+    let generated = div.className.split(/\s+/).find((token) => token.startsWith('rmxc-'))
+    invariant(generated)
+
+    root.render(
+      <div mix={[css({ color: 'rgb(255, 0, 0)' })]} className="second">
+        Hello
+      </div>,
+    )
+    expect(div.className).toContain('second')
+    expect(div.className).toContain(generated)
+    root.dispose()
+  })
+
+  it('removes nested selector rules when they become undefined', (t) => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    t.after(() => {
+      root.dispose()
+      container.remove()
+    })
+
+    root.render(
+      <div
+        mix={[
+          css({
+            '& span': { color: 'rgb(0, 0, 255)' },
+            '& span.special': { color: 'rgb(255, 0, 0)' },
+          }),
+        ]}
+      >
+        <span className="special">Test</span>
+      </div>,
+    )
+
+    let child = container.querySelector('span')
+    invariant(child)
+    expect(getComputedStyle(child).color).toBe('rgb(255, 0, 0)')
+
+    root.render(
+      <div
+        mix={[
+          css({
+            '& span': { color: 'rgb(0, 0, 255)' },
+            '& span.special': undefined,
+          }),
+        ]}
+      >
+        <span className="special">Test</span>
+      </div>,
+    )
+
+    expect(getComputedStyle(child).color).toBe('rgb(0, 0, 255)')
+  })
+
   it('updates styles when a style object is mutated in place', () => {
     let container = document.createElement('div')
     document.body.appendChild(container)
@@ -408,6 +479,155 @@ describe('css mixin', () => {
     )
     root.flush()
     expect(getComputedStyle(span).color).toBe('rgb(20, 10, 200)')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('differentiates lone-surrogate values when hashing flat styles', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let surrogateValue = '"\uD800"'
+    let escapedValue = '"\\ud800"'
+
+    root.render(
+      <div>
+        <span id="surrogate" mix={css({ content: surrogateValue })} />
+        <span id="escaped" mix={css({ content: escapedValue })} />
+      </div>,
+    )
+    root.flush()
+
+    let surrogate = container.querySelector('#surrogate')
+    let escaped = container.querySelector('#escaped')
+    invariant(surrogate && escaped)
+    expect(surrogate.className).toMatch(/rmxc-/)
+    expect(escaped.className).toMatch(/rmxc-/)
+    expect(surrogate.className).not.toBe(escaped.className)
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('updates styles when an unfrozen style object is mutated in place and cloned on re-render', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let nested = { color: 'rgb(10, 20, 30)' }
+    let style = { color: 'rgb(200, 10, 20)', '& span': nested }
+
+    root.render(
+      <div mix={css(style)}>
+        <span>hi</span>
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    let span = container.querySelector('span')
+    invariant(div && span)
+    expect(getComputedStyle(div).color).toBe('rgb(200, 10, 20)')
+    expect(getComputedStyle(span).color).toBe('rgb(10, 20, 30)')
+
+    // Mutate in place, then pass a fresh clone with the mutated values.
+    style.color = 'rgb(20, 10, 200)'
+    nested.color = 'rgb(30, 140, 50)'
+    root.render(
+      <div mix={css({ ...style, '& span': { ...nested } })}>
+        <span>hi</span>
+      </div>,
+    )
+    root.flush()
+
+    expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
+    expect(getComputedStyle(span).color).toBe('rgb(30, 140, 50)')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('restores direct css class tracking when a child throws before host props patch', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let errors: unknown[] = []
+    root.addEventListener('error', (event) => errors.push(event.error))
+
+    function Child(handle: Handle<{ fail: boolean }>) {
+      return () => {
+        if (handle.props.fail) throw new Error('child failed')
+        return <span>ok</span>
+      }
+    }
+
+    root.render(
+      <div mix={css({ color: 'rgb(200, 10, 20)' })}>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(errors).toHaveLength(0)
+    expect(getComputedStyle(div).color).toBe('rgb(200, 10, 20)')
+
+    // Update the host style on the same render a child throws before patchHostProps runs.
+    root.render(
+      <div mix={css({ color: 'rgb(20, 10, 200)' })}>
+        <Child fail={true} />
+      </div>,
+    )
+    root.flush()
+    expect(errors).toHaveLength(1)
+
+    // Retrying with the new style must still patch the DOM class to the new selector.
+    root.render(
+      <div mix={css({ color: 'rgb(20, 10, 200)' })}>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+
+    expect(getComputedStyle(div).color).toBe('rgb(20, 10, 200)')
+
+    // Removing css() on a render where a child throws must still clear the DOM class on retry.
+    root.render(
+      <div>
+        <Child fail={true} />
+      </div>,
+    )
+    root.flush()
+    expect(errors).toHaveLength(2)
+
+    root.render(
+      <div>
+        <Child fail={false} />
+      </div>,
+    )
+    root.flush()
+    expect(div.className).toBe('')
+
+    root.dispose()
+    container.remove()
+  })
+
+  it('tolerates null or undefined style objects after a non-empty style', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+
+    root.render(<div mix={css({ color: 'rgb(200, 10, 20)' })} />)
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(div.className).toMatch(/rmxc-/)
+
+    root.render(<div mix={css(null as never)} />)
+    root.flush()
+    expect(div.className).toBe('')
 
     root.dispose()
     container.remove()

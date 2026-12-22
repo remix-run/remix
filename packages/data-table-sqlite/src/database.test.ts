@@ -17,8 +17,13 @@ describe('createSqliteDatabase', () => {
     let db: SqliteDatabase = createSqliteDatabase({ filename: ':memory:' })
 
     assert.equal(db.dialect, 'sqlite')
-    assert.equal(db.capabilities.returning, true)
-    assert.equal(db.capabilities.transactionalDdl, true)
+    assert.deepEqual(db.capabilities, {
+      returning: true,
+      savepoints: true,
+      upsert: true,
+      transactionalDdl: true,
+      migrationLock: false,
+    })
     assert.equal(db instanceof Database, true)
     assert.equal(db instanceof SqliteDatabase, true)
 
@@ -30,6 +35,10 @@ describe('createSqliteDatabase', () => {
 describe('SQL interpolation', () => {
   it('rejects object parameters instead of binding them as named parameters', async () => {
     let db = createSqliteDatabase({ filename: ':memory:' })
+    let isObjectParamError = (error: unknown) =>
+      error instanceof DataTableDatabaseError &&
+      error.cause instanceof TypeError &&
+      error.cause.message === 'SQLite object parameters must be Date or typed array instances'
 
     try {
       await db.exec('create table users (email text)')
@@ -38,14 +47,13 @@ describe('SQL interpolation', () => {
 
       await assert.rejects(
         db.exec(sql`select * from users where email = ${input}`),
-        (error: unknown) =>
-          error instanceof DataTableDatabaseError && error.cause instanceof TypeError,
+        isObjectParamError,
       )
       await assert.rejects(
         db.exec(sql`delete from users where email = ${input}`),
-        DataTableDatabaseError,
+        isObjectParamError,
       )
-      await assert.rejects(db.exec('select ?', [['red', 'blue']]), DataTableDatabaseError)
+      await assert.rejects(db.exec('select ?', [['red', 'blue']]), isObjectParamError)
 
       let remaining = await db.exec('select count(*) as count from users')
       assert.deepEqual(remaining.rows, [{ count: 2 }])
@@ -54,19 +62,21 @@ describe('SQL interpolation', () => {
     }
   })
 
-  it('binds dates, booleans, and bytes in any parameter position', async () => {
+  it('binds dates, booleans, undefined, and bytes in any parameter position', async () => {
     let db = createSqliteDatabase({ filename: ':memory:' })
     let date = new Date('2026-06-01T12:00:00Z')
 
     try {
       let result = await db.exec(
-        sql`select ${date} as first, ${true} as flag, ${new Date('2026-06-01T12:00:00.250Z')} as second, hex(${new Uint8Array([0, 255])}) as bytes, hex(${new Int16Array([1])}) as shorts`,
+        sql`select ${date} as first, ${true} as enabled, ${false} as disabled, ${undefined} as missing, ${new Date('2026-06-01T12:00:00.250Z')} as second, hex(${new Uint8Array([0, 255])}) as bytes, hex(${new Int16Array([1])}) as shorts`,
       )
 
       assert.deepEqual(result.rows, [
         {
           first: '2026-06-01 12:00:00',
-          flag: 1,
+          enabled: 1,
+          disabled: 0,
+          missing: null,
           second: '2026-06-01 12:00:00.250',
           bytes: '00FF',
           shorts: '0100',
@@ -112,28 +122,6 @@ describe('SQL interpolation', () => {
     }
   })
 
-  it('writes timestamp and json columns through the query builder', async () => {
-    let db = createSqliteDatabase({ filename: ':memory:' })
-    let events = table({
-      name: 'events',
-      columns: { id: column.integer(), at: column.timestamp(), meta: column.json() },
-    })
-    let at = new Date('2026-06-01T12:00:00Z')
-
-    try {
-      await db.exec('create table events (id integer primary key, at text, meta text)')
-      await db.create(events, { id: 1, at, meta: { theme: 'dark' } })
-      await db.update(events, 1, { at })
-
-      let result = await db.exec('select * from events')
-      assert.deepEqual(result.rows, [
-        { id: 1, at: '2026-06-01 12:00:00', meta: '{"theme":"dark"}' },
-      ])
-    } finally {
-      await db.close()
-    }
-  })
-
   it('round-trips json, boolean, and timestamp columns through the query builder', async () => {
     let db = createSqliteDatabase({ filename: ':memory:' })
     let settings = table({
@@ -146,18 +134,20 @@ describe('SQL interpolation', () => {
       },
     })
     let at = new Date('2026-06-01T12:00:00Z')
+    let updatedAt = new Date('2026-06-02T08:30:00Z')
 
     try {
       await db.exec(
         'create table settings (id integer primary key, data text, enabled integer, at text)',
       )
       await db.create(settings, { id: 1, data: { theme: 'dark' }, enabled: true, at })
+      await db.update(settings, 1, { at: updatedAt })
       await db.create(settings, { id: 2, data: 'light', enabled: false, at: null })
       await db.exec("insert into settings values (3, 'not json', 1, '2026-06-01 12:00:00')")
 
       let rows = await db.query(settings).orderBy('id').all()
       assert.deepEqual(rows, [
-        { id: 1, data: { theme: 'dark' }, enabled: true, at },
+        { id: 1, data: { theme: 'dark' }, enabled: true, at: updatedAt },
         { id: 2, data: 'light', enabled: false, at: null },
         { id: 3, data: 'not json', enabled: true, at },
       ])
@@ -168,8 +158,10 @@ describe('SQL interpolation', () => {
         [2],
       )
 
-      let raw = await db.exec('select data, enabled from settings where id = 1')
-      assert.deepEqual(raw.rows, [{ data: '{"theme":"dark"}', enabled: 1 }])
+      let raw = await db.exec('select data, enabled, at from settings where id = 1')
+      assert.deepEqual(raw.rows, [
+        { data: '{"theme":"dark"}', enabled: 1, at: '2026-06-02 08:30:00' },
+      ])
     } finally {
       await db.close()
     }

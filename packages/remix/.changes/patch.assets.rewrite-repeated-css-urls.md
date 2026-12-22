@@ -1,1 +1,0 @@
-Fix stylesheets served by `remix/assets` that reference the same `url()` or `@import` more than once only rewriting the first occurrence, with repeated occurrences being left with internal placeholders rather than resolved URLs.

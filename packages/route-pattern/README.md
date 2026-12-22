@@ -12,7 +12,7 @@ Existing JavaScript routers tend to force a tradeoff between expressiveness, col
 - **Simple & deterministic ranking** - Predictable left-to-right priority for static, variable, and wildcard patterns
 - **Fast** - Indexed, bounded-state matching without variant expansion or regex backtracking
 - **Modular** - Import only the features you need to for smaller bundles
-- **Runtime agnostic** - Works across Node.js, Bun, Deno, Cloudflare Workers, and browsers
+- **Runtime agnostic** - Works across Node.js, Bun, Cloudflare Workers, and browsers
 
 ## Installation
 
@@ -339,6 +339,8 @@ Hostname params reject URL structural characters, including backslashes. Hostnam
 Pathname variables that produce a standalone `.` or `..` segment throw with `error.details.type === 'invalid-pathname-variable'`. A dot can still appear within a larger segment, such as a filename with an extension.
 
 Pathname wildcards preserve internal slashes and dotted filenames, but reject standalone `.` and `..` segments with `error.details.type === 'invalid-pathname-wildcard'`. Generated pathnames have exactly one leading slash, including when the wildcard value starts with slashes. This normalization also applies to absolute URLs and happens before generating a relative href with `baseURL`.
+
+Parameter encoding and these structural checks are best-effort hardening, not a substitute for validating untrusted inputs (especially wildcard values and redirect destinations).
 
 **Note:** optional groups without params are included in the generated href:
 

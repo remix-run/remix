@@ -5,12 +5,16 @@ import { createRedisSessionStorage, type RedisSessionStorageClient } from './red
 
 function createMapRedisClient() {
   let values = new Map<string, string>()
+  let getCalls: string[] = []
+  let setCalls: Array<[string, string]> = []
 
   let client: RedisSessionStorageClient = {
     async get(key) {
+      getCalls.push(key)
       return values.get(key) ?? null
     },
     async set(key, value) {
+      setCalls.push([key, value])
       values.set(key, value)
     },
     async del(key) {
@@ -18,217 +22,165 @@ function createMapRedisClient() {
     },
   }
 
-  return { client, values }
+  return { client, values, getCalls, setCalls }
 }
 
 describe('redis session storage', () => {
-  it('does not use unknown session IDs by default', async () => {
-    let { client } = createMapRedisClient()
-    let storage = createRedisSessionStorage(client)
-    let session = await storage.read('unknown')
+  it('handles unknown, null, and empty session IDs according to useUnknownIds', async () => {
+    let { client, values, getCalls } = createMapRedisClient()
+    values.set('session:', JSON.stringify([{ count: 99 }, {}]))
 
-    assert.notEqual(session.id, 'unknown')
-  })
+    let defaultStorage = createRedisSessionStorage(client)
+    let unknownDefault = await defaultStorage.read('unknown')
+    assert.notEqual(unknownDefault.id, 'unknown')
+    assert.ok(unknownDefault.id.length > 0)
 
-  it('uses unknown session IDs if enabled', async () => {
-    let { client } = createMapRedisClient()
-    let storage = createRedisSessionStorage(client, { useUnknownIds: true })
-    let session = await storage.read('unknown')
+    let reuseStorage = createRedisSessionStorage(client, { useUnknownIds: true })
+    let unknownReused = await reuseStorage.read('unknown')
+    assert.equal(unknownReused.id, 'unknown')
 
-    assert.equal(session.id, 'unknown')
+    getCalls.length = 0
+    let fromNull = await reuseStorage.read(null)
+    let fromEmpty = await reuseStorage.read('')
+    assert.deepEqual(getCalls, [])
+    assert.ok(fromNull.id.length > 0)
+    assert.ok(fromEmpty.id.length > 0)
+    assert.equal(fromEmpty.get('count'), undefined)
   })
 
   it('persists session data across requests', async () => {
     let { client } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let cookie1 = await storage.save(session1)
+    assert.equal(cookie1, session1.id)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    assert.equal(session2.id, session1.id)
+    assert.equal(session2.get('count'), 1)
+    session2.set('count', 2)
+    let cookie2 = await storage.save(session2)
+    assert.equal(cookie2, session1.id)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 3)
+    let session3 = await storage.read(cookie2)
+    assert.equal(session3.get('count'), 2)
   })
 
-  it('clears session data when the session is destroyed', async () => {
-    let { client } = createMapRedisClient()
+  it('clears session data and removes the redis key when destroyed', async () => {
+    let { client, values } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let cookie1 = await storage.save(session1)
+    assert.ok(values.has('session:' + session1.id))
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    session2.destroy()
+    let destroyedCookie = await storage.save(session2)
 
-    async function requestDestroy(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.destroy()
+    assert.equal(session2.destroyed, true)
+    assert.equal(destroyedCookie, '')
+    assert.equal(values.has('session:' + session1.id), false)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let fromOldCookie = await storage.read(cookie1)
+    assert.notEqual(fromOldCookie.id, session1.id)
+    assert.equal(fromOldCookie.get('count'), undefined)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestIndex(response1.cookie)
-    assert.equal(response2.session.get('count'), 2)
-
-    let response3 = await requestDestroy(response2.cookie)
-    assert.ok(response3.session.destroyed)
-
-    let response4 = await requestIndex(response3.cookie)
-    assert.equal(response4.session.get('count'), 1)
-    assert.notEqual(response4.session.id, response3.session.id)
+    let fromClearedCookie = await storage.read(destroyedCookie)
+    assert.notEqual(fromClearedCookie.id, session1.id)
+    assert.equal(fromClearedCookie.get('count'), undefined)
   })
 
-  it('does not set a cookie when session data is not changed', async () => {
-    let { client } = createMapRedisClient()
+  it('returns null without writing when session data is unchanged', async () => {
+    let { client, setCalls } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
+    let fresh = await storage.read(null)
+    assert.equal(fresh.dirty, false)
+    assert.equal(await storage.save(fresh), null)
+    assert.equal(setCalls.length, 0)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    fresh.set('count', 1)
+    let cookie = await storage.save(fresh)
+    assert.equal(setCalls.length, 1)
 
-    let response = await requestIndex()
-    assert.equal(response.session.dirty, false)
-    assert.equal(response.cookie, null)
+    let unchanged = await storage.read(cookie)
+    assert.equal(unchanged.dirty, false)
+    assert.equal(await storage.save(unchanged), null)
+    assert.equal(setCalls.length, 1)
   })
 
   it('makes flash data available only on the next request', async () => {
     let { client } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
+    let session1 = await storage.read(null)
+    assert.equal(session1.get('message'), undefined)
+    session1.flash('message', 'success!')
+    assert.equal(session1.get('message'), undefined)
+    let cookie1 = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(cookie1)
+    assert.equal(session2.get('message'), 'success!')
+    let cookie2 = await storage.save(session2)
 
-    async function requestFlash(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.flash('message', 'success!')
-
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
-
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('message'), undefined)
-
-    let response2 = await requestFlash(response1.cookie)
-    assert.equal(response2.session.get('message'), undefined)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('message'), 'success!')
-
-    let response4 = await requestIndex(response3.cookie)
-    assert.equal(response4.session.get('message'), undefined)
+    let session3 = await storage.read(cookie2)
+    assert.equal(session3.get('message'), undefined)
   })
 
   it('leaves old session data in storage by default when the id is regenerated', async () => {
-    let { client } = createMapRedisClient()
+    let { client, values } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let oldCookie = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(oldCookie)
+    session2.regenerateId()
+    let newCookie = await storage.save(session2)
 
-    async function requestLogin(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.regenerateId()
+    assert.notEqual(session2.id, session1.id)
+    assert.equal(newCookie, session2.id)
+    assert.equal(values.has('session:' + session1.id), true)
+    assert.equal(values.has('session:' + session2.id), true)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let fromNew = await storage.read(newCookie)
+    assert.equal(fromNew.get('count'), 1)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestLogin(response1.cookie)
-    assert.notEqual(response2.session.id, response1.session.id)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 2)
-
-    let response4 = await requestIndex(response1.cookie)
-    assert.equal(response4.session.get('count'), 2, 'old session data should still be in storage')
+    let fromOld = await storage.read(oldCookie)
+    assert.equal(fromOld.get('count'), 1)
   })
 
-  it('deletes old session data when the id is regenerated and the deleteOldSession option is true', async () => {
-    let { client } = createMapRedisClient()
+  it('deletes old session data when the id is regenerated with deleteOldSession', async () => {
+    let { client, values } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
-    async function requestIndex(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.set('count', Number(session.get('count') ?? 0) + 1)
+    let session1 = await storage.read(null)
+    session1.set('count', 1)
+    let oldCookie = await storage.save(session1)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let session2 = await storage.read(oldCookie)
+    session2.regenerateId(true)
+    let newCookie = await storage.save(session2)
 
-    async function requestLoginAndDeleteOldSession(cookie: string | null = null) {
-      let session = await storage.read(cookie)
-      session.regenerateId(true)
+    assert.notEqual(session2.id, session1.id)
+    assert.equal(newCookie, session2.id)
+    assert.equal(values.has('session:' + session1.id), false)
+    assert.equal(values.has('session:' + session2.id), true)
 
-      return {
-        cookie: await storage.save(session),
-        session,
-      }
-    }
+    let fromNew = await storage.read(newCookie)
+    assert.equal(fromNew.get('count'), 1)
 
-    let response1 = await requestIndex()
-    assert.equal(response1.session.get('count'), 1)
-
-    let response2 = await requestLoginAndDeleteOldSession(response1.cookie)
-    assert.notEqual(response2.session.id, response1.session.id)
-
-    let response3 = await requestIndex(response2.cookie)
-    assert.equal(response3.session.get('count'), 2)
-
-    let response4 = await requestIndex(response1.cookie)
-    assert.equal(response4.session.get('count'), 1, 'old session data should be deleted')
+    let fromOld = await storage.read(oldCookie)
+    assert.notEqual(fromOld.id, session1.id)
+    assert.equal(fromOld.get('count'), undefined)
   })
 
-  it('uses keyPrefix for redis keys', async () => {
+  it('applies keyPrefix to read, save, and delete operations', async () => {
     let { client, values } = createMapRedisClient()
     let storage = createRedisSessionStorage(client, { keyPrefix: 'my-app:' })
 
@@ -237,12 +189,20 @@ describe('redis session storage', () => {
     let cookie = await storage.save(session)
 
     assert.equal(cookie, session.id)
-    assert.ok(values.has('my-app:' + session.id))
+    assert.equal(values.has('my-app:' + session.id), true)
+
+    let loaded = await storage.read(cookie)
+    assert.equal(loaded.get('count'), 1)
+
+    loaded.destroy()
+    assert.equal(await storage.save(loaded), '')
+    assert.equal(values.has('my-app:' + session.id), false)
   })
 
-  it('uses setEx when ttl is configured and the client supports setEx', async () => {
+  it('uses setEx with normalized ttl when the client supports setEx', async () => {
     let setCallCount = 0
-    let setExArgs: [string, number, string] | undefined
+    let expireCallCount = 0
+    let setExCalls: Array<[string, number, string]> = []
 
     let client: RedisSessionStorageClient = {
       async get() {
@@ -253,34 +213,52 @@ describe('redis session storage', () => {
       },
       async del() {},
       async setEx(key, ttlSeconds, value) {
-        setExArgs = [key, ttlSeconds, value]
+        setExCalls.push([key, ttlSeconds, value])
+      },
+      async expire() {
+        expireCallCount += 1
       },
     }
 
-    let storage = createRedisSessionStorage(client, { ttl: 60.9, keyPrefix: 'session:' })
-    let session = await storage.read(null)
-    session.set('count', 1)
-    let cookie = await storage.save(session)
+    let fractionalStorage = createRedisSessionStorage(client, { ttl: 60.9 })
+    let session1 = await fractionalStorage.read(null)
+    session1.set('count', 1)
+    assert.equal(await fractionalStorage.save(session1), session1.id)
 
-    assert.equal(cookie, session.id)
+    let clampedStorage = createRedisSessionStorage(client, { ttl: 0 })
+    let session2 = await clampedStorage.read(null)
+    session2.set('count', 2)
+    assert.equal(await clampedStorage.save(session2), session2.id)
+
+    let negativeStorage = createRedisSessionStorage(client, { ttl: -5 })
+    let session3 = await negativeStorage.read(null)
+    session3.set('count', 3)
+    assert.equal(await negativeStorage.save(session3), session3.id)
+
     assert.equal(setCallCount, 0)
-    assert.deepEqual(setExArgs, ['session:' + session.id, 60, JSON.stringify(session.data)])
+    assert.equal(expireCallCount, 0)
+    assert.deepEqual(setExCalls, [
+      ['session:' + session1.id, 60, JSON.stringify(session1.data)],
+      ['session:' + session2.id, 1, JSON.stringify(session2.data)],
+      ['session:' + session3.id, 1, JSON.stringify(session3.data)],
+    ])
   })
 
-  it('uses expire when ttl is configured and setEx is unavailable', async () => {
-    let setCalls: Array<[string, string]> = []
-    let expireCalls: Array<[string, number]> = []
+  it('falls back to set and expire when setEx is unavailable', async () => {
+    let operations: Array<['set', string, string] | ['expire', string, number]> = []
+    let expireReceiver: unknown
 
     let client: RedisSessionStorageClient = {
       async get() {
         return null
       },
       async set(key, value) {
-        setCalls.push([key, value])
+        operations.push(['set', key, value])
       },
       async del() {},
       async expire(key, ttlSeconds) {
-        expireCalls.push([key, ttlSeconds])
+        expireReceiver = this
+        operations.push(['expire', key, ttlSeconds])
       },
     }
 
@@ -290,18 +268,15 @@ describe('redis session storage', () => {
     let cookie = await storage.save(session)
 
     assert.equal(cookie, session.id)
-    assert.deepEqual(setCalls, [['session:' + session.id, JSON.stringify(session.data)]])
-    assert.deepEqual(expireCalls, [['session:' + session.id, 180]])
+    assert.equal(expireReceiver, client)
+    assert.deepEqual(operations, [
+      ['set', 'session:' + session.id, JSON.stringify(session.data)],
+      ['expire', 'session:' + session.id, 180],
+    ])
   })
 
   it('throws when ttl is configured and the client does not support expiration', () => {
-    let client: RedisSessionStorageClient = {
-      async get() {
-        return null
-      },
-      async set() {},
-      async del() {},
-    }
+    let { client } = createMapRedisClient()
 
     assert.throws(
       () => createRedisSessionStorage(client, { ttl: 60 }),
@@ -309,7 +284,7 @@ describe('redis session storage', () => {
     )
   })
 
-  it('throws if session data in redis is invalid JSON', async () => {
+  it('rejects with SyntaxError when stored session data is invalid JSON', async () => {
     let { client, values } = createMapRedisClient()
     let storage = createRedisSessionStorage(client)
 
@@ -319,9 +294,7 @@ describe('redis session storage', () => {
       async () => {
         await storage.read('bad')
       },
-      {
-        name: 'SyntaxError',
-      },
+      { name: 'SyntaxError' },
     )
   })
 })

@@ -569,7 +569,7 @@ describe('createStyleManager', () => {
     mgr.dispose()
   })
 
-  it('recovers from unrecognized at-rules, trailing comments, and unquoted url() tokens', () => {
+  it('recovers from unrecognized at-rules, trailing comments, and url() tokens', () => {
     let mgr = createStyleManager()
     let el = document.createElement('div')
     document.body.appendChild(el)
@@ -580,7 +580,14 @@ describe('createStyleManager', () => {
       @unknown-at-rule foo { .rmx-recover { color: green; } }
       .rmx-recover {
         color: rgb(12, 34, 56);
-        background-image: url(https://example.com/a/*b}c.png);
+        background-image: url(https://example.com/a/*b}c.png), url( "image(1).png" );
+      }
+      @media all {
+        .rmx-recover {
+          font-family: "Inter";
+          border-top-width: 7px;
+          border-top-style: solid;
+        }
       }
       /* trailing comment */
     `,
@@ -588,8 +595,153 @@ describe('createStyleManager', () => {
     el.className = 'rmx-recover'
     expect(mgr.has('rmx-recover')).toBe(true)
     expect(getComputedStyle(el).color).toBe('rgb(12, 34, 56)')
+    expect(getComputedStyle(el).borderTopWidth).toBe('7px')
 
     el.remove()
+    mgr.dispose()
+  })
+
+  it('batches removals so re-inserted rules survive and remaining rules keep accurate indices', () => {
+    let mgr = createStyleManager()
+    mgr.insert('rmx-a', '.rmx-a { color: red; }')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    mgr.insert('rmx-c', '.rmx-c { color: blue; }')
+
+    expect(mgr.beginBatch).toBeDefined()
+    expect(mgr.endBatch).toBeDefined()
+    mgr.beginBatch?.()
+    mgr.remove('rmx-a')
+    mgr.remove('rmx-b')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    expect(mgr.has('rmx-b')).toBe(true)
+    mgr.endBatch?.()
+
+    expect(mgr.has('rmx-a')).toBe(false)
+    expect(mgr.has('rmx-b')).toBe(true)
+    expect(mgr.has('rmx-c')).toBe(true)
+
+    mgr.remove('rmx-c')
+    expect(mgr.has('rmx-c')).toBe(false)
+    expect(mgr.has('rmx-b')).toBe(true)
+
+    // Duplicate remove() in a batch must not drive count negative before re-insertion.
+    mgr.beginBatch?.()
+    mgr.remove('rmx-b')
+    mgr.remove('rmx-b')
+    mgr.insert('rmx-b', '.rmx-b { color: green; }')
+    mgr.endBatch?.()
+    expect(mgr.has('rmx-b')).toBe(true)
+
+    mgr.dispose()
+  })
+
+  it('does not mistake @keyframes rmx for @layer rmx during server style adoption', () => {
+    let host = document.createElement('div')
+    let serverStyle = document.createElement('style')
+    serverStyle.setAttribute('data-rmx-style', 'rmxc-kf')
+    serverStyle.textContent = '@keyframes rmx { from { opacity: 0; } to { opacity: 1; } }'
+    host.append(serverStyle)
+    document.body.append(host)
+
+    let mgr = createStyleManager()
+    let adopted = mgr.adoptServerStyles([host])
+
+    expect(adopted.has('rmxc-kf')).toBe(true)
+    expect(serverStyle.isConnected).toBe(false)
+
+    let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
+    expect(sheet.cssRules.length).toBe(1)
+    expect(sheet.cssRules[0]).toBeInstanceOf(CSSKeyframesRule)
+
+    host.remove()
+    mgr.dispose()
+  })
+
+  it('preserves shorthand var() longhands when adopting server styles and inserting multi-rule blocks', () => {
+    let host = document.createElement('div')
+    host.style.setProperty('--pad', '52px')
+    host.style.setProperty('--pad-start', '36px')
+
+    // Browser CSSOM serializes pending-substitution longhands from a shorthand var() as empty
+    // strings once another longhand overrides part of the shorthand. Adopting or splitting rules
+    // via CSSRule.cssText drops the untouched sides (padding-right and padding-bottom here).
+    let serverStyle = document.createElement('style')
+    serverStyle.setAttribute('data-rmx-style', 'rmxc-var-shorthand-ssr')
+    serverStyle.textContent = `
+      @layer rmx {
+        .rmxc-var-shorthand-ssr {
+          padding: 24px;
+        }
+        @media all {
+          .rmxc-var-shorthand-ssr {
+            padding: var(--pad);
+            padding-top: 44px;
+            padding-left: var(--pad-start);
+          }
+        }
+      }
+    `
+
+    let ssrEl = document.createElement('div')
+    ssrEl.className = 'rmxc-var-shorthand-ssr'
+    let clientEl = document.createElement('div')
+    clientEl.className = 'rmxc-var-shorthand-client'
+    host.append(serverStyle, ssrEl, clientEl)
+    document.body.append(host)
+
+    let before = getComputedStyle(ssrEl)
+    expect([
+      before.paddingTop,
+      before.paddingRight,
+      before.paddingBottom,
+      before.paddingLeft,
+    ]).toEqual(['44px', '52px', '52px', '36px'])
+
+    let mgr = createStyleManager()
+    let adopted = mgr.adoptServerStyles([host])
+
+    expect(adopted.has('rmxc-var-shorthand-ssr')).toBe(true)
+    expect(serverStyle.isConnected).toBe(false)
+
+    let sheet = document.adoptedStyleSheets[document.adoptedStyleSheets.length - 1]
+    expect(sheet.cssRules.length).toBe(1)
+    expect(sheet.cssRules[0]).toBeInstanceOf(CSSLayerBlockRule)
+    expect((sheet.cssRules[0] as CSSLayerBlockRule).name).toBe('rmx')
+    expect((sheet.cssRules[0] as CSSLayerBlockRule).cssRules.length).toBe(2)
+
+    let after = getComputedStyle(ssrEl)
+    expect([after.paddingTop, after.paddingRight, after.paddingBottom, after.paddingLeft]).toEqual([
+      '44px',
+      '52px',
+      '52px',
+      '36px',
+    ])
+
+    mgr.insert(
+      'rmxc-var-shorthand-client',
+      `
+        .rmxc-var-shorthand-client {
+          padding: 24px;
+        }
+        @media all {
+          .rmxc-var-shorthand-client {
+            padding: var(--pad);
+            padding-top: 44px;
+            padding-left: var(--pad-start);
+          }
+        }
+      `,
+    )
+
+    let clientStyle = getComputedStyle(clientEl)
+    expect([
+      clientStyle.paddingTop,
+      clientStyle.paddingRight,
+      clientStyle.paddingBottom,
+      clientStyle.paddingLeft,
+    ]).toEqual(['44px', '52px', '52px', '36px'])
+
+    host.remove()
     mgr.dispose()
   })
 })

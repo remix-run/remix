@@ -2663,7 +2663,7 @@ describe('stream', () => {
                 '<head>',
                 '<script data-rmx-import-map type="importmap">{"imports":{"island":"/assets/island.js"}}</script>',
                 '<link data-rmx-module-preload rel="modulepreload" href="/assets/island.js" />',
-                '<style data-rmx-style="rmxc-frame">@layer rmx-ui.rmxc-frame { color: purple }</style>',
+                '<style data-rmx-style="rmxc-frame">@layer rmx { color: purple }</style>',
                 `<script type="text/plain">${markerShapedMarkup}</script>`,
                 '</head><main>Frame</main>',
               ].join('')
@@ -2673,7 +2673,7 @@ describe('stream', () => {
       )
 
       expect(html).toContain(
-        '<head><style data-rmx-style="rmxc-frame">@layer rmx-ui.rmxc-frame { color: purple }</style>' +
+        '<head><style data-rmx-style="rmxc-frame">@layer rmx { color: purple }</style>' +
           `<script type="text/plain">${markerShapedMarkup}</script></head>`,
       )
       expect(html).toContain(
@@ -5700,7 +5700,6 @@ describe('stream', () => {
       let data = JSON.parse(script.textContent || '{}')
       expect(Object.values<any>(data.f).some((v) => v.status === 'resolved')).toBe(true)
 
-      console.log(content)
       // Stream completes
       let done = await chunks.next()
       expect(done.done).toBe(true)
@@ -6266,7 +6265,6 @@ describe('stream', () => {
       // First chunk has parent and blocking child resolved, non-blocking child fallback
       let firstChunk = await chunks.next()
       let content = firstChunk.value!
-      console.log('first:\n', firstChunk.value)
       // Parent frame
       expect(content).toContain('<div>')
 
@@ -6289,7 +6287,6 @@ describe('stream', () => {
       // Second chunk has non-blocking child resolved
       releaseNonBlockingChild()
       let secondChunk = await chunks.next()
-      console.log('\n\nsecond:\n', secondChunk.value)
       // IDs are local within the returned fragment stream.
       expect(secondChunk.value).toContain('<template id="f')
       expect(secondChunk.value).toContain('<div>Non-blocking Child</div>')

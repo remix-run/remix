@@ -2,11 +2,11 @@ import * as assert from 'remix/assert'
 import { createTestServer } from 'remix/node-fetch-server/test'
 import { describe, it } from 'remix/test'
 
-import { createTestRouter } from '../../../test/helpers.ts'
+import { createTestRouter, waitForAppReady } from '../../../test/helpers.ts'
 
 describe('related albums', () => {
   it('loads near the viewport with a fallback and keeps the selected carousel image', async (t) => {
-    let router = await createTestRouter()
+    let router = await createTestRouter({ albumIds: [1, 2, 10, 41] })
     let requested = Promise.withResolvers<void>()
     let release = Promise.withResolvers<void>()
     t.after(() => release.resolve())
@@ -25,12 +25,7 @@ describe('related albums', () => {
     page.on('pageerror', (error) => errors.push(error.message))
     await page.setViewportSize({ width: 1280, height: 250 })
     await page.goto('/albums/overpass-stereo?image=3')
-    let entry = await page.locator('script[type="module"][src]').getAttribute('src')
-    assert.ok(entry)
-    await page.evaluate(async (href) => {
-      let { app } = await import(href)
-      await app.ready()
-    }, entry)
+    await waitForAppReady(page)
 
     let section = page.getByRole('region', { name: 'Related Records', exact: true })
     assert.equal(requests.length, 0)

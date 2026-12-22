@@ -188,7 +188,8 @@ export function run(init: RunInit): AppRuntime {
   let scheduler = createScheduler(document, errorTarget)
 
   let resolveFrame = init.resolveFrame ?? defaultResolveFrame
-  let registry = new FrameRegistry()
+  let onFrameNameChange: ((name: string) => void) | undefined
+  let registry = new FrameRegistry((name) => onFrameNameChange?.(name))
 
   let topFrame = createFrame(document, {
     src: document.location.href,
@@ -225,7 +226,7 @@ export function run(init: RunInit): AppRuntime {
     })
   }
   startNavigationListener(signal, frames)
-  startPrefetching(signal, init.prefetch)
+  onFrameNameChange = startPrefetching(signal, init.prefetch)
   let readyPromise = topFrame.ready().catch((error) => {
     errorTarget.dispatchEvent(createComponentErrorEvent(error))
     throw error
@@ -423,9 +424,9 @@ export function startNavigationListener(
   let resolveFormNavigation = createFormNavigationResolver(signal)
   let releaseCurrent: (() => void) | undefined
   let needsFrameReload = false
-  // A push can commit before its handler runs. Keep its entry marked until its frame renders.
-  let pushingFrom: string | undefined
-  let unrenderedEntry: string | undefined
+  // A push or replace can commit before its handler runs. Keep its entry marked until its frame renders.
+  let committingFrom: string | undefined
+  let unrenderedEntries = new Set<string>()
   let currentCommitNavigation: FrameCommitNavigationState | undefined
   let userAgent = navigator.userAgent
   let scrollPositions =
@@ -498,9 +499,17 @@ export function startNavigationListener(
 
       let from = navigation.currentEntry
       let currentKey = from?.key
-      if (pushingFrom !== undefined) {
-        if (currentKey !== pushingFrom) unrenderedEntry = currentKey
-        pushingFrom = undefined
+      if (committingFrom !== undefined) {
+        if (from && from.id !== committingFrom) {
+          unrenderedEntries.add(from.id)
+        }
+        committingFrom = undefined
+      }
+      if (unrenderedEntries.size > 0) {
+        let ids = new Set(navigation.entries().map((entry) => entry.id))
+        for (let id of unrenderedEntries) {
+          if (!ids.has(id)) unrenderedEntries.delete(id)
+        }
       }
       if (scrollPositions) {
         if (currentKey !== undefined && currentKey === settledEntryKey) {
@@ -565,8 +574,8 @@ export function startNavigationListener(
       let replaceHistory =
         runtimeNavigation.replaceHistory ||
         (event.navigationType === 'push' &&
-          unrenderedEntry !== undefined &&
-          navigation.currentEntry?.key === unrenderedEntry)
+          navigation.currentEntry != null &&
+          unrenderedEntries.has(navigation.currentEntry.id))
       let isTraverse = event.navigationType === 'traverse'
       let scroll = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetScroll)
       let focusReset = isTraverse ? 'after-transition' : normalizeResetBehavior(state.resetFocus)
@@ -608,7 +617,7 @@ export function startNavigationListener(
       let willReplaceHistory = event.navigationType === 'replace' || usePrecommitReplace
       let reloadSignal: AbortSignal | undefined
       let started = false
-      let pushesEntry = event.navigationType === 'push' && !willReplaceHistory
+      let commitsEntry = event.navigationType === 'push' || event.navigationType === 'replace'
 
       function isCurrent(): boolean {
         return releaseCurrent === release && !event.signal.aborted && !reloadSignal?.aborted
@@ -633,9 +642,9 @@ export function startNavigationListener(
         try {
           if (started || !isCurrent()) return
           started = true
-          if (pushesEntry) {
-            unrenderedEntry = navigation.currentEntry?.key
-            pushingFrom = undefined
+          if (commitsEntry) {
+            if (navigation.currentEntry) unrenderedEntries.add(navigation.currentEntry.id)
+            committingFrom = undefined
           }
           if (!commitNavigation || commitNavigation.signal.aborted) return
           let operation = commitNavigation
@@ -684,7 +693,7 @@ export function startNavigationListener(
           reloadSignal = reload.signal
           await reload.committed
           if (!isCurrent()) return
-          if (navigation.currentEntry?.key === unrenderedEntry) unrenderedEntry = undefined
+          if (navigation.currentEntry) unrenderedEntries.delete(navigation.currentEntry.id)
           if (scroll !== 'manual') {
             await traversalApplied
             if (!isCurrent()) return
@@ -770,7 +779,7 @@ export function startNavigationListener(
       if (event.signal.aborted || signal.aborted) return
 
       releaseCurrent?.()
-      if (pushesEntry) pushingFrom = navigation.currentEntry?.key
+      if (commitsEntry) committingFrom = navigation.currentEntry?.id
       needsFrameReload = true
       releaseCurrent = release
       event.signal.addEventListener('abort', release, { once: true })

@@ -40,35 +40,20 @@ describe('loadDocsNavigationItems', () => {
 })
 
 describe('parseChapterFilename', () => {
-  it('parses an order prefix and slug', () => {
+  it('parses valid order prefixes and slugs', () => {
     assert.deepEqual(parseChapterFilename('01-intro.md'), { order: 1, slug: 'intro' })
     assert.deepEqual(parseChapterFilename('10-another-topic.md'), {
       order: 10,
       slug: 'another-topic',
     })
-  })
-
-  it('parses a numeric slug segment', () => {
     assert.deepEqual(parseChapterFilename('16-topic-2.md'), { order: 16, slug: 'topic-2' })
   })
 
-  it('rejects a missing .md extension', () => {
+  it('rejects invalid chapter filenames', () => {
     assert.equal(parseChapterFilename('01-intro'), undefined)
-  })
-
-  it('rejects a file without an order prefix', () => {
     assert.equal(parseChapterFilename('intro.md'), undefined)
-  })
-
-  it('rejects a zero order prefix', () => {
     assert.equal(parseChapterFilename('00-intro.md'), undefined)
-  })
-
-  it('rejects an uppercase slug', () => {
     assert.equal(parseChapterFilename('01-Intro.md'), undefined)
-  })
-
-  it('rejects a non-markdown file', () => {
     assert.equal(parseChapterFilename('README.txt'), undefined)
   })
 })

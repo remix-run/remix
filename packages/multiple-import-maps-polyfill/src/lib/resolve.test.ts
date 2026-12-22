@@ -13,12 +13,15 @@ function createImportMap() {
 }
 
 describe('import map resolution', () => {
-  it('resolves URL and package mappings against their import map base URL', () => {
+  it('resolves URL, package, and integrity mappings against their import map base URL', () => {
     let map = resolveAndComposeImportMap(
       {
         imports: {
           './feature.js': './feature.hash.js',
           'pkg/': './vendor/pkg/',
+        },
+        integrity: {
+          './feature.hash.js': 'sha256-test',
         },
       },
       'https://example.com/app/index.html',
@@ -37,6 +40,9 @@ describe('import map resolution', () => {
       resolveImportMap(map, 'pkg/component.js', 'https://example.com/app/main.js'),
       'https://example.com/app/vendor/pkg/component.js',
     )
+    assert.deepEqual(map.integrity, {
+      'https://example.com/app/feature.hash.js': 'sha256-test',
+    })
   })
 
   it('uses the most specific matching scope before top-level imports', () => {
@@ -89,7 +95,7 @@ describe('import map resolution', () => {
   })
 
   it('keeps existing mappings when later maps try to replace them', (t) => {
-    t.mock.method(console, 'warn', () => {})
+    let warn = t.mock.method(console, 'warn', () => {})
     let initial = resolveAndComposeImportMap(
       { imports: { pkg: './first.js' } },
       'https://example.com/app/',
@@ -105,13 +111,19 @@ describe('import map resolution', () => {
       resolveImportMap(composed, 'pkg', 'https://example.com/app/entry.js'),
       'https://example.com/app/first.js',
     )
+    assert.equal(warn.mock.callCount(), 1)
+    assert.match(String(warn.mock.calls[0].arguments[0]), /Rejected map override "pkg"/)
   })
 
   it('resolves relative, root-relative, protocol-relative, and absolute URLs', () => {
-    let parentUrl = 'https://example.com/app/entry.js?query#hash'
+    let parentUrl = 'https://example.com/app/nested/entry.js?query#hash'
 
     assert.equal(
       resolveIfNotPlainOrUrl('./feature.js', parentUrl),
+      'https://example.com/app/nested/feature.js',
+    )
+    assert.equal(
+      resolveIfNotPlainOrUrl('../feature.js', parentUrl),
       'https://example.com/app/feature.js',
     )
     assert.equal(resolveIfNotPlainOrUrl('/feature.js', parentUrl), 'https://example.com/feature.js')
@@ -124,5 +136,9 @@ describe('import map resolution', () => {
       'https://cdn.example.com/feature.js',
     )
     assert.equal(resolveIfNotPlainOrUrl('package', parentUrl), undefined)
+    assert.throws(
+      () => resolveIfNotPlainOrUrl('./feature.js', 'blob:https://example.com/id'),
+      TypeError,
+    )
   })
 })

@@ -5,6 +5,7 @@ import { getContext } from 'remix/middleware/async-context'
 import { getCspNonce } from 'remix/middleware/csp'
 
 import { getAssetEntry } from '../middleware/asset-entry.ts'
+import { NowPlaying } from './public/now-playing.tsx'
 
 export interface DocumentProps {
   title?: string
@@ -44,6 +45,7 @@ export function Document(handle: Handle<DocumentProps>) {
           })}
         >
           {children}
+          <NowPlaying />
         </body>
       </html>
     )

@@ -9,12 +9,17 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "playwright": "^1.49.1"
+    "playwright": "catalog:"
   },
   "scripts": {
-    "start": "node --import remix/node-tsx server.ts",
+    "start": "NODE_ENV=production node --import remix/node-tsx server.ts",
     "dev": "node --watch --import remix/node-tsx server.ts",
     "build-frameworks": "pnpm --filter \"component-benchmark-*\" run build",
-    "bench": "node --import remix/node-tsx runner.ts"
+    "build-frameworks:profile": "pnpm --filter \"component-benchmark-*\" run build:profile",
+    "bench": "NODE_ENV=production node --import remix/node-tsx runner.ts",
+    "bench:ssr": "NODE_ENV=production node --expose-gc --import remix/node-tsx ssr.ts",
+    "bench:hydrate": "NODE_ENV=production node --import remix/node-tsx hydrate.ts",
+    "bench:all": "pnpm run build-frameworks && pnpm run bench && pnpm run bench:ssr && pnpm run bench:hydrate",
+    "report": "node --import remix/node-tsx generate-report.ts"
   }
 }

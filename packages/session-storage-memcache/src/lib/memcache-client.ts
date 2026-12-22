@@ -7,6 +7,8 @@ const DEFAULT_PORT = 11211
 const MAX_RELATIVE_EXPIRATION_SECONDS = 60 * 60 * 24 * 30
 const SOCKET_TIMEOUT_MS = 5_000
 
+export const MAX_MEMCACHE_KEY_LENGTH = 250
+
 type MemcacheAddress = {
   host: string
   port: number
@@ -35,6 +37,8 @@ export function createMemcacheClient(server: string): MemcacheClient {
 }
 
 async function getMemcacheValue(address: MemcacheAddress, key: string): Promise<string | null> {
+  assertValidMemcacheKey(key)
+
   let response = await sendMemcacheCommand(address, `get ${key}${CRLF}`, isGetResponseComplete)
 
   if (response.equals(END_RESPONSE)) {
@@ -83,6 +87,8 @@ async function setMemcacheValue(
   value: string,
   ttlSeconds: number,
 ): Promise<void> {
+  assertValidMemcacheKey(key)
+
   let valueBuffer = Buffer.from(value, 'utf8')
   let expires = getMemcacheExpiration(ttlSeconds)
   let commandBuffer = Buffer.from(
@@ -100,6 +106,8 @@ async function setMemcacheValue(
 }
 
 async function deleteMemcacheValue(address: MemcacheAddress, key: string): Promise<void> {
+  assertValidMemcacheKey(key)
+
   let response = await sendMemcacheCommand(address, `delete ${key}${CRLF}`, isLineResponseComplete)
   let status = parseSingleLineResponse(response, 'delete')
 
@@ -108,6 +116,18 @@ async function deleteMemcacheValue(address: MemcacheAddress, key: string): Promi
   }
 
   throw new Error(`Memcache delete failed: ${status}`)
+}
+
+function assertValidMemcacheKey(key: string): void {
+  if (key.length === 0) {
+    throw new Error('Memcache key must not be empty')
+  }
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    throw new Error('Memcache key may only contain printable ASCII characters without spaces')
+  }
+  if (key.length > MAX_MEMCACHE_KEY_LENGTH) {
+    throw new Error(`Memcache key is too long. Maximum length is ${MAX_MEMCACHE_KEY_LENGTH} bytes`)
+  }
 }
 
 async function sendMemcacheCommand(

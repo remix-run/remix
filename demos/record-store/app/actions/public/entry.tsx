@@ -7,7 +7,7 @@ import {
 import { createMatcher } from 'remix/route-pattern/match'
 
 import { routes } from '../../routes.ts'
-import { getAlbumTransitionType, transitionView } from '../../ui/album-transitions.ts'
+import { getAlbumTransitionTypes, transitionView } from '../../ui/album-transitions.ts'
 import { installDebugBoundaries } from './debug-boundaries.ts'
 import { createFrameRequestManager } from './frame-request-manager.ts'
 import { createRelatedAlbumPrefetchManager } from './related-album-prefetch-manager.ts'
@@ -98,17 +98,14 @@ export const app = run({
           ? albumDetailsMatcher.match(options.from.url)?.params.slug
           : null
         let toSlug = albumDetailsMatcher.match(to)?.params.slug
-        let type = getAlbumTransitionType({
-          navigationType: options?.navigationType,
-          fromIndex: options?.from?.index,
-          currentIndex: window.navigation?.currentEntry?.index,
-          fromSlug,
-          toSlug,
-        })
         return transitionView(commitFrame, {
           target: options?.target,
           navigationType: options?.navigationType,
-          types: type ? [type] : [],
+          types: getAlbumTransitionTypes({
+            navigationType: options?.navigationType,
+            fromSlug,
+            toSlug,
+          }),
           reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
           signal,
           startViewTransition: document.startViewTransition?.bind(document),

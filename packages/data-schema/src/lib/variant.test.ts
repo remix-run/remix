@@ -2,7 +2,7 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { literal, number, object, string, variant } from './schema.ts'
-import type { InferOutput, Issue, ValidationResult } from './schema.ts'
+import type { InferOutput } from './schema.ts'
 
 type Equal<left, right> =
   (<value>() => value extends left ? 1 : 2) extends <value>() => value extends right ? 1 : 2
@@ -11,20 +11,8 @@ type Equal<left, right> =
 
 function expectType<condition extends true>(_value?: condition): void {}
 
-function assertSuccess<output>(
-  result: ValidationResult<output>,
-): asserts result is { value: output } {
-  assert.ok(!result.issues)
-}
-
-function assertFailure<output>(
-  result: ValidationResult<output>,
-): asserts result is { issues: ReadonlyArray<Issue> } {
-  assert.ok(result.issues)
-}
-
 describe('variant', () => {
-  it('infers literal discriminator values', () => {
+  it('infers literal discriminator values and validates matching variants', () => {
     let schema = variant('type', {
       created: object({ type: literal('created'), id: string() }),
       updated: object({ type: literal('updated'), id: string(), version: number() }),
@@ -36,40 +24,53 @@ describe('variant', () => {
         { type: 'created'; id: string } | { type: 'updated'; id: string; version: number }
       >
     >()
-  })
 
-  it('validates based on discriminator', () => {
-    let schema = variant('type', {
-      created: object({ type: literal('created'), id: string() }),
-      updated: object({ type: literal('updated'), id: string(), version: number() }),
+    assert.deepEqual(schema['~standard'].validate({ type: 'created', id: 'a' }), {
+      value: { type: 'created', id: 'a' },
     })
-
-    let created = schema['~standard'].validate({ type: 'created', id: 'a' })
-    let updated = schema['~standard'].validate({ type: 'updated', id: 'b', version: 2 })
-
-    assertSuccess(created)
-    assertSuccess(updated)
+    assert.deepEqual(schema['~standard'].validate({ type: 'updated', id: 'b', version: 2 }), {
+      value: { type: 'updated', id: 'b', version: 2 },
+    })
   })
 
-  it('reports unknown discriminator values', () => {
+  it('rejects missing, unknown, prototype-inherited, and non-key discriminators', () => {
     let schema = variant('type', {
       created: object({ type: literal('created'), id: string() }),
     })
 
-    let result = schema['~standard'].validate({ type: 'other', id: 'a' })
+    assert.deepEqual(schema['~standard'].validate({ id: 'a' }), {
+      issues: [{ message: 'Expected discriminator', path: ['type'] }],
+    })
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['type'])
+    for (let type of ['other', 'toString', '__proto__', null]) {
+      assert.deepEqual(schema['~standard'].validate({ type, id: 'a' }), {
+        issues: [{ message: 'Unknown discriminator', path: ['type'] }],
+      })
+    }
   })
 
-  it('reports missing discriminator', () => {
+  it('rejects non-object inputs', () => {
     let schema = variant('type', {
       created: object({ type: literal('created'), id: string() }),
     })
 
-    let result = schema['~standard'].validate({ id: 'a' })
+    for (let input of [null, ['created'], 'created']) {
+      assert.deepEqual(schema['~standard'].validate(input), {
+        issues: [{ message: 'Expected object' }],
+      })
+    }
+  })
 
-    assertFailure(result)
-    assert.deepEqual(result.issues[0].path, ['type'])
+  it('preserves nested paths when a matched variant fails', () => {
+    let schema = object({
+      event: variant('type', {
+        updated: object({ type: literal('updated'), id: string(), version: number() }),
+      }),
+    })
+
+    assert.deepEqual(
+      schema['~standard'].validate({ event: { type: 'updated', id: 'b', version: 'bad' } }),
+      { issues: [{ message: 'Expected number', path: ['event', 'version'] }] },
+    )
   })
 })

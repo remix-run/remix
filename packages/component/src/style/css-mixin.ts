@@ -19,6 +19,8 @@ type StyleCache = Map<string, StyleEntry>
 type StyleManagerLike = {
   insert(className: string, rule: string): void
   remove(className: string): void
+  beginBatch?(): void
+  endBatch?(): void
   getGeneration?(): number
   adoptServerStyles?(source: ServerStyleSource): Set<string>
 }
@@ -89,9 +91,41 @@ export type DirectCssSync = (
 
 const flatKeys: string[] = []
 
+function snapshotFlatStyle(styles: CSSProps, depth = 0): CSSProps | undefined {
+  if (depth === 0 && styleObjectCache.has(styles)) return styles
+  if (typeof styles !== 'object' || styles === null) return undefined
+  let proto = Object.getPrototypeOf(styles)
+  if (proto !== Object.prototype && proto !== null) return undefined
+  if (typeof (styles as { toJSON?: unknown }).toJSON === 'function') return undefined
+  let count = 0
+  for (let k in styles) {
+    if (styles[k] !== undefined && ++count > 8) return undefined
+  }
+  let copy: CSSProps = {}
+  for (let k in styles) {
+    let v = styles[k]
+    if (v === undefined) continue
+    if (isStyleObject(v)) {
+      if (depth > 0) return undefined
+      let nested = isDeeplyImmutableStyle(v) ? (v as CSSProps) : snapshotFlatStyle(v as CSSProps, 1)
+      if (!nested) return undefined
+      copy[k] = nested
+    } else {
+      copy[k] = v
+    }
+  }
+  return copy
+}
+
 function flatStyleEqual(a: CSSProps | string, b: CSSProps | string, depth = 0): boolean {
   if (typeof a === 'string' || typeof b === 'string') return a === b
-  if (a === b) return depth === 0 && styleObjectCache.has(a)
+  // `a` is either a deeply immutable cached style or an owned snapshot, so `a === b` only holds
+  // for deeply immutable styles.
+  if (a === b) return true
+  if (typeof b !== 'object' || b === null) return false
+  let proto = Object.getPrototypeOf(b)
+  if (proto !== Object.prototype && proto !== null) return false
+  if (typeof (b as { toJSON?: unknown }).toJSON === 'function') return false
   let base = depth << 3
   let n = 0
   for (let k in a) {
@@ -105,17 +139,17 @@ function flatStyleEqual(a: CSSProps | string, b: CSSProps | string, depth = 0): 
     if (bv === undefined) continue
     if (m === n || k !== flatKeys[base + m]) return false
     let av = a[k]
-    if (av === bv) {
-      if (isStyleObject(av) && !isDeeplyImmutableStyle(av)) return false
-    } else if (
-      !(
-        depth === 0 &&
-        isStyleObject(av) &&
-        isStyleObject(bv) &&
-        flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
-      )
-    ) {
-      return false
+    if (av !== bv) {
+      if (
+        !(
+          depth === 0 &&
+          isStyleObject(av) &&
+          isStyleObject(bv) &&
+          flatStyleEqual(av as CSSProps, bv as CSSProps, 1)
+        )
+      ) {
+        return false
+      }
     }
     m++
   }
@@ -126,17 +160,28 @@ function applyStyleSlot(
   styles: CSSProps | string,
   prevSelector: string,
   prevGen: number,
+  prevManager: StyleManagerLike | undefined,
   styleManager: StyleManagerLike | undefined,
   styleCache: StyleCache | undefined,
   styleGeneration: number,
 ): string {
   let entry = processStyleClass(styles, styleCache)
   let selector = entry.selector
-  if (styleManager) {
-    if (prevSelector && prevSelector !== selector) styleManager.remove(prevSelector)
-    if (selector && (prevSelector !== selector || prevGen !== styleGeneration)) {
-      styleManager.insert(selector, entry.css)
-    }
+  let managerChanged = prevManager !== styleManager
+  if (
+    prevManager &&
+    prevSelector &&
+    (managerChanged || prevSelector !== selector) &&
+    prevGen === (prevManager.getGeneration?.() ?? 0)
+  ) {
+    prevManager.remove(prevSelector)
+  }
+  if (
+    styleManager &&
+    selector &&
+    (managerChanged || prevSelector !== selector || prevGen !== styleGeneration)
+  ) {
+    styleManager.insert(selector, entry.css)
   }
   return selector
 }
@@ -155,26 +200,29 @@ export class DirectCssState {
     styleCache: StyleCache | undefined,
     styleGeneration: number,
   ): string {
+    let prevManager = this.styleManager
     this.styleManager = styleManager
     if (
+      prevManager === styleManager &&
       this.#style !== undefined &&
       this.#generation === styleGeneration &&
       flatStyleEqual(this.#style, nextStyles)
     ) {
-      this.#style = nextStyles
       return this.#selector
     }
     let selector = applyStyleSlot(
       nextStyles,
       this.#selector,
       this.#generation,
+      prevManager,
       styleManager,
       styleCache,
       styleGeneration,
     )
     this.#selector = selector
     this.#generation = selector ? styleGeneration : -1
-    this.#style = nextStyles
+    // Template text is an immutable string, so it needs no snapshot.
+    this.#style = typeof nextStyles === 'string' ? nextStyles : snapshotFlatStyle(nextStyles)
     return selector
   }
 
@@ -247,12 +295,16 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
 ) => {
   let activeSelector = ''
   let activeGeneration = -1
+  let activeManager: StyleManagerLike | undefined
 
   handle.addEventListener('remove', () => {
     if (!activeSelector) return
-    getFrameStyleRuntime(handle.frame).styleManager?.remove(activeSelector)
+    if (activeManager && activeGeneration === (activeManager.getGeneration?.() ?? 0)) {
+      activeManager.remove(activeSelector)
+    }
     activeSelector = ''
     activeGeneration = -1
+    activeManager = undefined
   })
 
   return (styles, props) => {
@@ -262,6 +314,7 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
       styles,
       activeSelector,
       activeGeneration,
+      activeManager,
       styleManager,
       styleCache,
       styleGeneration,
@@ -269,6 +322,11 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps | string], Eleme
     if (styleManager) {
       activeSelector = selector
       activeGeneration = selector ? styleGeneration : -1
+      activeManager = styleManager
+    } else {
+      activeSelector = ''
+      activeGeneration = -1
+      activeManager = undefined
     }
 
     if (!selector) {
@@ -311,7 +369,8 @@ export function css(
   styles: CSSProps | TemplateStringsArray,
   ...values: (string | number)[]
 ): CSSMixinDescriptor {
-  if (isStyleObject(styles)) return cssObject(styles)
+  // Anything but template strings goes to the object form, which tolerates null and undefined.
+  if (!isTemplateStrings(styles)) return cssObject(styles)
   // Indentation follows the template's position in the source, so drop it to give the same CSS
   // the same class wherever it is written. An escaped newline continues a CSS string, where the
   // whitespace after it is part of the value.
@@ -320,6 +379,10 @@ export function css(
       .trim()
       .replace(/(?<!\\)\n\s+/g, '\n'),
   )
+}
+
+function isTemplateStrings(value: CSSProps | TemplateStringsArray): value is TemplateStringsArray {
+  return Array.isArray(value) && 'raw' in value
 }
 
 // Generate a hash for style objects to create unique class names.
@@ -435,6 +498,49 @@ function isEmptyStyle(styles: CSSProps): boolean {
   return true
 }
 
+const JSON_ESCAPE_PATTERN = /["\\\u0000-\u001f\ud800-\udfff]/
+
+function serializeFlatStyleKey(styles: CSSProps): string | undefined {
+  if (
+    typeof styles !== 'object' ||
+    styles === null ||
+    Array.isArray(styles) ||
+    Object.getPrototypeOf(styles) !== Object.prototype ||
+    typeof (styles as { toJSON?: unknown }).toJSON === 'function'
+  ) {
+    return undefined
+  }
+  let out = '{'
+  let first = true
+  for (let key in styles) {
+    if (!Object.hasOwn(styles, key)) continue
+    let value = styles[key]
+    if (value === undefined) continue
+    let type = typeof value
+    if (type === 'function' || type === 'symbol') continue
+    if ((type === 'object' && value !== null) || type === 'bigint') return undefined
+    if (JSON_ESCAPE_PATTERN.test(key)) return undefined
+    let serializedValue: string
+    if (type === 'string') {
+      if (JSON_ESCAPE_PATTERN.test(value as string)) return undefined
+      serializedValue = `"${value as string}"`
+    } else if (type === 'number') {
+      serializedValue = Number.isFinite(value as number) ? String(value) : 'null'
+    } else if (value === null) {
+      serializedValue = 'null'
+    } else {
+      serializedValue = value ? 'true' : 'false'
+    }
+    if (first) {
+      out += `"${key}":${serializedValue}`
+      first = false
+    } else {
+      out += `,"${key}":${serializedValue}`
+    }
+  }
+  return first ? '{}' : `${out}}`
+}
+
 export function processStyleClass(styles: CSSProps | string, cache?: StyleCache): StyleEntry {
   // Template text is a string, which can't key the frozen style object cache.
   let frozenStyles =
@@ -446,18 +552,25 @@ export function processStyleClass(styles: CSSProps | string, cache?: StyleCache)
       return cached.entry
     }
   }
-  if (typeof styles === 'string' ? !styles.trim() : isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
 
-  // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
-  // picking up changes to unfrozen or shallowly frozen objects mutated in place.
-  let serialized = JSON.stringify(styles)
+  let serialized = typeof styles === 'string' ? undefined : serializeFlatStyleKey(styles)
+  if (serialized === '{}') return EMPTY_STYLE_ENTRY
+  if (serialized === undefined) {
+    if (typeof styles === 'string' ? !styles.trim() : isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
+    // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
+    // picking up changes to unfrozen or shallowly frozen objects mutated in place.
+    serialized = JSON.stringify(styles)
+  }
+
   let entry = cache?.get(serialized)
   if (entry) return entry
 
   entry = styleRuleCache.get(serialized)
   if (entry) {
-    styleRuleCache.delete(serialized)
-    styleRuleCache.set(serialized, entry)
+    if (styleRuleCache.size >= STYLE_RULE_CACHE_LIMIT) {
+      styleRuleCache.delete(serialized)
+      styleRuleCache.set(serialized, entry)
+    }
   } else {
     let selector = `rmxc-${hashStyle(serialized)}`
     entry = {

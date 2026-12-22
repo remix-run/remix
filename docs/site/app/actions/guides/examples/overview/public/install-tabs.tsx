@@ -19,18 +19,18 @@ export const InstallTabs = clientEntry(
 
       return (
         <div
+          class="docs-code-tabs"
           mix={css({
-            overflow: "clip",
+            position: "relative",
             margin: "var(--rmx-space-lg) 0",
-            border: "1px solid var(--rmx-color-border-subtle)",
-            borderRadius: "var(--rmx-radius-md)",
-            background: "var(--rmx-color-code-background)",
           })}
         >
           <div
             mix={css({
               display: "flex",
-              borderBottom: "1px solid var(--rmx-color-border-subtle)",
+              alignItems: "center",
+              border: "var(--rmx-space-px) solid var(--rmx-color-border-subtle)",
+              borderRadius: "var(--rmx-radius-md) var(--rmx-radius-md) 0 0",
               background: "var(--rmx-surface-lvl2)",
             })}
           >
@@ -47,19 +47,20 @@ export const InstallTabs = clientEntry(
                   css({
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "var(--rmx-space-sm)",
-                    padding: "var(--rmx-space-sm) var(--rmx-space-md)",
+                    gap: "var(--rmx-space-xs)",
+                    padding: "calc(var(--rmx-space-sm) + var(--rmx-space-xs)) var(--rmx-space-lg)",
                     border: 0,
                     // Follows the frame's rounded top-left corner so the focus ring isn't clipped.
                     borderRadius: "calc(var(--rmx-radius-md) - 1px) 0 0 0",
                     background: "none",
-                    color: "var(--rmx-color-text-primary)",
-                    font: "inherit",
+                    color: "var(--rmx-color-text-secondary)",
+                    fontFamily: "var(--rmx-font-family-mono)",
                     fontSize: "var(--rmx-font-size-sm)",
-                    fontWeight: 600,
+                    lineHeight: 1.4,
                     cursor: "pointer",
                     "&:hover": {
                       background: activeBackground,
+                      color: "var(--rmx-color-text-primary)",
                     },
                     "&:focus-visible": {
                       outline: "2px solid currentColor",
