@@ -151,4 +151,32 @@ describe('CacheControl.from', () => {
     assert.ok(result instanceof CacheControl)
     assert.equal(result.toString(), '')
   })
+
+  it('ignores missing, empty, or non-integer numeric directive values', () => {
+    let invalid = CacheControl.from(
+      'public, max-age=abc, s-maxage=-1, min-fresh=1.5, stale-while-revalidate=NaN',
+    )
+    assert.equal(invalid.public, true)
+    assert.equal(invalid.maxAge, undefined)
+    assert.equal(invalid.sMaxage, undefined)
+    assert.equal(invalid.minFresh, undefined)
+    assert.equal(invalid.staleWhileRevalidate, undefined)
+    assert.equal(invalid.toString(), 'public')
+
+    let empty = CacheControl.from('public, max-age=, stale-if-error=')
+    assert.equal(empty.public, true)
+    assert.equal(empty.maxAge, undefined)
+    assert.equal(empty.staleIfError, undefined)
+    assert.equal(empty.toString(), 'public')
+
+    let missing = CacheControl.from('public, max-age, max-stale')
+    assert.equal(missing.public, true)
+    assert.equal(missing.maxAge, undefined)
+    assert.equal(missing.maxStale, undefined)
+    assert.equal(missing.toString(), 'public')
+
+    let zero = CacheControl.from('max-age=0')
+    assert.equal(zero.maxAge, 0)
+    assert.equal(zero.toString(), 'max-age=0')
+  })
 })
