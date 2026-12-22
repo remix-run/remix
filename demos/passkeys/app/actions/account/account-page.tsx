@@ -16,22 +16,6 @@ interface AccountPageProps {
 
 const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' })
 
-const passkeyList = css({
-  display: 'grid',
-  gap: '0.75rem',
-  listStyle: 'none',
-})
-
-const passkeyItem = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '1rem',
-  padding: '0.875rem 1rem',
-  border: '1px solid var(--border)',
-  borderRadius: '0.5rem',
-})
-
 export function AccountPage(handle: Handle<AccountPageProps>) {
   return () => {
     let { username, passkeys, error, success } = handle.props
@@ -51,15 +35,41 @@ export function AccountPage(handle: Handle<AccountPageProps>) {
               </p>
             ) : null}
             {success ? (
-              <p role="status" mix={styles.successMessage}>
+              <p
+                role="status"
+                mix={css({
+                  padding: '0.625rem 0.75rem',
+                  borderRadius: '0.5rem',
+                  background: 'var(--success-surface)',
+                  color: 'var(--success-text)',
+                  fontSize: '0.875rem',
+                })}
+              >
                 {success}
               </p>
             ) : null}
 
             <h2 mix={styles.subheading}>Your passkeys</h2>
-            <ul mix={passkeyList}>
+            <ul
+              mix={css({
+                display: 'grid',
+                gap: '0.75rem',
+                listStyle: 'none',
+              })}
+            >
               {passkeys.map((passkey) => (
-                <li key={passkey.id} mix={passkeyItem}>
+                <li
+                  key={passkey.id}
+                  mix={css({
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '1rem',
+                    padding: '0.875rem 1rem',
+                    border: '1px solid var(--border)',
+                    borderRadius: '0.5rem',
+                  })}
+                >
                   <div id={`passkey-${passkey.id}`}>
                     <p>
                       {passkey.backed_up

@@ -2,13 +2,6 @@ import { css } from 'remix/component'
 
 // Colors come from the custom properties declared in `ui/document.tsx`, which switch for dark mode.
 
-export const page = css({
-  minHeight: '100vh',
-  display: 'grid',
-  placeItems: 'center',
-  padding: '1.5rem',
-})
-
 export const stack = css({
   width: '100%',
   maxWidth: '28rem',
@@ -117,13 +110,5 @@ export const errorMessage = css({
   borderRadius: '0.5rem',
   background: 'var(--error-surface)',
   color: 'var(--error-text)',
-  fontSize: '0.875rem',
-})
-
-export const successMessage = css({
-  padding: '0.625rem 0.75rem',
-  borderRadius: '0.5rem',
-  background: 'var(--success-surface)',
-  color: 'var(--success-text)',
   fontSize: '0.875rem',
 })

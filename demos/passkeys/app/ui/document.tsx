@@ -1,8 +1,8 @@
+import { css } from 'remix/component'
 import type { Handle, RemixNode } from 'remix/component'
 import { ImportMap } from 'remix/component/server'
 
 import { getAssetEntry } from '../middleware/asset-entry.ts'
-import * as styles from './public/styles.ts'
 
 const rawCss = String.raw
 
@@ -87,7 +87,16 @@ export function Document(handle: Handle<DocumentProps>) {
           </style>
         </head>
         <body>
-          <main mix={styles.page}>{handle.props.children}</main>
+          <main
+            mix={css({
+              minHeight: '100vh',
+              display: 'grid',
+              placeItems: 'center',
+              padding: '1.5rem',
+            })}
+          >
+            {handle.props.children}
+          </main>
         </body>
       </html>
     )
