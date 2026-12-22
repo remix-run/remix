@@ -1,0 +1,1 @@
+Keep CSS and JavaScript HMR active after dev server restarts even when open browser tabs do not re-request previously loaded assets. `BrowserHmrChannel` now accepts an optional in-memory `sessionData` store (`get`, `set`, `delete`) scoped to the current HMR session so `createAssetServer()` can resume watching active stylesheets and scripts across restarts.

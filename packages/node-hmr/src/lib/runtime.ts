@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   type BrowserHmrChannel,
+  type BrowserHmrData,
   type BrowserHmrEvent,
   type BrowserHmrFileEvent,
   type BrowserHmrFileEventHandler,
@@ -256,12 +257,17 @@ export function installNodeHmrRuntime(
   let updateContextsByUrl = new Map<string, NodeHotContext>()
   let latestContextsByUrl = new Map<string, NodeHotContext>()
   let browserEventUrl = options.browserEventUrl
+  let browserHmrSessionData = new Map<string, BrowserHmrData>()
+  let browserHmrChannelInitPromise: Promise<void> | undefined
   let browserHmrChannelId = 0
   let browserHmrChannelRequestId = 0
   let pendingBrowserHmrChannelRequests = new Map<
     number,
     {
-      resolve(url: string | undefined): void
+      resolve(result: {
+        sessionData?: Record<string, BrowserHmrData>
+        url: string | undefined
+      }): void
       timer: ReturnType<typeof setTimeout>
     }
   >()
@@ -280,12 +286,15 @@ export function installNodeHmrRuntime(
 
     clearTimeout(request.timer)
     pendingBrowserHmrChannelRequests.delete(message.requestId)
-    request.resolve(message.url)
+    request.resolve({
+      sessionData: message.sessionData,
+      url: message.url,
+    })
   })
 
   let runtime: RemixNodeHmrRuntime = {
     async createBrowserHmrChannel() {
-      browserEventUrl ??= await requestBrowserHmrChannelUrl()
+      await ensureBrowserHmrChannelInitialized()
       if (browserEventUrl === undefined) {
         throw new Error('Browser HMR is disabled for this node-hmr runtime')
       }
@@ -342,6 +351,35 @@ export function installNodeHmrRuntime(
           }
         },
 
+        sessionData: {
+          delete(key) {
+            if (closed) return
+
+            browserHmrSessionData.delete(key)
+            process.send?.({
+              key,
+              type: 'node-hmr:child:browser-hmr-session-data-updated',
+            })
+          },
+
+          get(key) {
+            let value = browserHmrSessionData.get(key)
+            return value === undefined ? undefined : structuredClone(value)
+          },
+
+          set(key, value) {
+            if (closed) return
+
+            let clonedValue = structuredClone(value)
+            browserHmrSessionData.set(key, clonedValue)
+            process.send?.({
+              key,
+              type: 'node-hmr:child:browser-hmr-session-data-updated',
+              value: clonedValue,
+            })
+          },
+        },
+
         updateWatchedFiles,
 
         url: browserEventUrl,
@@ -375,6 +413,20 @@ export function installNodeHmrRuntime(
 
     emitServerReady() {
       if (!hasNodeHmrParentProcess()) return
+
+      if (browserHmrChannelInitPromise !== undefined) {
+        // Wait for any in-flight createBrowserHmrChannel() and its caller's immediate continuation
+        // so restored watched files are registered before server-ready clears retained watchers.
+        void browserHmrChannelInitPromise
+          .then(() => Promise.resolve())
+          .then(() => Promise.resolve())
+          .then(() => {
+            process.send?.({
+              type: 'node-hmr:child:server-ready',
+            })
+          })
+        return
+      }
 
       process.send?.({
         type: 'node-hmr:child:server-ready',
@@ -462,14 +514,33 @@ export function installNodeHmrRuntime(
   runtimeGlobal.__remixNodeHmr = runtime
   return runtime
 
-  function requestBrowserHmrChannelUrl(): Promise<string | undefined> {
-    if (!hasNodeHmrParentProcess()) return Promise.resolve(undefined)
+  function ensureBrowserHmrChannelInitialized(): Promise<void> {
+    if (!hasNodeHmrParentProcess()) return Promise.resolve()
 
+    browserHmrChannelInitPromise ??= requestBrowserHmrChannel().then((result) => {
+      if (result.url !== undefined) {
+        browserEventUrl = result.url
+      }
+      if (result.sessionData !== undefined) {
+        for (let [key, value] of Object.entries(result.sessionData)) {
+          if (!browserHmrSessionData.has(key)) {
+            browserHmrSessionData.set(key, structuredClone(value))
+          }
+        }
+      }
+    })
+    return browserHmrChannelInitPromise
+  }
+
+  function requestBrowserHmrChannel(): Promise<{
+    sessionData?: Record<string, BrowserHmrData>
+    url: string | undefined
+  }> {
     let requestId = browserHmrChannelRequestId++
     return new Promise((resolvePromise) => {
       let timer = setTimeout(() => {
         pendingBrowserHmrChannelRequests.delete(requestId)
-        resolvePromise(undefined)
+        resolvePromise({ url: undefined })
       }, browserHmrChannelRequestTimeoutMs)
 
       pendingBrowserHmrChannelRequests.set(requestId, {
@@ -485,7 +556,7 @@ export function installNodeHmrRuntime(
       ) {
         clearTimeout(timer)
         pendingBrowserHmrChannelRequests.delete(requestId)
-        resolvePromise(undefined)
+        resolvePromise({ url: undefined })
       }
     })
   }
@@ -493,6 +564,7 @@ export function installNodeHmrRuntime(
 
 function isBrowserHmrChannelMessage(message: unknown): message is {
   requestId: number
+  sessionData?: Record<string, BrowserHmrData>
   type: 'node-hmr:parent:browser-hmr-channel'
   url?: string
 } {
@@ -503,7 +575,11 @@ function isBrowserHmrChannelMessage(message: unknown): message is {
     message.type === 'node-hmr:parent:browser-hmr-channel' &&
     'requestId' in message &&
     typeof message.requestId === 'number' &&
-    (!('url' in message) || typeof message.url === 'string')
+    (!('url' in message) || typeof message.url === 'string') &&
+    (!('sessionData' in message) ||
+      (typeof message.sessionData === 'object' &&
+        message.sessionData !== null &&
+        !Array.isArray(message.sessionData)))
   )
 }
 

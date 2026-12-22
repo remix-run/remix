@@ -74,6 +74,8 @@ export type ModuleStore<transformed, resolved, emitted> = {
   getHmrUpdateTimestamp(identityPath: string): number | undefined
   getImporters(identityPath: string): ReadonlySet<string>
   getLastResolved(identityPath: string): resolved | undefined
+  getRootTrackedFiles(rootIdentityPath: string): string[]
+  getTrackedIdentityPaths(filePath: string): ReadonlySet<string>
   isEmittedFresh(record: ModuleRecord<transformed, resolved, emitted>): boolean
   isResolvedFresh(record: ModuleRecord<transformed, resolved, emitted>): boolean
   isTransformedFresh(record: ModuleRecord<transformed, resolved, emitted>): boolean
@@ -135,6 +137,32 @@ export function createModuleStore<transformed, resolved, emitted>(
 
     getLastResolved(identityPath) {
       return recordsByIdentityPath.get(identityPath)?.lastResolved
+    },
+
+    getRootTrackedFiles(rootIdentityPath) {
+      let trackedFiles = new Set<string>([rootIdentityPath])
+      let visited = new Set<string>()
+      let queue = [rootIdentityPath]
+
+      while (queue.length > 0) {
+        let identityPath = queue.pop()
+        if (!identityPath || visited.has(identityPath)) continue
+        visited.add(identityPath)
+        let record = recordsByIdentityPath.get(identityPath)
+        if (!record) continue
+        for (let trackedFile of record.trackedFiles) {
+          trackedFiles.add(trackedFile)
+        }
+        for (let depPath of record.links.dependencies) {
+          if (!visited.has(depPath)) queue.push(depPath)
+        }
+      }
+
+      return [...trackedFiles]
+    },
+
+    getTrackedIdentityPaths(filePath) {
+      return recordsByTrackedFile.get(filePath) ?? emptyImporters
     },
 
     isEmittedFresh(record) {

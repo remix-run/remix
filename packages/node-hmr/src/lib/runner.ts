@@ -11,6 +11,7 @@ import { createStyles } from '@remix-run/terminal'
 import { watch, type FSWatcher } from 'chokidar'
 
 import {
+  type BrowserHmrData,
   type BrowserHmrFileEvent,
   defaultBrowserHmrFetchPathname,
   defaultBrowserHmrPathname,
@@ -39,6 +40,11 @@ type ChildMessage =
       delta: { add: string[]; remove: string[] }
       id: number
       type: 'node-hmr:child:browser-hmr-watch-files-changed'
+    }
+  | {
+      key: string
+      type: 'node-hmr:child:browser-hmr-session-data-updated'
+      value?: BrowserHmrData
     }
   | {
       error?: string
@@ -262,6 +268,7 @@ export function createHmrSupervisor(options: {
   let failedLoadDirectories = new Set<string>()
   let browserWatchedFileRefCountsByRuntime = new Map<number, Map<string, number>>()
   let browserWatchedFilePaths = new Set<string>()
+  let browserHmrSessionDataByKey = new Map<string, BrowserHmrData>()
   let directoryWatchers = new Map<string, FSWatcher>()
   // Chokidar only reports readiness per watcher, so each directory gets its own and ready() waits
   // until every new one has finished its initial scan and can report changes.
@@ -305,10 +312,14 @@ export function createHmrSupervisor(options: {
     return resolve(options.cwd, options.entry)
   }
 
-  function spawnChild() {
+  function retainCurrentWatchedDirectories(): void {
     for (let directory of directoryWatchers.keys()) {
       retainedWatchedDirectories.add(directory)
     }
+  }
+
+  function spawnChild() {
+    retainCurrentWatchedDirectories()
 
     moduleStore.reset()
     failedLoadDirectories.clear()
@@ -372,6 +383,7 @@ export function createHmrSupervisor(options: {
     if (state.status !== 'restart-scheduled') return
     let { child } = state
     state = { status: 'restarting', child }
+    retainCurrentWatchedDirectories()
     await stopChild(child, { force: false, signal: 'SIGTERM' })
     if (state.status !== 'restarting') return
     spawnChild()
@@ -420,6 +432,15 @@ export function createHmrSupervisor(options: {
 
     if (message.type === 'node-hmr:child:browser-hmr-watch-files-changed') {
       updateBrowserWatchedFiles(message.id, message.delta)
+      return
+    }
+
+    if (message.type === 'node-hmr:child:browser-hmr-session-data-updated') {
+      if (message.value === undefined) {
+        browserHmrSessionDataByKey.delete(message.key)
+      } else {
+        browserHmrSessionDataByKey.set(message.key, message.value)
+      }
       return
     }
 
@@ -916,6 +937,7 @@ export function createHmrSupervisor(options: {
 
     child.send({
       requestId,
+      ...(url === undefined ? {} : { sessionData: Object.fromEntries(browserHmrSessionDataByKey) }),
       type: 'node-hmr:parent:browser-hmr-channel',
       url,
     })
@@ -983,6 +1005,7 @@ export function createHmrSupervisor(options: {
     let isEntryUpdate =
       (moduleInfo.acceptedUrl ?? moduleInfo.url) === pathToFileURL(getEntryPath()).href
     if (isEntryUpdate && state.status === 'running') {
+      retainCurrentWatchedDirectories()
       state = { status: 'starting', child: state.child }
     }
 
@@ -1035,6 +1058,7 @@ export function createHmrSupervisor(options: {
     clearPendingHotUpdates()
     failedLoadDirectories.clear()
     retainedWatchedDirectories.clear()
+    browserHmrSessionDataByKey.clear()
     resolveReadyWaiters({ force: true })
     resolvePendingBrowserHmrRequests([])
 
@@ -1490,6 +1514,14 @@ function isChildMessage(message: unknown): message is ChildMessage {
       typeof message.id === 'number' &&
       'delta' in message &&
       isWatchFileDelta(message.delta)
+    )
+  }
+
+  if (message.type === 'node-hmr:child:browser-hmr-session-data-updated') {
+    return (
+      'key' in message &&
+      typeof message.key === 'string' &&
+      (!('value' in message) || isJsonValue(message.value))
     )
   }
 
