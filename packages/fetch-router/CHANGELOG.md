@@ -2,6 +2,28 @@
 
 This is the changelog for [`fetch-router`](https://github.com/remix-run/remix/tree/main/packages/fetch-router). It follows [semantic versioning](https://semver.org/).
 
+## v1.2.0
+
+### Minor Changes
+
+- Add an `errorHandler` option to `createRouter()` that responds when a route action, action middleware, or the default handler throws. Like `defaultHandler`, it runs inside the router middleware and receives the same typed context as an action, so it can render an app-owned error page with values such as `context.render`. Its response passes back through the router middleware like any other response. ([#12330](https://github.com/remix-run/remix/pull/12330))
+
+  ```tsx
+  let router = createRouter({
+    middleware: [render()],
+    errorHandler(error, { render }) {
+      console.error(error)
+      return render(<ErrorPage />, { status: 500 })
+    },
+  })
+  ```
+
+  Errors thrown by router middleware, errors from aborted requests, and errors thrown by the error handler itself still reject `router.fetch()`. Without an `errorHandler`, errors reject `router.fetch()` as before.
+
+### Patch Changes
+
+- Fix the types of `defaultHandler` functions declared outside `createRouter()`. A handler typed with exactly the context the router's middleware provides was rejected, and a handler that needs context no middleware provides was accepted and could fail at runtime. The second case is now a type error. ([#12330](https://github.com/remix-run/remix/pull/12330))
+
 ## v1.1.1
 
 ### Patch Changes

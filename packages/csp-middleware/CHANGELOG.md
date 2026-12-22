@@ -1,5 +1,12 @@
 # csp-middleware
 
+## v1.0.4
+
+### Patch Changes
+
+- Bumped `@remix-run/*` dependencies:
+  - [`fetch-router@1.2.0`](https://github.com/remix-run/remix/releases/tag/fetch-router@1.2.0)
+
 ## v1.0.3
 
 ### Patch Changes

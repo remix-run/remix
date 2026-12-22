@@ -2,6 +2,30 @@
 
 This is the changelog for [`component`](https://github.com/remix-run/remix/tree/main/packages/component). It follows [semantic versioning](https://semver.org/).
 
+## v1.5.1
+
+### Patch Changes
+
+- Fixed `on()` event listeners attached through the direct fast path to always detach on unmount (preventing listeners from firing on retained removed DOM elements and avoiding VNode retention) and to consistently abort in-flight handler signals when rebinding an event type or capture mode across both direct and composed mixin paths. ([#12605](https://github.com/remix-run/remix/pull/12605))
+
+- Fix regressions introduced in the `@layer rmx` stylesheet and `css()` runtime optimizations: ([#12598](https://github.com/remix-run/remix/pull/12598))
+  - Preserve untouched longhand sides of `var()` shorthands (such as `padding: var(--pad)` paired with `paddingTop` or `paddingLeft`) during server-style adoption and multi-rule client insertion by splitting raw CSS text instead of round-tripping through `CSSRule.cssText`.
+  - Identify `@layer rmx` server styles via `CSSLayerBlockRule` so `@keyframes rmx` rules are not unwrapped as layer blocks, and leave server `<style>` tags in place if rule adoption drops parsed rules.
+  - Snapshot unfrozen flat style objects in `css()` so in-place mutation followed by cloning updates styles reliably, and track `StyleManager` instance swaps.
+  - Ensure `css()` class updates and removals still apply to the DOM on retry after a child component throws during rendering, and avoid leaking `css()` rules if a custom mixin throws.
+
+- Fix retained-host transitions between direct mixins (`on()`, `css()`), custom mixins, and `mix={undefined}` so `beforeRemove` is not spuriously dispatched when a host element stays mounted and unchanged `on()` slots preserve their listener and in-flight `AbortSignal`. ([#12606](https://github.com/remix-run/remix/pull/12606))
+
+- Fix intercepted `replace` navigations and multi-entry traversal sequences leaving unrendered entries behind in browser history when a subsequent `push` navigation runs before the entry finishes rendering. ([#12611](https://github.com/remix-run/remix/pull/12611))
+
+- Fix `handle.queueTask()` delivering an already-aborted `AbortSignal` to mounted tasks with `task.length === 0` (such as callbacks using rest parameters, default parameters, or variadic wrappers). ([#12607](https://github.com/remix-run/remix/pull/12607))
+
+- Optimize `@remix-run/component` CSS mixin, SSR, and hydration performance: batch stylesheet rule removals across scheduler flushes, add a fast flat-style cache key path for `css()`, write server-rendered HTML through a chunk buffer with iterative escaping and faster client-entry prop serialization, and hydrate cached client entries cleanly without unnecessary async overhead. ([#12595](https://github.com/remix-run/remix/pull/12595))
+
+- Lazily initialize the shared aborted `AbortSignal` in `vdom` so importing `@remix-run/component` in runtimes that disallow `AbortSignal.abort()` in module global scope (such as Cloudflare Workers / `workerd` and Shopify Oxygen) no longer fails startup. ([#12582](https://github.com/remix-run/remix/pull/12582))
+
+- Reduce client rendering scripting overhead for host elements with mixins, keyed list prefix and suffix checks, and URL attribute validation. ([#12596](https://github.com/remix-run/remix/pull/12596))
+
 ## v1.5.0
 
 ### Minor Changes

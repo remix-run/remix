@@ -1,1 +1,0 @@
-Fix intercepted `replace` navigations and multi-entry traversal sequences leaving unrendered entries behind in browser history when a subsequent `push` navigation runs before the entry finishes rendering.

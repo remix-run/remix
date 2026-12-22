@@ -1,1 +1,0 @@
-Fix retained-host transitions between direct mixins (`on()`, `css()`), custom mixins, and `mix={undefined}` so `beforeRemove` is not spuriously dispatched when a host element stays mounted and unchanged `on()` slots preserve their listener and in-flight `AbortSignal`.
