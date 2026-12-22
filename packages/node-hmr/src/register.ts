@@ -27,38 +27,43 @@ registerHooks({
   },
 
   load(url, context, nextLoad) {
-    let result = nextLoad(url, context)
-    let source = result.source
+    try {
+      let result = nextLoad(url, context)
+      let source = result.source
 
-    if (!shouldTransformModule(url, result.format, source)) return result
+      if (!shouldTransformModule(url, result.format, source)) return result
 
-    let canonicalUrl = getCanonicalUrl(url)
-    let transformedSource = transformSource(canonicalUrl, source)
-    transformedSource = rewriteInvalidatedImports(canonicalUrl, transformedSource)
-    let hmrAnalysis = analyzeNodeHmrSource(canonicalUrl, transformedSource)
+      let canonicalUrl = getCanonicalUrl(url)
+      let transformedSource = transformSource(canonicalUrl, source)
+      transformedSource = rewriteInvalidatedImports(canonicalUrl, transformedSource)
+      let hmrAnalysis = analyzeNodeHmrSource(canonicalUrl, transformedSource)
 
-    if (!hmrAnalysis.usesImportMetaHot) {
+      if (!hmrAnalysis.usesImportMetaHot) {
+        reportModuleUpdate(canonicalUrl, {
+          acceptedDeps: [],
+          selfAccepting: false,
+          usesImportMetaHot: false,
+        })
+
+        return {
+          ...result,
+          source: transformedSource,
+        }
+      }
+
       reportModuleUpdate(canonicalUrl, {
         acceptedDeps: [],
-        selfAccepting: false,
-        usesImportMetaHot: false,
+        selfAccepting: hmrAnalysis.selfAccepting,
+        usesImportMetaHot: true,
       })
 
       return {
         ...result,
-        source: transformedSource,
+        source: injectHotContext(canonicalUrl, transformedSource, hmrAnalysis),
       }
-    }
-
-    reportModuleUpdate(canonicalUrl, {
-      acceptedDeps: [],
-      selfAccepting: hmrAnalysis.selfAccepting,
-      usesImportMetaHot: true,
-    })
-
-    return {
-      ...result,
-      source: injectHotContext(canonicalUrl, transformedSource, hmrAnalysis),
+    } catch (error) {
+      reportModuleLoadFailed(url)
+      throw error
     }
   },
 })
@@ -71,7 +76,7 @@ function getRegisterUrlParam(name: string): string | undefined {
 function getBrowserEventUrl(): string | undefined {
   let eventUrl = getRegisterUrlParam('browserEventUrl')
   if (eventUrl === undefined) return undefined
-  return isHttpUrl(eventUrl) ? eventUrl : undefined
+  return eventUrl.startsWith('/') || isHttpUrl(eventUrl) ? eventUrl : undefined
 }
 
 function isHttpUrl(value: string): boolean {
@@ -194,6 +199,16 @@ function reportModuleUpdate(url: string, hmr: ResolvedNodeHmrAnalysis): void {
     url,
     filePath: fileURLToPath(url),
     hmr,
+  })
+}
+
+function reportModuleLoadFailed(url: string): void {
+  if (!process.connected || !url.startsWith('file:')) return
+
+  let canonicalUrl = getCanonicalUrl(url)
+  process.send?.({
+    type: 'node-hmr:child:module-load-failed',
+    filePath: fileURLToPath(canonicalUrl),
   })
 }
 

@@ -25,10 +25,7 @@ describe('docs responses', () => {
   it('shows unfinished chapters with links to package READMEs', async () => {
     let response = await router.fetch(
       new Request(
-        new URL(
-          routes.guides.chapter.href({ chapter: 'auth-sessions-security' }),
-          'http://localhost',
-        ),
+        new URL(routes.guides.chapter.href({ chapter: 'production' }), 'http://localhost'),
       ),
     )
     let html = await response.text()
@@ -37,7 +34,7 @@ describe('docs responses', () => {
     assert.match(html, /This chapter is unfinished\./)
     assert.match(
       html,
-      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/session\/README\.md/,
+      /https:\/\/github\.com\/remix-run\/remix\/blob\/main\/packages\/node-fetch-server\/README\.md/,
     )
   })
 
@@ -115,7 +112,7 @@ describe('docs responses', () => {
 
     assert.equal(response.status, 200)
     assert.doesNotMatch(markdown, /^::frame/m)
-    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/basic-counter\//)
+    assert.doesNotMatch(markdown, /\/examples\/05-interactivity\/controlled-uncontrolled-inputs\//)
   })
 })
 

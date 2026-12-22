@@ -1,7 +1,19 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
-import { sanitizeReturnTo } from './utils.ts'
+import { constantTimeEqual, sanitizeReturnTo } from './utils.ts'
+
+describe('constantTimeEqual()', () => {
+  it('returns true only when two strings have the same length and contents', () => {
+    assert.equal(constantTimeEqual('', ''), true)
+    assert.equal(constantTimeEqual('state-token', 'state-token'), true)
+    assert.equal(constantTimeEqual('state-token', 'state-tokeN'), false)
+    assert.equal(constantTimeEqual('state-token', 'State-token'), false)
+    assert.equal(constantTimeEqual('state-token', 'state'), false)
+    assert.equal(constantTimeEqual('state', 'state-token'), false)
+    assert.equal(constantTimeEqual('a', 'a\0'), false)
+  })
+})
 
 describe('sanitizeReturnTo()', () => {
   it('drops null, empty, relative, scheme-based, and protocol-relative values', () => {

@@ -9,7 +9,7 @@ Safe HTML template literals for Remix. `html-template` automatically escapes int
 - **Composable** - SafeHtml values can be nested without double-escaping
 - **Type-safe** - Full TypeScript support with branded types
 - **Zero dependencies** - Lightweight and self-contained
-- **Runtime agnostic** - Works in Node.js, Bun, Deno, browsers, and edge runtimes
+- **Runtime agnostic** - Works in Node.js, Bun, browsers, and edge runtimes
 
 ## Installation
 

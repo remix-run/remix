@@ -469,6 +469,10 @@ export class Database<dialect extends string = string> {
 
   /**
    * Executes a migration or raw multi-statement SQL script.
+   *
+   * The script text is executed as supplied without escaping; do not pass or concatenate
+   * untrusted input into `sql`.
+   *
    * @param sql SQL script to execute.
    * @returns A promise that resolves when execution completes.
    */
@@ -919,8 +923,9 @@ export class Database<dialect extends string = string> {
   /**
    * Executes SQL text or a {@link SqlStatement} with bound parameter values.
    *
-   * SQL text is executed as supplied. Use `sql` to compose statements with
-   * interpolated parameters.
+   * SQL text is executed as supplied without escaping. Do not pass or concatenate
+   * untrusted input into `statement`; pass dynamic data through `values` or use
+   * `sql` to compose statements with interpolated parameters.
    *
    * @param statement SQL text or statement to execute.
    * @param values Values to bind when `statement` is a string.

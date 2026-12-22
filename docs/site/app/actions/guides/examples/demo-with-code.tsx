@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { codeToHtml } from "shiki";
 import { clientEntry, css } from "remix/component";
 import type { Handle, RemixNode } from "remix/component";
-import { shikiThemes } from "remix-docs-shared/markdown/code-blocks";
+import { shikiThemeOptions } from "remix-docs-shared/markdown/code-blocks";
 import { DocsDemo } from "remix-docs-shared/ui/demo";
 
 import type { AppContext } from "../../../router.ts";
@@ -23,7 +23,7 @@ export async function loadDemoSource(moduleUrl: URL): Promise<string> {
   let source = await readFile(moduleUrl, "utf8");
   return codeToHtml(source, {
     lang: "tsx",
-    themes: shikiThemes,
+    ...shikiThemeOptions,
   });
 }
 

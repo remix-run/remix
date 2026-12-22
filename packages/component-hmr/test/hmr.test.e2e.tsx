@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import {
   assertCount,
+  browserStartupTimeout,
   createHmrFixture,
   createHmrTestServer,
   createServerFrameHmrFixture,
@@ -46,6 +47,52 @@ describe('component-hmr e2e', { skip: isBun }, () => {
     await waitForText(page, '[data-testid="increment"]', 'Increment via HMR')
     await assertCount(page, 'Count: 3')
     assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello')
+  })
+
+  it('updates arrow-function components without losing setup state', async (t) => {
+    let fixture = await createHmrFixture()
+    let source = `import type { Handle } from '@remix-run/component'
+
+export const Badge = (handle: Handle<{ text: string }>) => () => (
+  <span data-testid="badge">v1:{handle.props.text}</span>
+)
+
+export const Counter = (handle: Handle) => {
+  void handle
+  let count = globalThis.__counterInitialValue
+
+  return () => (
+    <main>
+      <input data-testid="field" />
+      <p data-testid="count">Count: {count}</p>
+      <Badge text="ready" />
+      <button data-testid="increment">Increment</button>
+    </main>
+  )
+}
+`
+    await write(fixture.rootDir, 'app/Counter.tsx', source)
+
+    let page = await t.serve(await createHmrTestServer(fixture))
+    t.after(fixture.close)
+    await openHmrPage(page)
+    await assertCount(page, 'Count: 3')
+    await waitForText(page, '[data-testid="badge"]', 'v1:ready')
+    await page.locator('[data-testid="field"]').fill('hello arrow')
+    await page.evaluate(() => {
+      globalThis.__counterInitialValue = 100
+    })
+
+    let counterPath = path.join(fixture.rootDir, 'app/Counter.tsx')
+    await writeFileAtomically(
+      counterPath,
+      source.replace('v1:', 'v2:').replace('Increment', 'Increment arrow via HMR'),
+    )
+
+    await waitForText(page, '[data-testid="increment"]', 'Increment arrow via HMR')
+    await waitForText(page, '[data-testid="badge"]', 'v2:ready')
+    await assertCount(page, 'Count: 3')
+    assert.equal(await page.locator('[data-testid="field"]').inputValue(), 'hello arrow')
   })
 
   it('keeps working children mountable after a throwing edit and recovers after reload', async (t) => {
@@ -402,7 +449,10 @@ export function Counter(handle) {
       clientFieldSource.replace('<ClientMessage />', 'Client: after server update!!!!!'),
     )
 
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'recovery'\n`)
     await serverFrameReloaded
 
@@ -411,7 +461,7 @@ export function Counter(handle) {
       '[data-testid="server-client-label"]',
       'Client: after server update!!!!!',
     )
-    await server.waitForReady(1)
+    assert.equal(server.readyCount, 2)
   })
 
   it('handles component, stylesheet, and server updates through node-hmr', async (t) => {
@@ -450,10 +500,12 @@ export function Counter(handle) {
     )
     assert.equal(server.readyCount, 1)
 
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(fixture.rootDir, 'server-side-effect.ts', `export const sideEffect = 'mixed'\n`)
     await serverFrameReloaded
-    await server.waitForReady(1)
     assert.equal(server.readyCount, 2)
   })
 
@@ -486,7 +538,10 @@ export function Counter(handle) {
       let url = new URL(response.url())
       return url.pathname === '/' && response.request().headers().accept === 'text/html'
     })
-    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete')
+    let serverFrameReloaded = waitForConsoleMessage(page, 'Server frame reload complete', {
+      startTimeoutAfter: server.waitForReady(1),
+      timeout: browserStartupTimeout,
+    })
     await write(
       fixture.rootDir,
       'server-message.ts',
@@ -504,7 +559,6 @@ export function Counter(handle) {
       await page.locator('[data-testid="document-field"]').inputValue(),
       'preserved browser state',
     )
-    await server.waitForReady(1)
     assert.equal(server.readyCount, 2)
   })
 
@@ -529,6 +583,54 @@ export function Counter(handle) {
     assert.equal(
       await page.locator('[data-testid="server-client-field"]').inputValue(),
       'typed before update',
+    )
+    assert.equal(server.readyCount, 1)
+  })
+
+  it('hydrates and updates an arrow-function clientEntry component without reloading', async (t) => {
+    let clientFieldSource = `import { type Handle, clientEntry, on } from '@remix-run/component'
+
+export const ClientField = clientEntry(import.meta.url, (handle: Handle) => {
+  let count = 0
+  let increment = () => {
+    count++
+    handle.update()
+  }
+
+  return () => (
+    <>
+      <input data-testid="server-client-field" />
+      <button data-testid="server-client-increment" mix={on('click', increment)}>
+        Clicks: {count}
+      </button>
+      <span data-testid="server-client-label">Arrow client: before</span>
+    </>
+  )
+})
+`
+    let { fixture, page, server } = await startNodeHmrPage(t, {
+      serverImportsClientField: true,
+      async beforeStart(nodeFixture) {
+        await write(nodeFixture.rootDir, 'app/ClientField.tsx', clientFieldSource)
+      },
+    })
+    await openHmrPage(page, { hydrate: true })
+    await waitForText(page, '[data-testid="server-client-label"]', 'Arrow client: before')
+    await page.locator('[data-testid="server-client-field"]').fill('typed before arrow hmr')
+    await page.locator('[data-testid="server-client-increment"]').click()
+    await waitForText(page, '[data-testid="server-client-increment"]', 'Clicks: 1')
+
+    let clientFieldPath = path.join(fixture.rootDir, 'app/ClientField.tsx')
+    await writeFileAtomically(
+      clientFieldPath,
+      clientFieldSource.replace('Arrow client: before', 'Arrow client: after'),
+    )
+
+    await waitForText(page, '[data-testid="server-client-label"]', 'Arrow client: after')
+    await waitForText(page, '[data-testid="server-client-increment"]', 'Clicks: 1')
+    assert.equal(
+      await page.locator('[data-testid="server-client-field"]').inputValue(),
+      'typed before arrow hmr',
     )
     assert.equal(server.readyCount, 1)
   })

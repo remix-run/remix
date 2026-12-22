@@ -11,7 +11,11 @@ import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 
 import { run } from './index.ts'
-import { createHmrSupervisor, getSupervisorWatchEvents } from './lib/runner.ts'
+import {
+  createHmrSupervisor,
+  getSupervisorWatchedDirectories,
+  getSupervisorWatchEvents,
+} from './lib/runner.ts'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
 const nodeTsxImportUrl = import.meta.resolve('@remix-run/node-tsx')
@@ -1127,6 +1131,28 @@ describe('node-hmr', () => {
     }
   })
 
+  it('waits for file changes after a syntax error in a subdirectory module during startup', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': `export function getMessage( {\n`,
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'fixed'`, `}`].join('\n'),
+      )
+
+      let ready = await server.waitForReady(0)
+      assert.equal(await fetchText(ready.port), 'fixed')
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('waits for file changes after a syntax error during restart', async () => {
     await using fixture = await createFixture({
       'server.ts': getServerSource('./message.ts', 'getMessage()'),
@@ -1155,6 +1181,114 @@ describe('node-hmr', () => {
       assert.equal(await fetchText(restarted.port), 'two')
     } finally {
       await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a subdirectory module during restart', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': [`export function getMessage() {`, `  return 'one'`, `}`].join('\n'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        [`export function getMessage() {`, `  return 'two'`, `}`].join('\n'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('waits for file changes after a syntax error in a self-accepting subdirectory module', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getServerSource('./sub/message.tsx', 'getMessage()'),
+      'sub/message.tsx': getSelfAcceptingMessageSource('one'),
+    })
+    let server = startFixtureServer(fixture.path)
+
+    try {
+      let ready = await server.waitForReady(0)
+      await server.waitForRunnerReady()
+      assert.equal(await fetchText(ready.port), 'one')
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        `export function getMessage( {\n`,
+      )
+
+      await waitForOutput(server, /Failed running server\.ts\. Waiting for file changes/)
+
+      await writeFileAtomically(
+        path.join(fixture.path, 'sub/message.tsx'),
+        getSelfAcceptingMessageSource('two'),
+      )
+
+      let restarted = await server.waitForReady(1)
+      assert.notEqual(restarted.pid, ready.pid)
+      assert.equal(await fetchText(restarted.port), 'two')
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('unwatches retained subdirectory watchers after recovery and ignores caught dynamic load failures', async () => {
+    await using fixture = await createFixture({
+      'server.ts': [`import './sub/message.tsx'`, getIdleHmrServerSource()].join('\n'),
+      'sub/message.tsx': `export const message = 'one'`,
+      'other/message.tsx': `export const message = 'two'`,
+      'optional/broken.tsx': `export function broken( {\n`,
+    })
+    let supervisor = createFixtureSupervisor(fixture.path)
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      let watcher = getSupervisorWatchEvents(supervisor)
+      assert.ok(watcher)
+      let subDir = path.join(fixture.path, 'sub')
+      let otherDir = path.join(fixture.path, 'other')
+      let optionalDir = path.join(fixture.path, 'optional')
+      assert.equal(getSupervisorWatchedDirectories(supervisor)?.has(subDir), true)
+
+      // Replace the entry with one that drops `sub/` and catches a failing dynamic import.
+      await writeFileAtomically(
+        fixture.entryPath,
+        [
+          `import './other/message.tsx'`,
+          `try {`,
+          `  await import('./optional/broken.tsx')`,
+          `} catch {}`,
+          getIdleHmrServerSource(),
+        ].join('\n'),
+      )
+      watcher.emit('all', 'change', 'server.ts', await fs.stat(fixture.entryPath))
+
+      await withFailureBound(supervisor.ready(), () => 'Timed out waiting for replacement child')
+      assert.equal(supervisor.generation, 1)
+      let watchedDirectories = getSupervisorWatchedDirectories(supervisor)
+      assert.equal(watchedDirectories?.has(otherDir), true)
+      assert.equal(watchedDirectories?.has(subDir), false)
+      assert.equal(watchedDirectories?.has(optionalDir), false)
+    } finally {
+      await supervisor.stop()
+      await closed
     }
   })
 
@@ -1417,6 +1551,129 @@ describe('node-hmr', () => {
       assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
     },
   )
+
+  it('serves same-origin browser HMR events via supervisor.fetch when mode is fetch', async () => {
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
+    })
+    let watchFile = path.join(fixture.path, 'app.css')
+    let otherWatchFile = path.join(fixture.path, 'other.css')
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { mode: 'fetch', pathname: '/__hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: otherWatchFile,
+        WATCH_FILE: watchFile,
+      },
+    })
+    let closed = supervisor.start()
+
+    assert.ok(supervisor.fetch)
+    let response = supervisor.fetch(new Request('https://remix.run/__hmr'))
+    assert.ok(response)
+    assert.equal(supervisor.fetch(new Request('https://remix.run/')), null)
+    let reader = response.body!.getReader()
+    let decoder = new TextDecoder()
+    let buffer = ''
+
+    async function readNextDataEvent(label: string): Promise<Record<string, unknown>> {
+      return await withFailureBound(
+        (async () => {
+          while (true) {
+            let end = buffer.indexOf('\n\n')
+            if (end !== -1) {
+              let frame = buffer.slice(0, end)
+              buffer = buffer.slice(end + 2)
+              if (frame.startsWith('data: ')) {
+                return JSON.parse(frame.slice('data: '.length))
+              }
+              continue
+            }
+            let { done, value } = await reader.read()
+            if (done) throw new Error('Browser HMR stream closed unexpectedly')
+            buffer += decoder.decode(value, { stream: true })
+          }
+        })(),
+        () => `Timed out waiting for browser HMR event (${label})`,
+      )
+    }
+
+    try {
+      await supervisor.ready()
+      let channelUrl = await fs.readFile(hmrUrlFile, 'utf-8')
+      assert.equal(channelUrl, '/__hmr')
+
+      await writeFileAtomically(watchFile, 'body { color: green; }')
+      let browserUpdate = await readNextDataEvent('browser:update')
+      assert.deepEqual(browserUpdate, {
+        data: {
+          'test/browser@1': {
+            details: [null, true, { version: 1 }],
+            path: '/app.css',
+            timestamp: 1,
+          },
+        },
+        type: 'browser:update',
+      })
+
+      await writeFileAtomically(
+        fixture.entryPath,
+        `${getBrowserHmrServerSource()}\n// trigger restart\n`,
+      )
+      let serverUpdate = await readNextDataEvent('server:update')
+      assert.deepEqual(serverUpdate, { type: 'server:update' })
+
+      await supervisor.stop()
+      await closed
+      let done = await reader.read()
+      assert.equal(done.done, true)
+    } finally {
+      await reader.cancel()
+      await supervisor.stop()
+      await closed
+    }
+  })
+
+  it('advertises publicUrl for standalone browser HMR channels and rejects blank publicUrl', async () => {
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { pathname: 'hmr' } }),
+      /Invalid browser HMR channel pathname/,
+    )
+    assert.throws(
+      () => run('server.ts', { browserHmrChannel: { publicUrl: '   ' } }),
+      /Invalid browser HMR channel publicUrl/,
+    )
+
+    await using fixture = await createFixture({
+      'server.ts': getBrowserHmrServerSource(),
+      'app.css': 'body { color: red; }',
+      'other.css': 'body { color: blue; }',
+    })
+    let hmrUrlFile = path.join(fixture.path, 'hmr-url.txt')
+    let supervisor = createFixtureSupervisor(fixture.path, {
+      browserHmrChannel: { port: 0, publicUrl: '/public-hmr' },
+      env: {
+        ...process.env,
+        HMR_URL_FILE: hmrUrlFile,
+        OTHER_WATCH_FILE: path.join(fixture.path, 'other.css'),
+        WATCH_FILE: path.join(fixture.path, 'app.css'),
+      },
+    })
+    let closed = supervisor.start()
+
+    try {
+      await supervisor.ready()
+      assert.equal(await fs.readFile(hmrUrlFile, 'utf-8'), '/public-hmr')
+      assert.equal(supervisor.fetch, undefined)
+    } finally {
+      await supervisor.stop()
+      await closed
+    }
+  })
 })
 
 function getServerSource(importSpecifier: string, responseExpression: string): string {

@@ -2,6 +2,24 @@
 
 This is the changelog for [`cli`](https://github.com/remix-run/remix/tree/main/packages/cli). It follows [semantic versioning](https://semver.org/).
 
+## v1.0.5
+
+### Patch Changes
+
+- Updated `hmr.ts` in apps created with `remix new` to use `browserHmrChannel: { mode: 'fetch' }` from `remix/node-hmr`, hosting the browser HMR event stream on its own `hmrEventServer` and reporting `HMR_PORT` conflicts before starting the app server. ([#12543](https://github.com/remix-run/remix/pull/12543))
+
+- Apps created with `remix new` now start their HMR proxy server in `hmr.ts` with `serve()` from `remix/node-fetch-server`, matching `server.ts`, and forward the bound proxy port via `HMR_PROXY_PORT` when `PORT=0` is used. ([#12558](https://github.com/remix-run/remix/pull/12558))
+
+- Resolve the starter template's `scriptEntry` per request via middleware so `watch` and `hmr` pick up asset graph updates without a server restart. ([#12509](https://github.com/remix-run/remix/pull/12509))
+
+- Bumped `@remix-run/*` dependencies:
+  - [`assets@1.0.5`](https://github.com/remix-run/remix/releases/tag/assets@1.0.5)
+  - [`data-table@1.2.1`](https://github.com/remix-run/remix/releases/tag/data-table@1.2.1)
+  - [`data-table-mysql@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-mysql@1.1.2)
+  - [`data-table-postgres@1.0.3`](https://github.com/remix-run/remix/releases/tag/data-table-postgres@1.0.3)
+  - [`data-table-sqlite@1.1.2`](https://github.com/remix-run/remix/releases/tag/data-table-sqlite@1.1.2)
+  - [`test@1.2.2`](https://github.com/remix-run/remix/releases/tag/test@1.2.2)
+
 ## v1.0.4
 
 ### Patch Changes

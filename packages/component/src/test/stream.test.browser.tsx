@@ -2606,7 +2606,7 @@ describe('stream', () => {
                 '<head>',
                 '<script data-rmx-import-map type="importmap">{"imports":{"island":"/assets/island.js"}}</script>',
                 '<link data-rmx-module-preload rel="modulepreload" href="/assets/island.js" />',
-                '<style data-rmx-style="rmxc-frame">@layer rmx-ui.rmxc-frame { color: purple }</style>',
+                '<style data-rmx-style="rmxc-frame">@layer rmx { color: purple }</style>',
                 `<script type="text/plain">${markerShapedMarkup}</script>`,
                 '</head><main>Frame</main>',
               ].join('')
@@ -2616,7 +2616,7 @@ describe('stream', () => {
       )
 
       expect(html).toContain(
-        '<head><style data-rmx-style="rmxc-frame">@layer rmx-ui.rmxc-frame { color: purple }</style>' +
+        '<head><style data-rmx-style="rmxc-frame">@layer rmx { color: purple }</style>' +
           `<script type="text/plain">${markerShapedMarkup}</script></head>`,
       )
       expect(html).toContain(

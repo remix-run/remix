@@ -5,6 +5,7 @@ allowBuilds:
   workerd: true
 
 catalog:
+  '@types/bun': 1.4.5
   '@types/hast': 3.0.5
   '@types/node': ^24.6.0
   github-slugger: 2.0.0

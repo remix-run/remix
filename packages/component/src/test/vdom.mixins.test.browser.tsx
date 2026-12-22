@@ -2,7 +2,17 @@ import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createElement } from '../runtime/create-element.ts'
 import { createRoot, createScheduler } from '../runtime/vdom.ts'
-import { createMixin, on, ref, unsafeHTML } from '../index.ts'
+import {
+  attrs,
+  createMixin,
+  css,
+  on,
+  ref,
+  toMixin,
+  unsafeHTML,
+  type Mixable,
+  type MixInput,
+} from '../index.ts'
 import { invariant } from '../runtime/vnode.ts'
 import type { Handle, RemixNode } from '../runtime/component.ts'
 import type { Props } from '../index.ts'
@@ -954,6 +964,273 @@ describe('vnode mixins', () => {
     root.dispose()
   })
 
+  it('does not dispatch beforeRemove when a retained host drops custom mixins for undefined or direct mixins', () => {
+    let beforeRemoveCalls = 0
+    let persistCalls = 0
+    let removeCalls = 0
+    let signals: AbortSignal[] = []
+
+    let withBeforeRemove = createMixin((handle) => {
+      signals.push(handle.signal)
+      handle.addEventListener('beforeRemove', (event) => {
+        beforeRemoveCalls++
+        event.persistNode(() => {
+          persistCalls++
+        })
+      })
+      handle.addEventListener('remove', () => {
+        removeCalls++
+      })
+      return () => handle.element
+    })
+
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    try {
+      // Custom -> mix={undefined}
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+
+      root.render(<button mix={undefined}>ok</button>)
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(1)
+      expect(signals[0].aborted).toBe(true)
+
+      // Custom -> direct on()
+      let clicks = 0
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(
+        <button
+          mix={on('click', () => {
+            clicks++
+          })}
+        >
+          ok
+        </button>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(2)
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(1)
+
+      // Custom -> direct css()
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(<button mix={css({ color: 'rgb(12, 34, 56)' })}>ok</button>)
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(beforeRemoveCalls).toBe(0)
+      expect(persistCalls).toBe(0)
+      expect(removeCalls).toBe(3)
+      expect(signals[2].aborted).toBe(true)
+      expect(getComputedStyle(button).color).toBe('rgb(12, 34, 56)')
+
+      // Actual host removal still dispatches beforeRemove
+      root.render(<button mix={withBeforeRemove()}>ok</button>)
+      root.flush()
+      root.render(null)
+      root.flush()
+      expect(beforeRemoveCalls).toBe(1)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+
+  it('preserves in-flight on() AbortSignal and single listener across direct and custom mixin transitions', () => {
+    let signals: AbortSignal[] = []
+    let clicks = 0
+    let refNodes: Element[] = []
+    let refSignals: AbortSignal[] = []
+
+    let recordClick = (signal: AbortSignal) => {
+      clicks++
+      signals.push(signal)
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      // Start in direct on() fast path
+      let button: HTMLButtonElement | null = null
+      let clickDuringRender = false
+      function Sibling() {
+        return () => {
+          if (clickDuringRender) {
+            clickDuringRender = false
+            button?.click()
+          }
+          return null
+        }
+      }
+
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      button = container.querySelector('button')
+      invariant(button)
+
+      button.click()
+      expect(clicks).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Direct -> driver: adding ref() at slot 1 keeps slot 0 on() alive
+      root.render(
+        <>
+          <button
+            mix={[
+              on('click', (_event, signal) => recordClick(signal)),
+              ref((node, signal) => {
+                refNodes.push(node)
+                refSignals.push(signal)
+              }),
+            ]}
+          >
+            ok
+          </button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[0].aborted).toBe(false)
+      expect(refNodes).toEqual([button])
+      expect(refSignals[0].aborted).toBe(false)
+
+      // Driver -> direct-only: removing ref() at slot 1 keeps slot 0 on() alive
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[0].aborted).toBe(false)
+      expect(refSignals[0].aborted).toBe(true)
+
+      // Toggling ref() back on then off never leaves two listeners attached before commit phase
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), ref(() => {})]}>
+            ok
+          </button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(signals[0].aborted).toBe(false)
+
+      clickDuringRender = true
+      root.render(
+        <>
+          <button mix={[on('click', (_event, signal) => recordClick(signal)), false]}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      // Only the reentry click aborted signals[0]; handler fired once (not twice)
+      expect(clicks).toBe(2)
+      expect(signals[0].aborted).toBe(true)
+      expect(signals[1].aborted).toBe(false)
+
+      // Removing on() completely aborts the in-flight signal and detaches the listener
+      root.render(
+        <>
+          <button mix={undefined}>ok</button>
+          <Sibling />
+        </>,
+      )
+      root.flush()
+      expect(container.querySelector('button')).toBe(button)
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(2)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('preserves on() at non-zero slot index and aborts when on() changes slot index across direct -> driver', () => {
+    let signals: AbortSignal[] = []
+    let clicks = 0
+
+    let recordClick = (signal: AbortSignal) => {
+      clicks++
+      signals.push(signal)
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      // Slot 0 = css, Slot 1 = on (direct mode)
+      root.render(
+        <button mix={[css({ color: 'rgb(10, 20, 30)' }), on('click', (_e, s) => recordClick(s))]}>
+          ok
+        </button>,
+      )
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+
+      button.click()
+      expect(clicks).toBe(1)
+      expect(signals[0].aborted).toBe(false)
+
+      // Direct -> driver with on() still at slot 1: signal preserved
+      root.render(
+        <button
+          mix={[
+            css({ color: 'rgb(10, 20, 30)' }),
+            on('click', (_e, s) => recordClick(s)),
+            ref(() => {}),
+          ]}
+        >
+          ok
+        </button>,
+      )
+      root.flush()
+      expect(signals[0].aborted).toBe(false)
+
+      // Reset to direct mode with on() at slot 0
+      root.render(<button mix={undefined}>ok</button>)
+      root.flush()
+      expect(signals[0].aborted).toBe(true)
+
+      root.render(<button mix={[on('click', (_e, s) => recordClick(s))]}>ok</button>)
+      root.flush()
+      button.click()
+      expect(clicks).toBe(2)
+      expect(signals[1].aborted).toBe(false)
+
+      // Direct -> driver with on() shifted from slot 0 to slot 1: old slot 0 aborted & detached
+      root.render(<button mix={[ref(() => {}), on('click', (_e, s) => recordClick(s))]}>ok</button>)
+      root.flush()
+      expect(signals[1].aborted).toBe(true)
+      button.click()
+      expect(clicks).toBe(3)
+      expect(signals[2].aborted).toBe(false)
+    } finally {
+      root.dispose()
+    }
+  })
+
   it('runs beforeRemove persistence after a child component enables it via handle.update()', async () => {
     let container = document.createElement('div')
     document.body.appendChild(container)
@@ -1723,5 +2000,420 @@ describe('vnode mixins', () => {
     expect(Object.hasOwn(seen, '__proto__')).toBe(true)
     expect(Object.getOwnPropertyDescriptor(seen, '__proto__')?.value).toBe(protoPayload)
     root.dispose()
+  })
+
+  it('resolves objects implementing the toMixin protocol', () => {
+    let clicks = 0
+    let withRole = createMixin<HTMLElement, [role: string]>((handle) => (role, props) => (
+      <handle.element {...props} role={role} />
+    ))
+
+    class Part implements Mixable<HTMLButtonElement> {
+      #role: string
+
+      constructor(role: string) {
+        this.#role = role
+      }
+
+      [toMixin](): MixInput<HTMLButtonElement> {
+        return [
+          withRole(this.#role),
+          attrs({ 'data-part': 'trigger' }),
+          on('click', () => {
+            clicks++
+          }),
+          css({ color: 'rgb(10, 20, 30)' }),
+        ]
+      }
+    }
+
+    let part = new Part('tab')
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    try {
+      root.render(<button mix={part}>Account</button>)
+      root.flush()
+
+      let button = container.querySelector('button')
+      invariant(button)
+      expect(button.getAttribute('role')).toBe('tab')
+      expect(button.getAttribute('data-part')).toBe('trigger')
+      expect(button.hasAttribute('mix')).toBe(false)
+      expect(getComputedStyle(button).color).toBe('rgb(10, 20, 30)')
+      button.click()
+      expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+
+  it('composes Mixable objects in arrays, falsy returns, and delegated Mixable chains', () => {
+    let order: string[] = []
+    let push = createMixin<HTMLElement, [label: string]>((handle) => (label, props) => {
+      order.push(label)
+      return <handle.element {...props} data-order={`${props['data-order'] ?? ''}${label}`} />
+    })
+
+    let inner: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return [false, push('b'), null]
+      },
+    }
+    let outer: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return inner
+      },
+    }
+    let empty: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return null
+      },
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={[push('a'), empty, outer, push('c')]} />)
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(order).toEqual(['a', 'b', 'c'])
+    expect(div.getAttribute('data-order')).toBe('abc')
+    root.dispose()
+  })
+
+  it('omits mix when a single Mixable resolves to empty', () => {
+    let empty: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return false
+      },
+    }
+    let element = <div mix={empty} />
+    expect('mix' in element.props).toBe(false)
+  })
+
+  it('resolves Mixable objects returned from another mixin directly and via handle.element', () => {
+    let withAttr = createMixin<HTMLElement, [name: string, value: string]>(
+      (handle) => (name, value, props) => <handle.element {...props} {...{ [name]: value }} />,
+    )
+    let partA: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return withAttr('data-a', '1')
+      },
+    }
+    let partB: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return withAttr('data-b', '2')
+      },
+    }
+    let returnDirectly = createMixin<HTMLElement>(() => () => partA)
+    let returnOnElement = createMixin<HTMLElement>((handle) => (props) => (
+      <handle.element {...props} mix={partB} />
+    ))
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    root.render(<div mix={[returnDirectly(), returnOnElement()]} />)
+    root.flush()
+
+    let div = container.querySelector('div')
+    invariant(div)
+    expect(div.getAttribute('data-a')).toBe('1')
+    expect(div.getAttribute('data-b')).toBe('2')
+    root.dispose()
+  })
+
+  it('backs toMixin with Symbol.for(remix.toMixin)', () => {
+    expect(toMixin).toBe(Symbol.for('remix.toMixin'))
+
+    let clicks = 0
+    let foreignPart = {
+      [Symbol.for('remix.toMixin')]() {
+        return on<HTMLButtonElement>('click', () => {
+          clicks++
+        })
+      },
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(createElement('button', { mix: foreignPart }, 'Go'))
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+      button.click()
+      expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('supports direct on() and css() fast paths via Mixable', () => {
+    let clicks = 0
+    let enabled = true
+    let eventOnly: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return (
+          enabled &&
+          on('click', () => {
+            clicks++
+          })
+        )
+      },
+    }
+    let styleOnly: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return css({ color: 'rgb(1, 2, 3)' })
+      },
+    }
+    let bothDirect: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        return [
+          on('click', () => {
+            clicks += 10
+          }),
+          css({ backgroundColor: 'rgb(4, 5, 6)' }),
+        ]
+      },
+    }
+
+    let container = document.createElement('div')
+    document.body.append(container)
+    let root = createRoot(container)
+    try {
+      root.render(
+        <div>
+          <button id="ev" mix={eventOnly} />
+          <button id="css" mix={styleOnly} />
+          <button id="both" mix={bothDirect} />
+        </div>,
+      )
+      root.flush()
+
+      let evBtn = container.querySelector<HTMLButtonElement>('#ev')
+      let cssBtn = container.querySelector<HTMLButtonElement>('#css')
+      let bothBtn = container.querySelector<HTMLButtonElement>('#both')
+      invariant(evBtn && cssBtn && bothBtn)
+
+      evBtn.click()
+      bothBtn.click()
+      expect(clicks).toBe(11)
+      expect(getComputedStyle(cssBtn).color).toBe('rgb(1, 2, 3)')
+      expect(getComputedStyle(bothBtn).backgroundColor).toBe('rgb(4, 5, 6)')
+
+      enabled = false
+      root.render(
+        <div>
+          <button id="ev" mix={eventOnly} />
+          <button id="css" mix={styleOnly} />
+          <button id="both" mix={bothDirect} />
+        </div>,
+      )
+      root.flush()
+
+      evBtn.click()
+      expect(clicks).toBe(11)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
+  })
+
+  it('preserves mixin slot identity across re-renders and cleans up when Mixable returns falsy', () => {
+    let inserts = 0
+    let removes = 0
+    let withLabel = createMixin<HTMLElement, [label: string]>((handle) => {
+      handle.addEventListener('insert', () => {
+        inserts++
+      })
+      handle.addEventListener('remove', () => {
+        removes++
+      })
+      return (label, props) => <handle.element {...props} data-label={label} />
+    })
+
+    class StatefulPart implements Mixable<HTMLElement> {
+      label: string
+      active = true
+
+      constructor(label: string) {
+        this.label = label
+      }
+
+      [toMixin](): MixInput<HTMLElement> {
+        return this.active && withLabel(this.label)
+      }
+    }
+
+    let part = new StatefulPart('first')
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(<div mix={part} />)
+      root.flush()
+      let div = container.querySelector('div')
+      invariant(div)
+      expect(div.getAttribute('data-label')).toBe('first')
+      expect(inserts).toBe(1)
+      expect(removes).toBe(0)
+
+      part.label = 'second'
+      root.render(<div mix={part} />)
+      root.flush()
+      expect(div.getAttribute('data-label')).toBe('second')
+      expect(inserts).toBe(1)
+      expect(removes).toBe(0)
+
+      part.active = false
+      root.render(<div mix={part} />)
+      root.flush()
+      expect(div.hasAttribute('data-label')).toBe(false)
+      expect(removes).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('resolves Mixable once when forwarded through a component mix prop', () => {
+    let calls = 0
+    let withAttr = createMixin<HTMLButtonElement, [name: string, value: string]>(
+      (handle) => (name, value, props) => <handle.element {...props} {...{ [name]: value }} />,
+    )
+
+    function ActionButton(handle: Handle<Props<'button'>>) {
+      return () => {
+        let { mix, ...props } = handle.props
+        return <button {...props} mix={[withAttr('data-local', '1'), mix]} />
+      }
+    }
+
+    let part: Mixable<HTMLButtonElement> = {
+      [toMixin]() {
+        calls++
+        return withAttr('data-part', '2')
+      },
+    }
+
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      root.render(<ActionButton mix={part}>Save</ActionButton>)
+      root.flush()
+      let button = container.querySelector('button')
+      invariant(button)
+      expect(button.getAttribute('data-local')).toBe('1')
+      expect(button.getAttribute('data-part')).toBe('2')
+      expect(calls).toBe(1)
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('guards against recursive Mixable cycles and rejects invalid protocol returns', (t) => {
+    let cyclic: Mixable<HTMLElement> = {
+      [toMixin]() {
+        return cyclic
+      },
+    }
+    expect(() => <div mix={cyclic} />).toThrow('Mixin protocol exceeded maximum depth')
+
+    let bad = {
+      [toMixin]() {
+        return { notAMixin: true }
+      },
+    }
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    try {
+      expect(() => {
+        root.render(createElement('div', { mix: bad }))
+        root.flush()
+      }).toThrow('Invalid mix prop')
+
+      let rootErrors: unknown[] = []
+      root.addEventListener('error', (event) => {
+        rootErrors.push((event as ErrorEvent).error)
+      })
+      let cyclicWrapper = createMixin<HTMLElement>(() => () => cyclic)
+      root.render(<div mix={cyclicWrapper()} />)
+      root.flush()
+      expect(rootErrors).toHaveLength(1)
+      invariant(rootErrors[0] instanceof Error)
+      expect(rootErrors[0].message).toContain('Mixin protocol exceeded maximum depth')
+
+      let withAttr = createMixin<HTMLElement>((handle) => (props) => (
+        <handle.element {...props} data-rolled-back="no" />
+      ))
+      let errors = t.mock.method(console, 'error', () => {})
+      let badWrapper = createMixin<HTMLElement>(() => () => [withAttr(), bad as never])
+      root.render(<div mix={badWrapper()} />)
+      root.flush()
+      let div = container.querySelector('div')
+      invariant(div)
+      expect(div.hasAttribute('data-rolled-back')).toBe(false)
+      expect(errors).toHaveBeenCalledTimes(1)
+
+      let elementWithProtocol = Object.assign(<span />, {
+        [toMixin]() {
+          return withAttr()
+        },
+      })
+      expect(() => {
+        root.render(createElement('div', { mix: elementWithProtocol }))
+        root.flush()
+      }).toThrow('Invalid mix prop')
+    } finally {
+      root.dispose()
+    }
+  })
+
+  it('detaches and aborts unadopted direct on() bindings when a custom mixin throws during upgrade', () => {
+    let container = document.createElement('div')
+    document.body.appendChild(container)
+    let root = createRoot(container)
+    let errors: unknown[] = []
+    root.addEventListener('error', (event) => errors.push((event as ErrorEvent).error))
+
+    let clicks = 0
+    let activeSignal: AbortSignal | undefined
+    let handler = (_event: Event, signal: AbortSignal) => {
+      clicks++
+      activeSignal = signal
+    }
+    let throwingMixin = createMixin<HTMLElement>(() => {
+      throw new Error('upgrade setup failed')
+    })
+
+    try {
+      root.render(<button mix={on<HTMLButtonElement, 'click'>('click', handler)}>Go</button>)
+      root.flush()
+
+      let button = container.querySelector('button')
+      invariant(button)
+      button.click()
+      expect(clicks).toBe(1)
+      invariant(activeSignal)
+      expect(activeSignal.aborted).toBe(false)
+
+      // Slot 0 throws before slot 1 can adopt the direct on() binding.
+      root.render(
+        <button mix={[throwingMixin(), on<HTMLButtonElement, 'click'>('click', handler)]}>
+          Go
+        </button>,
+      )
+      root.flush()
+
+      expect(errors).toHaveLength(1)
+      expect(activeSignal.aborted).toBe(true)
+
+      button.click()
+      expect(clicks).toBe(1)
+    } finally {
+      root.dispose()
+      container.remove()
+    }
   })
 })

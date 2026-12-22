@@ -3,16 +3,9 @@ title: Rendering UI
 description: How to build pages from Remix components, props, context, document shells, styles, and first-party UI.
 ---
 
-Remix pages are component trees. An action passes a tree to `context.render(...)`, and the render
-middleware turns it into an HTML `Response`. This guide covers components from
-[`remix/component`](../src/component/README.md), props, local state and context, what runs on the server and
-in the browser, the shared document shell, styling with `css(...)` and
-[cascade layers](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), headless primitives from
-`@remix-run/ui`, and HTML responses that skip the component runtime.
+Remix pages are [`remix/component`](../src/component/README.md) trees. An action passes a tree to `context.render(...)`, and the render middleware streams it back as an HTML `Response` with component styles and an import map in `<head>`.
 
-The component model is the same on the server and in the browser. A page does not need browser
-JavaScript unless part of it handles events or uses browser APIs. Those components need a
-[hydration boundary](/interactivity/#cliententry).
+The component model is the same on the server and in the browser. Components render on the server by default and only ship their code to the browser when wrapped in a [hydration boundary](/interactivity/#cliententry) to handle events or use browser APIs.
 
 ## The Remix component model {#the-remix-component-model}
 
@@ -359,22 +352,22 @@ regions independently.
 Render every page inside one shared component that outputs the complete document, kept in a module
 such as `app/actions/document.tsx`:
 
-```tsx filename=app/actions/document.tsx
-import type { ScriptEntry } from "remix/assets";
+```tsx filename=app/actions/document.tsx lines=[24-28]
 import type { Handle, RemixNode } from "remix/component";
 import { ImportMap } from "remix/component/server";
+
+import { getScriptEntry } from "../assets.ts";
 
 export interface DocumentProps {
   children?: RemixNode;
   head?: RemixNode;
-  scriptEntry: ScriptEntry;
   title?: string;
 }
 
 export function Document(handle: Handle<DocumentProps>) {
   return () => {
-    let { children, head, scriptEntry, title = "Albums" } = handle.props;
-    let { href, importMap, preloads } = scriptEntry;
+    let { children, head, title = "Albums" } = handle.props;
+    let { href, importMap, preloads } = getScriptEntry();
 
     return (
       <html lang="en">
@@ -404,9 +397,9 @@ An import map is a `<script type="importmap">` tag that tells the browser which 
 bare module specifier, such as [`remix/component`](../src/component/README.md).
 
 Put `title`, `meta`, `link`, and `style` elements inside the document's explicit `<head>`, along with
-global stylesheets, module preloads, icons, and the browser entry script. Resolve the
-[entry href and its module graph](/files-and-assets/#load-browser-scripts)
-through `assets.getScriptEntry(...)` on each request and pass it into `Document`.
+global stylesheets, module preloads, icons, and the browser entry script. Load the
+[entry href and its module graph](../src/assets/README.md#load-browser-scripts)
+per request in router middleware and read it in `Document` with `getScriptEntry()`.
 
 The renderer passes this tree to `createHtmlResponse()` from
 [`remix/response/html`](../src/response/README.md). That helper preserves an existing doctype or
@@ -466,7 +459,7 @@ doesn't decide which one wins, so
 
 All `css(...)` rules share one
 [cascade layer](https://developer.mozilla.org/en-US/docs/Web/CSS/@layer), `rmx`, so the normal
-cascade decides between them: the more specific selector wins, and between equally specific
+cascade decides between them. The more specific selector wins, and between equally specific
 selectors the rule the page inserted later wins. A parent's style is usually inserted before its
 children's, so a child's own style wins over an equally specific parent rule. A nested selector in a
 parent's style, such as `"&:hover .title"`, is more specific than the child's own class, so it does
@@ -615,8 +608,8 @@ function AddToCartButton() {
         fontWeight: "700",
         padding: "0.7rem 1rem",
         transition: "background-color 180ms ease, transform 120ms ease",
-        // The button sets its own background, so it reacts to the hovered card itself. A rule in
-        // the card's style can't override a property this style sets.
+        // Keep the button's hover background with the rest of its own styles instead of splitting
+        // it into a descendant selector on the card.
         ":where(article:hover) &": {
           backgroundColor: "#b8324d",
         },
@@ -678,17 +671,19 @@ specificity is compared. Generated `css(...)` rules all live in one shared `rmx`
 Layers before `rmx` provide defaults that generated styles can override. Layers after `rmx` can
 override generated styles deliberately. Unlayered CSS outranks every layer, including `rmx`, so an
 unlayered rule overrides generated styles no matter how the layers are ordered. For `!important`
-declarations the order is reversed: a layered `!important` declaration beats an unlayered one.
+declarations the order is reversed, so a layered `!important` declaration beats an unlayered one.
 
 Keep brand colors, spacing, typography, radii, and other design tokens in app-owned CSS custom
 properties or TypeScript values.
 
 ## Optional headless UI primitives {#headless-ui-primitives}
 
-`@remix-run/ui` is a separate package of headless, accessible interaction primitives. The package
-is currently unstable and versioned independently. It is not available through the `remix` package.
-Install it when an app needs reusable behavior for controls such as accordions, comboboxes,
-listboxes, menus, popovers, selects, tabs, or toggles:
+`@remix-run/ui` is a separate package of headless, accessible interaction primitives. Install it when
+an app needs reusable behavior for controls such as accordions, comboboxes, listboxes, menus,
+popovers, selects, tabs, or toggles:
+
+> [!WARNING]
+> [`@remix-run/ui`](/api/ui/) is experimental, versioned independently from `remix`, and subject to breaking changes. It is not included in the `remix` package.
 
 ```sh
 npm i @remix-run/ui
@@ -831,7 +826,23 @@ export function AlbumNotes(handle: Handle<{ notesHtml: string }>) {
 }
 ```
 
-Raw strings are rejected on `innerHTML` and iframe `srcDoc` props so untrusted prop spreads cannot inject markup. `unsafeHTML(...)` marks the string as authorized without sanitizing it, so sanitize user-supplied HTML before passing it in. When `innerHTML` is present, the element ignores its `children`.
+Raw strings are rejected on `innerHTML` and iframe `srcDoc` props so untrusted prop spreads cannot inject markup. When `innerHTML` is present, the element ignores its `children`.
+
+> [!WARNING]
+> `unsafeHTML(...)` marks the string as authorized without sanitizing it. Always sanitize user-supplied HTML before passing it to `unsafeHTML(...)`.
+
+## Rendering a component to a string
+
+Normal page responses should use `context.render(...)`, which streams the response, resolves client entries, and lets [frames with fallbacks](/streaming-ui-with-frames/#streaming-and-deferred-rendering) arrive after the initial HTML.
+
+When code needs the complete HTML string before it can continue, such as an email preview or a small embedded fragment, use `renderToString()` from [`remix/component/server`](../src/component/server/README.md):
+
+```tsx
+import { renderToString } from "remix/component/server";
+
+// After loading the album:
+let html = await renderToString(<AlbumSummary album={album} />);
+```
 
 ## Rendering HTML without the component runtime {#rendering-html-without-the-component-runtime}
 
@@ -867,5 +878,7 @@ export function renderAlbumFeed(albums: Array<{ id: string; title: string }>) {
 ```
 
 Interpolated strings are escaped, and nested `SafeHtml` fragments compose without being escaped a
-second time. `html.raw` is only for markup the application already trusts. Never pass user input to
-it.
+second time.
+
+> [!WARNING]
+> `html.raw` is only for markup the application already trusts. Never pass user input to it.
