@@ -10,7 +10,7 @@ import {
 } from './errors.ts'
 
 describe('errors', () => {
-  it('stores contextual data for invalid package names', async () => {
+  it('stores contextual data for invalid package names', () => {
     let error = invalidPackageName('My Remix App')
 
     assert.ok(error instanceof UsageError)
@@ -20,7 +20,7 @@ describe('errors', () => {
     })
   })
 
-  it('stores contextual data for path-based errors', async () => {
+  it('stores contextual data for path-based errors', () => {
     let projectRootError = projectRootNotFound('/tmp/remix-app')
     let routesFileError = routesFileNotFound('/tmp/remix-app/app')
 
@@ -32,7 +32,7 @@ describe('errors', () => {
     })
   })
 
-  it('renders the error code, title, message, and fix guidance', async () => {
+  it('renders the error code, title, message, and fix guidance', () => {
     let output = renderCliError(invalidPackageName('My Remix App'))
 
     assert.match(output, /Error \[RMX_INVALID_PACKAGE_NAME\] Could not derive a valid package name/)

@@ -3,18 +3,18 @@ import { loadConfig } from 'remix/cli'
 import { componentHmr } from 'remix/component-hmr/assets'
 import sharp from 'sharp'
 
+import { hmrRuntime } from './hmr-runtime.ts'
+
 const config = await loadConfig(import.meta.dirname)
 if (config.assets === undefined) throw new Error('Missing assets configuration')
 if (config.assets.files === undefined) throw new Error('Missing asset file configuration')
 
 const isDevelopment = process.env.NODE_ENV === 'development'
-const isHmr = Boolean(isDevelopment && process.env.REMIX_NODE_HMR)
+const isHmr = hmrRuntime !== undefined
 
 export const albumImageWidths = [320, 480, 640, 768, 960] as const
 
-export const browserHmrChannel = isHmr
-  ? await (await import('remix/node-hmr/runtime')).createBrowserHmrChannel()
-  : undefined
+export const browserHmrChannel = await hmrRuntime?.createBrowserHmrChannel()
 
 export const assets = createAssetServer({
   ...config.assets,

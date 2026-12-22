@@ -282,6 +282,9 @@ export class MysqlDatabaseDriver implements DatabaseDriver<'mysql'> {
       throw new Error('Unknown transaction token: ' + token.id)
     }
 
+    // Remove the token before awaiting COMMIT so no concurrent query can pipeline behind it.
+    this.#transactions.delete(token.id)
+
     let failed = false
     try {
       await transaction.connection.commit()
@@ -289,8 +292,6 @@ export class MysqlDatabaseDriver implements DatabaseDriver<'mysql'> {
       failed = true
       throw error
     } finally {
-      this.#transactions.delete(token.id)
-
       if (transaction.releaseOnClose) {
         if (failed) {
           destroyMysqlConnection(transaction.connection)
@@ -313,6 +314,9 @@ export class MysqlDatabaseDriver implements DatabaseDriver<'mysql'> {
       throw new Error('Unknown transaction token: ' + token.id)
     }
 
+    // Remove the token before awaiting ROLLBACK so no concurrent query can pipeline behind it.
+    this.#transactions.delete(token.id)
+
     let failed = false
     try {
       await transaction.connection.rollback()
@@ -320,8 +324,6 @@ export class MysqlDatabaseDriver implements DatabaseDriver<'mysql'> {
       failed = true
       throw error
     } finally {
-      this.#transactions.delete(token.id)
-
       if (transaction.releaseOnClose) {
         if (failed) {
           destroyMysqlConnection(transaction.connection)

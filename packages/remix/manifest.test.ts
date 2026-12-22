@@ -27,13 +27,11 @@ const packagesDir = path.resolve(__dirname, '..')
 const { exports: manifest, excludedPackages } = readRemixManifest(packagesDir)
 const excludedPackageNames = new Set(excludedPackages)
 const specifierMap = buildSpecifierToRemixPath(packagesDir)
-
-// Invert for coverage checks: specifier → all remix paths that cover it.
-const specifierToRemixPaths = new Map<string, string[]>()
-for (let [specifier, remixPath] of specifierMap) {
-  let existing = specifierToRemixPaths.get(specifier) ?? []
-  specifierToRemixPaths.set(specifier, [...existing, remixPath])
-}
+const remixPackageJson: {
+  exports: Record<string, string | { types: string }>
+  publishConfig: { exports: Record<string, unknown> }
+  sideEffects: string[]
+} = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'))
 
 // --- Helpers ---
 
@@ -85,6 +83,7 @@ const referencedPackages = new Set([...specifierMap.keys()].map(packageNameFromS
 const guideCopies = getRemixGuideCopies()
 const readmeCopies = getRemixReadmeCopies()
 const remixIndexEntries = getRemixIndexEntries()
+const generatedIndex = createRemixIndex()
 
 // All @remix-run/* packages in the workspace (excluding remix itself).
 const allRemixRunPackages: string[] = fs
@@ -116,13 +115,8 @@ describe('manifest', () => {
   })
 
   it('exports application types from the package root', () => {
-    let packageJson: {
-      exports: Record<string, unknown>
-      publishConfig: { exports: Record<string, unknown> }
-    } = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'))
-
-    assert.deepEqual(packageJson.exports['.'], { types: './src/index.ts' })
-    assert.deepEqual(packageJson.publishConfig.exports['.'], { types: './dist/index.d.ts' })
+    assert.deepEqual(remixPackageJson.exports['.'], { types: './src/index.ts' })
+    assert.deepEqual(remixPackageJson.publishConfig.exports['.'], { types: './dist/index.d.ts' })
   })
 
   it('every manifest entry has a valid remix path format', () => {
@@ -153,7 +147,7 @@ describe('manifest', () => {
         fs.readFileSync(pkgJsonPath, 'utf-8'),
       )
       let packageExports = pkgJson.exports ?? {}
-      let exportKey = specifier === pkgName ? '.' : `./${specifier.slice(pkgName.length + 1)}`
+      let exportKey = packageExportPath(specifier)
 
       assert.ok(
         exportKey in packageExports,
@@ -176,15 +170,12 @@ describe('manifest', () => {
         let specifier = exportSpecifier(pkgName, exportPath)
 
         if (exportPath.startsWith('./internal/')) {
-          assert.ok(
-            !specifierToRemixPaths.has(specifier),
-            `Internal export "${specifier}" is mapped`,
-          )
+          assert.ok(!specifierMap.has(specifier), `Internal export "${specifier}" is mapped`)
           continue
         }
 
         assert.ok(
-          specifierToRemixPaths.has(specifier),
+          specifierMap.has(specifier),
           `Export "${exportPath}" of ${pkgName} (specifier "${specifier}") is not covered by ` +
             `any manifest entry. Add an entry mapping a canonical remix path to "${specifier}".`,
         )
@@ -221,11 +212,7 @@ describe('manifest', () => {
   })
 
   it('every remix package export references a generated source file', () => {
-    let packageJson: { exports: Record<string, string | { types: string }> } = JSON.parse(
-      fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'),
-    )
-
-    for (let [exportPath, exportConfig] of Object.entries(packageJson.exports)) {
+    for (let [exportPath, exportConfig] of Object.entries(remixPackageJson.exports)) {
       let sourcePath = typeof exportConfig === 'string' ? exportConfig : exportConfig.types
       assert.ok(
         fs.existsSync(path.join(__dirname, sourcePath)),
@@ -235,16 +222,10 @@ describe('manifest', () => {
   })
 
   it('derives generated sideEffects from the owning package exports', () => {
-    let remixPackageJson: {
-      exports: Record<string, unknown>
-      publishConfig: { exports: Record<string, unknown> }
-      sideEffects: string[]
-    } = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'))
     let sideEffects = new Set(remixPackageJson.sideEffects)
     let entries = [...Object.entries(manifest), ['remix/cli', '@remix-run/cli'] as const]
 
     for (let [remixPath, specifier] of entries) {
-      if (remixPath.startsWith('_')) continue
       let packageName = packageNameFromSpecifier(specifier)
       let owningPackageJson = JSON.parse(
         fs.readFileSync(path.join(packagesDir, shortName(packageName), 'package.json'), 'utf-8'),
@@ -288,14 +269,18 @@ describe('manifest', () => {
     }
   })
 
-  it('generates README mirrors for representative published remix docs', () => {
+  it('generates one README mirror per authoritative README', () => {
+    let sourcePaths = readmeCopies.map((copy) => copy.sourceReadmePath)
+    let mirrorPaths = readmeCopies.map((copy) => copy.remixReadmePath)
+    assert.equal(new Set(sourcePaths).size, sourcePaths.length)
+    assert.equal(new Set(mirrorPaths).size, mirrorPaths.length)
+
     let sourceByMirrorPath = new Map(
       readmeCopies.map((copy) => [
         packageRelativePath(copy.remixReadmePath),
         packageRelativePath(copy.sourceReadmePath),
       ]),
     )
-
     assert.equal(sourceByMirrorPath.get('remix/src/assert/README.md'), 'assert/README.md')
     assert.equal(
       sourceByMirrorPath.get('remix/src/fetch-router/README.md'),
@@ -303,13 +288,6 @@ describe('manifest', () => {
     )
     assert.equal(sourceByMirrorPath.get('remix/src/component/README.md'), 'component/README.md')
     assert.equal(sourceByMirrorPath.get('remix/src/cli/README.md'), 'cli/README.md')
-  })
-
-  it('generates one README mirror per authoritative README', () => {
-    let sourcePaths = readmeCopies.map((copy) => copy.sourceReadmePath)
-    let mirrorPaths = readmeCopies.map((copy) => copy.remixReadmePath)
-    assert.equal(new Set(sourcePaths).size, sourcePaths.length)
-    assert.equal(new Set(mirrorPaths).size, mirrorPaths.length)
   })
 
   it('rewrites package documentation links to local README mirrors', () => {
@@ -322,12 +300,24 @@ describe('manifest', () => {
       '[Router](../src/fetch-router/README.md)',
     )
     assert.equal(
+      rewriteLinksToRemixReadmes('[Router](/api/router/#middleware)', guidePath, mappings),
+      '[Router](../src/fetch-router/README.md#middleware)',
+    )
+    assert.equal(
       rewriteLinksToRemixReadmes(
         '[Router](https://github.com/remix-run/remix/tree/main/packages/fetch-router#middleware)',
         sessionReadmePath,
         mappings,
       ),
       '[Router](../fetch-router/README.md#middleware)',
+    )
+    assert.equal(
+      rewriteLinksToRemixReadmes(
+        '[Session](https://docs.remix.run/session/)',
+        sessionReadmePath,
+        mappings,
+      ),
+      '[Session](https://docs.remix.run/session/)',
     )
     assert.equal(
       rewriteLinksToRemixReadmes(
@@ -420,13 +410,12 @@ describe('manifest', () => {
   })
 
   it('adds installed guides to the package index', () => {
-    let index = createRemixIndex()
-    let guideRows = index.split('\n').filter((line) => line.startsWith('| ['))
+    let guideRows = generatedIndex.split('\n').filter((line) => line.startsWith('| ['))
 
     assert.equal(guideRows.length, guideCopies.length)
     for (let guide of guideCopies) {
       let guidePath = `guides/${path.basename(guide.remixGuidePath)}`
-      assert.ok(index.includes(`[${guide.title}](${guidePath})`))
+      assert.ok(generatedIndex.includes(`[${guide.title}](${guidePath})`))
       assert.ok(fs.existsSync(guide.sourceGuidePath))
     }
   })
@@ -441,7 +430,7 @@ describe('manifest', () => {
       .filter((exportName) => Object.hasOwn(manifest, exportName))
       .sort()
     let indexExports = remixIndexEntries.flatMap((entry) => entry.exportNames).sort()
-    let generatedRows = packageRows(createRemixIndex())
+    let generatedRows = packageRows(generatedIndex)
 
     assert.deepEqual(
       packageRows(fs.readFileSync(remixIndexPath, 'utf-8')),

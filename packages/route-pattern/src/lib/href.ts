@@ -61,7 +61,8 @@ const dotSegmentCandidatePattern = /^[.2e]{1,6}$/i
  *
  * Pathname variables cannot produce standalone `.` or `..` segments. Pathname wildcard values
  * cannot contain these segments. Generated pathnames have one leading slash and preserve internal
- * and trailing slashes.
+ * and trailing slashes. Parameter encoding and structural checks are best-effort hardening, not a
+ * substitute for validating untrusted inputs.
  *
  * @param pattern The parsed route pattern.
  * @param args Path params and href options.

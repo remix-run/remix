@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { createTestRouter } from '../test/helpers.ts'
 import { assets } from './utils/assets.ts'
 
-const router = await createTestRouter()
+const router = await createTestRouter({ albumIds: [1, 2, 7] })
 
 describe('router', () => {
   it('responds to basic GET request', async () => {
@@ -140,7 +140,7 @@ describe('router', () => {
     }
   })
 
-  it('keeps cart documents and frames uncached', async () => {
+  it('keeps cart routes and missing albums uncached', async () => {
     let document = await router.fetch('https://remix.run/cart')
     assert.equal(document.status, 200)
     assert.equal(document.headers.get('Cache-Control'), 'no-store')
@@ -152,15 +152,13 @@ describe('router', () => {
     assert.equal(frame.status, 200)
     assert.equal(frame.headers.get('Cache-Control'), 'no-store')
     await frame.text()
-  })
 
-  it('does not opt cart fragments or missing albums into caching', async () => {
-    let cart = await router.fetch('https://remix.run/cart/items', {
+    let cartItems = await router.fetch('https://remix.run/cart/items', {
       headers: { 'X-Remix-Frame': 'true' },
     })
-    assert.equal(cart.status, 200)
-    assert.equal(cart.headers.get('Cache-Control'), 'no-store')
-    await cart.text()
+    assert.equal(cartItems.status, 200)
+    assert.equal(cartItems.headers.get('Cache-Control'), 'no-store')
+    await cartItems.text()
 
     let missing = await router.fetch('https://remix.run/albums/does-not-exist', {
       headers: { 'X-Remix-Frame': 'true' },

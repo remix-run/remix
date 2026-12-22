@@ -1,12 +1,12 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
+import type { TestContext } from 'remix/test'
 
 import { startDocsShellBehavior } from './public/docs-shell.tsx'
 
 describe('startDocsShellBehavior', () => {
   it('synchronizes collapsed shell accessibility state', (t) => {
-    let fixture = createShellFixture()
-    t.after(fixture.cleanup)
+    let fixture = createShellFixture(t)
 
     fixture.navigationToggle.click()
     let mobile = window.matchMedia('(width < 900px)').matches
@@ -35,19 +35,18 @@ describe('startDocsShellBehavior', () => {
     assert.equal(fixture.navigationToggle.getAttribute('aria-label'), 'Collapse chapter navigation')
   })
 
-  it('opens the Remix brand page from the brand context menu', () => {
-    let fixture = createShellFixture()
+  it('opens the Remix brand page from the brand context menu', (t) => {
+    let fixture = createShellFixture(t)
     let event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
 
     fixture.brand.dispatchEvent(event)
 
     assert.equal(event.defaultPrevented, true)
     assert.equal(fixture.brandPageHref, 'https://remix.run/brand')
-    fixture.cleanup()
   })
 
-  it('preserves collapsed state when the shell is reconnected', () => {
-    let fixture = createShellFixture()
+  it('preserves collapsed state when the shell is reconnected', (t) => {
+    let fixture = createShellFixture(t)
 
     fixture.navigationToggle.click()
     fixture.stopBehavior()
@@ -55,12 +54,11 @@ describe('startDocsShellBehavior', () => {
 
     assert.equal(document.documentElement.hasAttribute('data-docs-nav-collapsed'), true)
     assert.equal(fixture.navigation.hasAttribute('inert'), true)
-    fixture.cleanup()
   })
 
-  it('opens mobile navigation panels from the sub-header', () => {
+  it('opens mobile navigation panels from the sub-header', (t) => {
     assert.equal(window.matchMedia('(width < 900px)').matches, true)
-    let fixture = createShellFixture()
+    let fixture = createShellFixture(t)
 
     fixture.mobileNavigationToggle.click()
 
@@ -87,11 +85,10 @@ describe('startDocsShellBehavior', () => {
     assert.equal(fixture.mobileSecondaryNavigationToggle.getAttribute('aria-expanded'), 'false')
     assert.equal(document.body.style.overflow, '')
     assert.equal(document.activeElement, fixture.mobileSecondaryNavigationToggle)
-    fixture.cleanup()
   })
 
-  it('tracks the sticky mobile navigation edge while scrolling', () => {
-    let fixture = createShellFixture()
+  it('tracks the sticky mobile navigation edge while scrolling and before opening a panel', (t) => {
+    let fixture = createShellFixture(t)
 
     assert.equal(
       document.documentElement.style.getPropertyValue('--docs-mobile-navigation-top'),
@@ -100,29 +97,21 @@ describe('startDocsShellBehavior', () => {
 
     fixture.setMobileNavigationBottom(48)
     window.dispatchEvent(new Event('scroll'))
-
     assert.equal(
       document.documentElement.style.getPropertyValue('--docs-mobile-navigation-top'),
       '48px',
     )
-    fixture.cleanup()
-  })
 
-  it('remeasures the sticky edge before opening a mobile panel', () => {
-    let fixture = createShellFixture()
-
-    fixture.setMobileNavigationBottom(48)
+    fixture.setMobileNavigationBottom(64)
     fixture.mobileNavigationToggle.click()
-
     assert.equal(
       document.documentElement.style.getPropertyValue('--docs-mobile-navigation-top'),
-      '48px',
+      '64px',
     )
-    fixture.cleanup()
   })
 
-  it('keeps the navigation panel open while page navigation is pending', () => {
-    let fixture = createShellFixture()
+  it('keeps the navigation panel open while page navigation is pending', (t) => {
+    let fixture = createShellFixture(t)
 
     // Keep the test iframe in place. The fixture signals navigation completion below.
     fixture.navigationLink.addEventListener('click', (event) => event.preventDefault(), {
@@ -134,11 +123,10 @@ describe('startDocsShellBehavior', () => {
     assert.equal(document.documentElement.getAttribute('data-docs-mobile-panel'), 'navigation')
     fixture.completeNavigation()
     assert.equal(document.documentElement.hasAttribute('data-docs-mobile-panel'), false)
-    fixture.cleanup()
   })
 })
 
-function createShellFixture() {
+function createShellFixture(t: TestContext) {
   let container = document.createElement('div')
   container.innerHTML = `
     <a id="docs-brand" href="https://remix.run">Remix</a>
@@ -157,11 +145,21 @@ function createShellFixture() {
   let brandPageHref: string | undefined
   let mobileNavigationBar = getElement('docs-mobile-navigation-bar')
   let navigationCompleteTarget = new EventTarget()
-  mobileNavigationBar.getBoundingClientRect = () =>
-    DOMRect.fromRect({ y: mobileNavigationBottom - 48, height: 48 })
+  t.mock.method(mobileNavigationBar, 'getBoundingClientRect', () =>
+    DOMRect.fromRect({ y: mobileNavigationBottom - 48, height: 48 }),
+  )
 
   let controller: AbortController
   startBehavior()
+
+  t.after(() => {
+    controller.abort()
+    document.documentElement.removeAttribute('data-docs-nav-collapsed')
+    document.documentElement.removeAttribute('data-docs-mobile-panel')
+    document.documentElement.style.removeProperty('--docs-mobile-navigation-top')
+    document.body.style.overflow = ''
+    container.remove()
+  })
 
   return {
     brand: getElement('docs-brand'),
@@ -186,14 +184,6 @@ function createShellFixture() {
     startBehavior,
     stopBehavior() {
       controller.abort()
-    },
-    cleanup() {
-      controller.abort()
-      document.documentElement.removeAttribute('data-docs-nav-collapsed')
-      document.documentElement.removeAttribute('data-docs-mobile-panel')
-      document.documentElement.style.removeProperty('--docs-mobile-navigation-top')
-      document.body.style.overflow = ''
-      container.remove()
     },
   }
 

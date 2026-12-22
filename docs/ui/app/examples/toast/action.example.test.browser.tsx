@@ -36,11 +36,13 @@ describe('Toast action example', () => {
       action.click()
     })
     assert.equal(document.activeElement, trigger)
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(toastItem.isConnected, false))
     let confirmation = element(result.container, '[data-toast]')
     assert.match(confirmation.textContent ?? '', /Action undone/)
     assert.equal(confirmation.textContent?.includes('Undo'), false)
     await result.act(() => button(confirmation, 'Dismiss notification').click())
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(result.container.querySelector('[data-toast]'), null))
   })
 
@@ -57,12 +59,10 @@ describe('Toast action example', () => {
     let trigger = button(result.container, 'Show toast with action')
     await result.act(() => trigger.click())
     let input = element(result.container, 'input')
-    let editing = new KeyboardEvent('keydown', {
-      key: 'z',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let undoKey = (modifiers: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+      new KeyboardEvent('keydown', { key: 'z', bubbles: true, cancelable: true, ...modifiers })
+
+    let editing = undoKey({ ctrlKey: true })
     await result.act(() => {
       input.focus()
       input.dispatchEvent(editing)
@@ -70,37 +70,22 @@ describe('Toast action example', () => {
     assert.equal(editing.defaultPrevented, false)
     assert.ok(button(result.container, 'Undo'))
     let editable = element(result.container, '[contenteditable]')
-    let richEditing = new KeyboardEvent('keydown', {
-      key: 'z',
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let richEditing = undoKey({ metaKey: true })
     await result.act(() => {
       editable.focus()
       editable.dispatchEvent(richEditing)
     })
     assert.equal(richEditing.defaultPrevented, false)
-    let redo = new KeyboardEvent('keydown', {
-      key: 'z',
-      ctrlKey: true,
-      shiftKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let redo = undoKey({ ctrlKey: true, shiftKey: true })
     await result.act(() => trigger.dispatchEvent(redo))
     assert.equal(redo.defaultPrevented, false)
-    let controlUndo = new KeyboardEvent('keydown', {
-      key: 'z',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let controlUndo = undoKey({ ctrlKey: true })
     await result.act(() => {
       trigger.focus()
       trigger.dispatchEvent(controlUndo)
     })
     assert.equal(controlUndo.defaultPrevented, true)
+    await finishAnimations(result.container)
     await waitFor(() =>
       assert.equal(result.container.querySelector('[data-toast] button[aria-keyshortcuts]'), null),
     )
@@ -108,25 +93,17 @@ describe('Toast action example', () => {
       element(result.container, '[data-toast]:not([inert])').textContent ?? '',
       /Action undone/,
     )
-    let noAction = new KeyboardEvent('keydown', {
-      key: 'z',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let noAction = undoKey({ ctrlKey: true })
     await result.act(() => trigger.dispatchEvent(noAction))
     assert.equal(noAction.defaultPrevented, false)
     await result.act(() => button(result.container, 'Dismiss notification').click())
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(result.container.querySelector('[data-toast]'), null))
     await result.act(() => trigger.click())
-    let commandUndo = new KeyboardEvent('keydown', {
-      key: 'z',
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
+    let commandUndo = undoKey({ metaKey: true })
     await result.act(() => trigger.dispatchEvent(commandUndo))
     assert.equal(commandUndo.defaultPrevented, true)
+    await finishAnimations(result.container)
     await waitFor(() =>
       assert.equal(result.container.querySelector('[data-toast] button[aria-keyshortcuts]'), null),
     )
@@ -135,6 +112,7 @@ describe('Toast action example', () => {
       /Action undone/,
     )
     await result.act(() => button(result.container, 'Dismiss notification').click())
+    await finishAnimations(result.container)
     await waitFor(() => assert.equal(result.container.querySelector('[data-toast]'), null))
   })
 

@@ -10,8 +10,14 @@ describe('createPostgresDatabase', () => {
     })
 
     assert.equal(db.dialect, 'postgres')
-    assert.equal(db.capabilities.returning, true)
-    assert.equal(db.capabilities.transactionalDdl, true)
+    assert.deepEqual(db.capabilities, {
+      returning: true,
+      savepoints: true,
+      upsert: true,
+      transactionalDdl: true,
+      migrationLock: true,
+      concurrentQueries: true,
+    })
     assert.equal(db instanceof Database, true)
     assert.equal(db instanceof PostgresDatabase, true)
     await db.close()

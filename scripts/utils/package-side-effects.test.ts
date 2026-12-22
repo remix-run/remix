@@ -7,7 +7,7 @@ import {
 } from './package-side-effects.ts'
 
 describe('getPackageExportSideEffects', () => {
-  it('treats missing sideEffects metadata as side-effectful', () => {
+  it('treats missing sideEffects, missing exports, and invalid sideEffects arrays as side-effectful', () => {
     assert.deepEqual(
       getPackageExportSideEffects(
         {
@@ -18,13 +18,20 @@ describe('getPackageExportSideEffects', () => {
       ),
       { published: true, source: true },
     )
-  })
-
-  it('treats missing export configuration as side-effectful', () => {
     assert.deepEqual(getPackageExportSideEffects({ exports: {} }, './missing'), {
       published: true,
       source: true,
     })
+    assert.deepEqual(
+      getPackageExportSideEffects(
+        {
+          exports: { '.': './src/index.ts' },
+          sideEffects: [false],
+        },
+        '.',
+      ),
+      { published: true, source: true },
+    )
   })
 
   it('treats sideEffects false as side-effect-free', () => {
@@ -55,35 +62,22 @@ describe('getPackageExportSideEffects', () => {
     )
   })
 
-  it('matches basename-only glob patterns at any depth', () => {
+  it('matches basename-only globs at any depth and treats leading ./ patterns as package-root-relative', () => {
+    let manifest = {
+      exports: { './register': './src/runtime/register.ts' },
+      publishConfig: { exports: { './register': './dist/runtime/register.js' } },
+    }
     assert.deepEqual(
-      getPackageExportSideEffects(
-        {
-          exports: { './register': './src/runtime/register.ts' },
-          publishConfig: { exports: { './register': './dist/runtime/register.js' } },
-          sideEffects: ['register.*'],
-        },
-        './register',
-      ),
+      getPackageExportSideEffects({ ...manifest, sideEffects: ['register.*'] }, './register'),
       { published: true, source: true },
     )
-  })
-
-  it('treats leading ./ patterns as package-root-relative', () => {
     assert.deepEqual(
-      getPackageExportSideEffects(
-        {
-          exports: { './register': './src/runtime/register.ts' },
-          publishConfig: { exports: { './register': './dist/runtime/register.js' } },
-          sideEffects: ['./register.ts'],
-        },
-        './register',
-      ),
+      getPackageExportSideEffects({ ...manifest, sideEffects: ['./register.ts'] }, './register'),
       { published: false, source: false },
     )
   })
 
-  it('is side-effectful when any conditional runtime target matches', () => {
+  it('is side-effectful when any conditional runtime target matches and ignores type-only targets', () => {
     assert.deepEqual(
       getPackageExportSideEffects(
         {
@@ -109,9 +103,6 @@ describe('getPackageExportSideEffects', () => {
       ),
       { published: true, source: true },
     )
-  })
-
-  it('ignores type-only conditional targets', () => {
     assert.deepEqual(
       getPackageExportSideEffects(
         {
@@ -124,67 +115,34 @@ describe('getPackageExportSideEffects', () => {
       { published: false, source: false },
     )
   })
-
-  it('treats invalid sideEffects arrays as side-effectful', () => {
-    assert.deepEqual(
-      getPackageExportSideEffects(
-        {
-          exports: { '.': './src/index.ts' },
-          sideEffects: [false],
-        },
-        '.',
-      ),
-      { published: true, source: true },
-    )
-  })
 })
 
 describe('getSideEffectPatternPairingIssues', () => {
-  it('accepts paired source and published file patterns', () => {
+  it('accepts paired source and published file patterns, normalizing relative prefixes and ignoring outside trees', () => {
     assert.deepEqual(
       getSideEffectPatternPairingIssues([
         './src/register.ts',
         './dist/register.js',
+        'src/normalized.ts',
+        './dist/normalized.js',
         './src/loader.mts',
         './dist/loader.mjs',
         './src/hook.cts',
         './dist/hook.cjs',
         './src/styles/global.css',
         './dist/styles/global.css',
+        '*.css',
+        './vendor/runtime.js',
       ]),
       { missingPublished: [], unsupportedPatterns: [], unmatchedPublished: [] },
     )
   })
 
-  it('reports source patterns without a published counterpart', () => {
-    assert.deepEqual(getSideEffectPatternPairingIssues(['./src/register.ts']), {
+  it('reports unpaired source and published patterns', () => {
+    assert.deepEqual(getSideEffectPatternPairingIssues(['./src/register.ts', './dist/orphan.js']), {
       missingPublished: [{ source: './src/register.ts', expectedPublished: './dist/register.js' }],
       unsupportedPatterns: [],
-      unmatchedPublished: [],
-    })
-  })
-
-  it('reports published patterns without a source counterpart', () => {
-    assert.deepEqual(getSideEffectPatternPairingIssues(['./dist/register.js']), {
-      missingPublished: [],
-      unsupportedPatterns: [],
-      unmatchedPublished: ['./dist/register.js'],
-    })
-  })
-
-  it('normalizes relative prefixes when pairing patterns', () => {
-    assert.deepEqual(getSideEffectPatternPairingIssues(['src/register.ts', './dist/register.js']), {
-      missingPublished: [],
-      unsupportedPatterns: [],
-      unmatchedPublished: [],
-    })
-  })
-
-  it('ignores patterns outside the source and published trees', () => {
-    assert.deepEqual(getSideEffectPatternPairingIssues(['*.css', './vendor/runtime.js']), {
-      missingPublished: [],
-      unsupportedPatterns: [],
-      unmatchedPublished: [],
+      unmatchedPublished: ['./dist/orphan.js'],
     })
   })
 

@@ -24,6 +24,8 @@ describe('split', () => {
 
   it('extracts port', () => {
     assertSplit('://example.com:8000', { hostname: [3, 14], port: [15, 19] })
+    assertSplit('://:host:8080/path', { hostname: [3, 8], port: [9, 13], pathname: [14, 18] })
+    assertSplit('://:host/path', { hostname: [3, 8], pathname: [9, 13] })
   })
 
   it('extracts pathname', () => {

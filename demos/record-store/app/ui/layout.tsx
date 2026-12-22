@@ -121,11 +121,25 @@ export function Layout(handle: Handle<LayoutProps>) {
             </nav>
           </div>
         </header>
-        <main
+        <div
+          id="now-playing-slot"
           mix={css({
-            padding: '2rem 0',
+            // The player renders its bar here. It stays in view once the header scrolls away, and
+            // clicks beside the bar reach the page.
+            position: 'sticky',
+            top: 0,
+            zIndex: 100,
+            pointerEvents: 'none',
+          })}
+        />
+        <main
+          tabIndex={-1}
+          mix={css({
+            // Leaves room under the header for the player bar, which slides over the page.
+            padding: '4.5rem 0 2rem',
             minHeight: 'calc(100vh - 200px)',
             viewTransitionName: 'record-store-page',
+            '&:focus': { outline: 'none' },
           })}
         >
           <div mix={containerStyle}>{children}</div>

@@ -85,6 +85,8 @@ export type NavigationOptions = {
  * Performs a Navigation API transition understood by Remix frame runtime state.
  * Invalid or cross-origin sources fall back to document navigation.
  *
+ * Applications should validate any user-supplied destinations before passing them to `navigate()`.
+ *
  * @param href Destination URL.
  * @param options Navigation options.
  * @returns A promise that settles when the Navigation API transition finishes.
@@ -108,6 +110,8 @@ export async function navigate(href: string, options?: NavigationOptions) {
   }
 
   let transition = navigation.navigate(href, { state, history: options?.history })
+  // Only `finished` is marked handled by the Navigation API; suppress unhandled `committed` rejections.
+  void transition.committed?.catch(() => {})
   await transition.finished
 }
 

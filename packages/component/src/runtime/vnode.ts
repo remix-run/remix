@@ -104,10 +104,12 @@ export type Props<T extends keyof JSX.IntrinsicElements> = NormalizeMixProp<
  */
 export function jsx(type: ElementType, props: ElementProps, key?: any): RemixElement {
   // Assigning the symbol after the literal lets V8 use its fast boilerplate path instead of DefineKeyedOwnProperty.
+  let normalizedProps =
+    props && props.mix === undefined && !('mix' in props) ? props : normalizeElementProps(props)
   let el: Omit<RemixElement, typeof REMIX_ELEMENT> & { [REMIX_ELEMENT]?: true } = {
     $rmx: true,
     key,
-    props: normalizeElementProps(props),
+    props: normalizedProps,
     type,
   }
   el[REMIX_ELEMENT] = true
@@ -117,9 +119,17 @@ export function jsx(type: ElementType, props: ElementProps, key?: any): RemixEle
 export { jsx as jsxDEV, jsx as jsxs }
 
 // Shared across module instances, and enumerable so element spreads retain their identity.
-const REMIX_ELEMENT = Symbol.for('remix.element')
+export const REMIX_ELEMENT = Symbol.for('remix.element')
 export const MIXIN_RUNTIME = Symbol.for('remix.mixinRuntime')
 export const DIRECT_EVENT = Symbol.for('remix.directEvent')
+export const DIRECT_CSS = Symbol.for('remix.directCss')
+/**
+ * Well-known symbol (`Symbol.for('remix.toMixin')`) for the mixin protocol. Objects with a
+ * `[toMixin]()` method can be passed directly to a host element's `mix` prop or returned from
+ * another mixin.
+ */
+export const toMixin: unique symbol = Symbol.for('remix.toMixin') as never
+const MAX_MIX_PROTOCOL_DEPTH = 32
 export let defaultMixinDriver: unknown
 export let activeSchedulerUpdateParents: ParentNode[] | undefined
 
@@ -137,6 +147,15 @@ export function setDefaultMixinDriver(driver: unknown): void {
 
 export function setActiveSchedulerUpdateParents(parents: ParentNode[] | undefined): void {
   activeSchedulerUpdateParents = parents
+}
+
+export function isMixable(value: unknown): value is { [toMixin](): unknown } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { [toMixin]?: unknown })[toMixin] === 'function' &&
+    !isRemixElement(value)
+  )
 }
 
 export function isMixinDescriptor(
@@ -159,25 +178,63 @@ export function isRemixElement(node: unknown): node is RemixElement {
   )
 }
 
+const EMPTY_ELEMENT_PROPS: ElementProps = Object.freeze({})
+
+// Initialized at module scope so its stack never retains a teardown call frame.
+export const sharedAbortError = new DOMException('', 'AbortError')
+
+export function flattenMixInput(value: unknown, output: unknown[], depth = 0): void {
+  if (!value) return
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      flattenMixInput(value[i], output, depth)
+    }
+    return
+  }
+  if (isMixable(value)) {
+    invariant(depth < MAX_MIX_PROTOCOL_DEPTH, 'Mixin protocol exceeded maximum depth')
+    flattenMixInput(value[toMixin](), output, depth + 1)
+    return
+  }
+  output.push(value)
+}
+
 function normalizeElementProps(props: ElementProps | null | undefined): ElementProps {
-  if (!props) return {}
+  if (!props) return EMPTY_ELEMENT_PROPS
   let mix = props.mix
   if (mix === undefined) {
     if (!('mix' in props)) return props
-  } else if (Array.isArray(mix) && mix.length > 0) {
-    let allFlat = true
-    for (let i = 0; i < mix.length; i++) {
-      let item = mix[i]
-      if (!item || Array.isArray(item)) {
-        allFlat = false
-        break
+  } else if (Array.isArray(mix)) {
+    if (mix.length > 0) {
+      let allFlat = true
+      for (let i = 0; i < mix.length; i++) {
+        let item = mix[i]
+        if (!item || Array.isArray(item)) {
+          allFlat = false
+          break
+        }
+        let type = (item as { type?: unknown }).type
+        if (typeof type === 'function' && (DIRECT_EVENT in type || DIRECT_CSS in type)) continue
+        if (isMixable(item)) {
+          allFlat = false
+          break
+        }
       }
+      if (allFlat) return props
     }
-    if (allFlat) return props
+  } else if (mix && typeof mix === 'object') {
+    let type = (mix as { type?: unknown }).type
+    if (
+      (typeof type === 'function' && (DIRECT_EVENT in type || DIRECT_CSS in type)) ||
+      !isMixable(mix)
+    ) {
+      return { ...props, mix: [mix] }
+    }
   }
 
   let { mix: _mix, ...rest } = props
-  let normalized = Array.isArray(mix) ? mix.flat(Infinity).filter(Boolean) : mix ? [mix] : []
+  let normalized: unknown[] = []
+  flattenMixInput(mix, normalized)
   if (normalized.length) rest.mix = normalized
   return rest
 }

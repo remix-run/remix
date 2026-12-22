@@ -9,12 +9,16 @@ import { getTableName, table, hasMany, timestamps } from './table.ts'
 import { and, eq, inList, isPredicate, notInList, or } from './operators.ts'
 import { createRecordingDriver, TestDatabase } from '../../test/recording-driver.ts'
 
+const accountColumns = {
+  id: column.integer(),
+  email: column.text(),
+  status: column.text(),
+}
+
 const accounts = table({
   name: 'accounts',
   columns: {
-    id: column.integer(),
-    email: column.text(),
-    status: column.text(),
+    ...accountColumns,
     ...timestamps(),
   },
   timestamps: true,
@@ -80,78 +84,41 @@ describe('queries', () => {
   })
 
   it('supports database construction options', async () => {
-    let firstDriver = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
-      },
+    let recording = createRecordingDriver({
+      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
     })
-    let secondDriver = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 2, email: 'brad@studio.test', status: 'inactive' }] }
-      },
-    })
-    let direct = new TestDatabase(firstDriver.driver, {
-      now() {
-        return '2026-01-01T00:00:00.000Z'
-      },
-    })
-    let wrapped = new TestDatabase(secondDriver.driver, {
-      now() {
-        return '2026-01-01T00:00:00.000Z'
-      },
-    })
+    let db = createTestDatabase(recording.driver)
 
-    let directRows = await direct.query(accounts).all()
-    let wrappedRows = await wrapped.query(accounts).all()
+    let rows = await db.query(accounts).all()
 
-    assert.equal(direct instanceof Database, true)
-    assert.equal(wrapped instanceof Database, true)
-    assert.equal(direct.now(), '2026-01-01T00:00:00.000Z')
-    assert.equal(wrapped.now(), '2026-01-01T00:00:00.000Z')
+    assert.equal(db instanceof Database, true)
+    assert.equal(db.now(), '2026-01-01T00:00:00.000Z')
     assert.deepEqual(
-      firstDriver.requests.map((request) => request.operation.kind),
+      recording.requests.map((request) => request.operation.kind),
       ['select'],
     )
-    assert.deepEqual(
-      secondDriver.requests.map((request) => request.operation.kind),
-      ['select'],
-    )
-    assert.equal(directRows.length, 1)
-    assert.equal(wrappedRows.length, 1)
+    assert.deepEqual(rows, [{ id: 1, email: 'amy@studio.test', status: 'active' }])
   })
 
   it('returns null from database-level find helper for nullish primary keys', async () => {
     let recording = createRecordingDriver()
     let db = createTestDatabase(recording.driver)
-    let nullResult = await db.find(accounts, null as never)
-    let undefinedResult = await db.find(accounts, undefined as never)
 
-    assert.equal(nullResult, null)
-    assert.equal(undefinedResult, null)
+    assert.equal(await db.find(accounts, null as never), null)
+    assert.equal(await db.find(accounts, undefined as never), null)
+    assert.equal(recording.requests.length, 0)
   })
 
   it('throws from database-level update helper when row is missing', async () => {
     let recording = createRecordingDriver({
-      async execute(request) {
-        if (request.operation.kind === 'update') {
-          return { affectedRows: 0 }
-        }
-
-        return { rows: [] }
-      },
+      execute: async (request) =>
+        request.operation.kind === 'update' ? { affectedRows: 0 } : { rows: [] },
     })
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db.update(accounts, 999, { status: 'active' })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'update() failed to find row for table "accounts"'
-        )
-      },
+      () => db.update(accounts, 999, { status: 'active' }),
+      queryError('update() failed to find row for table "accounts"'),
     )
   })
 
@@ -160,13 +127,7 @@ describe('queries', () => {
       async execute(request) {
         if (request.operation.kind === 'update') {
           return {
-            rows: [
-              {
-                id: 1,
-                email: 'amy@studio.test',
-                status: 'inactive',
-              },
-            ],
+            rows: [{ id: 1, email: 'amy@studio.test', status: 'inactive' }],
             affectedRows: 1,
           }
         }
@@ -174,7 +135,6 @@ describe('queries', () => {
         throw new Error('unexpected operation kind: ' + request.operation.kind)
       },
     })
-
     let db = createTestDatabase(recording.driver)
     let updated = await db.update(accounts, 1, { status: 'inactive' })
 
@@ -189,28 +149,14 @@ describe('queries', () => {
     let recording = createRecordingDriver({
       capabilities: { returning: false },
       async execute(request) {
-        if (request.operation.kind === 'update') {
-          return {
-            affectedRows: 0,
-          }
-        }
-
+        if (request.operation.kind === 'update') return { affectedRows: 0 }
         if (request.operation.kind === 'select') {
-          return {
-            rows: [
-              {
-                id: 1,
-                email: 'amy@studio.test',
-                status: 'active',
-              },
-            ],
-          }
+          return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
         }
 
         throw new Error('unexpected operation kind: ' + request.operation.kind)
       },
     })
-
     let db = createTestDatabase(recording.driver)
     let updated = await db.update(accounts, 1, { status: 'active' })
 
@@ -222,135 +168,63 @@ describe('queries', () => {
     )
   })
 
-  it('throws for createMany() batches with only empty rows', async () => {
+  it('throws for createMany() and insertMany() batches with only empty rows', async () => {
     let recording = createRecordingDriver()
     let db = createTestDatabase(recording.driver)
+    let expected = queryError('insertMany() requires at least one explicit value across the batch')
 
-    await assert.rejects(
-      async function () {
-        await db.createMany(tasks, [{}, {}])
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'insertMany() requires at least one explicit value across the batch'
-        )
-      },
-    )
-  })
-
-  it('throws for insertMany() batches with only empty rows', async () => {
-    let recording = createRecordingDriver()
-    let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      async function () {
-        await db.query(tasks).insertMany([{}])
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'insertMany() requires at least one explicit value across the batch'
-        )
-      },
-    )
+    await assert.rejects(() => db.createMany(tasks, [{}, {}]), expected)
+    await assert.rejects(() => db.query(tasks).insertMany([{}]), expected)
   })
 
   it('supports insertMany() batches that include at least one explicit value', async () => {
     let recording = createRecordingDriver({
-      async execute(request) {
-        if (request.operation.kind === 'insertMany') {
-          return {
-            affectedRows: request.operation.values.length,
-          }
-        }
-
-        return {}
-      },
+      execute: async (request) =>
+        request.operation.kind === 'insertMany'
+          ? { affectedRows: request.operation.values.length }
+          : {},
     })
-
     let db = createTestDatabase(recording.driver)
     let result = await db.query(tasks).insertMany([{}, { title: 'hello world' }])
 
     assert.equal(result.affectedRows, 2)
     assert.equal(recording.requests.length, 1)
     assert.equal(recording.requests[0].operation.kind, 'insertMany')
+    if (recording.requests[0].operation.kind === 'insertMany') {
+      assert.deepEqual(recording.requests[0].operation.values, [{}, { title: 'hello world' }])
+    }
   })
 
-  it('rejects updateMany() when an empty where object is structurally unconditional', async () => {
+  it('rejects writes with structurally unconditional where clauses', async () => {
     let recording = createRecordingDriver()
     let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      async function () {
-        await db.updateMany(accounts, { status: 'inactive' }, { where: {} })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'update() does not allow a structurally unconditional where clause'
-        )
-      },
+    let updateError = queryError(
+      'update() does not allow a structurally unconditional where clause',
     )
-    assert.equal(recording.requests.length, 0)
-  })
-
-  it('rejects deleteMany() when an empty where object is structurally unconditional', async () => {
-    let recording = createRecordingDriver()
-    let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      async function () {
-        await db.deleteMany(accounts, { where: {} })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'delete() does not allow a structurally unconditional where clause'
-        )
-      },
+    let deleteError = queryError(
+      'delete() does not allow a structurally unconditional where clause',
     )
-    assert.equal(recording.requests.length, 0)
-  })
-
-  it('rejects update() when a nested empty notIn predicate is structurally unconditional', async () => {
-    let recording = createRecordingDriver()
-    let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db
+      () => db.updateMany(accounts, { status: 'inactive' }, { where: {} }),
+      updateError,
+    )
+    await assert.rejects(() => db.deleteMany(accounts, { where: {} }), deleteError)
+    await assert.rejects(
+      () =>
+        db
           .query(accounts)
           .where(or(eq('id', 1), notInList('id', [])))
-          .update({ status: 'inactive' })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'update() does not allow a structurally unconditional where clause'
-        )
-      },
+          .update({ status: 'inactive' }),
+      updateError,
     )
-    assert.equal(recording.requests.length, 0)
-  })
-
-  it('rejects delete() when a nested empty notIn predicate is structurally unconditional', async () => {
-    let recording = createRecordingDriver()
-    let db = createTestDatabase(recording.driver)
-
     await assert.rejects(
-      async function () {
-        await db
+      () =>
+        db
           .query(accounts)
           .where(and(notInList('id', [])))
-          .delete()
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'delete() does not allow a structurally unconditional where clause'
-        )
-      },
+          .delete(),
+      deleteError,
     )
     assert.equal(recording.requests.length, 0)
   })
@@ -362,9 +236,10 @@ describe('queries', () => {
     await db.query(accounts).where({}).all()
     await db.query(accounts).where(notInList('id', [])).all()
 
-    assert.equal(recording.requests.length, 2)
-    assert.equal(recording.requests[0].operation.kind, 'select')
-    assert.equal(recording.requests[1].operation.kind, 'select')
+    assert.deepEqual(
+      recording.requests.map((request) => request.operation.kind),
+      ['select', 'select'],
+    )
   })
 
   it('allows writes with a restrictive and structurally unconditional predicate', async () => {
@@ -376,8 +251,10 @@ describe('queries', () => {
       .where(and(eq('id', 1), notInList('id', [])))
       .delete()
 
-    assert.equal(recording.requests.length, 1)
-    assert.equal(recording.requests[0].operation.kind, 'delete')
+    assert.deepEqual(
+      recording.requests.map((request) => request.operation.kind),
+      ['delete'],
+    )
   })
 
   it('rejects spoofed predicates and non-plain-object where/join inputs', async () => {
@@ -481,18 +358,117 @@ describe('queries', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db.createMany(accounts, [{ id: 1, email: 'a@studio.test', status: 'active' }], {
+      () =>
+        db.createMany(accounts, [{ id: 1, email: 'a@studio.test', status: 'active' }], {
           returnRows: true,
-        })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message === 'createMany({ returnRows: true }) is not supported by this database'
-        )
-      },
+        }),
+      queryError('createMany({ returnRows: true }) is not supported by this database'),
     )
+    assert.equal(recording.requests.length, 0)
+  })
+
+  it('skips relation queries when root query returns no rows', async () => {
+    let recording = createRecordingDriver({ execute: async () => ({ rows: [] }) })
+    let db = createTestDatabase(recording.driver)
+
+    let rows = await db.query(accounts).with({ projects: accountProjects }).all()
+
+    assert.deepEqual(rows, [])
+    assert.deepEqual(
+      recording.requests.map((request) => request.operation.kind),
+      ['select'],
+    )
+  })
+
+  it('throws for a relation defined for a different source table before loading any relation', async () => {
+    let projectTasks = hasMany(projects, tasks)
+    let recording = createRecordingDriver({
+      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
+    })
+    let db = createTestDatabase(recording.driver)
+
+    await assert.rejects(
+      () =>
+        db
+          .query(accounts)
+          .with({ projects: accountProjects, tasks: projectTasks as never })
+          .all(),
+      queryError('Relation "tasks" is not defined for source table "accounts"'),
+    )
+    assert.deepEqual(
+      recording.requests.map((request) => request.operation.kind),
+      ['select'],
+    )
+  })
+
+  it(
+    'loads the relations of one with() at the same time when the driver runs queries concurrently',
+    { timeout: 1000 },
+    async () => {
+      let relationQueries = holdRelationQueries({ concurrentQueries: true })
+
+      let loading = relationQueries.db
+        .query(accounts)
+        .with({ projects: accountProjects, invoices: accountInvoices })
+        .all()
+      // Neither query has been answered yet, so this settles only if both are running together.
+      await relationQueries.bothStarted
+      relationQueries.answer()
+
+      assert.deepEqual(await loading, [
+        {
+          id: 1,
+          email: 'amy@studio.test',
+          status: 'active',
+          projects: [{ id: 10, account_id: 1, name: 'Site', archived: false }],
+          invoices: [{ id: 20, account_id: 1, total: 500 }],
+        },
+      ])
+    },
+  )
+
+  it('loads the relations of one with() one at a time by default', async () => {
+    let relationQueries = holdRelationQueries()
+
+    let loading = relationQueries.db
+      .query(accounts)
+      .with({ projects: accountProjects, invoices: accountInvoices })
+      .all()
+    await relationQueries.firstStarted
+    relationQueries.answer()
+    await relationQueries.bothStarted
+    relationQueries.answer()
+    await loading
+
+    assert.deepEqual(relationQueries.events, [
+      'projects started',
+      'projects answered',
+      'invoices started',
+      'invoices answered',
+    ])
+  })
+
+  it('loads the relations of one with() one at a time in a transaction', async () => {
+    let relationQueries = holdRelationQueries({ concurrentQueries: true })
+
+    let loading = relationQueries.db.transaction((transactionDatabase) =>
+      transactionDatabase
+        .query(accounts)
+        .with({ projects: accountProjects, invoices: accountInvoices })
+        .all(),
+    )
+    await relationQueries.firstStarted
+    relationQueries.answer()
+    await relationQueries.bothStarted
+    relationQueries.answer()
+    await loading
+
+    assert.deepEqual(relationQueries.events, [
+      'projects started',
+      'projects answered',
+      'invoices started',
+      'invoices answered',
+    ])
   })
 })
 
@@ -718,40 +694,25 @@ describe('writes and validation', () => {
     let operations: Array<'create' | 'update'> = []
     let validatedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-        ...timestamps(),
-      },
+      columns: { ...accountColumns, ...timestamps() },
       timestamps: true,
       validate({ operation, value }) {
         operations.push(operation)
         return { value }
       },
     })
-
     let recording = createRecordingDriver({
-      async execute(request) {
-        if (request.operation.kind === 'select' || request.operation.kind === 'update') {
-          return { rows: [{ id: 1, email: 'a@studio.test', status: 'inactive' }], affectedRows: 1 }
-        }
-
-        return { affectedRows: 1 }
-      },
+      execute: async (request) =>
+        request.operation.kind === 'select' || request.operation.kind === 'update'
+          ? { rows: [{ id: 1, email: 'a@studio.test', status: 'inactive' }], affectedRows: 1 }
+          : { affectedRows: 1 },
     })
     let db = createTestDatabase(recording.driver)
 
     await db.create(validatedAccounts, { id: 2, email: 'b@studio.test', status: 'active' })
     await db.createMany(validatedAccounts, [{ id: 3, email: 'c@studio.test', status: 'active' }])
     await db.update(validatedAccounts, 1, { status: 'inactive' })
-    await db.updateMany(
-      validatedAccounts,
-      { status: 'active' },
-      {
-        where: { id: 2 },
-      },
-    )
+    await db.updateMany(validatedAccounts, { status: 'active' }, { where: { id: 2 } })
 
     assert.deepEqual(operations, ['create', 'create', 'update', 'update'])
   })
@@ -760,25 +721,18 @@ describe('writes and validation', () => {
     let operations: Array<'create' | 'update'> = []
     let validatedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
+      columns: accountColumns,
       validate({ operation, value }) {
         operations.push(operation)
         return { value }
       },
     })
-
     let recording = createRecordingDriver({
       capabilities: { returning: false },
-      async execute() {
-        return { affectedRows: 1 }
-      },
+      execute: async () => ({ affectedRows: 1 }),
     })
-
     let db = new TestDatabase(recording.driver)
+
     await db
       .query(validatedAccounts)
       .upsert(
@@ -792,43 +746,26 @@ describe('writes and validation', () => {
   it('rejects unknown columns before and after table validation', async () => {
     let strictAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-        created_at: column.text(),
-        updated_at: column.text(),
-      },
-      validate({ value }) {
-        return {
-          value: {
-            ...value,
-            ghost: true,
-          },
-        }
-      },
+      columns: { ...accountColumns, created_at: column.text(), updated_at: column.text() },
+      validate: ({ value }) => ({ value: { ...value, ghost: true } }),
     })
     let recording = createRecordingDriver()
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async () => {
-        await db.create(strictAccounts, { id: 1, email: 'a@studio.test', status: 'active' })
-      },
+      () => db.create(strictAccounts, { id: 1, email: 'a@studio.test', status: 'active' }),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Unknown column "ghost" for table "accounts"',
     )
-
     await assert.rejects(
-      async () => {
-        await db.create(strictAccounts, {
+      () =>
+        db.create(strictAccounts, {
           id: 1,
           email: 'a@studio.test',
           status: 'active',
           unknown: true,
-        } as never)
-      },
+        } as never),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Unknown column "unknown" for table "accounts"',
@@ -840,21 +777,11 @@ describe('writes and validation', () => {
     let validateSawTouchedColumn = false
     let writeTrackedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-        ...timestamps(),
-      },
+      columns: { ...accountColumns, ...timestamps() },
       timestamps: true,
       beforeWrite({ value }) {
         callbackOrder.push('beforeWrite')
-        return {
-          value: {
-            ...value,
-            status: String(value.status).toUpperCase(),
-          },
-        }
+        return { value: { ...value, status: String(value.status).toUpperCase() } }
       },
       validate({ value }) {
         callbackOrder.push('validate')
@@ -868,23 +795,15 @@ describe('writes and validation', () => {
         assert.equal(payload.created_at, '2026-01-01T00:00:00.000Z')
       },
     })
-
     let recording = createRecordingDriver({
-      async execute(request) {
-        if (request.operation.kind === 'insert') {
-          return { rows: [request.operation.values], affectedRows: 1 }
-        }
-
-        return {}
-      },
+      execute: async (request) =>
+        request.operation.kind === 'insert'
+          ? { rows: [request.operation.values], affectedRows: 1 }
+          : {},
     })
     let db = createTestDatabase(recording.driver)
 
-    await db.create(writeTrackedAccounts, {
-      id: 1,
-      email: 'ops@studio.test',
-      status: 'active',
-    })
+    await db.create(writeTrackedAccounts, { id: 1, email: 'ops@studio.test', status: 'active' })
 
     assert.equal(validateSawTouchedColumn, false)
     assert.deepEqual(callbackOrder, ['beforeWrite', 'validate', 'afterWrite'])
@@ -900,11 +819,7 @@ describe('writes and validation', () => {
     }> = []
     let deleteTrackedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
+      columns: accountColumns,
       beforeDelete(context) {
         beforeDeleteCalls.push({
           tableName: context.tableName,
@@ -915,17 +830,12 @@ describe('writes and validation', () => {
         })
       },
     })
-
     let recording = createRecordingDriver({
-      async execute(request) {
+      execute: async (request) => {
         if (request.operation.kind === 'select') {
           return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
         }
-
-        if (request.operation.kind === 'delete') {
-          return { affectedRows: 1 }
-        }
-
+        if (request.operation.kind === 'delete') return { affectedRows: 1 }
         return {}
       },
     })
@@ -957,59 +867,39 @@ describe('writes and validation', () => {
   it('allows beforeDelete to veto deletes with issues', async () => {
     let vetoedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      beforeDelete() {
-        return {
-          issues: [{ message: 'Deletes are disabled' }],
-        }
-      },
+      columns: accountColumns,
+      beforeDelete: () => ({ issues: [{ message: 'Deletes are disabled' }] }),
     })
-
     let recording = createRecordingDriver()
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async () => {
-        await db.query(vetoedAccounts).where({ id: 1 }).delete()
-      },
+      () => db.query(vetoedAccounts).where({ id: 1 }).delete(),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Invalid value for table "accounts"' &&
         error.metadata?.operation === 'delete' &&
         error.metadata?.source === 'beforeDelete',
     )
+    assert.equal(
+      recording.requests.some((request) => request.operation.kind === 'delete'),
+      false,
+    )
   })
 
   it('includes callback source metadata for afterRead issues', async () => {
     let issueAfterReadAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      afterRead() {
-        return {
-          issues: [{ message: 'Row rejected' }],
-        }
-      },
+      columns: accountColumns,
+      afterRead: () => ({ issues: [{ message: 'Row rejected' }] }),
     })
-
     let recording = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
-      },
+      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
     })
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async () => {
-        await db.find(issueAfterReadAccounts, 1)
-      },
+      () => db.find(issueAfterReadAccounts, 1),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Invalid value for table "accounts"' &&
@@ -1022,61 +912,65 @@ describe('writes and validation', () => {
     let sawMissingStatus = false
     let projectedAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
+      columns: accountColumns,
       afterRead({ value }) {
         sawMissingStatus = !('status' in value)
         return { value }
       },
     })
-
-    let recording = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 1 }] }
-      },
-    })
+    let recording = createRecordingDriver({ execute: async () => ({ rows: [{ id: 1 }] }) })
     let db = createTestDatabase(recording.driver)
 
     let rows = await db.query(projectedAccounts).select({ id: projectedAccounts.id }).all()
 
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].id, 1)
+    assert.deepEqual(rows, [{ id: 1 }])
     assert.equal(sawMissingStatus, true)
   })
 
   it('applies afterRead to root rows, related rows, and write-returning rows', async () => {
     let readableAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      afterRead({ value }) {
-        return {
-          value: {
-            ...value,
-            email: typeof value.email === 'string' ? value.email.toUpperCase() : value.email,
-          },
-        }
-      },
+      columns: accountColumns,
+      afterRead: ({ value }) => ({
+        value: {
+          ...value,
+          email: typeof value.email === 'string' ? value.email.toUpperCase() : value.email,
+        },
+      }),
     })
+    let readableProjects = table({
+      name: 'projects',
+      columns: { id: column.integer(), account_id: column.integer(), name: column.text() },
+      afterRead: ({ value }) => ({
+        value: {
+          ...value,
+          name: typeof value.name === 'string' ? value.name.toUpperCase() : value.name,
+        },
+      }),
+    })
+    let readableAccountProjects = hasMany(readableAccounts, readableProjects)
     let recording = createRecordingDriver({
       async execute(request) {
         if (request.operation.kind === 'insert') {
           return { rows: [request.operation.values], affectedRows: 1 }
         }
-
+        if (request.operation.kind === 'select' && request.operation.table === readableProjects) {
+          return { rows: [{ id: 10, account_id: 1, name: 'launch' }] }
+        }
         return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
       },
     })
     let db = createTestDatabase(recording.driver)
 
-    let rows = await db.query(readableAccounts).all()
-    assert.equal(rows[0].email, 'AMY@STUDIO.TEST')
+    let rows = await db.query(readableAccounts).with({ projects: readableAccountProjects }).all()
+    assert.deepEqual(rows, [
+      {
+        id: 1,
+        email: 'AMY@STUDIO.TEST',
+        status: 'active',
+        projects: [{ id: 10, account_id: 1, name: 'LAUNCH' }],
+      },
+    ])
 
     let insertResult = await db
       .query(readableAccounts)
@@ -1089,119 +983,47 @@ describe('writes and validation', () => {
     }
   })
 
-  it('enforces synchronous lifecycle callbacks', async () => {
+  it('enforces synchronous and valid lifecycle callback return values', async () => {
     let asyncBeforeWriteAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      beforeWrite({ value }) {
-        return Promise.resolve({ value }) as never
-      },
+      columns: accountColumns,
+      beforeWrite: ({ value }) => Promise.resolve({ value }) as never,
     })
     let asyncAfterReadAccounts = table({
       name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      afterRead({ value }) {
-        return Promise.resolve({ value }) as never
-      },
+      columns: accountColumns,
+      afterRead: ({ value }) => Promise.resolve({ value }) as never,
     })
-
+    let invalidBeforeDeleteAccounts = table({
+      name: 'accounts',
+      columns: accountColumns,
+      beforeDelete: () => ({ value: { allowed: false } }) as never,
+    })
     let recording = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
-      },
+      execute: async () => ({ rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }),
     })
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async () => {
-        await db.create(asyncBeforeWriteAccounts, { id: 2, email: 'new@studio.test' })
-      },
+      () => db.create(asyncBeforeWriteAccounts, { id: 2, email: 'new@studio.test' }),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Invalid beforeWrite callback result for table "accounts"' &&
         error.metadata?.source === 'beforeWrite',
     )
-
     await assert.rejects(
-      async () => {
-        await db.find(asyncAfterReadAccounts, 1)
-      },
+      () => db.find(asyncAfterReadAccounts, 1),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Invalid afterRead callback result for table "accounts"' &&
         error.metadata?.source === 'afterRead',
     )
-  })
-
-  it('throws for invalid beforeDelete callback return values', async () => {
-    let invalidBeforeDeleteAccounts = table({
-      name: 'accounts',
-      columns: {
-        id: column.integer(),
-        email: column.text(),
-        status: column.text(),
-      },
-      beforeDelete() {
-        return { value: { allowed: false } } as never
-      },
-    })
-    let recording = createRecordingDriver()
-    let db = createTestDatabase(recording.driver)
-
     await assert.rejects(
-      async () => {
-        await db.query(invalidBeforeDeleteAccounts).where({ id: 1 }).delete()
-      },
+      () => db.query(invalidBeforeDeleteAccounts).where({ id: 1 }).delete(),
       (error: unknown) =>
         error instanceof DataTableValidationError &&
         error.message === 'Invalid beforeDelete callback result for table "accounts"' &&
         error.metadata?.source === 'beforeDelete',
-    )
-  })
-
-  it('throws for update returning when driver has no RETURNING support', async () => {
-    let recording = createRecordingDriver({ capabilities: { returning: false } })
-    let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      async () => {
-        await db
-          .query(accounts)
-          .where({ status: 'active' })
-          .orderBy('id', 'asc')
-          .limit(1)
-          .update({ status: 'inactive' }, { returning: ['id', 'status'] })
-      },
-      (error: unknown) =>
-        error instanceof DataTableQueryError &&
-        error.message === 'update() returning is not supported by this database',
-    )
-  })
-
-  it('throws for delete returning when driver has no RETURNING support', async () => {
-    let recording = createRecordingDriver({ capabilities: { returning: false } })
-    let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      async () => {
-        await db
-          .query(accounts)
-          .where({ status: 'active' })
-          .orderBy('id', 'asc')
-          .limit(1)
-          .delete({ returning: ['id'] })
-      },
-      (error: unknown) =>
-        error instanceof DataTableQueryError &&
-        error.message === 'delete() returning is not supported by this database',
     )
   })
 
@@ -1210,50 +1032,55 @@ describe('writes and validation', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async () => {
-        await db.query(accounts).insert(
-          {
-            id: 2,
-            email: 'finance@studio.test',
-            status: 'active',
-          },
-          { returning: ['id', 'email'] },
-        )
-      },
-      (error: unknown) =>
-        error instanceof DataTableQueryError &&
-        error.message === 'insert() returning is not supported by this database',
+      () =>
+        db
+          .query(accounts)
+          .insert(
+            { id: 2, email: 'finance@studio.test', status: 'active' },
+            { returning: ['id', 'email'] },
+          ),
+      queryError('insert() returning is not supported by this database'),
     )
-
     await assert.rejects(
-      async () => {
-        await db.query(accounts).insertMany(
+      () =>
+        db.query(accounts).insertMany(
           [
             { id: 2, email: 'finance@studio.test', status: 'active' },
             { id: 3, email: 'ops@studio.test', status: 'active' },
           ],
           { returning: ['id', 'email'] },
-        )
-      },
-      (error: unknown) =>
-        error instanceof DataTableQueryError &&
-        error.message === 'insertMany() returning is not supported by this database',
+        ),
+      queryError('insertMany() returning is not supported by this database'),
     )
-
     await assert.rejects(
-      async () => {
-        await db.query(accounts).upsert(
-          {
-            id: 1,
-            email: 'founder@studio.test',
-            status: 'inactive',
-          },
-          { returning: ['id', 'status'] },
-        )
-      },
-      (error: unknown) =>
-        error instanceof DataTableQueryError &&
-        error.message === 'upsert() returning is not supported by this database',
+      () =>
+        db
+          .query(accounts)
+          .upsert(
+            { id: 1, email: 'founder@studio.test', status: 'inactive' },
+            { returning: ['id', 'status'] },
+          ),
+      queryError('upsert() returning is not supported by this database'),
+    )
+    await assert.rejects(
+      () =>
+        db
+          .query(accounts)
+          .where({ status: 'active' })
+          .orderBy('id', 'asc')
+          .limit(1)
+          .update({ status: 'inactive' }, { returning: ['id', 'status'] }),
+      queryError('update() returning is not supported by this database'),
+    )
+    await assert.rejects(
+      () =>
+        db
+          .query(accounts)
+          .where({ status: 'active' })
+          .orderBy('id', 'asc')
+          .limit(1)
+          .delete({ returning: ['id'] }),
+      queryError('delete() returning is not supported by this database'),
     )
   })
 
@@ -1262,15 +1089,13 @@ describe('writes and validation', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db
+      () =>
+        db
           .query(accounts)
-          .upsert({ id: 1, email: 'a@studio.test', status: 'active' }, { conflictTarget: ['id'] })
-      },
-      function (error: unknown) {
-        return error instanceof DataTableQueryError
-      },
+          .upsert({ id: 1, email: 'a@studio.test', status: 'active' }, { conflictTarget: ['id'] }),
+      queryError('Database does not support upsert'),
     )
+    assert.equal(recording.requests.length, 0)
   })
 
   it('throws when read-only query modifiers are used with write terminals', async () => {
@@ -1278,45 +1103,30 @@ describe('writes and validation', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db
+      async () =>
+        db
           .query(accounts)
           .join(projects, eq(accounts.id, projects.account_id))
-          .update({ status: 'inactive' })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('update() does not support these query modifiers: join()')
-        )
-      },
+          .update({ status: 'inactive' }),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('update() does not support these query modifiers: join()'),
     )
-
     await assert.rejects(
-      async function () {
-        await db.query(accounts).groupBy('status').delete()
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('delete() does not support these query modifiers: groupBy()')
-        )
-      },
+      async () => db.query(accounts).groupBy('status').delete(),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('delete() does not support these query modifiers: groupBy()'),
     )
-
     await assert.rejects(
-      async function () {
-        await db
+      async () =>
+        db
           .query(accounts)
           .with({ projects: accountProjects })
-          .upsert({ id: 1, email: 'a@studio.test', status: 'active' })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('upsert() does not support these query modifiers: with()')
-        )
-      },
+          .upsert({ id: 1, email: 'a@studio.test', status: 'active' }),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('upsert() does not support these query modifiers: with()'),
     )
   })
 
@@ -1325,57 +1135,42 @@ describe('writes and validation', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db.query(accounts).where({ id: 1 }).insert({
-          id: 2,
-          email: 'b@studio.test',
-          status: 'active',
-        })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('insert() does not support these query modifiers: where()')
-        )
-      },
+      async () =>
+        db
+          .query(accounts)
+          .where({ id: 1 })
+          .insert({ id: 2, email: 'b@studio.test', status: 'active' }),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('insert() does not support these query modifiers: where()'),
     )
-
     await assert.rejects(
-      async function () {
-        await db
+      async () =>
+        db
           .query(accounts)
           .orderBy('id', 'asc')
-          .insertMany([{ id: 3, email: 'c@studio.test', status: 'active' }])
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('insertMany() does not support these query modifiers: orderBy()')
-        )
-      },
+          .insertMany([{ id: 3, email: 'c@studio.test', status: 'active' }]),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('insertMany() does not support these query modifiers: orderBy()'),
     )
-
     await assert.rejects(
-      async function () {
-        await db.query(accounts).limit(1).upsert({
-          id: 1,
-          email: 'a@studio.test',
-          status: 'inactive',
-        })
-      },
-      function (error: unknown) {
-        return (
-          error instanceof DataTableQueryError &&
-          error.message.includes('upsert() does not support these query modifiers: limit()')
-        )
-      },
+      async () =>
+        db.query(accounts).limit(1).upsert({ id: 1, email: 'a@studio.test', status: 'inactive' }),
+      (error: unknown) =>
+        error instanceof DataTableQueryError &&
+        error.message.includes('upsert() does not support these query modifiers: limit()'),
     )
   })
 
   it('does not validate filter values at runtime', async () => {
     let recording = createRecordingDriver({
-      async execute() {
-        return { affectedRows: 1 }
+      async execute(request) {
+        if (request.operation.kind === 'count') {
+          return { rows: [{ count: 1 }] }
+        }
+
+        return { rows: [] }
       },
     })
     let db = createTestDatabase(recording.driver)
@@ -1395,99 +1190,20 @@ describe('writes and validation', () => {
       .groupBy('status')
       .having(eq('status', 123 as never))
       .count()
-  })
-})
 
-describe('relations', () => {
-  it(
-    'loads the relations of one with() at the same time when the driver runs queries concurrently',
-    { timeout: 1000 },
-    async () => {
-      let relationQueries = holdRelationQueries({ concurrentQueries: true })
-
-      let loading = relationQueries.db
-        .query(accounts)
-        .with({ projects: accountProjects, invoices: accountInvoices })
-        .all()
-      // Neither query has been answered yet, so this settles only if both are running together.
-      await relationQueries.bothStarted
-      relationQueries.answer()
-
-      assert.deepEqual(await loading, [
-        {
-          id: 1,
-          email: 'amy@studio.test',
-          status: 'active',
-          projects: [{ id: 10, account_id: 1, name: 'Site', archived: false }],
-          invoices: [{ id: 20, account_id: 1, total: 500 }],
-        },
-      ])
-    },
-  )
-
-  it('loads the relations of one with() one at a time by default', async () => {
-    let relationQueries = holdRelationQueries()
-
-    let loading = relationQueries.db
-      .query(accounts)
-      .with({ projects: accountProjects, invoices: accountInvoices })
-      .all()
-    await relationQueries.firstStarted
-
-    assert.deepEqual(relationQueries.started, ['projects'])
-
-    relationQueries.answer()
-    await relationQueries.bothStarted
-    relationQueries.answer()
-
-    assert.deepEqual(await loading, [
-      {
-        id: 1,
-        email: 'amy@studio.test',
-        status: 'active',
-        projects: [{ id: 10, account_id: 1, name: 'Site', archived: false }],
-        invoices: [{ id: 20, account_id: 1, total: 500 }],
-      },
-    ])
-  })
-
-  it('loads the relations of one with() one at a time in a transaction', async () => {
-    let relationQueries = holdRelationQueries({ concurrentQueries: true })
-
-    let loading = relationQueries.db.transaction((transactionDatabase) =>
-      transactionDatabase
-        .query(accounts)
-        .with({ projects: accountProjects, invoices: accountInvoices })
-        .all(),
+    assert.deepEqual(
+      recording.requests.map((request) => request.operation.kind),
+      ['select', 'select', 'count'],
     )
-    await relationQueries.firstStarted
-
-    assert.deepEqual(relationQueries.started, ['projects'])
-
-    relationQueries.answer()
-    await relationQueries.bothStarted
-    relationQueries.answer()
-
-    assert.equal((await loading).length, 1)
-  })
-
-  it('rejects a relation defined for another table before loading any relation', async () => {
-    let recording = createRecordingDriver({
-      async execute() {
-        return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
-      },
-    })
-    let db = createTestDatabase(recording.driver)
-
-    await assert.rejects(
-      () =>
-        db
-          .query(accounts)
-          .with({ projects: accountProjects, tasks: hasMany(projects, tasks) as never })
-          .all(),
-      /Relation "tasks" is not defined for source table "accounts"/,
-    )
-    assert.equal(recording.requests.length, 1)
+    if (recording.requests[0].operation.kind === 'select') {
+      assert.deepEqual(recording.requests[0].operation.where, [and(eq('id', 'not-a-number'))])
+    }
+    if (recording.requests[1].operation.kind === 'select') {
+      assert.deepEqual(recording.requests[1].operation.joins[0].on, eq('projects.archived', 'nope'))
+    }
+    if (recording.requests[2].operation.kind === 'count') {
+      assert.deepEqual(recording.requests[2].operation.having, [eq('status', 123)])
+    }
   })
 })
 
@@ -1547,7 +1263,66 @@ describe('transactions and raw sql', () => {
         readOnly: true,
       })
     }
+    assert.deepEqual(
+      recording.transactions.map((transaction) => transaction.kind),
+      ['begin', 'commit'],
+    )
     assert.equal(recording.requests[0].transaction?.id, recording.transactions[0].token.id)
+  })
+
+  it('rolls back transactions and rethrows when the callback fails', async () => {
+    let recording = createRecordingDriver()
+    let db = createTestDatabase(recording.driver)
+    let failure = new Error('boom')
+
+    await assert.rejects(
+      () =>
+        db.transaction(async (transactionDatabase) => {
+          await transactionDatabase.exec('select 1')
+          throw failure
+        }),
+      (error: unknown) => error === failure,
+    )
+    assert.deepEqual(
+      recording.transactions.map((transaction) => transaction.kind),
+      ['begin', 'rollback'],
+    )
+    assert.equal(recording.requests[0].transaction?.id, recording.transactions[0].token.id)
+  })
+
+  it('uses savepoints for nested transactions on commit and rollback', async () => {
+    let recording = createRecordingDriver()
+    let db = createTestDatabase(recording.driver)
+
+    let result = await db.transaction(async (outer) => {
+      let innerResult = await outer.transaction(async () => 'committed')
+
+      await assert.rejects(
+        () =>
+          outer.transaction(async () => {
+            throw new Error('inner failure')
+          }),
+        /inner failure/,
+      )
+
+      return innerResult
+    })
+
+    assert.equal(result, 'committed')
+    assert.deepEqual(
+      recording.transactions.map((transaction) =>
+        'name' in transaction ? `${transaction.kind}:${transaction.name}` : transaction.kind,
+      ),
+      [
+        'begin',
+        'createSavepoint:sp_0',
+        'releaseSavepoint:sp_0',
+        'createSavepoint:sp_1',
+        'rollbackToSavepoint:sp_1',
+        'releaseSavepoint:sp_1',
+        'commit',
+      ],
+    )
   })
 
   it('preserves commit failures without attempting an invalid rollback', async () => {
@@ -1598,14 +1373,11 @@ describe('transactions and raw sql', () => {
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db.transaction(async (transactionDatabase) => {
+      () =>
+        db.transaction(async (transactionDatabase) => {
           await transactionDatabase.transaction(async () => undefined)
-        })
-      },
-      function (error: unknown) {
-        return error instanceof DataTableQueryError
-      },
+        }),
+      (error: unknown) => error instanceof DataTableQueryError,
     )
   })
 })
@@ -1618,28 +1390,23 @@ describe('database errors', () => {
         throw new Error('boom')
       },
     })
-
     let db = createTestDatabase(recording.driver)
 
     await assert.rejects(
-      async function () {
-        await db.query(accounts).all()
-      },
-      function (error: unknown) {
-        if (!(error instanceof DataTableDatabaseError)) {
-          return false
-        }
-
-        return (
-          error.metadata?.dialect === 'failing' &&
-          error.metadata?.operationKind === 'select' &&
-          error.cause instanceof Error &&
-          error.cause.message === 'boom'
-        )
-      },
+      () => db.query(accounts).all(),
+      (error: unknown) =>
+        error instanceof DataTableDatabaseError &&
+        error.metadata?.dialect === 'failing' &&
+        error.metadata?.operationKind === 'select' &&
+        error.cause instanceof Error &&
+        error.cause.message === 'boom',
     )
   })
 })
+
+function queryError(message: string) {
+  return (error: unknown) => error instanceof DataTableQueryError && error.message === message
+}
 
 function createTestDatabase(driver: DatabaseDriver) {
   return new TestDatabase(driver, {
@@ -1650,10 +1417,11 @@ function createTestDatabase(driver: DatabaseDriver) {
 }
 
 // Answers the account query at once and holds each project and invoice query until `answer()`,
-// so a test can tell which relation queries are running together.
+// recording when each one starts and is answered, so a test can tell which ran together.
 function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
-  let started: string[] = []
+  let events: string[] = []
   let held: Array<() => void> = []
+  let started = 0
   let firstStarted = Promise.withResolvers<void>()
   let bothStarted = Promise.withResolvers<void>()
   let recording = createRecordingDriver({
@@ -1667,16 +1435,20 @@ function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
         return { rows: [{ id: 1, email: 'amy@studio.test', status: 'active' }] }
       }
 
-      started.push(getTableName(request.operation.table))
+      let name = getTableName(request.operation.table)
+
+      events.push(name + ' started')
+      started += 1
       firstStarted.resolve()
 
-      if (started.length === 2) {
+      if (started === 2) {
         bothStarted.resolve()
       }
 
       await new Promise<void>((resolve) => {
         held.push(resolve)
       })
+      events.push(name + ' answered')
 
       return {
         rows:
@@ -1689,7 +1461,7 @@ function holdRelationQueries(capabilities?: Partial<DatabaseCapabilities>) {
 
   return {
     db: createTestDatabase(recording.driver),
-    started,
+    events,
     firstStarted: firstStarted.promise,
     bothStarted: bothStarted.promise,
     answer() {

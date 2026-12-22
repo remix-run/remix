@@ -4,96 +4,53 @@ import { describe, it } from 'remix/test'
 import { RestfulForm } from './restful-form.tsx'
 
 describe('RestfulForm', () => {
-  it('renders a GET form when method is not specified', (t) => {
-    let { $, cleanup } = render(<RestfulForm />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    assert.equal(form.method, 'get')
-    assert.equal($('input[type="hidden"]'), null)
+  it('renders native GET and POST forms without a hidden method input', (t) => {
+    let defaultView = render(<RestfulForm />)
+    t.after(defaultView.cleanup)
+    assert.equal((defaultView.$('form') as HTMLFormElement).method, 'get')
+    assert.equal(defaultView.$('input[type="hidden"]'), null)
+
+    let getView = render(<RestfulForm method="GET" />)
+    t.after(getView.cleanup)
+    assert.equal((getView.$('form') as HTMLFormElement).method, 'get')
+    assert.equal(getView.$('input[type="hidden"]'), null)
+
+    let postView = render(<RestfulForm method="POST" />)
+    t.after(postView.cleanup)
+    assert.equal((postView.$('form') as HTMLFormElement).method, 'post')
+    assert.equal(postView.$('input[type="hidden"]'), null)
   })
 
-  it('renders a GET form when method is GET', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="GET" />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    assert.equal(form.method, 'get')
-    assert.equal($('input[type="hidden"]'), null)
-  })
+  it('renders POST with a hidden method override for PUT, PATCH, DELETE, and custom field names', (t) => {
+    for (let method of ['PUT', 'PATCH', 'DELETE'] as const) {
+      let { $, cleanup } = render(<RestfulForm method={method} />)
+      t.after(cleanup)
+      let form = $('form') as HTMLFormElement
+      let hidden = $('input[type="hidden"]') as HTMLInputElement
+      assert.equal(form.method, 'post')
+      assert.notEqual(hidden, null)
+      assert.equal(hidden.name, '_method')
+      assert.equal(hidden.value, method)
+    }
 
-  it('renders a POST form when method is POST', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="POST" />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    assert.equal(form.method, 'post')
-    assert.equal($('input[type="hidden"]'), null)
-  })
-
-  it('renders a POST form with hidden _method input when method is PUT', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="PUT" />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    let hidden = $('input[type="hidden"]') as HTMLInputElement
-    assert.equal(form.method, 'post')
-    assert.notEqual(hidden, null)
-    assert.equal(hidden.name, '_method')
-    assert.equal(hidden.value, 'PUT')
-  })
-
-  it('renders a POST form with hidden _method input when method is DELETE', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="DELETE" />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    let hidden = $('input[type="hidden"]') as HTMLInputElement
-    assert.equal(form.method, 'post')
-    assert.notEqual(hidden, null)
-    assert.equal(hidden.name, '_method')
-    assert.equal(hidden.value, 'DELETE')
-  })
-
-  it('renders a POST form with hidden _method input when method is PATCH', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="PATCH" />)
-    t.after(cleanup)
-    let form = $('form') as HTMLFormElement
-    let hidden = $('input[type="hidden"]') as HTMLInputElement
-    assert.equal(form.method, 'post')
-    assert.equal(hidden.name, '_method')
-    assert.equal(hidden.value, 'PATCH')
-  })
-
-  it('uses a custom methodOverrideField name', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="PUT" methodOverrideField="__method" />)
-    t.after(cleanup)
-    let hidden = $('input[type="hidden"]') as HTMLInputElement
+    let custom = render(<RestfulForm method="PUT" methodOverrideField="__method" />)
+    t.after(custom.cleanup)
+    let hidden = custom.$('input[type="hidden"]') as HTMLInputElement
     assert.equal(hidden.name, '__method')
     assert.equal(hidden.value, 'PUT')
   })
 
-  it('passes additional props to the form element', (t) => {
-    let { $, cleanup } = render(<RestfulForm method="POST" action="/submit" id="my-form" />)
+  it('forwards form props and renders children alongside any hidden method input', (t) => {
+    let { $, cleanup } = render(
+      <RestfulForm method="PUT" action="/submit" id="my-form">
+        <input type="text" name="title" data-testid="title-input" />
+      </RestfulForm>,
+    )
     t.after(cleanup)
     let form = $('form') as HTMLFormElement
-    assert.equal(form.action.endsWith('/submit'), true)
+    assert.equal(new URL(form.action).pathname, '/submit')
     assert.equal(form.id, 'my-form')
-  })
-
-  it('renders children inside the form', (t) => {
-    let { $, cleanup } = render(
-      <RestfulForm method="POST">
-        <input type="text" name="title" data-testid="title-input" />
-      </RestfulForm>,
-    )
-    t.after(cleanup)
-    assert.notEqual($('[data-testid="title-input"]'), null)
-  })
-
-  it('renders children alongside the hidden method input for non-POST methods', (t) => {
-    let { $, cleanup } = render(
-      <RestfulForm method="PUT">
-        <input type="text" name="title" data-testid="title-input" />
-      </RestfulForm>,
-    )
-    t.after(cleanup)
-    assert.notEqual($('input[type="hidden"]'), null)
+    assert.notEqual($('input[type="hidden"][name="_method"][value="PUT"]'), null)
     assert.notEqual($('[data-testid="title-input"]'), null)
   })
 })

@@ -2,6 +2,7 @@ import { expect } from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
 import { createRoot } from '../vdom.ts'
 import { on } from './on-mixin.ts'
+import { ref } from './ref-mixin.ts'
 import { invariant } from '../vnode.ts'
 import type { Assert, Equal } from '../../test/utils.ts'
 import type { Dispatched } from '../event-types.ts'
@@ -335,17 +336,20 @@ describe('on mixin', () => {
   it('aborts previous handler signal on reentry', async () => {
     let signals: AbortSignal[] = []
     let pendingResolvers: Array<() => void> = []
+    let completions: Array<Promise<void>> = []
     let container = document.createElement('div')
     let root = createRoot(container)
 
     root.render(
       <button
         mix={[
-          on('click', async (_event, signal) => {
+          on('click', (_event, signal) => {
             signals.push(signal)
-            await new Promise<void>((resolve) => {
+            let pending = new Promise<void>((resolve) => {
               pendingResolvers.push(resolve)
             })
+            completions.push(pending)
+            return pending
           }),
         ]}
       >
@@ -365,7 +369,239 @@ describe('on mixin', () => {
     expect(signals[1]!.aborted).toBe(false)
 
     for (let resolve of pendingResolvers) resolve()
-    await Promise.resolve()
+    await Promise.all(completions)
+  })
+
+  it('passes an AbortSignal to rest-arg handlers and aborts on unmount', () => {
+    let receivedSignal: AbortSignal | undefined
+    let container = document.createElement('div')
+    let root = createRoot(container)
+
+    root.render(
+      <button
+        mix={[
+          on('click', (...args) => {
+            receivedSignal = args[1]
+          }),
+        ]}
+      >
+        click
+      </button>,
+    )
+    root.flush()
+
+    let button = container.querySelector('button')
+    invariant(button)
+    button.click()
+    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    expect(receivedSignal!.aborted).toBe(false)
+
+    root.render(null)
+    root.flush()
+    expect(receivedSignal!.aborted).toBe(true)
+    root.dispose()
+  })
+
+  it('detaches direct on() listeners on unmount even when the event never fired', (t) => {
+    let calls: string[] = []
+    let container = document.createElement('div')
+    let root = createRoot(container)
+
+    root.render(
+      <div>
+        <button
+          mix={[
+            on('click', () => {
+              calls.push('single')
+            }),
+          ]}
+        >
+          single
+        </button>
+        <button
+          mix={[
+            on('click', () => {
+              calls.push('multi-click')
+            }),
+            on('focus', () => {
+              calls.push('multi-focus')
+            }),
+          ]}
+        >
+          multi
+        </button>
+      </div>,
+    )
+    root.flush()
+
+    let [singleButton, multiButton] = container.querySelectorAll('button')
+    invariant(singleButton)
+    invariant(multiButton)
+    let singleRemoveSpy = t.mock.method(singleButton, 'removeEventListener')
+    let multiRemoveSpy = t.mock.method(multiButton, 'removeEventListener')
+
+    root.render(null)
+    root.flush()
+
+    expect(singleRemoveSpy).toHaveBeenCalledTimes(1)
+    expect(multiRemoveSpy).toHaveBeenCalledTimes(2)
+
+    singleButton.click()
+    multiButton.click()
+    multiButton.dispatchEvent(new FocusEvent('focus'))
+    expect(calls).toEqual([])
+    root.dispose()
+  })
+
+  it('detaches direct on() listeners on unmount after the event has fired', () => {
+    let calls = 0
+    let receivedSignal: AbortSignal | undefined
+    let container = document.createElement('div')
+    let root = createRoot(container)
+
+    root.render(
+      <button
+        mix={[
+          on('click', (_event, signal) => {
+            calls++
+            receivedSignal = signal
+          }),
+        ]}
+      >
+        click
+      </button>,
+    )
+    root.flush()
+
+    let button = container.querySelector('button')
+    invariant(button)
+    button.click()
+    expect(calls).toBe(1)
+    expect(receivedSignal!.aborted).toBe(false)
+
+    root.render(null)
+    root.flush()
+    expect(receivedSignal!.aborted).toBe(true)
+
+    button.click()
+    expect(calls).toBe(1)
+    root.dispose()
+  })
+
+  it('aborts in-flight handler signals when rebinding in both direct and mixin runtime paths', () => {
+    let directSignals: AbortSignal[] = []
+    let runtimeSignals: AbortSignal[] = []
+    let container = document.createElement('div')
+    let root = createRoot(container)
+    let noopRef = ref(() => {})
+
+    root.render(
+      <div>
+        <button
+          mix={[
+            on('click', (_event, signal) => {
+              directSignals.push(signal)
+            }),
+          ]}
+        >
+          direct
+        </button>
+        <button
+          mix={[
+            on('click', (_event, signal) => {
+              runtimeSignals.push(signal)
+            }),
+            noopRef,
+          ]}
+        >
+          runtime
+        </button>
+      </div>,
+    )
+    root.flush()
+
+    let [directButton, runtimeButton] = container.querySelectorAll('button')
+    invariant(directButton)
+    invariant(runtimeButton)
+    directButton.click()
+    runtimeButton.click()
+
+    expect(directSignals).toHaveLength(1)
+    expect(runtimeSignals).toHaveLength(1)
+    expect(directSignals[0]!.aborted).toBe(false)
+    expect(runtimeSignals[0]!.aborted).toBe(false)
+
+    // Rebind by changing capture option
+    root.render(
+      <div>
+        <button
+          mix={[
+            on(
+              'click',
+              (_event, signal) => {
+                directSignals.push(signal)
+              },
+              true,
+            ),
+          ]}
+        >
+          direct
+        </button>
+        <button
+          mix={[
+            on(
+              'click',
+              (_event, signal) => {
+                runtimeSignals.push(signal)
+              },
+              true,
+            ),
+            noopRef,
+          ]}
+        >
+          runtime
+        </button>
+      </div>,
+    )
+    root.flush()
+
+    expect(directSignals[0]!.aborted).toBe(true)
+    expect(runtimeSignals[0]!.aborted).toBe(true)
+
+    // Fire again and rebind by changing event type
+    directButton.click()
+    runtimeButton.click()
+    expect(directSignals[1]!.aborted).toBe(false)
+    expect(runtimeSignals[1]!.aborted).toBe(false)
+
+    root.render(
+      <div>
+        <button
+          mix={[
+            on('keydown', (_event, signal) => {
+              directSignals.push(signal)
+            }),
+          ]}
+        >
+          direct
+        </button>
+        <button
+          mix={[
+            on('keydown', (_event, signal) => {
+              runtimeSignals.push(signal)
+            }),
+            noopRef,
+          ]}
+        >
+          runtime
+        </button>
+      </div>,
+    )
+    root.flush()
+
+    expect(directSignals[1]!.aborted).toBe(true)
+    expect(runtimeSignals[1]!.aborted).toBe(true)
+    root.dispose()
   })
 
   // Type-only test; skip but do not delete

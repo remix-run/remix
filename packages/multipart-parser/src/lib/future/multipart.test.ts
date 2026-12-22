@@ -221,53 +221,24 @@ describe('parseMultipartStream', () => {
     )
   })
 
-  it('rejects an invalid closing suffix after reading the final part', async () => {
-    let parts: ParsedPart[] = []
-    await assert.rejects(
-      parseAll(
-        [createMultipartMessage(boundary, { field: 'value' }), new Uint8Array([88])],
-        {},
-        parts,
-      ),
-      { name: 'MultipartParseError', message: 'Invalid multipart boundary ending' },
-    )
-    assert.deepEqual(
-      parts.map((part) => part.text),
-      ['value'],
-    )
-  })
+  it('rejects an invalid closing suffix or trailing CR after reading the final part', async () => {
+    let message = createMultipartMessage(boundary, { field: 'value' })
 
-  it('rejects a closing CR at EOF after reading the final part', async () => {
-    let parts: ParsedPart[] = []
-    await assert.rejects(
-      parseAll(
-        [createMultipartMessage(boundary, { field: 'value' }), new Uint8Array([13])],
-        {},
-        parts,
-      ),
-      { name: 'MultipartParseError', message: 'Invalid multipart boundary ending' },
-    )
-    assert.deepEqual(
-      parts.map((part) => part.text),
-      ['value'],
-    )
-  })
-
-  it('rejects an invalid closing suffix after reading the final part in single-byte chunks', async () => {
-    let message = concat([
-      createMultipartMessage(boundary, { field: 'value' }),
-      encoder.encode('X'),
-    ])
-    let parts: ParsedPart[] = []
-
-    await assert.rejects(parseAll(splitChunks(message, 1), {}, parts), {
-      name: 'MultipartParseError',
-      message: 'Invalid multipart boundary ending',
-    })
-    assert.deepEqual(
-      parts.map((part) => part.text),
-      ['value'],
-    )
+    for (let chunks of [
+      [message, new Uint8Array([88])],
+      [message, new Uint8Array([13])],
+      splitChunks(concat([message, encoder.encode('X')]), 1),
+    ]) {
+      let parts: ParsedPart[] = []
+      await assert.rejects(parseAll(chunks, {}, parts), {
+        name: 'MultipartParseError',
+        message: 'Invalid multipart boundary ending',
+      })
+      assert.deepEqual(
+        parts.map((part) => part.text),
+        ['value'],
+      )
+    }
   })
 
   it('rejects invalid closing delimiter endings at every chunk split', async () => {
@@ -502,15 +473,20 @@ describe('parseMultipartStream', () => {
     ])
   })
 
-  it('ignores a textual RFC 2046 preamble before the initial boundary', async () => {
-    let body = concat([
-      encoder.encode('This is a MIME preamble.\r\n'),
-      createMultipartMessage(boundary, { field: 'hello' }),
-    ])
+  it('ignores a textual RFC 2046 preamble or leading CRLF before the initial boundary', async () => {
+    let message = createMultipartMessage(boundary, { field: 'hello' })
 
-    let parts = await parseAll([body])
+    for (let prefix of ['This is a MIME preamble.\r\n', '\r\n']) {
+      let body = concat([encoder.encode(prefix), message])
+      assert.deepEqual(
+        (await parseAll([body])).map((part) => part.text),
+        ['hello'],
+      )
+    }
+
+    let chunked = concat([encoder.encode('This is a MIME preamble.\r\n'), message])
     assert.deepEqual(
-      parts.map((part) => part.text),
+      (await parseAll(splitChunks(chunked, 3))).map((part) => part.text),
       ['hello'],
     )
   })
@@ -527,32 +503,6 @@ describe('parseMultipartStream', () => {
     assert.equal(parts[0].headers['x-preamble'], undefined)
     assert.equal(parts[0].name, 'field')
     assert.equal(parts[0].text, 'hello')
-  })
-
-  it('ignores a leading CRLF before the initial boundary', async () => {
-    let body = concat([
-      encoder.encode('\r\n'),
-      createMultipartMessage(boundary, { field: 'hello' }),
-    ])
-
-    let parts = await parseAll([body])
-    assert.deepEqual(
-      parts.map((part) => part.text),
-      ['hello'],
-    )
-  })
-
-  it('finds an opening boundary split across chunks after a preamble', async () => {
-    let body = concat([
-      encoder.encode('This is a MIME preamble.\r\n'),
-      createMultipartMessage(boundary, { field: 'hello' }),
-    ])
-
-    let parts = await parseAll(splitChunks(body, 3))
-    assert.deepEqual(
-      parts.map((part) => part.text),
-      ['hello'],
-    )
   })
 
   it('enforces maxHeaderSize at every chunk size', async () => {
@@ -572,22 +522,22 @@ describe('parseMultipartStream', () => {
     }
   })
 
-  it('throws when a header exceeds maxHeaderSize', async () => {
-    let message = createMultipartMessage(boundary, {
-      field: { filename: 'x'.repeat(200), content: 'value' },
+  it('enforces maxParts at the exact part count boundary', async () => {
+    let twoParts = createMultipartMessage(boundary, {
+      field1: 'value1',
+      field2: 'value2',
     })
-
-    await assert.rejects(parseAll([message], { maxHeaderSize: 100 }), MaxHeaderSizeExceededError)
-  })
-
-  it('throws when the number of parts exceeds maxParts', async () => {
-    let message = createMultipartMessage(boundary, {
+    let threeParts = createMultipartMessage(boundary, {
       field1: 'value1',
       field2: 'value2',
       field3: 'value3',
     })
 
-    await assert.rejects(parseAll(splitChunks(message, 11), { maxParts: 2 }), MaxPartsExceededError)
+    assert.equal((await parseAll(splitChunks(twoParts, 11), { maxParts: 2 })).length, 2)
+    await assert.rejects(
+      parseAll(splitChunks(threeParts, 11), { maxParts: 2 }),
+      MaxPartsExceededError,
+    )
   })
 
   it('throws when the number of parts exceeds maxParts as soon as the extra part begins', async () => {
@@ -611,11 +561,17 @@ describe('parseMultipartStream', () => {
     await assert.rejects(parseAll([message], { maxParts: 0 }), MaxPartsExceededError)
   })
 
-  it('throws when aggregate content size exceeds maxTotalSize', async () => {
+  it('enforces maxTotalSize at the exact byte boundary', async () => {
     let message = createMultipartMessage(boundary, {
       field1: 'hello',
       field2: 'world',
     })
+
+    let parts = await parseAll(splitChunks(message, 7), { maxTotalSize: 10 })
+    assert.deepEqual(
+      parts.map((part) => part.text),
+      ['hello', 'world'],
+    )
 
     await assert.rejects(
       parseAll(splitChunks(message, 7), { maxTotalSize: 9 }),
@@ -856,5 +812,38 @@ describe('MultipartPart', () => {
         message: 'Multipart part body has already been used',
       })
     }
+  })
+
+  it('distinguishes file uploads from text fields and prefers filename*', async () => {
+    let message = createMultipartMessage(boundary, {
+      textField: 'hello',
+      namedFile: {
+        filename: 'fallback.txt',
+        filenameSplat: "UTF-8''preferred%20%E2%9C%93.txt",
+        mediaType: 'text/plain',
+        content: 'file body',
+      },
+      binaryBlob: {
+        mediaType: 'application/octet-stream',
+        content: new Uint8Array([0, 1, 2, 255]),
+      },
+    })
+
+    let results: {
+      isFile: boolean
+      filename: string | undefined
+      mediaType: string | undefined
+    }[] = []
+    for await (let part of parseMultipartStream(createStream(splitChunks(message, 13)), {
+      boundary,
+    })) {
+      results.push({ isFile: part.isFile, filename: part.filename, mediaType: part.mediaType })
+    }
+
+    assert.deepEqual(results, [
+      { isFile: false, filename: undefined, mediaType: undefined },
+      { isFile: true, filename: 'preferred ✓.txt', mediaType: 'text/plain' },
+      { isFile: true, filename: undefined, mediaType: 'application/octet-stream' },
+    ])
   })
 })

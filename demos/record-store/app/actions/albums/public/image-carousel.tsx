@@ -122,9 +122,15 @@ export const ImageCarousel = clientEntry(
                 css({ left: '8px' }),
               ]}
             >
-              <span aria-hidden="true" mix={carouselButtonIconStyle}>
-                {'‹'}
-              </span>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M10 3.5L5.5 8L10 12.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
 
             <button
@@ -140,9 +146,15 @@ export const ImageCarousel = clientEntry(
                 css({ right: '8px' }),
               ]}
             >
-              <span aria-hidden="true" mix={carouselButtonIconStyle}>
-                {'›'}
-              </span>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M6 3.5L10.5 8L6 12.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
 
             <div
@@ -319,5 +331,3 @@ const carouselButtonStyle = css({
   opacity: 0.9,
   '&:disabled': { opacity: 0.4 },
 })
-
-const carouselButtonIconStyle = css({ fontSize: '22px', lineHeight: '1' })

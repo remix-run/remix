@@ -1,19 +1,13 @@
 import * as assert from '@remix-run/assert'
 import { describe, it } from '@remix-run/test'
-import { column, Database, table, eq, ilike, inList } from '@remix-run/data-table'
+import { column, Database, eq, ilike, inList, table } from '@remix-run/data-table'
 import mysql from 'mysql2/promise'
 
 import { MysqlDatabaseDriver } from './driver.ts'
 
-function createMysqlTestDatabase(
-  ...args: ConstructorParameters<typeof MysqlDatabaseDriver>
-): MysqlDatabaseDriver {
-  return new MysqlDatabaseDriver(...args)
-}
-
-function createDatabase(driver: MysqlDatabaseDriver): Database {
-  return new Database(driver)
-}
+const GET_LOCK_SQL =
+  "select lock_name, get_lock(lock_name, 60) as `acquired` from (select sha2(concat(coalesce(database(), ''), ':', ?), 256) as lock_name) as migration_lock"
+const RELEASE_LOCK_SQL = 'select release_lock(?) as `released`'
 
 const accounts = table({
   name: 'accounts',
@@ -50,50 +44,116 @@ const accountProjects = table({
   primaryKey: ['account_id', 'project_id'],
 })
 
+type QueryCall = {
+  text: string
+  values: unknown[] | undefined
+}
+
+type FakeConnectionOptions = {
+  query?: (text: string, values?: unknown[]) => Promise<unknown>
+  beginTransaction?: () => Promise<void>
+  commit?: () => Promise<void>
+  rollback?: () => Promise<void>
+  release?: () => void
+  destroy?: () => void
+  end?: () => Promise<void>
+}
+
+function createFakeConnection(options: FakeConnectionOptions = {}) {
+  let connection: Record<string, unknown> = {
+    escape: mysql.escape,
+    async query(text: string, values?: unknown[]) {
+      if (options.query) {
+        return options.query(text, values)
+      }
+
+      return [[], []]
+    },
+    async beginTransaction() {
+      await options.beginTransaction?.()
+    },
+    async commit() {
+      await options.commit?.()
+    },
+    async rollback() {
+      await options.rollback?.()
+    },
+    async end() {
+      await options.end?.()
+    },
+  }
+
+  if (options.release) {
+    connection.release = options.release
+  }
+
+  if (options.destroy) {
+    connection.destroy = options.destroy
+  }
+
+  return connection
+}
+
+function createFakePool(
+  connection: Record<string, unknown>,
+  options: {
+    query?: (text: string, values?: unknown[]) => Promise<unknown>
+    onGetConnection?: () => void
+    end?: () => Promise<void>
+  } = {},
+) {
+  return {
+    escape: mysql.escape,
+    async query(text: string, values?: unknown[]) {
+      if (options.query) {
+        return options.query(text, values)
+      }
+
+      throw new Error('unexpected root pool query')
+    },
+    async getConnection() {
+      options.onGetConnection?.()
+      return connection
+    },
+    async end() {
+      await options.end?.()
+    },
+  }
+}
+
 describe('mysql driver', () => {
   it('reports concurrent queries for a pool and not for a single connection', () => {
-    let connection = {
-      async query() {
-        throw new Error('unexpected connection query')
-      },
-    }
-    let pool = {
-      ...connection,
-      async getConnection() {
-        return connection
-      },
-    }
+    let connection = createFakeConnection()
+    let pooled = new MysqlDatabaseDriver(createFakePool(connection) as never)
+    let single = new MysqlDatabaseDriver(connection as never)
 
-    assert.equal(createMysqlTestDatabase(pool as never).capabilities.concurrentQueries, true)
-    assert.equal(createMysqlTestDatabase(connection as never).capabilities.concurrentQueries, false)
+    assert.equal(pooled.capabilities.concurrentQueries, true)
+    assert.equal(single.capabilities.concurrentQueries, false)
   })
 
   it('runs migration work on the pool connection that owns the lock', async () => {
-    let statements: string[] = []
+    let events: Array<string | QueryCall> = []
     let releaseCalls = 0
     let destroyCalls = 0
-    let connection = {
-      async query(text: string) {
-        statements.push(text)
+    let connection = createFakeConnection({
+      async query(text, values) {
+        events.push({ text, values })
 
-        if (text.includes('get_lock')) {
+        if (text === GET_LOCK_SQL) {
           return [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
         }
 
-        if (text.includes('release_lock')) {
+        if (text === RELEASE_LOCK_SQL) {
           return [[{ released: 1 }], []]
         }
 
         return [[], []]
       },
       async beginTransaction() {
-        statements.push('begin')
+        events.push('begin')
       },
       async commit() {
-        statements.push('commit')
-      },
-      async rollback() {
-        statements.push('rollback')
+        events.push('commit')
       },
       release() {
         releaseCalls += 1
@@ -101,17 +161,8 @@ describe('mysql driver', () => {
       destroy() {
         destroyCalls += 1
       },
-    }
-    let pool = {
-      async query() {
-        throw new Error('migration work must not use the pool')
-      },
-      async getConnection() {
-        return connection
-      },
-      async end() {},
-    }
-    let driver = createMysqlTestDatabase(pool as never)
+    })
+    let driver = new MysqlDatabaseDriver(createFakePool(connection) as never)
 
     let result = await driver.withMigrationLock('app_migrations', async (lockedDriver) => {
       assert.notEqual(lockedDriver, driver)
@@ -124,130 +175,32 @@ describe('mysql driver', () => {
     })
 
     assert.equal(result, 'done')
-    assert.equal(statements.length, 6)
-    assert.match(statements[0], /get_lock/)
-    assert.equal(statements[1], 'create table users (id integer)')
-    assert.equal(statements[2], 'begin')
-    assert.equal(statements[3], 'insert into users values (1)')
-    assert.equal(statements[4], 'commit')
-    assert.match(statements[5], /release_lock/)
+    assert.deepEqual(events, [
+      { text: GET_LOCK_SQL, values: ['app_migrations'] },
+      { text: 'create table users (id integer)', values: undefined },
+      'begin',
+      { text: 'insert into users values (1)', values: undefined },
+      'commit',
+      { text: RELEASE_LOCK_SQL, values: ['hashed-lock-name'] },
+    ])
     assert.equal(releaseCalls, 1)
     assert.equal(destroyCalls, 0)
   })
 
-  it('rejects a failed migration lock acquisition and destroys the pooled connection', async () => {
-    let releaseCalls = 0
-    let destroyCalls = 0
-    let callbackCalls = 0
-    let connection = {
-      async query() {
-        return [[{ acquired: 0, lock_name: 'hashed-lock-name' }], []]
-      },
-      release() {
-        releaseCalls += 1
-      },
-      destroy() {
-        destroyCalls += 1
-      },
-    }
-    let pool = {
-      async query() {
-        throw new Error('not used')
-      },
-      async getConnection() {
-        return connection
-      },
-      async end() {},
-    }
-    let driver = createMysqlTestDatabase(pool as never)
-
-    await assert.rejects(
-      () =>
-        driver.withMigrationLock('app_migrations', async () => {
-          callbackCalls += 1
-        }),
-      /migration lock could not be acquired/,
-    )
-    assert.equal(callbackCalls, 0)
-    assert.equal(releaseCalls, 0)
-    assert.equal(destroyCalls, 1)
-  })
-
-  it('destroys the reserved connection when migration work fails', async () => {
-    let releaseCalls = 0
-    let destroyCalls = 0
-    let connection = {
-      async query(text: string) {
-        if (text.includes('get_lock')) {
-          return [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
-        }
-
-        return [[{ released: 1 }], []]
-      },
-      release() {
-        releaseCalls += 1
-      },
-      destroy() {
-        destroyCalls += 1
-      },
-    }
-    let pool = {
-      async query() {
-        throw new Error('not used')
-      },
-      async getConnection() {
-        return connection
-      },
-      async end() {},
-    }
-    let driver = createMysqlTestDatabase(pool as never)
-
-    await assert.rejects(
-      () =>
-        driver.withMigrationLock('app_migrations', async () => {
-          throw new Error('migration failed')
-        }),
-      /migration failed/,
-    )
-    assert.equal(releaseCalls, 0)
-    assert.equal(destroyCalls, 1)
-  })
-
-  it('throws instead of deadlocking when migration work re-enters the lock', async () => {
-    let connection = {
-      async query(text: string) {
-        if (text.includes('get_lock')) {
-          return [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
-        }
-
-        return [[{ released: 1 }], []]
-      },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
-
-    await assert.rejects(
-      () =>
-        driver.withMigrationLock('app_migrations', () =>
-          driver.withMigrationLock('app_migrations', async () => undefined),
-        ),
-      /migration lock is already held by this database/,
-    )
-  })
-
   it('runs migration work directly on client-backed connections', async () => {
-    let statements: string[] = []
-    let connection = {
-      async query(text: string) {
-        statements.push(text)
+    let calls: QueryCall[] = []
+    let connection = createFakeConnection({
+      async query(text, values) {
+        calls.push({ text, values })
 
-        if (text.includes('get_lock')) {
+        if (text === GET_LOCK_SQL) {
           return [[{ acquired: true, lock_name: 'hashed-lock-name' }], []]
         }
 
         return [[{ released: 'true' }], []]
       },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
     let result = await driver.withMigrationLock('app_migrations', async (lockedDriver) => {
       assert.equal(lockedDriver, driver)
@@ -255,9 +208,10 @@ describe('mysql driver', () => {
     })
 
     assert.equal(result, 'done')
-    assert.equal(statements.length, 2)
-    assert.match(statements[0], /get_lock/)
-    assert.match(statements[1], /release_lock/)
+    assert.deepEqual(calls, [
+      { text: GET_LOCK_SQL, values: ['app_migrations'] },
+      { text: RELEASE_LOCK_SQL, values: ['hashed-lock-name'] },
+    ])
   })
 
   it('serializes migration locks on the same driver', async () => {
@@ -270,15 +224,15 @@ describe('mysql driver', () => {
     let firstMigrationCanFinish = new Promise<void>((resolve) => {
       releaseFirstMigration = resolve
     })
-    let connection = {
-      async query(text: string) {
-        lifecycle.push(text.includes('get_lock') ? 'lock' : 'unlock')
-        return text.includes('get_lock')
+    let connection = createFakeConnection({
+      async query(text) {
+        lifecycle.push(text === GET_LOCK_SQL ? 'lock' : 'unlock')
+        return text === GET_LOCK_SQL
           ? [[{ acquired: 1n, lock_name: 'hashed-lock-name' }], []]
           : [[{ released: 1 }], []]
       },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
     let firstMigration = driver.withMigrationLock('app_migrations', async () => {
       lifecycle.push('first:start')
@@ -307,18 +261,112 @@ describe('mysql driver', () => {
     ])
   })
 
+  it('throws instead of deadlocking when migration work re-enters the lock', async () => {
+    let connection = createFakeConnection({
+      async query(text) {
+        return text === GET_LOCK_SQL
+          ? [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
+          : [[{ released: 1 }], []]
+      },
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
+
+    await assert.rejects(
+      () =>
+        driver.withMigrationLock('app_migrations', () =>
+          driver.withMigrationLock('app_migrations', async () => undefined),
+        ),
+      { message: 'MySQL migration lock is already held by this database' },
+    )
+  })
+
+  it('rejects failed or malformed migration lock acquisitions and destroys pooled connections', async () => {
+    let responses: unknown[] = [
+      [[{ acquired: 0, lock_name: 'hashed-lock-name' }], []],
+      [[{ acquired: null, lock_name: 'hashed-lock-name' }], []],
+      [[{ acquired: 1 }], []],
+    ]
+    let releaseCalls = 0
+    let destroyCalls = 0
+    let callbackCalls = 0
+    let connection = createFakeConnection({
+      async query() {
+        return responses.shift()
+      },
+      release() {
+        releaseCalls += 1
+      },
+      destroy() {
+        destroyCalls += 1
+      },
+    })
+    let driver = new MysqlDatabaseDriver(createFakePool(connection) as never)
+
+    for (let i = 0; i < 3; i += 1) {
+      await assert.rejects(
+        () =>
+          driver.withMigrationLock('app_migrations', async () => {
+            callbackCalls += 1
+          }),
+        { message: 'MySQL migration lock could not be acquired' },
+      )
+    }
+
+    assert.equal(callbackCalls, 0)
+    assert.equal(releaseCalls, 0)
+    assert.equal(destroyCalls, 3)
+  })
+
+  it('releases the lock and destroys the reserved connection when migration work fails', async () => {
+    let calls: QueryCall[] = []
+    let releaseCalls = 0
+    let destroyCalls = 0
+    let connection = createFakeConnection({
+      async query(text, values) {
+        calls.push({ text, values })
+
+        if (text === GET_LOCK_SQL) {
+          return [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
+        }
+
+        return [[{ released: 1 }], []]
+      },
+      release() {
+        releaseCalls += 1
+      },
+      destroy() {
+        destroyCalls += 1
+      },
+    })
+    let driver = new MysqlDatabaseDriver(createFakePool(connection) as never)
+
+    await assert.rejects(
+      () =>
+        driver.withMigrationLock('app_migrations', async () => {
+          throw new Error('migration failed')
+        }),
+      { message: 'migration failed' },
+    )
+    assert.deepEqual(calls, [
+      { text: GET_LOCK_SQL, values: ['app_migrations'] },
+      { text: RELEASE_LOCK_SQL, values: ['hashed-lock-name'] },
+    ])
+    assert.equal(releaseCalls, 0)
+    assert.equal(destroyCalls, 1)
+  })
+
   it('preserves migration errors when releasing the lock also fails', async () => {
     let migrationError = new Error('migration failed')
-    let connection = {
-      async query(text: string) {
-        if (text.includes('get_lock')) {
+    let connection = createFakeConnection({
+      async query(text) {
+        if (text === GET_LOCK_SQL) {
           return [[{ acquired: '1', lock_name: 'hashed-lock-name' }], []]
         }
 
         throw new Error('lock cleanup failed')
       },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
     await assert.rejects(
       () =>
@@ -329,38 +377,42 @@ describe('mysql driver', () => {
     )
   })
 
-  it('reports lock release failures after successful migration work', async () => {
-    let connection = {
-      async query(text: string) {
-        return text.includes('get_lock')
-          ? [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
-          : [{ released: 1 }, []]
-      },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
+  it('reports lock release failures after successful migration work and destroys pooled connections', async () => {
+    let releaseResponses: unknown[] = [
+      [{ released: 1 }, []],
+      [[{ released: 0 }], []],
+    ]
+    let releaseCalls = 0
+    let destroyCalls = 0
+    let connection = createFakeConnection({
+      async query(text) {
+        if (text === GET_LOCK_SQL) {
+          return [[{ acquired: 1, lock_name: 'hashed-lock-name' }], []]
+        }
 
-    await assert.rejects(
-      () => driver.withMigrationLock('app_migrations', async () => 'done'),
-      /migration lock was not held by the reserved connection/,
-    )
+        return releaseResponses.shift()
+      },
+      release() {
+        releaseCalls += 1
+      },
+      destroy() {
+        destroyCalls += 1
+      },
+    })
+    let driver = new MysqlDatabaseDriver(createFakePool(connection) as never)
+
+    await assert.rejects(() => driver.withMigrationLock('app_migrations', async () => 'done'), {
+      message: 'MySQL migration lock was not held by the reserved connection',
+    })
+    await assert.rejects(() => driver.withMigrationLock('app_migrations', async () => 'done'), {
+      message: 'MySQL migration lock was not held by the reserved connection',
+    })
+    assert.equal(releaseCalls, 0)
+    assert.equal(destroyCalls, 2)
   })
 
-  it('rejects malformed migration lock results', async () => {
-    let connection = {
-      async query() {
-        return [[{ acquired: null, lock_name: 'hashed-lock-name' }], []]
-      },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
-
-    await assert.rejects(
-      () => driver.withMigrationLock('app_migrations', async () => undefined),
-      /migration lock could not be acquired/,
-    )
-  })
-
-  it('wipes URI-configured databases through a server connection', async (t) => {
-    let maintenanceConfig: unknown
+  it('wipes URI, string URL, and object-configured databases through a server connection', async (t) => {
+    let maintenanceConfigs: unknown[] = []
     let statements: string[] = []
     let maintenanceConnection = {
       async query(statement: string) {
@@ -374,12 +426,12 @@ describe('mysql driver', () => {
       mysql,
       'createConnection',
       async (config: Parameters<typeof mysql.createConnection>[0]) => {
-        maintenanceConfig = config
+        maintenanceConfigs.push(config)
         return maintenanceConnection as never
       },
     )
 
-    let driver = createMysqlTestDatabase(
+    let uriDriver = new MysqlDatabaseDriver(
       {
         uri: 'mysql://user:password@localhost/app?ssl=false',
         connectionLimit: 5,
@@ -393,31 +445,55 @@ describe('mysql driver', () => {
         collation: 'utf8mb4_unicode_ci',
       },
     )
+    t.after(() => uriDriver.close())
+    await uriDriver.wipe()
 
-    await driver.wipe()
+    let stringDriver = new MysqlDatabaseDriver('mysql://user:password@localhost/my%20app?ssl=false')
+    t.after(() => stringDriver.close())
+    await stringDriver.wipe()
 
-    assert.ok(typeof maintenanceConfig === 'object' && maintenanceConfig !== null)
-    assert.ok('uri' in maintenanceConfig && typeof maintenanceConfig.uri === 'string')
-    assert.equal(new URL(maintenanceConfig.uri).pathname, '/')
-    assert.equal('connectionLimit' in maintenanceConfig, false)
-    assert.equal('maxIdle' in maintenanceConfig, false)
-    assert.equal('idleTimeout' in maintenanceConfig, false)
-    assert.equal('queueLimit' in maintenanceConfig, false)
-    assert.equal('waitForConnections' in maintenanceConfig, false)
+    let objectDriver = new MysqlDatabaseDriver({
+      host: 'localhost',
+      user: 'root',
+      database: 'billing',
+      connectionLimit: 4,
+    })
+    t.after(() => objectDriver.close())
+    await objectDriver.wipe()
+
+    let [uriConfig, stringConfig, objectConfig] = maintenanceConfigs
+
+    assert.ok(typeof uriConfig === 'object' && uriConfig !== null)
+    assert.equal((uriConfig as { uri?: unknown }).uri, 'mysql://user:password@localhost/?ssl=false')
+    assert.equal('database' in uriConfig, false)
+    assert.equal('connectionLimit' in uriConfig, false)
+    assert.equal('maxIdle' in uriConfig, false)
+    assert.equal('idleTimeout' in uriConfig, false)
+    assert.equal('queueLimit' in uriConfig, false)
+    assert.equal('waitForConnections' in uriConfig, false)
+    assert.equal(stringConfig, 'mysql://user:password@localhost/?ssl=false')
+    assert.deepEqual(objectConfig, { host: 'localhost', user: 'root' })
     assert.deepEqual(statements, [
       'drop database if exists `app`',
       'create database `app` character set `utf8mb4` collate `utf8mb4_unicode_ci`',
+      'drop database if exists `my app`',
+      'create database `my app`',
+      'drop database if exists `billing`',
+      'create database `billing`',
     ])
   })
 
-  it('requires a database name for wipe() even when MYSQL_DATABASE is set', async () => {
+  it('requires a database name for wipe() even when MYSQL_DATABASE is set', async (t) => {
     let previousEnv = process.env.MYSQL_DATABASE
     process.env.MYSQL_DATABASE = 'env_db'
 
     try {
-      let driver = createMysqlTestDatabase({ host: 'localhost', user: 'root' })
+      let driver = new MysqlDatabaseDriver({ host: 'localhost', user: 'root' })
+      t.after(() => driver.close())
 
-      await assert.rejects(() => driver.wipe(), /MySQL database config requires a database name/)
+      await assert.rejects(() => driver.wipe(), {
+        message: 'MySQL database config requires a database name',
+      })
     } finally {
       if (previousEnv === undefined) {
         delete process.env.MYSQL_DATABASE
@@ -427,164 +503,149 @@ describe('mysql driver', () => {
     }
   })
 
-  it('preserves client-backed connections when wipe is unavailable', async () => {
+  it('preserves caller-owned connections on close() and rejects wipe()', async () => {
     let endCalls = 0
-    let connection = {
-      async query() {
-        return [[], []]
-      },
+    let connection = createFakeConnection({
       async end() {
         endCalls += 1
       },
-    }
-    let driver = createMysqlTestDatabase(connection as never)
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
-    await assert.rejects(
-      () => driver.wipe(),
-      /MySQL database wipe\(\) requires config-based construction/,
-    )
+    await assert.rejects(() => driver.wipe(), {
+      message: 'MySQL database wipe() requires config-based construction',
+    })
+    await driver.close()
     assert.equal(endCalls, 0)
   })
 
-  it('checks table and column existence through driver introspection hooks', async () => {
-    let statements: Array<{ text: string; values: unknown[] | undefined }> = []
-
-    let connection = {
-      async query(text: string, values?: unknown[]) {
-        statements.push({ text, values })
-        return [[{ exists: 1 }], []]
+  it('closes config-backed pools idempotently and rejects close() or wipe() with open transactions', async (t) => {
+    let endCalls = 0
+    let poolConnection = createFakeConnection({
+      release() {},
+    })
+    let fakePool = createFakePool(poolConnection, {
+      async end() {
+        endCalls += 1
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    })
+    t.mock.method(mysql, 'createPool', () => fakePool as never)
 
-    let driver = new MysqlDatabaseDriver(connection as never)
-    let hasTable = await driver.hasTable({ schema: 'app', name: 'users' })
-    let hasColumn = await driver.hasColumn({ name: 'users' }, 'email')
+    let driver = new MysqlDatabaseDriver({ host: 'localhost', database: 'app' })
+    let token = await driver.beginTransaction()
 
-    assert.equal(hasTable, true)
-    assert.equal(hasColumn, true)
-    assert.equal(
-      statements[0]?.text,
-      'select exists(select 1 from information_schema.tables where table_schema = ? and table_name = ?) as `exists`',
-    )
-    assert.deepEqual(statements[0]?.values, ['app', 'users'])
-    assert.equal(
-      statements[1]?.text,
-      'select exists(select 1 from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?) as `exists`',
-    )
-    assert.deepEqual(statements[1]?.values, ['users', 'email'])
+    await assert.rejects(() => driver.close(), {
+      message: 'MySQL database cannot close while transactions are open',
+    })
+    await assert.rejects(() => driver.wipe(), {
+      message: 'MySQL database cannot wipe while transactions are open',
+    })
+
+    await driver.commitTransaction(token)
+    await driver.close()
+    await driver.close()
+    assert.equal(endCalls, 1)
   })
 
-  it('routes introspection through transaction connections when a token is provided', async () => {
-    let rootQueries = 0
-    let connectionStatements: string[] = []
+  it('checks table and column existence through driver introspection hooks', async () => {
+    let statements: QueryCall[] = []
+    let responses: unknown[] = [
+      [[{ exists: 1 }], []],
+      [[{ exists: 0 }], []],
+      [[{ exists: 1 }], []],
+      [{ affectedRows: 0 }, []],
+    ]
+    let connection = createFakeConnection({
+      async query(text, values) {
+        statements.push({ text, values })
+        return responses.shift()
+      },
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
-    let connection = {
-      async query(text: string) {
-        connectionStatements.push(text)
+    assert.equal(await driver.hasTable({ schema: 'app', name: 'users' }), true)
+    assert.equal(await driver.hasTable({ name: 'missing' }), false)
+    assert.equal(await driver.hasColumn({ name: 'users' }, 'email'), true)
+    assert.equal(await driver.hasColumn({ schema: 'app', name: 'users' }, 'missing'), false)
+
+    assert.deepEqual(statements, [
+      {
+        text: 'select exists(select 1 from information_schema.tables where table_schema = ? and table_name = ?) as `exists`',
+        values: ['app', 'users'],
+      },
+      {
+        text: 'select exists(select 1 from information_schema.tables where table_schema = database() and table_name = ?) as `exists`',
+        values: ['missing'],
+      },
+      {
+        text: 'select exists(select 1 from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?) as `exists`',
+        values: ['users', 'email'],
+      },
+      {
+        text: 'select exists(select 1 from information_schema.columns where table_schema = ? and table_name = ? and column_name = ?) as `exists`',
+        values: ['app', 'users', 'missing'],
+      },
+    ])
+  })
+
+  it('routes introspection and executeScript through transaction connections when a token is provided', async () => {
+    let rootCalls: QueryCall[] = []
+    let connectionEvents: Array<string | QueryCall> = []
+    let connection = createFakeConnection({
+      async query(text, values) {
+        connectionEvents.push({ text, values })
         return [[{ exists: 1 }], []]
       },
       async beginTransaction() {
-        connectionStatements.push('begin')
+        connectionEvents.push('begin')
       },
       async commit() {
-        connectionStatements.push('commit')
-      },
-      async rollback() {
-        connectionStatements.push('rollback')
+        connectionEvents.push('commit')
       },
       release() {},
-    }
-
-    let pool = {
-      async query() {
-        rootQueries += 1
+    })
+    let pool = createFakePool(connection, {
+      async query(text, values) {
+        rootCalls.push({ text, values })
         return [[], []]
       },
-      async getConnection() {
-        return connection
-      },
-    }
-
+    })
     let driver = new MysqlDatabaseDriver(pool as never)
-    let token = await driver.beginTransaction()
 
+    await driver.executeScript('create table widgets (id int); insert into widgets values (1);')
+    let token = await driver.beginTransaction()
     await driver.hasTable({ name: 'users' }, token)
     await driver.hasColumn({ name: 'users' }, 'email', token)
+    await driver.executeScript('insert into users values (1)', token)
     await driver.commitTransaction(token)
 
-    assert.equal(rootQueries, 0)
-    assert.deepEqual(connectionStatements, [
+    assert.deepEqual(rootCalls, [
+      {
+        text: 'create table widgets (id int); insert into widgets values (1);',
+        values: undefined,
+      },
+    ])
+    assert.deepEqual(connectionEvents, [
       'begin',
-      'select exists(select 1 from information_schema.tables where table_schema = database() and table_name = ?) as `exists`',
-      'select exists(select 1 from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?) as `exists`',
+      {
+        text: 'select exists(select 1 from information_schema.tables where table_schema = database() and table_name = ?) as `exists`',
+        values: ['users'],
+      },
+      {
+        text: 'select exists(select 1 from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?) as `exists`',
+        values: ['users', 'email'],
+      },
+      {
+        text: 'insert into users values (1)',
+        values: undefined,
+      },
       'commit',
     ])
   })
 
-  it('short-circuits insertMany([]) and returns empty rows for returning queries', async () => {
-    let calls = 0
-
-    let connection = {
-      async query() {
-        calls += 1
-        return [{ affectedRows: 0, insertId: undefined }, []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let driver = new MysqlDatabaseDriver(connection as never)
-
-    let result = await driver.execute({
-      operation: {
-        kind: 'insertMany',
-        table: accounts,
-        values: [],
-        returning: ['id'],
-      },
-      transaction: undefined,
-    })
-
-    assert.deepEqual(result, {
-      affectedRows: 0,
-      insertId: undefined,
-      rows: [],
-    })
-    assert.equal(calls, 0)
-  })
-
-  it('compiles ilike() with lower() and parses count results', async () => {
-    let statements: string[] = []
-
-    let connection = {
-      escape: mysql.escape,
-      async query(text: string) {
-        statements.push(text)
-
-        return [[{ count: '3' }], []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
-    let count = await db.query(accounts).where(ilike('email', '%EXAMPLE%')).count()
-
-    assert.equal(count, 3)
-    assert.match(statements[0], /lower\(`email`\) like lower\('%EXAMPLE%'\)/)
-  })
-
-  it('starts and commits transactions on pooled connections', async () => {
+  it('starts, commits, and rolls back transactions on pooled connections', async () => {
     let lifecycle: string[] = []
-
-    let poolConnection = {
-      escape: mysql.escape,
+    let poolConnection = createFakeConnection({
       async query() {
         return [{ affectedRows: 1, insertId: 1 }, []]
       },
@@ -600,118 +661,41 @@ describe('mysql driver', () => {
       release() {
         lifecycle.push('release')
       },
-    }
-
-    let pool = {
-      async query() {
-        throw new Error('unexpected root query')
-      },
-      async getConnection() {
+    })
+    let pool = createFakePool(poolConnection, {
+      onGetConnection() {
         lifecycle.push('getConnection')
-        return poolConnection
       },
-    }
+    })
+    let db = new Database(new MysqlDatabaseDriver(pool as never))
 
-    let db = createDatabase(new MysqlDatabaseDriver(pool as never))
-
-    await db.transaction(async (transactionDatabase) => {
-      await transactionDatabase.query(accounts).insert({ id: 1, email: 'a@example.com' })
+    await db.transaction(async (tx) => {
+      await tx.query(accounts).insert({ id: 1, email: 'a@example.com' })
     })
 
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'commit', 'release'])
+    await assert.rejects(
+      () =>
+        db.transaction(async () => {
+          throw new Error('force rollback')
+        }),
+      { message: 'force rollback' },
+    )
+
+    assert.deepEqual(lifecycle, [
+      'getConnection',
+      'begin',
+      'commit',
+      'release',
+      'getConnection',
+      'begin',
+      'rollback',
+      'release',
+    ])
   })
 
-  it('destroys a pooled connection when transaction startup fails', async () => {
+  it('commits and rolls back pooled transactions when connections omit release()', async () => {
     let lifecycle: string[] = []
-    let poolConnection = {
-      async query() {},
-      async beginTransaction() {
-        throw new Error('begin failed')
-      },
-      async commit() {},
-      async rollback() {},
-      destroy() {
-        lifecycle.push('destroy')
-      },
-    }
-    let pool = {
-      async query() {},
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-    let driver = new MysqlDatabaseDriver(pool as never)
-
-    await assert.rejects(() => driver.beginTransaction(), /begin failed/)
-    assert.deepEqual(lifecycle, ['getConnection', 'destroy'])
-  })
-
-  it('destroys a pooled connection when commit fails', async () => {
-    let lifecycle: string[] = []
-    let poolConnection = {
-      async query() {},
-      async beginTransaction() {
-        lifecycle.push('begin')
-      },
-      async commit() {
-        lifecycle.push('commit')
-        throw new Error('commit failed')
-      },
-      async rollback() {},
-      destroy() {
-        lifecycle.push('destroy')
-      },
-    }
-    let pool = {
-      async query() {},
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-    let database = new MysqlDatabaseDriver(pool as never)
-    let token = await database.beginTransaction()
-
-    await assert.rejects(() => database.commitTransaction(token), /commit failed/)
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'commit', 'destroy'])
-  })
-
-  it('destroys a pooled connection when rollback fails', async () => {
-    let lifecycle: string[] = []
-    let poolConnection = {
-      async query() {},
-      async beginTransaction() {
-        lifecycle.push('begin')
-      },
-      async commit() {},
-      async rollback() {
-        lifecycle.push('rollback')
-        throw new Error('rollback failed')
-      },
-      destroy() {
-        lifecycle.push('destroy')
-      },
-    }
-    let pool = {
-      async query() {},
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-    let database = new MysqlDatabaseDriver(pool as never)
-    let token = await database.beginTransaction()
-
-    await assert.rejects(() => database.rollbackTransaction(token), /rollback failed/)
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'rollback', 'destroy'])
-  })
-
-  it('supports pooled transactions when getConnection() omits release()', async () => {
-    let lifecycle: string[] = []
-
-    let poolConnection = {
-      escape: mysql.escape,
+    let poolConnection = createFakeConnection({
       async query() {
         return [{ affectedRows: 1, insertId: 1 }, []]
       },
@@ -724,32 +708,90 @@ describe('mysql driver', () => {
       async rollback() {
         lifecycle.push('rollback')
       },
-    }
-
-    let pool = {
-      async query() {
-        throw new Error('unexpected root query')
-      },
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(pool as never))
-
-    await db.transaction(async (transactionDatabase) => {
-      await transactionDatabase.query(accounts).insert({ id: 1, email: 'a@example.com' })
     })
+    let pool = createFakePool(poolConnection, {
+      onGetConnection() {
+        lifecycle.push('getConnection')
+      },
+    })
+    let db = new Database(new MysqlDatabaseDriver(pool as never))
 
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'commit'])
+    await db.transaction(async (tx) => {
+      await tx.query(accounts).insert({ id: 1, email: 'a@example.com' })
+    })
+    await assert.rejects(
+      () =>
+        db.transaction(async () => {
+          throw new Error('force rollback')
+        }),
+      { message: 'force rollback' },
+    )
+
+    assert.deepEqual(lifecycle, [
+      'getConnection',
+      'begin',
+      'commit',
+      'getConnection',
+      'begin',
+      'rollback',
+    ])
   })
 
-  it('applies transaction options when provided', async () => {
+  it('destroys or ends pooled connections when transaction startup, commit, or rollback fails', async () => {
     let lifecycle: string[] = []
+    let startupPool = createFakePool(
+      createFakeConnection({
+        async beginTransaction() {
+          throw new Error('begin failed')
+        },
+        destroy() {
+          lifecycle.push('destroy:begin')
+        },
+      }),
+    )
+    await assert.rejects(() => new MysqlDatabaseDriver(startupPool as never).beginTransaction(), {
+      message: 'begin failed',
+    })
 
-    let connection = {
-      async query(text: string) {
+    let commitPool = createFakePool(
+      createFakeConnection({
+        async commit() {
+          throw new Error('commit failed')
+        },
+        destroy() {
+          lifecycle.push('destroy:commit')
+        },
+      }),
+    )
+    let commitDriver = new MysqlDatabaseDriver(commitPool as never)
+    let commitToken = await commitDriver.beginTransaction()
+    await assert.rejects(() => commitDriver.commitTransaction(commitToken), {
+      message: 'commit failed',
+    })
+
+    let rollbackPool = createFakePool(
+      createFakeConnection({
+        async rollback() {
+          throw new Error('rollback failed')
+        },
+        async end() {
+          lifecycle.push('end:rollback')
+        },
+      }),
+    )
+    let rollbackDriver = new MysqlDatabaseDriver(rollbackPool as never)
+    let rollbackToken = await rollbackDriver.beginTransaction()
+    await assert.rejects(() => rollbackDriver.rollbackTransaction(rollbackToken), {
+      message: 'rollback failed',
+    })
+
+    assert.deepEqual(lifecycle, ['destroy:begin', 'destroy:commit', 'end:rollback'])
+  })
+
+  it('applies transaction isolation level and read mode options', async () => {
+    let lifecycle: string[] = []
+    let connection = createFakeConnection({
+      async query(text) {
         lifecycle.push(text)
         return [{ affectedRows: 0, insertId: undefined }, []]
       },
@@ -759,150 +801,34 @@ describe('mysql driver', () => {
       async commit() {
         lifecycle.push('commit')
       },
-      async rollback() {
-        lifecycle.push('rollback')
-      },
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
     await db.transaction(async () => undefined, {
       isolationLevel: 'serializable',
       readOnly: true,
     })
+    await db.transaction(async () => undefined, { readOnly: false })
 
     assert.deepEqual(lifecycle, [
       'set transaction isolation level serializable',
       'set transaction read only',
       'begin',
       'commit',
+      'set transaction read write',
+      'begin',
+      'commit',
     ])
-  })
-
-  it('applies read write transaction mode when readOnly is false', async () => {
-    let lifecycle: string[] = []
-
-    let connection = {
-      async query(text: string) {
-        lifecycle.push(text)
-        return [{ affectedRows: 0, insertId: undefined }, []]
-      },
-      async beginTransaction() {
-        lifecycle.push('begin')
-      },
-      async commit() {
-        lifecycle.push('commit')
-      },
-      async rollback() {
-        lifecycle.push('rollback')
-      },
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
-    await db.transaction(async () => undefined, { readOnly: false })
-
-    assert.deepEqual(lifecycle, ['set transaction read write', 'begin', 'commit'])
-  })
-
-  it('rolls back transactions and releases pooled connections', async () => {
-    let lifecycle: string[] = []
-
-    let poolConnection = {
-      async query() {
-        return [{ affectedRows: 0, insertId: undefined }, []]
-      },
-      async beginTransaction() {
-        lifecycle.push('begin')
-      },
-      async commit() {
-        lifecycle.push('commit')
-      },
-      async rollback() {
-        lifecycle.push('rollback')
-      },
-      release() {
-        lifecycle.push('release')
-      },
-    }
-
-    let pool = {
-      async query() {
-        throw new Error('unexpected root query')
-      },
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(pool as never))
-
-    await assert.rejects(
-      () =>
-        db.transaction(async () => {
-          throw new Error('force rollback')
-        }),
-      /force rollback/,
-    )
-
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'rollback', 'release'])
-  })
-
-  it('rolls back pooled transactions when getConnection() omits release()', async () => {
-    let lifecycle: string[] = []
-
-    let poolConnection = {
-      async query() {
-        return [{ affectedRows: 0, insertId: undefined }, []]
-      },
-      async beginTransaction() {
-        lifecycle.push('begin')
-      },
-      async commit() {
-        lifecycle.push('commit')
-      },
-      async rollback() {
-        lifecycle.push('rollback')
-      },
-    }
-
-    let pool = {
-      async query() {
-        throw new Error('unexpected root query')
-      },
-      async getConnection() {
-        lifecycle.push('getConnection')
-        return poolConnection
-      },
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(pool as never))
-
-    await assert.rejects(
-      () =>
-        db.transaction(async () => {
-          throw new Error('force rollback')
-        }),
-      /force rollback/,
-    )
-
-    assert.deepEqual(lifecycle, ['getConnection', 'begin', 'rollback'])
   })
 
   it('supports savepoint lifecycle and escapes savepoint names', async () => {
     let statements: string[] = []
-
-    let connection = {
-      async query(text: string) {
+    let connection = createFakeConnection({
+      async query(text) {
         statements.push(text)
         return [{ affectedRows: 0, insertId: undefined }, []]
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
+    })
     let driver = new MysqlDatabaseDriver(connection as never)
     let token = await driver.beginTransaction()
 
@@ -919,303 +845,194 @@ describe('mysql driver', () => {
   })
 
   it('throws for unknown transaction tokens', async () => {
-    let connection = {
-      async query() {
-        return [{ affectedRows: 0, insertId: undefined }, []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    let driver = new MysqlDatabaseDriver(createFakeConnection() as never)
+    let expected = { message: 'Unknown transaction token: tx_missing' }
 
-    let driver = new MysqlDatabaseDriver(connection as never)
-
-    await assert.rejects(
-      () => driver.commitTransaction({ id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.rollbackTransaction({ id: 'tx_missing' }),
-      /Unknown transaction token: tx_missing/,
-    )
-    await assert.rejects(
-      () => driver.createSavepoint({ id: 'tx_missing' }, 'sp'),
-      /Unknown transaction token: tx_missing/,
-    )
+    await assert.rejects(() => driver.commitTransaction({ id: 'tx_missing' }), expected)
+    await assert.rejects(() => driver.rollbackTransaction({ id: 'tx_missing' }), expected)
+    await assert.rejects(() => driver.createSavepoint({ id: 'tx_missing' }, 'sp'), expected)
   })
 
-  it('binds dotted strings in explicit column-to-column queries', async () => {
-    let statements: string[] = []
+  it('short-circuits insertMany([]) with and without returning', async () => {
+    let calls = 0
+    let connection = createFakeConnection({
+      async query() {
+        calls += 1
+        return [{ affectedRows: 0, insertId: undefined }, []]
+      },
+    })
+    let driver = new MysqlDatabaseDriver(connection as never)
 
-    let connection = {
-      escape: mysql.escape,
-      async query(text: string) {
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insertMany',
+          table: accounts,
+          values: [],
+          returning: ['id'],
+        },
+        transaction: undefined,
+      }),
+      {
+        affectedRows: 0,
+        insertId: undefined,
+        rows: [],
+      },
+    )
+
+    assert.deepEqual(
+      await driver.execute({
+        operation: {
+          kind: 'insertMany',
+          table: accounts,
+          values: [],
+        },
+        transaction: undefined,
+      }),
+      {
+        affectedRows: 0,
+        insertId: undefined,
+        rows: undefined,
+      },
+    )
+    assert.equal(calls, 0)
+  })
+
+  it('formats compiled queries with ilike, joins, cross-schema tables, dotted aliases, and inList', async () => {
+    let statements: string[] = []
+    let connection = createFakeConnection({
+      async query(text) {
         statements.push(text)
         return [[{ count: '0' }], []]
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
+    await db.query(accounts).where(ilike('email', '%EXAMPLE%')).count()
     await db
       .query(accounts)
       .join(projects, eq(accounts.id, projects.account_id))
       .where(eq(accounts.email, 'accounts.email'))
       .count()
-
-    assert.match(statements[0], /`accounts`\.`id`\s*=\s*`projects`\.`account_id`/)
-    assert.match(statements[0], /`accounts`\.`email`\s*=\s*'accounts\.email'/)
-  })
-
-  it('compiles cross-schema table references in joins', async () => {
-    let statements: string[] = []
-
-    let connection = {
-      async query(text: string) {
-        statements.push(text)
-        return [[{ count: '0' }], []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
     await db.query(invoices).join(accounts, eq(accounts.id, invoices.account_id)).count()
-
-    assert.match(statements[0], /from `billing`\.`invoices`/)
-    assert.match(statements[0], /join `accounts`/)
-    assert.match(statements[0], /`accounts`\.`id`\s*=\s*`billing`\.`invoices`\.`account_id`/)
-  })
-
-  it('treats dotted select aliases as single identifiers', async () => {
-    let statements: string[] = []
-
-    let connection = {
-      async query(text: string) {
-        statements.push(text)
-        return [[], []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
     await db.query(accounts).select({ 'account.email': accounts.email }).all()
-
-    assert.match(statements[0], /as `account\.email`/)
-  })
-
-  it('does not create dangling bind parameters for inList predicates', async () => {
-    let statements: string[] = []
-
-    let connection = {
-      escape: mysql.escape,
-      async query(text: string) {
-        statements.push(text)
-        return [[{ count: '0' }], []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-
     await db
       .query(accounts)
       .where(inList('id', [1, 3]))
       .count()
 
-    assert.match(statements[0], /`id`\s+in\s+\(1,\s*3\)/)
+    assert.deepEqual(statements, [
+      "select count(*) as `count` from (select 1 from `accounts` where (lower(`email`) like lower('%EXAMPLE%'))) as `__dt_count`",
+      "select count(*) as `count` from (select 1 from `accounts` inner join `projects` on `accounts`.`id` = `projects`.`account_id` where (`accounts`.`email` = 'accounts.email')) as `__dt_count`",
+      'select count(*) as `count` from (select 1 from `billing`.`invoices` inner join `accounts` on `accounts`.`id` = `billing`.`invoices`.`account_id`) as `__dt_count`',
+      'select `accounts`.`email` as `account.email` from `accounts`',
+      'select count(*) as `count` from (select 1 from `accounts` where (`id` in (1, 3))) as `__dt_count`',
+    ])
   })
 
   it('loads the inserted row for create({ returnRow: true }) without RETURNING support', async () => {
     let statements: string[] = []
-    let calls = 0
-
-    let connection = {
-      escape: mysql.escape,
-      async query(text: string) {
+    let connection = createFakeConnection({
+      async query(text) {
         statements.push(text)
-        calls += 1
 
-        if (calls === 1) {
+        if (statements.length === 1) {
           return [{ affectedRows: 1, insertId: 2 }, []]
         }
 
-        if (calls === 2) {
+        if (statements.length === 2) {
           return [[{ id: 2, email: 'fallback@example.com' }], []]
         }
 
         throw new Error('unexpected query call')
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
+    let created = await db.create(accounts, { email: 'fallback@example.com' }, { returnRow: true })
 
-    let created = await db.create(
-      accounts,
-      {
-        email: 'fallback@example.com',
-      },
-      { returnRow: true },
-    )
-
-    assert.equal(created.id, 2)
-    assert.equal(created.email, 'fallback@example.com')
-    assert.equal(statements.length, 2)
-    assert.match(statements[0], /^insert into `accounts`/)
-    assert.match(statements[1], /^select \* from `accounts`/)
-    assert.match(statements[1], /where \(\(`id` = 2\)\) limit 1$/)
+    assert.deepEqual(created, { id: 2, email: 'fallback@example.com' })
+    assert.deepEqual(statements, [
+      "insert into `accounts` (`email`) values ('fallback@example.com')",
+      'select * from `accounts` where ((`id` = 2)) limit 1',
+    ])
   })
 
-  it('decodes tinyint boolean columns returned by mysql2', async () => {
+  it('decodes tinyint and bigint boolean columns returned by mysql2', async () => {
     let flags = table({
       name: 'flags',
       columns: { id: column.integer(), enabled: column.boolean() },
     })
-    let connection = {
-      escape: mysql.escape,
+    let connection = createFakeConnection({
       async query() {
         return [
           [
             { id: 1, enabled: 1 },
             { id: 2, enabled: 0 },
+            { id: 3, enabled: 1n },
+            { id: 4, enabled: 0n },
+            { id: 5, enabled: null },
           ],
           [],
         ]
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
     assert.deepEqual(await db.query(flags).all(), [
       { id: 1, enabled: true },
       { id: 2, enabled: false },
+      { id: 3, enabled: true },
+      { id: 4, enabled: false },
+      { id: 5, enabled: null },
     ])
   })
 
-  it('normalizes bigint count rows', async () => {
-    let connection = {
+  it('normalizes string, bigint, and numeric count results', async () => {
+    let counts: unknown[] = ['3', 5n, 7]
+    let connection = createFakeConnection({
       async query() {
-        return [[{ count: 5n }], []]
+        return [[{ count: counts.shift() }], []]
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-    let count = await db.query(accounts).count()
-
-    assert.equal(count, 5)
+    assert.equal(await db.query(accounts).count(), 3)
+    assert.equal(await db.query(accounts).count(), 5)
+    assert.equal(await db.query(accounts).count(), 7)
   })
 
-  it('defaults write metadata when mysql returns a non-object header', async () => {
-    let connection = {
-      escape: mysql.escape,
+  it('normalizes write headers and insertId across primary key shapes and write kinds', async () => {
+    let headers: unknown[] = [
+      0,
+      { affectedRows: 1, insertId: 123 },
+      { affectedRows: 1, insertId: 99 },
+    ]
+    let connection = createFakeConnection({
       async query() {
-        return [0, []]
+        return [headers.shift(), []]
       },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
+    })
+    let db = new Database(new MysqlDatabaseDriver(connection as never))
 
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-    let result = await db.query(accounts).insert({ id: 1, email: 'a@example.com' })
+    let nonObjectHeader = await db.query(accounts).insert({ id: 1, email: 'a@example.com' })
+    assert.equal(nonObjectHeader.affectedRows, 0)
+    assert.equal(nonObjectHeader.insertId, undefined)
 
-    assert.equal(result.affectedRows, 0)
-    assert.equal(result.insertId, undefined)
-  })
-
-  it('does not expose insertId for composite primary keys', async () => {
-    let connection = {
-      escape: mysql.escape,
-      async query() {
-        return [{ affectedRows: 1, insertId: 123 }, []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-    let result = await db.query(accountProjects).insert({
+    let compositePkInsert = await db.query(accountProjects).insert({
       account_id: 1,
       project_id: 2,
       email: 'team@example.com',
     })
+    assert.equal(compositePkInsert.affectedRows, 1)
+    assert.equal(compositePkInsert.insertId, undefined)
 
-    assert.equal(result.affectedRows, 1)
-    assert.equal(result.insertId, undefined)
-  })
-
-  it('preserves numeric count values without coercion', async () => {
-    let connection = {
-      async query() {
-        return [[{ count: 7 }], []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-    let count = await db.query(accounts).count()
-
-    assert.equal(count, 7)
-  })
-
-  it('does not expose insertId for non-insert writes', async () => {
-    let connection = {
-      escape: mysql.escape,
-      async query() {
-        return [{ affectedRows: 1, insertId: 99 }, []]
-      },
-      async beginTransaction() {},
-      async commit() {},
-      async rollback() {},
-    }
-
-    let db = createDatabase(new MysqlDatabaseDriver(connection as never))
-    let result = await db.updateMany(
+    let nonInsertWrite = await db.updateMany(
       accounts,
       { email: 'updated@example.com' },
       { where: { id: 1 } },
     )
-
-    assert.equal(result.affectedRows, 1)
-    assert.equal(result.insertId, undefined)
-  })
-
-  it('executeScript forwards the script through query()', async () => {
-    let calls: Array<{ text: string; values: unknown[] | undefined }> = []
-    let connection = {
-      async query(text: string, values?: unknown[]) {
-        calls.push({ text, values })
-        return [[], []]
-      },
-    }
-
-    let driver = new MysqlDatabaseDriver(connection as never)
-    await driver.executeScript('create table widgets (id int); insert into widgets values (1);')
-
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0].text, 'create table widgets (id int); insert into widgets values (1);')
-    assert.equal(calls[0].values, undefined)
+    assert.equal(nonInsertWrite.affectedRows, 1)
+    assert.equal(nonInsertWrite.insertId, undefined)
   })
 })

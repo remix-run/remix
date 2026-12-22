@@ -5,7 +5,7 @@ import { renderToString } from 'remix/component/server'
 import { DocsTableOfContents } from './table-of-contents.tsx'
 
 describe('DocsTableOfContents', () => {
-  it('renders the first heading as current and indents h3 links', async () => {
+  it('renders heading links without an initial current item and indents h3 links', async () => {
     let html = await renderToString(
       <DocsTableOfContents
         headings={[
@@ -15,10 +15,8 @@ describe('DocsTableOfContents', () => {
       />,
     )
 
-    assert.match(
-      html,
-      /<li><a href="#section" aria-current="location" class="docs-nav-item">Section<\/a><\/li>/,
-    )
+    assert.match(html, /<li><a href="#section" class="docs-nav-item">Section<\/a><\/li>/)
+    assert.doesNotMatch(html, /aria-current=/)
     assert.match(
       html,
       /<li class="docs-toc__item--nested"><a href="#detail" class="docs-nav-item">Detail<\/a><\/li>/,

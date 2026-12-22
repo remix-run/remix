@@ -9,6 +9,7 @@ describe('createRedirectResponse()', () => {
 
     assert.equal(response.status, 302)
     assert.equal(response.headers.get('Location'), '/home')
+    assert.equal(response.body, null)
   })
 
   it('creates a redirect with custom status code', () => {
@@ -16,17 +17,21 @@ describe('createRedirectResponse()', () => {
 
     assert.equal(response.status, 301)
     assert.equal(response.headers.get('Location'), '/login')
+    assert.equal(response.body, null)
   })
 
   it('accepts ResponseInit object as second parameter', () => {
     let response = createRedirectResponse('/dashboard', {
       status: 307,
+      statusText: 'Temporary Redirect',
       headers: { 'X-Redirect-Reason': 'authentication' },
     })
 
     assert.equal(response.status, 307)
+    assert.equal(response.statusText, 'Temporary Redirect')
     assert.equal(response.headers.get('Location'), '/dashboard')
     assert.equal(response.headers.get('X-Redirect-Reason'), 'authentication')
+    assert.equal(response.body, null)
   })
 
   it('handles relative URLs', () => {

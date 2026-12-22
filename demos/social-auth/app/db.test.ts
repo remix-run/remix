@@ -10,7 +10,7 @@ beforeEach(async () => {
 })
 
 describe('social-auth database seed', () => {
-  it('seeds the demo credential users', async () => {
+  it('seeds demo credential users with verifiable password hashes', async () => {
     let admin = await db.findOne(users, { where: { email: 'admin@example.com' } })
     let user = await db.findOne(users, { where: { email: 'user@example.com' } })
 
@@ -20,12 +20,6 @@ describe('social-auth database seed', () => {
     assert.equal(user.name, 'Demo User')
     assert.ok(admin.avatar_url)
     assert.ok(user.avatar_url)
-  })
-
-  it('stores verifiable password hashes', async () => {
-    let admin = await db.findOne(users, { where: { email: 'admin@example.com' } })
-
-    assert.ok(admin)
     assert.equal(await verifyPassword('password123', admin.password_hash), true)
     assert.equal(await verifyPassword('wrong-password', admin.password_hash), false)
   })

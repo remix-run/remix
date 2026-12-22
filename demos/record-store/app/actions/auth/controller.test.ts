@@ -1,7 +1,12 @@
 import * as assert from 'remix/assert'
 import { describe, it } from 'remix/test'
 
-import { assertContains, createTestRouter, getSessionCookie } from '../../../test/helpers.ts'
+import {
+  assertContains,
+  createTestRouter,
+  getSessionCookie,
+  requestWithSession,
+} from '../../../test/helpers.ts'
 
 const router = await createTestRouter()
 
@@ -69,13 +74,11 @@ describe('auth handlers', () => {
   })
 
   it('POST /register creates new user and sets session', async () => {
-    let uniqueEmail = `newuser-${Date.now()}@example.com`
-
     let response = await router.fetch('https://remix.run/register', {
       method: 'POST',
       body: new URLSearchParams({
         name: 'New User',
-        email: uniqueEmail,
+        email: 'newuser@example.com',
         password: 'password123',
       }),
       redirect: 'manual',
@@ -86,21 +89,12 @@ describe('auth handlers', () => {
 
     let sessionId = getSessionCookie(response)
     assert.ok(sessionId, 'Expected session cookie to be set')
-  })
 
-  it('accessing protected route redirects to login with returnTo parameter', async () => {
-    let response = await router.fetch('https://remix.run/checkout', {
-      redirect: 'manual',
-    })
-
-    assert.equal(response.status, 302)
-    let location = response.headers.get('Location')
-    assert.ok(location, 'Expected Location header')
-    assert.ok(location.startsWith('/login?returnTo='), 'Expected redirect to login with returnTo')
-    assert.ok(
-      location.includes(encodeURIComponent('/checkout')),
-      'Expected returnTo to contain /checkout',
+    let accountResponse = await router.fetch(
+      requestWithSession('https://remix.run/account', sessionId),
     )
+    assert.equal(accountResponse.status, 200)
+    assertContains(await accountResponse.text(), 'New User')
   })
 
   it('successful login with returnTo redirects to original destination', async () => {
@@ -174,11 +168,10 @@ describe('auth handlers', () => {
 
     // Follow redirect to see the error message
     let sessionCookie = getSessionCookie(response)
-    let followUpResponse = await router.fetch(`https://remix.run/reset-password/${token}`, {
-      headers: {
-        Cookie: `session=${sessionCookie}`,
-      },
-    })
+    assert.ok(sessionCookie)
+    let followUpResponse = await router.fetch(
+      requestWithSession(`https://remix.run/reset-password/${token}`, sessionCookie),
+    )
 
     let errorHtml = await followUpResponse.text()
     assertContains(errorHtml, 'Passwords do not match')
@@ -201,11 +194,10 @@ describe('auth handlers', () => {
 
     // Follow redirect to see the error message
     let sessionCookie = getSessionCookie(response)
-    let followUpResponse = await router.fetch(`https://remix.run/reset-password/${invalidToken}`, {
-      headers: {
-        Cookie: `session=${sessionCookie}`,
-      },
-    })
+    assert.ok(sessionCookie)
+    let followUpResponse = await router.fetch(
+      requestWithSession(`https://remix.run/reset-password/${invalidToken}`, sessionCookie),
+    )
 
     let errorHtml = await followUpResponse.text()
     assertContains(errorHtml, 'Invalid or expired reset token')

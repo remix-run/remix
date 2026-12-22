@@ -3,7 +3,8 @@ import { describe, it } from '@remix-run/test'
 
 import { fixtures, readFixture } from '../../test/utils.ts'
 
-import { type TarHeader, parseTar } from './tar.ts'
+import { type TarHeader, parseTar, parseTarHeader } from './tar.ts'
+import { computeChecksum } from './utils.ts'
 
 async function bufferBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
   let chunks: Uint8Array[] = []
@@ -114,6 +115,127 @@ describe('TarParser', () => {
     })
 
     assert.equal(count, 2368)
+  })
+
+  it('produces identical results regardless of chunk size or source type', async () => {
+    function splitChunks(bytes: Uint8Array, chunkSize: number): Uint8Array[] {
+      let chunks: Uint8Array[] = []
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        chunks.push(bytes.subarray(offset, offset + chunkSize))
+      }
+      return chunks
+    }
+
+    async function* toAsyncIterable(chunks: Uint8Array[]): AsyncIterable<Uint8Array> {
+      for (let chunk of chunks) {
+        yield chunk
+      }
+    }
+
+    function toReadableStream(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+      let index = 0
+      return new ReadableStream({
+        pull(controller) {
+          if (index < chunks.length) {
+            controller.enqueue(chunks[index++])
+          } else {
+            controller.close()
+          }
+        },
+      })
+    }
+
+    async function collect(source: Parameters<typeof parseTar>[0]): Promise<[TarHeader, string][]> {
+      let entries: [TarHeader, string][] = []
+      await parseTar(source, async (entry) => {
+        entries.push([entry.header, await entry.text()])
+      })
+      return entries
+    }
+
+    let multiFile = await bufferBytes(readFixture(fixtures.multiFile))
+    let expectedMulti = await collect(multiFile)
+    assert.deepEqual(await collect(splitChunks(multiFile, 1)), expectedMulti)
+    assert.deepEqual(await collect(toAsyncIterable(splitChunks(multiFile, 7))), expectedMulti)
+    assert.deepEqual(await collect(toReadableStream(splitChunks(multiFile, 513))), expectedMulti)
+
+    let pax = await bufferBytes(readFixture(fixtures.pax))
+    let expectedPax = await collect(pax)
+    assert.deepEqual(await collect(splitChunks(pax, 1)), expectedPax)
+    assert.deepEqual(await collect(toAsyncIterable(splitChunks(pax, 13))), expectedPax)
+    assert.deepEqual(await collect(toReadableStream(splitChunks(pax, 513))), expectedPax)
+  })
+
+  it('rejects corrupted header checksums when parsing an archive', async () => {
+    let archive = await bufferBytes(readFixture(fixtures.oneFile))
+    archive[0] ^= 0xff
+
+    await assert.rejects(() => parseTar(archive, () => {}), {
+      name: 'TarParseError',
+      message: 'Invalid tar header. Maybe the tar is corrupted or needs to be gunzipped?',
+    })
+  })
+
+  it('rejects unsupported archive source types', async () => {
+    await assert.rejects(() => parseTar(null as unknown as Uint8Array, () => {}), {
+      name: 'TypeError',
+      message: 'Cannot parse tar archive; expected a stream or buffer',
+    })
+    await assert.rejects(() => parseTar({} as unknown as Uint8Array, () => {}), {
+      name: 'TypeError',
+      message: 'Cannot parse tar archive; expected a stream or buffer',
+    })
+  })
+})
+
+describe('parseTarHeader', () => {
+  function createRawHeader(options: { name?: string; typeFlag?: number; magic?: string } = {}) {
+    let encoder = new TextEncoder()
+    let block = new Uint8Array(512)
+    block.set(encoder.encode(options.name ?? 'file.txt'))
+    block.set(encoder.encode('00000000000'), 124)
+    block[156] = options.typeFlag ?? '0'.charCodeAt(0)
+    if (options.magic !== undefined) {
+      block.set(encoder.encode(options.magic), 257)
+    }
+    block.set(encoder.encode(computeChecksum(block).toString(8).padStart(6, '0') + '\0 '), 148)
+    return block
+  }
+
+  it('rejects header blocks that are not 512 bytes', () => {
+    assert.throws(() => parseTarHeader(new Uint8Array(511)), {
+      name: 'TarParseError',
+      message: 'Invalid tar header size',
+    })
+    assert.throws(() => parseTarHeader(new Uint8Array(513)), {
+      name: 'TarParseError',
+      message: 'Invalid tar header size',
+    })
+  })
+
+  it('rejects headers with an invalid checksum', () => {
+    let block = createRawHeader()
+    block[0] ^= 0xff
+
+    assert.throws(() => parseTarHeader(block), {
+      name: 'TarParseError',
+      message: 'Invalid tar header. Maybe the tar is corrupted or needs to be gunzipped?',
+    })
+  })
+
+  it('allows unknown formats by default and rejects them when disallowed', () => {
+    let block = createRawHeader({ magic: 'custom\0\0' })
+
+    assert.equal(parseTarHeader(block).name, 'file.txt')
+    assert.throws(() => parseTarHeader(block, { allowUnknownFormat: false }), {
+      name: 'TarParseError',
+      message: 'Invalid tar header, unknown format',
+    })
+  })
+
+  it('maps NUL type flags to file and unrecognized type flags to unknown', () => {
+    assert.equal(parseTarHeader(createRawHeader({ typeFlag: 0 })).type, 'file')
+    assert.equal(parseTarHeader(createRawHeader({ typeFlag: '9'.charCodeAt(0) })).type, 'unknown')
   })
 })
 
@@ -367,21 +489,30 @@ describe('tar-stream test cases', () => {
   })
 
   it('parses name-is-100.tar', async () => {
-    let entries: [number, string][] = []
+    let entries: [string, string][] = []
     await parseTar(readFixture(fixtures.nameIs100), async (entry) => {
-      entries.push([entry.header.name.length, await bufferString(entry.body)])
+      entries.push([entry.header.name, await bufferString(entry.body)])
     })
 
-    assert.deepEqual(entries, [[100, 'hello\n']])
+    let expectedName =
+      'node_modules/mocha-jshint/node_modules/jshint/node_modules/console-browserify/test/static/index.html'
+    assert.equal(expectedName.length, 100)
+    assert.deepEqual(entries, [[expectedName, 'hello\n']])
   })
 
   it('parses space.tar', async () => {
-    let entries: [TarHeader, string][] = []
+    let entries: [string, number, number][] = []
     await parseTar(readFixture(fixtures.space), async (entry) => {
-      entries.push([entry.header, await bufferString(entry.body)])
+      let body = await bufferBytes(entry.body)
+      entries.push([entry.name, entry.size, body.byteLength])
     })
 
-    assert.equal(entries.length, 4)
+    assert.deepEqual(entries, [
+      ['test-0.0.0-SNAPSHOT/bower.json', 232, 232],
+      ['test-0.0.0-SNAPSHOT/pom.xml', 881, 881],
+      ['test-0.0.0-SNAPSHOT/package.json', 200, 200],
+      ['test-0.0.0-SNAPSHOT/assembly.xml', 851, 851],
+    ])
   })
 
   it('parses gnu-long-path.tar', async () => {
@@ -391,6 +522,24 @@ describe('tar-stream test cases', () => {
     })
 
     assert.equal(entries.length, 1)
+    assert.deepEqual(entries[0][0], {
+      name: 'node-v0.11.14/deps/npm/node_modules/init-package-json/node_modules/promzard/example/npm-init/init-input.js',
+      mode: 0o664,
+      uid: 0,
+      gid: 0,
+      size: 6058,
+      mtime: 1411595201,
+      type: 'file',
+      linkname: null,
+      uname: 'root',
+      gname: 'root',
+      devmajor: 0,
+      devminor: 0,
+      pax: null,
+    })
+    assert.equal(entries[0][1].length, 6058)
+    assert.ok(entries[0][1].startsWith("var fs = require('fs')\n"))
+    assert.ok(entries[0][1].endsWith("\"license\" : prompt('license', 'BSD')\n}\n"))
   })
 
   it('parses base-256-uid-gid.tar', async () => {

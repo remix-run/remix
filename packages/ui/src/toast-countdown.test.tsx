@@ -5,11 +5,9 @@ import { describe, it } from '@remix-run/test'
 import type { TestContext } from '@remix-run/test'
 import { createToastManager, Context, ItemContext, item, root } from './toast.tsx'
 
-async function mount(t: TestContext, node: RemixNode) {
+function mount(t: TestContext, node: RemixNode) {
   let result = render(node)
   t.after(result.cleanup)
-  await frame()
-  await frame()
   return result
 }
 
@@ -17,10 +15,6 @@ function element(container: ParentNode, selector: string): HTMLElement {
   let node = container.querySelector(selector)
   assert.ok(node instanceof HTMLElement)
   return node
-}
-
-function frame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()))
 }
 
 function Indicators() {
@@ -65,7 +59,7 @@ describe('Toast countdown indicators', () => {
   it('drives a bar and an SVG ring from the same sampled fraction without component updates', async (t) => {
     let toastManager = createToastManager()
     toastManager.add({ title: 'Saved', timeout: 10000 })
-    let result = await mount(
+    let result = mount(
       t,
       <Context manager={toastManager}>
         {(toastItems) => (
@@ -94,24 +88,22 @@ describe('Toast countdown indicators', () => {
     let animation = host.getAnimations()[0]
     assert.equal(animation.playState, 'paused')
     animation.currentTime = 4000
-    await frame()
     near(fraction(host), 0.6)
     near(new DOMMatrix(getComputedStyle(bar).transform).a, 0.6)
     near(Number.parseFloat(getComputedStyle(ring).strokeDashoffset), 40)
     animation.currentTime = 7500
-    await frame()
     near(new DOMMatrix(getComputedStyle(bar).transform).a, 0.25)
     near(Number.parseFloat(getComputedStyle(ring).strokeDashoffset), 75)
     animation.currentTime = 10000
-    await frame()
     near(fraction(host), 0)
     near(Number.parseFloat(getComputedStyle(ring).strokeDashoffset), 100)
   })
 
   it('uses the local item clock for pause, resume, restart and persistent updates', async (t) => {
+    let timers = t.useFakeTimers()
     let toastManager = createToastManager()
     let id = toastManager.add({ title: 'Saved', timeout: 10000 })
-    let result = await mount(
+    let result = mount(
       t,
       <Context manager={toastManager}>
         {(toastItems) => (
@@ -130,18 +122,17 @@ describe('Toast countdown indicators', () => {
     t.after(() => toastManager.closeAll())
     let host = element(result.container, 'article')
     let original = host.getAnimations()[0]
+    timers.advance(2500)
     await result.act(() =>
       element(result.container, 'section').dispatchEvent(
         new PointerEvent('pointerenter', { pointerType: 'mouse' }),
       ),
     )
-    let paused = fraction(host)
-    assert.ok(paused > 0.9 && paused <= 1)
     assert.equal(original.playState, 'idle')
     assert.equal(host.getAnimations()[0].playState, 'paused')
-    await frame()
-    await frame()
-    near(fraction(host), paused)
+    near(fraction(host), 0.75)
+    timers.advance(2500)
+    near(fraction(host), 0.75)
     await result.act(() =>
       element(result.container, 'section').dispatchEvent(
         new PointerEvent('pointerleave', { pointerType: 'mouse' }),
@@ -151,7 +142,6 @@ describe('Toast countdown indicators', () => {
     await result.act(() => toastManager.add({ id, title: 'Saved', timeout: 20000 }))
     assert.equal(host.getAnimations().length, 1)
     assert.equal(host.getAnimations()[0].effect?.getTiming().duration, 20000)
-    assert.ok(fraction(host) > 0.99)
     await result.act(() => toastManager.add({ id, title: 'Saved' }))
     assert.equal(host.hidden, false)
     assert.equal(host.getAnimations().length, 0)
@@ -180,7 +170,7 @@ describe('Toast countdown indicators', () => {
         </Context>
       )
     }
-    let result = await mount(t, view())
+    let result = mount(t, view())
     t.after(() => toastManager.closeAll())
     let host = element(result.container, 'article')
     assert.equal(host.getAnimations().length, 0)

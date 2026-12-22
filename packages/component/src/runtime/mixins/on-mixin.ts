@@ -1,5 +1,5 @@
 import type { MixinDescriptor, MixinType } from './mixin.ts'
-import { DIRECT_EVENT, type ElementProps } from '../vnode.ts'
+import { DIRECT_EVENT, sharedAbortError, type ElementProps } from '../vnode.ts'
 import type { EnsureEvent, EventMap } from '../event-types.ts'
 
 type SignaledListener<event extends Event> = (
@@ -20,12 +20,16 @@ export type OnMixinDescriptor = {
 
 type OnArguments = OnMixinDescriptor['args']
 
+export type DirectEventState = OnBinding | OnBinding[]
+
 export type DirectEventSync = (
   dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
-  detach: boolean,
-) => OnBinding[] | undefined
+  bindings: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
+) => DirectEventState | undefined
+
+// Initialized at module scope so its stack never retains an event handler's target or vnode.
+const reentryError = new DOMException('', 'EventReentry')
 
 // EventTarget retains the object identity across renders and calls handleEvent on dispatch.
 export class OnBinding {
@@ -41,10 +45,11 @@ export class OnBinding {
   }
 
   handleEvent(event: Event) {
-    this.controller?.abort(new DOMException('', 'EventReentry'))
-    this.controller = new AbortController()
-    let handler = this.handler
-    void handler(event, this.controller.signal)
+    if (this.controller) {
+      this.controller.abort(reentryError)
+    }
+    let controller = (this.controller = new AbortController())
+    void this.handler(event, controller.signal)
   }
 
   attach(node: Element) {
@@ -56,15 +61,17 @@ export class OnBinding {
   }
 
   abort() {
-    this.controller?.abort(new DOMException('', 'AbortError'))
-    this.controller = undefined
+    if (this.controller) {
+      this.controller.abort(sharedAbortError)
+      this.controller = undefined
+    }
   }
 
-  update(node: Element | undefined, args: OnArguments, abortOnRebind = false) {
+  update(node: Element | undefined, args: OnArguments) {
     this.handler = args[1]
     if (this.type !== args[0] || this.capture !== !!args[2]) {
       this.detach(node)
-      if (abortOnRebind) this.abort()
+      this.abort()
       this.type = args[0]
       this.capture = !!args[2]
       if (node) this.attach(node)
@@ -72,41 +79,68 @@ export class OnBinding {
   }
 }
 
-function syncDirectEvents(
-  dom: Element,
-  bindings: OnBinding[] | undefined,
-  descriptors: OnMixinDescriptor[] | undefined,
-  detach: boolean,
-): OnBinding[] | undefined {
-  let count = descriptors?.length ?? 0
-  if (!count && !bindings) return undefined
-  bindings ??= []
-  if (descriptors) {
-    for (let i = 0; i < count; i++) {
-      let args = descriptors[i].args
-      let binding = bindings[i]
-      if (binding) binding.update(dom, args, true)
-      else {
-        binding = bindings[i] = new OnBinding(args)
-        binding.attach(dom)
-      }
-    }
+function bindOrUpdate(binding: OnBinding | undefined, dom: Element, args: OnArguments): OnBinding {
+  if (binding) {
+    binding.update(dom, args)
+    return binding
   }
-  for (let i = count; i < bindings.length; i++) {
-    if (detach) bindings[i].detach(dom)
-    bindings[i].abort()
-  }
-  if (count) {
-    bindings.length = count
-    return bindings
-  }
-  return undefined
+  let next = new OnBinding(args)
+  next.attach(dom)
+  return next
 }
 
-const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => {
-  let node: Element | undefined
-  let binding = new OnBinding(['', () => {}])
+function syncDirectEvents(
+  dom: Element,
+  state: DirectEventState | undefined,
+  descriptors: OnMixinDescriptor | OnMixinDescriptor[] | undefined,
+): DirectEventState | undefined {
+  let list = Array.isArray(descriptors) ? descriptors : null
+  let count = !descriptors ? 0 : list ? list.length : 1
+  if (count === 0) {
+    if (!state) return undefined
+    if (Array.isArray(state)) {
+      for (let i = 0; i < state.length; i++) {
+        state[i].detach(dom)
+        state[i].abort()
+      }
+    } else {
+      state.detach(dom)
+      state.abort()
+    }
+    return undefined
+  }
+
+  // Fast path: single on() with inline OnBinding storage (0 array allocations).
+  if (count === 1 && !Array.isArray(state)) {
+    return bindOrUpdate(state, dom, list ? list[0].args : (descriptors as OnMixinDescriptor).args)
+  }
+
+  let bindings = state ? (Array.isArray(state) ? state : [state]) : new Array<OnBinding>(count)
+  for (let i = 0; i < count; i++) {
+    bindings[i] = bindOrUpdate(
+      bindings[i],
+      dom,
+      list ? list[i].args : (descriptors as OnMixinDescriptor).args,
+    )
+  }
+  for (let i = count; i < bindings.length; i++) {
+    bindings[i].detach(dom)
+    bindings[i].abort()
+  }
+  bindings.length = count
+  return bindings
+}
+
+const onMixinSetup = (
+  handle: Parameters<MixinType<Element, OnArguments, ElementProps>>[0],
+  _hostType: string,
+  adoptedNode?: Element,
+  adoptedBinding?: OnBinding,
+) => {
+  let node = adoptedNode
+  let binding = adoptedBinding ?? new OnBinding(['', () => {}])
   handle.addEventListener('insert', (event) => {
+    if (node === event.node) return
     node = event.node
     binding.attach(node)
   })
@@ -115,7 +149,7 @@ const onMixinSetup: MixinType<Element, OnArguments, ElementProps> = (handle) => 
     binding.abort()
     node = undefined
   })
-  return (type, handler, capture = false) => {
+  return (type: string, handler: SignaledListener<Event>, capture = false) => {
     binding.update(node, [type, handler, capture])
     return handle.element
   }

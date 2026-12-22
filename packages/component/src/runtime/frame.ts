@@ -32,6 +32,7 @@ import {
   getComponentError,
   insertDomNode,
   missingFrameRuntime,
+  portalRanges,
   remove,
   type CommittedFrameNode,
   type FrameNode,
@@ -782,10 +783,16 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let previous = eventController
     previous?.abort()
     // Aborting can synchronously start another reload or dispose the frame.
-    if (eventController !== previous) return
+    if (eventController !== previous || isRenderAborted()) return
     if (request) return createReloadFinished(request)
     let { controller, disconnect } = createLinkedAbortController(signal)
     return createReloadFinished(controller, disconnect)
+  }
+
+  function createAbortedController(): AbortController {
+    let controller = new AbortController()
+    controller.abort()
+    return controller
   }
 
   function startLoad(
@@ -793,21 +800,52 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     signal?: AbortSignal,
     reloadOrigin?: ReloadOrigin,
   ): AbortController {
+    if (isRenderAborted(origin === 'ancestor' ? signal : undefined)) {
+      return createAbortedController()
+    }
+    let previous = activeReload
+    let previousRequest = currentRequest
+    let previousEventController = eventController
     cancelCommit()
+    if (
+      isRenderAborted(origin === 'ancestor' ? signal : undefined) ||
+      currentRequest !== previousRequest ||
+      activeReload !== previous ||
+      eventController !== previousEventController
+    ) {
+      return createAbortedController()
+    }
     startRendering()
     if (origin === 'initial') {
-      let previous = currentRequest
       let controller = new AbortController()
       currentRequest = controller
-      if (previous) {
-        previous.abort()
-        completeLoad(previous)
+      if (previousRequest) {
+        previousRequest.abort()
+        completeLoad(previousRequest)
+      }
+      if (
+        currentRequest === controller &&
+        activeReload === previous &&
+        activeReload.status === 'inherited'
+      ) {
+        completeInheritedReload({ aborted: true })
+      }
+      if (isRenderAborted() || currentRequest !== controller) {
+        controller.abort()
       }
       return controller
     }
 
-    let previous = activeReload
-    currentRequest?.abort()
+    previousRequest?.abort()
+    // Aborting a previous request or commit can synchronously start a newer reload or dispose.
+    if (
+      isRenderAborted() ||
+      currentRequest !== previousRequest ||
+      activeReload !== previous ||
+      eventController !== previousEventController
+    ) {
+      return createAbortedController()
+    }
     leaveReloadState()
 
     let { controller, disconnect } = createLinkedAbortController(signal)
@@ -822,7 +860,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let finished = continued?.finished
     if (!finished) {
       finished = startReloadEvent(signal, origin === 'direct' ? controller : undefined)
-      if (!finished) {
+      if (!finished || isRenderAborted()) {
         disconnect()
         controller.abort()
         return controller
@@ -839,7 +877,12 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     if (!continued) {
       notifyReloadStart(finished, reloadOrigin)
     }
-    if (origin === 'direct' || previous.status === 'idle' || previous.status === 'direct') {
+    if (
+      currentRequest === controller &&
+      !controller.signal.aborted &&
+      !isRenderAborted() &&
+      (origin === 'direct' || previous.status === 'idle' || previous.status === 'direct')
+    ) {
       startSubFrameInheritedReloads(getContentNodes(), controller.signal, reloadOrigin)
     }
     return controller
@@ -871,7 +914,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     origin?: ReloadOrigin,
     takeOverRequest = false,
   ): void {
-    if (signal?.aborted) return
+    if (isRenderAborted(signal)) return
     if (!takeOverRequest && activeReload.controller) {
       activeReload.origin = origin
       startSubFrameInheritedReloads(getContentNodes(), signal, origin)
@@ -890,7 +933,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let finished = previous.finished
     if (!finished) {
       finished = startReloadEvent(signal)
-      if (!finished) {
+      if (!finished || isRenderAborted(signal)) {
         disconnect?.()
         previousController?.abort()
         return
@@ -901,11 +944,16 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     if (!previous.finished) {
       notifyReloadStart(finished, origin)
     }
-    if (previous.status !== 'inherited')
+    if (
+      activeReload.finished === finished &&
+      !isRenderAborted(signal) &&
+      previous.status !== 'inherited'
+    ) {
       startSubFrameInheritedReloads(getContentNodes(), signal, origin)
+    }
     // Publish inherited ownership before aborting the request it supersedes.
     previousController?.abort()
-    if (takeOverRequest) cancelCommit()
+    if (takeOverRequest && activeReload.finished === finished) cancelCommit()
   }
 
   function rejectInheritedReloadFinished(error: unknown): void {
@@ -924,22 +972,27 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     leaveReloadState()
     if (failure !== undefined)
       completeSubFrameInheritedReloads(getContentNodes(), failure, finished)
-    if (eventController === finished.controller) frame.dispatchEvent(new Event('reloadComplete'))
+    if (!disposed && eventController === finished.controller) {
+      frame.dispatchEvent(new Event('reloadComplete'))
+    }
   }
 
   function dispose(): void {
     if (disposed) return
     disposed = true
     cancelDeferral()
+    let previousRequest = currentRequest
+    currentRequest = undefined
+    let previousEventController = eventController
+    eventController = undefined
+    let previousFinished = activeReload.finished
+    leaveReloadState()
     lifecycleController.abort()
     cancelCommit()
     clearRmxData(context.data)
-    currentRequest?.abort()
-    currentRequest = undefined
-    eventController?.abort()
-    eventController = undefined
-    settleReloadFinished(activeReload.finished, { aborted: true })
-    leaveReloadState()
+    previousRequest?.abort()
+    previousEventController?.abort()
+    settleReloadFinished(previousFinished, { aborted: true })
     init.disposeFallback?.()
     contentRoot?.dispose()
     contentRoot = undefined
@@ -1025,6 +1078,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
   }
 
   async function reload(options?: FrameReloadOptions): Promise<FrameReloadResult> {
+    if (isRenderAborted()) return { signal: createAbortedController().signal }
     let src = options?.src ?? frame.src
     let method = options?.method?.toLowerCase()
     if (method !== undefined && method !== 'post') method = 'get'
@@ -1093,24 +1147,25 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       serverFrameReload?.origin,
     )
     let { signal } = controller
+    let isStale = () => signal.aborted || currentRequest !== controller || isRenderAborted()
     let frameCommitted = Promise.withResolvers<void>()
     let failure: ReloadFailure | undefined
 
     let resolve = Promise.resolve()
-      .then(() =>
-        runtime.resolveFrame(frameSrc, {
+      .then(async () => {
+        if (isStale()) return
+        let resolution = await runtime.resolveFrame(frameSrc, {
           signal,
           target: getFrameName(node),
           ...(serverFrameReload?.navigationType
             ? { navigationType: serverFrameReload.navigationType, from: serverFrameReload.from }
             : {}),
-        }),
-      )
-      .then(async (resolution) => {
+        })
+        if (isStale()) return
         await renderResolution(
           resolution,
           signal,
-          () => signal.aborted,
+          isStale,
           () => frameSrc,
           (content, nonce) =>
             render(content, {
@@ -1127,7 +1182,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
         )
       })
       .catch((error) => {
-        if ((serverFrameReload || node.props.loading === 'lazy') && !signal.aborted) {
+        if ((serverFrameReload || node.props.loading === 'lazy') && !isStale()) {
           failure = { error }
           rejectLoad(controller, error)
           runtime.errorTarget.dispatchEvent(createComponentErrorEvent(error))
@@ -1190,6 +1245,7 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     let origin = activeReload.controller === controller ? activeReload.origin : undefined
     let failure: ReloadFailure | undefined
     try {
+      if (isStale()) return { signal: controller.signal }
       let { element: _, submitter: __, form: ___, ...resolveOptions } = options ?? {}
       let resolution = await init.resolveFrame(frame.src, {
         ...resolveOptions,
@@ -1740,23 +1796,39 @@ function hydrateContainer(
   let markers: HydrationMarker[] = []
   let parent = container.regionStart && frameClientEntryParents.get(container.regionStart)
   let frames: Array<() => void> = []
-  let subFramesReady = visit(container.childNodes, parent)
+  let tasks = visitSlice(container.childNodes, parent)
+  let subFramesReady = tasks?.length ? Promise.all(tasks).then(() => {}) : undefined
+
+  if (markers.length === 0) {
+    for (let start of frames) start()
+    return subFramesReady
+  }
+
   let hydrations: Array<{
     marker: HydrationMarker
     entry: HydrationData
-    complete: () => void
+    key: string
+    component: ElementFunction | Promise<ElementFunction | undefined>
+    complete?: () => void
   }> = []
 
-  for (let marker of markers) {
+  for (let i = 0; i < markers.length; i++) {
+    let marker = markers[i]
     let entry = hydrationData?.[marker.id]
     if (!entry) continue
+    let key = getClientEntryKey(entry)
     if (!context.registry.entries.has(marker.start)) {
-      context.registry.entries.set(marker.start, [
-        marker.end,
-        undefined,
-        undefined,
-        getClientEntryKey(entry),
-      ])
+      context.registry.entries.set(marker.start, [marker.end, undefined, undefined, key])
+    }
+    let loaded =
+      context.registry.modules.get(key) ?? loadClientEntry(key, entry, marker.id, context)
+    if (
+      typeof loaded === 'function' &&
+      frames.length === 0 &&
+      (!marker.parent || !pendingClientEntryHydrations.has(marker.parent))
+    ) {
+      hydrations.push({ marker, entry, key, component: loaded })
+      continue
     }
     let { promise, resolve } = Promise.withResolvers<void>()
     pendingClientEntryHydrations.set(marker.start, promise)
@@ -1764,6 +1836,8 @@ function hydrateContainer(
     hydrations.push({
       marker,
       entry,
+      key,
+      component: loaded,
       complete() {
         if (pendingClientEntryHydrations.get(marker.start) === promise) {
           pendingClientEntryHydrations.delete(marker.start)
@@ -1775,51 +1849,109 @@ function hydrateContainer(
 
   // A cached entry can synchronously adopt a frame. Register all owners before rendering it.
   for (let start of frames) start()
-  for (let { marker, entry, complete } of hydrations) {
-    scheduleHydrationMarker(marker, entry, context, complete, options?.signal)
+  for (let i = 0; i < hydrations.length; i++) {
+    let { marker, entry, key, component, complete } = hydrations[i]
+    scheduleHydrationMarker(marker, entry, key, component, context, complete, options?.signal)
   }
   return subFramesReady
 
-  function visit(nodes: Node[], parent?: Comment): Promise<void> | undefined {
-    let tasks: Promise<void>[] = []
+  function visitSubtree(
+    root: Node,
+    enclosingParent: Comment | undefined,
+    outTasks: Promise<void>[] | undefined,
+  ): Promise<void>[] | undefined {
+    if (portalRanges?.has(root)) {
+      return visitSlice(Array.from(root.childNodes), enclosingParent, outTasks)
+    }
+    let boundaries: HydrationMarker[] | undefined
+    let currentParent = enclosingParent
+    for (let child: Node | null = root.firstChild; child; ) {
+      let next: Node | null = child.nextSibling
+      if (child.nodeType === 8) {
+        let comment = child as Comment
+        if (isFrameStart(comment)) {
+          if (currentParent) frameClientEntryParents.set(comment, currentParent)
+          else frameClientEntryParents.delete(comment)
+          let end = findFrameEndMarker(comment)
+          if (end.parentNode === root) next = end.nextSibling
+          let task = Promise.withResolvers<void>()
+          ;(outTasks ??= []).push(task.promise)
+          frames.push(() => task.resolve(startFrame(comment, end)))
+          child = next
+          continue
+        }
+        if (isHydrationStart(comment)) {
+          let id = getHydrationId(comment)
+          // Fill in the end before starting hydration. Markers stay in parent-first order.
+          let boundary = { id, start: comment, end: comment, parent: currentParent }
+          markers.push(boundary)
+          ;(boundaries ??= []).push(boundary)
+          if (hydrationData?.[id] || pendingClientEntryHydrations.has(comment)) {
+            currentParent = comment
+          }
+        } else if (isHydrationEnd(comment)) {
+          let boundary = boundaries?.pop()
+          if (boundary) {
+            boundary.end = comment
+            currentParent = boundary.parent
+          }
+        }
+      } else if (child.firstChild) {
+        outTasks = visitSubtree(child, currentParent, outTasks)
+      }
+      child = next
+    }
+    if (boundaries?.length) throw new Error('End marker not found')
+    return outTasks
+  }
+
+  function visitSlice(
+    nodes: Node[],
+    enclosingParent?: Comment,
+    outTasks?: Promise<void>[],
+  ): Promise<void>[] | undefined {
     nodes = excludePortalRanges(nodes)
-    let boundaries: typeof markers = []
+    let boundaries: HydrationMarker[] | undefined
+    let currentParent = enclosingParent
     for (let i = 0; i < nodes.length; i++) {
       let node = nodes[i]
 
-      // Nested frames discover their own entries, inheriting this pass's enclosing boundary.
-      if (isFrameStart(node)) {
-        if (parent) frameClientEntryParents.set(node, parent)
-        else frameClientEntryParents.delete(node)
-        let end = findFrameEndMarker(node)
-        i = findMarkerRangeEndIndex(nodes, end, i)
-        let task = Promise.withResolvers<void>()
-        tasks.push(task.promise)
-        frames.push(() => task.resolve(startFrame(node, end)))
-        continue
-      }
-
-      if (isHydrationStart(node)) {
-        let id = getHydrationId(node)
-        // Fill in the end before starting hydration. Markers stay in parent-first order.
-        let boundary = { id, start: node, end: node, parent }
-        markers.push(boundary)
-        boundaries.push(boundary)
-        if (hydrationData?.[id] || pendingClientEntryHydrations.has(node)) parent = node
-      } else if (isHydrationEnd(node)) {
-        let boundary = boundaries.pop()
-        if (boundary) {
-          boundary.end = node
-          parent = boundary.parent
+      if (node.nodeType === 8) {
+        let comment = node as Comment
+        // Nested frames discover their own entries, inheriting this pass's enclosing boundary.
+        if (isFrameStart(comment)) {
+          if (currentParent) frameClientEntryParents.set(comment, currentParent)
+          else frameClientEntryParents.delete(comment)
+          let end = findFrameEndMarker(comment)
+          i = findMarkerRangeEndIndex(nodes, end, i)
+          let task = Promise.withResolvers<void>()
+          ;(outTasks ??= []).push(task.promise)
+          frames.push(() => task.resolve(startFrame(comment, end)))
+          continue
         }
-      }
-      if (node.firstChild) {
-        let nested = visit(Array.from(node.childNodes), parent)
-        if (nested) tasks.push(nested)
+
+        if (isHydrationStart(comment)) {
+          let id = getHydrationId(comment)
+          // Fill in the end before starting hydration. Markers stay in parent-first order.
+          let boundary = { id, start: comment, end: comment, parent: currentParent }
+          markers.push(boundary)
+          ;(boundaries ??= []).push(boundary)
+          if (hydrationData?.[id] || pendingClientEntryHydrations.has(comment)) {
+            currentParent = comment
+          }
+        } else if (isHydrationEnd(comment)) {
+          let boundary = boundaries?.pop()
+          if (boundary) {
+            boundary.end = comment
+            currentParent = boundary.parent
+          }
+        }
+      } else if (node.firstChild) {
+        outTasks = visitSubtree(node, currentParent, outTasks)
       }
     }
-    if (boundaries.length) throw new Error('End marker not found')
-    if (tasks.length) return Promise.all(tasks).then(() => {})
+    if (boundaries?.length) throw new Error('End marker not found')
+    return outTasks
   }
 
   async function startFrame(node: Comment, end: Comment): Promise<void> {
@@ -1855,70 +1987,83 @@ function hydrateContainer(
 function scheduleHydrationMarker(
   marker: HydrationMarker,
   entry: HydrationData,
+  key: string,
+  component: ElementFunction | Promise<ElementFunction | undefined>,
   context: FrameContext,
-  onComplete: () => void,
+  onComplete?: () => void,
   signal?: AbortSignal,
 ): void {
   if (signal?.aborted || context.lifecycleSignal.aborted) {
-    onComplete()
+    onComplete?.()
     return
   }
 
-  let identity: ClientEntryIdentity = {
-    moduleUrl: entry.moduleUrl,
-    exportName: entry.exportName,
+  let parentHydration = marker.parent ? pendingClientEntryHydrations.get(marker.parent) : undefined
+
+  if (typeof component === 'function' && !parentHydration) {
+    if (isHydrationMarkerLive(marker, context)) {
+      hydrateMarkerWithComponent(marker, entry, key, component, context, signal)
+    }
+    onComplete?.()
+    return
   }
-  let key = getClientEntryKey(identity)
+
   let props: Record<string, unknown> | undefined = entry.props
-  let entryRefs: Record<string, ClientEntryIdentity> | undefined = context.data.e
   let completed = false
   let complete = () => {
     if (completed) return
     completed = true
     props = undefined
-    entryRefs = undefined
     signal?.removeEventListener('abort', complete)
     context.lifecycleSignal.removeEventListener('abort', complete)
-    onComplete()
+    onComplete?.()
   }
 
   signal?.addEventListener('abort', complete, { once: true })
   context.lifecycleSignal.addEventListener('abort', complete, { once: true })
 
-  let hydrateWithComponent = (component: ElementFunction) => {
-    if (signal?.aborted || context.lifecycleSignal.aborted) return
+  let run = (resolved: ElementFunction | undefined) => {
+    if (!resolved || signal?.aborted || context.lifecycleSignal.aborted || !props) return
     if (!isHydrationMarkerLive(marker, context)) return
-    if (!props) return
-    let pending = context.registry.entries.get(marker.start)
-    let pendingElement = pending?.[1]
-    let vElement =
-      pendingElement &&
-      (!isSerializedClientEntry(pendingElement.type) || pendingElement.type.$entryId === key)
-        ? jsx(
-            isSerializedClientEntry(pendingElement.type) ? component : pendingElement.type,
-            pendingElement.props,
-            pendingElement.key,
-          )
-        : createElement(component, props, context.registry, entryRefs)
-    context.registry.entries.set(marker.start, [marker.end, vElement, pending?.[2], key])
-    hydrateRegion(vElement, marker.start, marker.end, identity, context, signal, pending?.[2])
+    hydrateMarkerWithComponent(marker, entry, key, resolved, context, signal)
   }
 
-  let parentHydration = marker.parent && pendingClientEntryHydrations.get(marker.parent)
-  let component =
-    context.registry.modules.get(key) ?? loadClientEntry(key, identity, marker.id, context)
-  if (typeof component === 'function' && !parentHydration) {
-    hydrateWithComponent(component)
-    complete()
+  if (!parentHydration && typeof component !== 'function') {
+    component.then(run).finally(complete)
     return
   }
 
   // Imports can finish in any order, but setup must wait for the owning entry's context.
   Promise.all([component, parentHydration])
-    .then(([component]) => {
-      if (component) hydrateWithComponent(component)
-    })
+    .then(([resolved]) => run(resolved))
     .finally(complete)
+}
+
+function hydrateMarkerWithComponent(
+  marker: HydrationMarker,
+  entry: HydrationData,
+  key: string,
+  component: ElementFunction,
+  context: FrameContext,
+  signal?: AbortSignal,
+): void {
+  let identity: ClientEntryIdentity = {
+    moduleUrl: entry.moduleUrl,
+    exportName: entry.exportName,
+  }
+  let pending = context.registry.entries.get(marker.start)
+  let pendingElement = pending?.[1]
+  let vElement =
+    pendingElement &&
+    (!isSerializedClientEntry(pendingElement.type) || pendingElement.type.$entryId === key)
+      ? jsx(
+          isSerializedClientEntry(pendingElement.type) ? component : pendingElement.type,
+          pendingElement.props,
+          pendingElement.key,
+        )
+      : createElement(component, entry.props, context.registry, context.data.e)
+  context.registry.entries.set(marker.start, [marker.end, vElement, pending?.[2], key])
+  hydrateRegion(vElement, marker.start, marker.end, identity, context, signal, pending?.[2])
 }
 
 function loadClientEntry(
@@ -2020,8 +2165,43 @@ function reviveSerializedProps(
 ): unknown {
   return reviveValue(props)
 
+  function setProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+    if (key === '__proto__') {
+      Object.defineProperty(target, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      target[key] = value
+    }
+  }
+
+  function reviveProperties(record: Record<string, unknown>): Record<string, unknown> {
+    let checkOwn = Object.getPrototypeOf(record) !== Object.prototype
+    let copy: Record<string, unknown> = {}
+    for (let key in record) {
+      if (checkOwn && !Object.hasOwn(record, key)) continue
+      let value = record[key]
+      setProperty(
+        copy,
+        key,
+        typeof value === 'object' && value !== null ? reviveValue(value) : value,
+      )
+    }
+    return copy
+  }
+
   function reviveValue(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(reviveValue)
+    if (Array.isArray(value)) {
+      let copy = new Array<unknown>(value.length)
+      for (let i = 0; i < value.length; i++) {
+        let item = value[i]
+        copy[i] = typeof item === 'object' && item !== null ? reviveValue(item) : item
+      }
+      return copy
+    }
     if (!isRecord(value)) return value
     let record = value
 
@@ -2065,12 +2245,6 @@ function reviveSerializedProps(
     }
 
     return reviveProperties(record)
-  }
-
-  function reviveProperties(record: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(
-      Object.entries(record).map(([key, value]) => [key, reviveValue(value)]),
-    )
   }
 
   function reviveElement(
@@ -2520,6 +2694,31 @@ type HydrationMarker = {
 
 // Visits nodes depth-first. A visitor that handles a range returns its last node, which skips the
 // rest of the range and its descendants.
+function walkSubtreeNodes(
+  root: Node,
+  visit: (node: Node) => Node | void,
+  signal?: AbortSignal,
+): void {
+  if (portalRanges?.has(root)) {
+    walkNodes(Array.from(root.childNodes), visit, signal)
+    return
+  }
+  for (let child = root.firstChild; child; ) {
+    if (signal?.aborted) break
+    let next = child.nextSibling
+    let end = visit(child)
+    if (end) {
+      if (end.parentNode === root) child = end.nextSibling
+      else child = next
+      continue
+    }
+    if (child.firstChild) {
+      walkSubtreeNodes(child, visit, signal)
+    }
+    child = next
+  }
+}
+
 function walkNodes(nodes: Node[], visit: (node: Node) => Node | void, signal?: AbortSignal): void {
   nodes = excludePortalRanges(nodes)
   for (let i = 0; i < nodes.length; i++) {
@@ -2532,8 +2731,8 @@ function walkNodes(nodes: Node[], visit: (node: Node) => Node | void, signal?: A
       continue
     }
 
-    if (node.childNodes.length > 0) {
-      walkNodes(Array.from(node.childNodes), visit, signal)
+    if (node.firstChild) {
+      walkSubtreeNodes(node, visit, signal)
     }
   }
 }
