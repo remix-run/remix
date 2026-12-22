@@ -424,4 +424,190 @@ describe('updateUrl', () => {
     await navigating.catch(() => {})
     expect(window.location.search).toBe('?variant=pending')
   })
+
+  it('restores entry state and frame source when a reentrant update fails', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    let reentrant: Promise<AbortSignal> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        reentrant = updateUrl('https://another-origin.example/product')
+      },
+      { once: true, signal: t.signal },
+    )
+
+    let updating = updateUrl(destination.search)
+
+    if (!reentrant) throw new Error('Expected reentrant updateUrl call')
+    await expect(reentrant).rejects.toHaveProperty('name', 'SecurityError')
+    await expectAbortedUpdate(updating)
+    expect(window.location.href).toBe(destination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({
+      $rmx: true,
+      src: destination.href,
+      target: undefined,
+      custom: 'preserved',
+    })
+    expect(app.frames.top.src).toBe(destination.href)
+  })
+
+  it('restores entry state and frame source when a reentrant update is canceled', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    let reentrant: Promise<AbortSignal> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        window.navigation.addEventListener('navigate', (event) => event.preventDefault(), {
+          once: true,
+          signal: t.signal,
+        })
+        reentrant = updateUrl('?variant=canceled')
+      },
+      { once: true, signal: t.signal },
+    )
+
+    let updating = updateUrl(destination.search)
+
+    if (!reentrant) throw new Error('Expected reentrant updateUrl call')
+    await expectAbortedUpdate(reentrant)
+    await expectAbortedUpdate(updating)
+    expect(window.location.href).toBe(destination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({
+      $rmx: true,
+      src: destination.href,
+      target: undefined,
+      custom: 'preserved',
+    })
+    expect(app.frames.top.src).toBe(destination.href)
+  })
+
+  it('does not clobber a succeeding reentrant update', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let finalDestination = new URL('?variant=red', window.location.href)
+    let reentrant: Promise<AbortSignal> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        reentrant = updateUrl(finalDestination.search)
+      },
+      { once: true, signal: t.signal },
+    )
+
+    let updating = updateUrl('?variant=blue')
+
+    if (!reentrant) throw new Error('Expected reentrant updateUrl call')
+    expect((await reentrant).aborted).toBe(false)
+    await expectAbortedUpdate(updating)
+    expect(window.location.href).toBe(finalDestination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({
+      $rmx: true,
+      src: finalDestination.href,
+      target: undefined,
+      custom: 'preserved',
+    })
+    expect(app.frames.top.src).toBe(finalDestination.href)
+  })
+
+  it('returns an aborted signal when options.signal aborts synchronously during commit', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    let controller = new AbortController()
+    let reason = new Error('Canceled during commit')
+    window.navigation.addEventListener('currententrychange', () => controller.abort(reason), {
+      once: true,
+      signal: t.signal,
+    })
+
+    await expectAbortedUpdate(updateUrl(destination.search, { signal: controller.signal }), reason)
+    expect(window.location.href).toBe(destination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({
+      $rmx: true,
+      src: destination.href,
+      target: undefined,
+      custom: 'preserved',
+    })
+    expect(app.frames.top.src).toBe(destination.href)
+  })
+
+  it('does not overwrite a newer same-URL native history replacement during commit', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'preserved' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        window.history.replaceState({ guard: true }, '', window.location.href)
+      },
+      { once: true, signal: t.signal },
+    )
+
+    await expectAbortedUpdate(updateUrl(destination.search))
+    expect(window.location.href).toBe(destination.href)
+    expect(window.history.state).toEqual({ guard: true })
+    expect(window.navigation.currentEntry?.getState()).toBeUndefined()
+    expect(app.frames.top.src).toBe(originalHref)
+  })
+
+  it('does not clobber a same-URL succeeding reentrant update with custom state', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    window.navigation.updateCurrentEntry({
+      state: { $rmx: true, src: originalHref, target: 'details', custom: 'outer' },
+    })
+    let destination = new URL('?variant=blue', window.location.href)
+    let reentrant: Promise<AbortSignal> | undefined
+    window.navigation.addEventListener(
+      'currententrychange',
+      () => {
+        window.navigation.updateCurrentEntry({ state: { custom: 'inner' } })
+        reentrant = updateUrl(destination.search)
+      },
+      { once: true, signal: t.signal },
+    )
+
+    let updating = updateUrl(destination.search)
+
+    if (!reentrant) throw new Error('Expected reentrant updateUrl call')
+    expect((await reentrant).aborted).toBe(false)
+    await expectAbortedUpdate(updating)
+    expect(window.location.href).toBe(destination.href)
+    expect(window.navigation.currentEntry?.getState()).toEqual({ custom: 'inner' })
+    expect(app.frames.top.src).toBe(destination.href)
+  })
+
+  it('resolves with an aborted signal when synchronously canceled with NaN', async (t) => {
+    let { app } = startApp(t)
+    await app.ready()
+    let destination = new URL('?variant=blue', window.location.href)
+    let controller = new AbortController()
+    window.navigation.addEventListener('currententrychange', () => controller.abort(Number.NaN), {
+      once: true,
+      signal: t.signal,
+    })
+
+    let signal = await updateUrl(destination.search, { signal: controller.signal })
+    expect(signal.aborted).toBe(true)
+    expect(Number.isNaN(signal.reason)).toBe(true)
+  })
 })

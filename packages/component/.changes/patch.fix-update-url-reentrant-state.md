@@ -1,0 +1,1 @@
+Fix `updateUrl()` losing Remix navigation state and desynchronizing `app.frames.top.src` when a reentrant `updateUrl()` call inside a `currententrychange` listener fails or is canceled after the outer call already committed to browser history, and ensure synchronous `options.signal` aborts during commit resolve with an aborted signal carrying `signal.reason`.
