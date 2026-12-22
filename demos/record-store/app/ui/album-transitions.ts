@@ -11,6 +11,14 @@ export function albumCoverTransition(slug: Album['slug']): CSSMixinDescriptor {
   return css(styles)
 }
 
+export function albumCoverOverlayTransition(slug: Album['slug']): CSSMixinDescriptor {
+  let styles: Parameters<typeof css>[0] = {}
+  styles[`:root:active-view-transition-type(album-cover-${slug}) &`] = {
+    viewTransitionName: 'album-cover-overlay',
+  }
+  return css(styles)
+}
+
 export function getAlbumTransitionTypes(options: {
   navigationType?: ResolveFrameOptions['navigationType']
   fromSlug?: string | null
@@ -27,7 +35,7 @@ export function getAlbumTransitionTypes(options: {
   if (!(navigationType === 'traverse' && fromSlug && toSlug)) {
     let slug = toSlug ?? fromSlug
     if (slug) {
-      types.push(`album-cover-${slug}`)
+      types.push('album-cover-morph', `album-cover-${slug}`)
     }
   }
 

@@ -17,7 +17,7 @@ describe('album transitions', () => {
         fromSlug: 'overpass-stereo',
         toSlug: 'night-freight',
       }),
-      ['album-to-album', 'album-cover-night-freight'],
+      ['album-to-album', 'album-cover-morph', 'album-cover-night-freight'],
     )
     assert.deepEqual(
       getAlbumTransitionTypes({
@@ -25,7 +25,18 @@ describe('album transitions', () => {
         fromSlug: 'night-freight',
         toSlug: 'velvet-static',
       }),
-      ['album-to-album', 'album-cover-velvet-static'],
+      ['album-to-album', 'album-cover-morph', 'album-cover-velvet-static'],
+    )
+  })
+
+  it('omits album-to-album when staying on the same album', () => {
+    assert.deepEqual(
+      getAlbumTransitionTypes({
+        navigationType: 'replace',
+        fromSlug: 'overpass-stereo',
+        toSlug: 'overpass-stereo',
+      }),
+      ['album-cover-morph', 'album-cover-overpass-stereo'],
     )
   })
 
@@ -46,21 +57,21 @@ describe('album transitions', () => {
         navigationType: 'traverse',
         fromSlug: 'night-freight',
       }),
-      ['album-cover-night-freight'],
+      ['album-cover-morph', 'album-cover-night-freight'],
     )
     assert.deepEqual(
       getAlbumTransitionTypes({
         navigationType: 'traverse',
         toSlug: 'night-freight',
       }),
-      ['album-cover-night-freight'],
+      ['album-cover-morph', 'album-cover-night-freight'],
     )
   })
 
   it('uses the available cover when the preferred side is missing and omits types without covers', () => {
     assert.deepEqual(
       getAlbumTransitionTypes({ navigationType: 'push', fromSlug: 'night-freight' }),
-      ['album-cover-night-freight'],
+      ['album-cover-morph', 'album-cover-night-freight'],
     )
     assert.deepEqual(getAlbumTransitionTypes({ navigationType: 'push' }), [])
   })

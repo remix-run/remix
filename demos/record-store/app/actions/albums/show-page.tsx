@@ -6,6 +6,7 @@ import type { AlbumImage } from '../../utils/album-images.ts'
 import { getAlbumGenreLabel } from '../../data/album-genres.ts'
 import { routes } from '../../routes.ts'
 import { ImageCarousel, faceoutImageSizes } from './public/image-carousel.tsx'
+import { albumCoverOverlayTransition } from '../../ui/album-transitions.ts'
 import { Layout } from '../../ui/layout.tsx'
 import type { PlayerAlbum } from '../../ui/public/now-playing-store.ts'
 import { PlayPreviewButton } from '../../ui/public/play-controls.tsx'
@@ -106,15 +107,18 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
                   // Covers the carousel's square image, not its dots, so the button sits in the
                   // image's corner. Clicks elsewhere pass through to the carousel.
                   <div
-                    mix={css({
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      aspectRatio: '1 / 1',
-                      pointerEvents: 'none',
-                      '& button': { pointerEvents: 'auto' },
-                    })}
+                    mix={[
+                      albumCoverOverlayTransition(album.slug),
+                      css({
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        aspectRatio: '1 / 1',
+                        pointerEvents: 'none',
+                        '& button': { pointerEvents: 'auto' },
+                      }),
+                    ]}
                   >
                     <PlayPreviewButton album={preview} overlay />
                   </div>
@@ -199,33 +203,44 @@ export function ShowPage(handle: Handle<ShowPageProps>) {
               gridColumn: 2,
               minWidth: 0,
               '@media (max-width: 768px)': { gridColumn: 1 },
+              ':root:active-view-transition-type(album-to-album) &': {
+                viewTransitionName: 'related-albums-card',
+              },
             })}
           >
-            <h2 id="related-albums-heading" mix={css({ marginBottom: '1.5rem' })}>
-              Related Records
-            </h2>
-            <Frame
-              name={`related-albums-${album.id}`}
-              src={routes.albums.related.href({ slug: album.slug })}
-              loading="lazy"
-              fallback={
-                <div
-                  mix={css({
-                    minHeight: '450px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.5rem',
-                  })}
-                >
-                  <p role="status">Loading related records…</p>
-                  <a href={routes.albums.genre.href({ genre: album.genre })}>
-                    Browse this category
-                  </a>
-                </div>
-              }
-            />
+            <div
+              mix={css({
+                ':root:active-view-transition-type(album-to-album) &': {
+                  viewTransitionName: 'related-albums-content',
+                },
+              })}
+            >
+              <h2 id="related-albums-heading" mix={css({ marginBottom: '1.5rem' })}>
+                Related Records
+              </h2>
+              <Frame
+                name={`related-albums-${album.id}`}
+                src={routes.albums.related.href({ slug: album.slug })}
+                loading="lazy"
+                fallback={
+                  <div
+                    mix={css({
+                      minHeight: '450px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.5rem',
+                    })}
+                  >
+                    <p role="status">Loading related records…</p>
+                    <a href={routes.albums.genre.href({ genre: album.genre })}>
+                      Browse this category
+                    </a>
+                  </div>
+                }
+              />
+            </div>
           </section>
         </div>
       </Layout>
