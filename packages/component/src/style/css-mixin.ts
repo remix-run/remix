@@ -1,6 +1,5 @@
 import { createMixin, renderMixinElement } from '../runtime/mixins/mixin.ts'
-import type { MixinFactory, MixinType } from '../runtime/mixins/mixin.ts'
-import type { MixinDescriptor } from '../runtime/mixins/mixin.ts'
+import type { MixinDescriptor, MixinType } from '../runtime/mixins/mixin.ts'
 import { DIRECT_CSS, invariant, type ElementProps } from '../runtime/vnode.ts'
 import type { FrameHandle } from '../runtime/component.ts'
 import {
@@ -27,9 +26,12 @@ type StyleManagerLike = {
 }
 
 /**
- * Descriptor produced by `css(...)` for composing generated styles with other host mixins.
+ * Descriptor produced by `css` for composing generated styles with other host mixins. Its
+ * argument is a style object, or the CSS text of a template.
  */
-export type CSSMixinDescriptor = MixinDescriptor<Element, [styles: CSSProps], ElementProps>
+export type CSSMixinDescriptor =
+  | MixinDescriptor<Element, [styles: CSSProps], ElementProps>
+  | MixinDescriptor<Element, [styles: string], ElementProps>
 
 // Bounded LRU cache shared across renders within a module instance. Per-render collectors
 // (used by SSR to emit <style> tags) are checked first so a single render never regenerates
@@ -78,7 +80,7 @@ function getFrameStyleRuntime(frame: FrameHandle): FrameStyleRuntime {
 
 export type CssMixinRuntimeDescriptor = {
   type: unknown
-  args: [styles: CSSProps]
+  args: [styles: CSSProps | string]
 }
 
 export type DirectCssSync = (
@@ -115,7 +117,8 @@ function snapshotFlatStyle(styles: CSSProps, depth = 0): CSSProps | undefined {
   return copy
 }
 
-function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
+function flatStyleEqual(a: CSSProps | string, b: CSSProps | string, depth = 0): boolean {
+  if (typeof a === 'string' || typeof b === 'string') return a === b
   // `a` is either a deeply immutable cached style or an owned snapshot, so `a === b` only holds
   // for deeply immutable styles.
   if (a === b) return true
@@ -154,7 +157,7 @@ function flatStyleEqual(a: CSSProps, b: CSSProps, depth = 0): boolean {
 }
 
 function applyStyleSlot(
-  styles: CSSProps,
+  styles: CSSProps | string,
   prevSelector: string,
   prevGen: number,
   prevManager: StyleManagerLike | undefined,
@@ -188,11 +191,11 @@ export class DirectCssState {
   styleManager?: StyleManagerLike
   #selector = ''
   #generation = -1
-  #style?: CSSProps
+  #style?: CSSProps | string
   #rest?: DirectCssState[]
 
   #syncOne(
-    nextStyles: CSSProps,
+    nextStyles: CSSProps | string,
     styleManager: StyleManagerLike | undefined,
     styleCache: StyleCache | undefined,
     styleGeneration: number,
@@ -218,7 +221,8 @@ export class DirectCssState {
     )
     this.#selector = selector
     this.#generation = selector ? styleGeneration : -1
-    this.#style = snapshotFlatStyle(nextStyles)
+    // Template text is an immutable string, so it needs no snapshot.
+    this.#style = typeof nextStyles === 'string' ? nextStyles : snapshotFlatStyle(nextStyles)
     return selector
   }
 
@@ -286,7 +290,9 @@ function syncDirectCss(
   return state.sync(frame, descriptors) ? state : undefined
 }
 
-export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> = (handle) => {
+export const cssMixinType: MixinType<Element, [styles: CSSProps | string], ElementProps> = (
+  handle,
+) => {
   let activeSelector = ''
   let activeGeneration = -1
   let activeManager: StyleManagerLike | undefined
@@ -336,14 +342,48 @@ export const cssMixinType: MixinType<Element, [styles: CSSProps], ElementProps> 
 
 Object.defineProperty(cssMixinType, DIRECT_CSS, { value: syncDirectCss })
 
+const cssObject = createMixin<Element, [styles: CSSProps], ElementProps>(cssMixinType)
+export const cssTemplate = createMixin<Element, [styles: string], ElementProps>(cssMixinType)
+
 /**
- * Applies generated class names for CSS object styles.
+ * Applies a generated class containing CSS declarations and native nested rules.
+ *
+ * @param strings CSS text with literal CSS escapes.
+ * @param values Trusted CSS values to insert verbatim, including any required units.
+ * @returns A mixin for the element's `mix` prop.
  */
-export const css: MixinFactory<Element, [styles: CSSProps], ElementProps> = createMixin<
-  Element,
-  [styles: CSSProps],
-  ElementProps
->(cssMixinType)
+export function css<node extends Element = Element>(
+  strings: TemplateStringsArray,
+  ...values: (string | number)[]
+): MixinDescriptor<node, [styles: string], ElementProps>
+/**
+ * Applies a generated class for a style object.
+ *
+ * @param styles Declarations, nested selectors, and at-rules.
+ * @returns A mixin for the element's `mix` prop.
+ */
+export function css<node extends Element = Element>(
+  styles: CSSProps,
+): MixinDescriptor<node, [styles: CSSProps], ElementProps>
+export function css(
+  styles: CSSProps | TemplateStringsArray,
+  ...values: (string | number)[]
+): CSSMixinDescriptor {
+  // Anything but template strings goes to the object form, which tolerates null and undefined.
+  if (!isTemplateStrings(styles)) return cssObject(styles)
+  // Indentation follows the template's position in the source, so drop it to give the same CSS
+  // the same class wherever it is written. An escaped newline continues a CSS string, where the
+  // whitespace after it is part of the value.
+  return cssTemplate(
+    String.raw(styles, ...values)
+      .trim()
+      .replace(/(?<!\\)\n\s+/g, '\n'),
+  )
+}
+
+function isTemplateStrings(value: CSSProps | TemplateStringsArray): value is TemplateStringsArray {
+  return Array.isArray(value) && 'raw' in value
+}
 
 // Generate a hash for style objects to create unique class names.
 // Class names are content-addressed — a collision silently applies the wrong
@@ -501,20 +541,22 @@ function serializeFlatStyleKey(styles: CSSProps): string | undefined {
   return first ? '{}' : `${out}}`
 }
 
-export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEntry {
-  let isFrozenObject = typeof styles === 'object' && styles !== null && Object.isFrozen(styles)
-  if (isFrozenObject) {
-    let cached = styleObjectCache.get(styles)
+export function processStyleClass(styles: CSSProps | string, cache?: StyleCache): StyleEntry {
+  // Template text is a string, which can't key the frozen style object cache.
+  let frozenStyles =
+    typeof styles === 'object' && styles !== null && Object.isFrozen(styles) ? styles : undefined
+  if (frozenStyles) {
+    let cached = styleObjectCache.get(frozenStyles)
     if (cached) {
       if (cache) cache.set(cached.key, cached.entry)
       return cached.entry
     }
   }
 
-  let serialized = serializeFlatStyleKey(styles)
+  let serialized = typeof styles === 'string' ? undefined : serializeFlatStyleKey(styles)
   if (serialized === '{}') return EMPTY_STYLE_ENTRY
   if (serialized === undefined) {
-    if (isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
+    if (typeof styles === 'string' ? !styles.trim() : isEmptyStyle(styles)) return EMPTY_STYLE_ENTRY
     // Key by the serialized styles so a cache hit skips hashing and rule generation, while still
     // picking up changes to unfrozen or shallowly frozen objects mutated in place.
     serialized = JSON.stringify(styles)
@@ -531,7 +573,13 @@ export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEn
     }
   } else {
     let selector = `rmxc-${hashStyle(serialized)}`
-    entry = { selector, css: styleToCss(styles, `.${selector}`) }
+    entry = {
+      selector,
+      css:
+        typeof styles === 'string'
+          ? ruleToCss(`.${selector}`, styles)
+          : styleToCss(styles, `.${selector}`),
+    }
     if (serialized.length <= MAX_CACHED_STYLE_LENGTH) {
       if (styleRuleCache.size >= STYLE_RULE_CACHE_LIMIT) {
         let oldest = styleRuleCache.keys().next()
@@ -541,8 +589,8 @@ export function processStyleClass(styles: CSSProps, cache?: StyleCache): StyleEn
     }
   }
 
-  if (isFrozenObject && isDeeplyImmutableStyle(styles)) {
-    styleObjectCache.set(styles, { key: serialized, entry })
+  if (frozenStyles && isDeeplyImmutableStyle(frozenStyles)) {
+    styleObjectCache.set(frozenStyles, { key: serialized, entry })
   }
   if (cache) cache.set(serialized, entry)
   return entry
