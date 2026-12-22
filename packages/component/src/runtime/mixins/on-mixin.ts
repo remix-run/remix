@@ -167,11 +167,8 @@ const onMixinType = Object.assign(onMixinSetup, {
 })
 
 /**
- * Attaches a typed DOM event handler through the mixin system. Async rejections
- * are ignored if the handler's signal has aborted by the time the rejection is
- * observed. Other returned rejections are reported through a new unhandled
- * promise rejection. Catch failures inside the handler or return a handled
- * promise chain.
+ * Attaches a typed DOM event handler through the mixin system. Rejections
+ * are ignored once the handler's signal has aborted.
  *
  * @param type Event type to listen for.
  * @param handler Event handler.

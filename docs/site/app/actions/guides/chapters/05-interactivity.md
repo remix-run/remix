@@ -511,10 +511,15 @@ the signal. When continuing async work after `await handle.update()`, capture th
 ```tsx
 // Inside an async event handler:
 let signal = await handle.update();
-let response = await fetch(href, { signal });
-if (signal.aborted) return;
 
-status = response.ok ? "saved" : "error";
+try {
+  let response = await fetch(href, { signal });
+  if (signal.aborted) return;
+  status = response.ok ? "saved" : "error";
+} catch {
+  if (signal.aborted) return;
+  status = "error";
+}
 handle.update();
 ```
 
