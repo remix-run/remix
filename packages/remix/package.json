@@ -34,6 +34,7 @@
       "types": "./src/assets/types/hmr.d.ts"
     },
     "./auth": "./src/auth.ts",
+    "./auth/webauthn-client": "./src/auth/webauthn-client.ts",
     "./bun-hmr": "./src/bun-hmr.ts",
     "./bun-hmr/runtime": "./src/bun-hmr/runtime.ts",
     "./bun-hmr/types": {
@@ -167,6 +168,10 @@
       "./auth": {
         "types": "./dist/auth.d.ts",
         "default": "./dist/auth.js"
+      },
+      "./auth/webauthn-client": {
+        "types": "./dist/auth/webauthn-client.d.ts",
+        "default": "./dist/auth/webauthn-client.js"
       },
       "./bun-hmr": {
         "types": "./dist/bun-hmr.d.ts",
