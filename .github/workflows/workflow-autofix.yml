@@ -1,0 +1,30 @@
+# Checks GitHub Actions workflows for unpinned actions, script injection,
+# persisted checkout credentials, pwn requests and floating code refs.
+# Read only: it never changes files. See https://github.com/fitzyracing1/workflow-autofix
+name: workflow-autofix
+
+on:
+  pull_request:
+    paths:
+      - '.github/**'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/**'
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-autofix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: fitzyracing1/workflow-autofix@5a04e8eebfcc2ae16ad1fd67cab14c6acdea0856 # main (v0.2.1 + floating-ref check)
+        with:
+          # persist-credentials is left out for now (optional follow-up).
+          checks: pin,injection,pwn-request,floating-ref
