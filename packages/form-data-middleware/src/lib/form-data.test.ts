@@ -383,4 +383,31 @@ describe('formData middleware', () => {
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { name: 'pre-parsed' })
   })
+
+  it('respects Content-Type overrides on context.headers from upstream middleware', async () => {
+    let overrideContentType: Middleware = (context, next) => {
+      context.headers.set('Content-Type', 'application/json')
+      return next()
+    }
+
+    let router = createRouter({
+      middleware: [overrideContentType, formData()],
+    })
+
+    router.post('/', async (context) =>
+      Response.json({
+        entries: [...context.formData],
+        body: await context.request.text(),
+      }),
+    )
+
+    let response = await router.fetch('https://remix.run/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'tag=red',
+    })
+
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { entries: [], body: 'tag=red' })
+  })
 })

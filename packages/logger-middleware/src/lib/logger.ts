@@ -89,45 +89,147 @@ export function logger(
     log = console.log,
   } = options
   let colorizer = getColorizer(colors)
+  let compiled = compileFormat(format)
 
   return async (context, next) => {
     context.set(Logger, log, { property: 'logger' })
 
-    let { request, url } = context
-    let start = new Date()
+    let request = context.request
+    let url = compiled.needsUrl ? context.url : undefined
+    let startTime = compiled.needsStartTime ? Date.now() : 0
     let response = await next()
-    let end = new Date()
-    let duration = end.getTime() - start.getTime()
-    let contentLength = response.headers.get('Content-Length')
-    let contentLengthValue = parseContentLength(contentLength)
+    let duration = compiled.needsDuration ? Date.now() - startTime : 0
+    let startDate = compiled.needsDate ? new Date(startTime) : undefined
+    let contentLength = compiled.needsContentLength ? response.headers.get('Content-Length') : null
+    let contentLengthValue = contentLength !== null ? parseContentLength(contentLength) : undefined
 
-    let tokens: Record<string, () => string> = {
-      date: () => formatApacheDate(start),
-      dateISO: () => start.toISOString(),
-      duration: () => colorizer.duration(duration),
-      contentLength: () => colorizer.contentLength(contentLength ?? '-', contentLengthValue),
-      contentType: () => response.headers.get('Content-Type') ?? '-',
-      host: () => url.host,
-      hostname: () => url.hostname,
-      method: () => colorizer.method(request.method),
-      path: () => url.pathname + url.search,
-      pathname: () => url.pathname,
-      port: () => url.port,
-      protocol: () => url.protocol,
-      query: () => url.search,
-      referer: () => request.headers.get('Referer') ?? '-',
-      search: () => url.search,
-      status: () => colorizer.status(response.status),
-      statusText: () => response.statusText,
-      url: () => url.href,
-      userAgent: () => request.headers.get('User-Agent') ?? '-',
+    let state: FormatState = {
+      colorizer,
+      contentLength,
+      contentLengthValue,
+      duration,
+      request,
+      response,
+      startDate,
+      url,
     }
 
-    let message = format.replace(/%(\w+)/g, (_, key) => tokens[key]?.() ?? '-')
+    let message = ''
+    for (let i = 0; i < compiled.parts.length; i++) {
+      let part = compiled.parts[i]
+      message += typeof part === 'string' ? part : part(state)
+    }
 
     log(message)
 
     return response
+  }
+}
+
+interface FormatState {
+  colorizer: Colorizer
+  contentLength: string | null
+  contentLengthValue: number | undefined
+  duration: number
+  request: Request
+  response: Response
+  startDate: Date | undefined
+  url: URL | undefined
+}
+
+type TokenFormatter = (state: FormatState) => string
+
+const formatTokens: Record<string, TokenFormatter> = Object.assign(Object.create(null), {
+  date: (s: FormatState) => formatApacheDate(s.startDate!),
+  dateISO: (s: FormatState) => s.startDate!.toISOString(),
+  duration: (s: FormatState) => s.colorizer.duration(s.duration),
+  contentLength: (s: FormatState) =>
+    s.colorizer.contentLength(s.contentLength ?? '-', s.contentLengthValue),
+  contentType: (s: FormatState) => s.response.headers.get('Content-Type') ?? '-',
+  host: (s: FormatState) => s.url!.host,
+  hostname: (s: FormatState) => s.url!.hostname,
+  method: (s: FormatState) => s.colorizer.method(s.request.method),
+  path: (s: FormatState) => s.url!.pathname + s.url!.search,
+  pathname: (s: FormatState) => s.url!.pathname,
+  port: (s: FormatState) => s.url!.port,
+  protocol: (s: FormatState) => s.url!.protocol,
+  query: (s: FormatState) => s.url!.search,
+  referer: (s: FormatState) => s.request.headers.get('Referer') ?? '-',
+  search: (s: FormatState) => s.url!.search,
+  status: (s: FormatState) => s.colorizer.status(s.response.status),
+  statusText: (s: FormatState) => s.response.statusText,
+  url: (s: FormatState) => s.url!.href,
+  userAgent: (s: FormatState) => s.request.headers.get('User-Agent') ?? '-',
+})
+
+const urlTokens = new Set([
+  'host',
+  'hostname',
+  'path',
+  'pathname',
+  'port',
+  'protocol',
+  'query',
+  'search',
+  'url',
+])
+
+interface CompiledFormat {
+  needsContentLength: boolean
+  needsDate: boolean
+  needsDuration: boolean
+  needsStartTime: boolean
+  needsUrl: boolean
+  parts: Array<string | TokenFormatter>
+}
+
+function compileFormat(format: string): CompiledFormat {
+  let parts: Array<string | TokenFormatter> = []
+  let needsContentLength = false
+  let needsDate = false
+  let needsDuration = false
+  let needsUrl = false
+
+  function pushLiteral(text: string): void {
+    if (text.length === 0) return
+    if (parts.length > 0 && typeof parts[parts.length - 1] === 'string') {
+      parts[parts.length - 1] = (parts[parts.length - 1] as string) + text
+    } else {
+      parts.push(text)
+    }
+  }
+
+  let tokenPattern = /%(\w+)/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+
+  while ((match = tokenPattern.exec(format)) !== null) {
+    pushLiteral(format.slice(lastIndex, match.index))
+
+    let key = match[1]
+    let formatter = formatTokens[key]
+    if (formatter === undefined) {
+      pushLiteral('-')
+    } else {
+      if (key === 'date' || key === 'dateISO') needsDate = true
+      else if (key === 'duration') needsDuration = true
+      else if (key === 'contentLength') needsContentLength = true
+      else if (urlTokens.has(key)) needsUrl = true
+      parts.push(formatter)
+    }
+
+    lastIndex = match.index + match[0].length
+  }
+
+  pushLiteral(format.slice(lastIndex))
+
+  return {
+    needsContentLength,
+    needsDate,
+    needsDuration,
+    needsStartTime: needsDate || needsDuration,
+    needsUrl,
+    parts,
   }
 }
 

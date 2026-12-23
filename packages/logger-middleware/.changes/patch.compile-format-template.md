@@ -1,0 +1,1 @@
+`logger()` reduces per-request formatting overhead by precompiling the format string once when the middleware is created, avoiding per-request regex replacement and closure allocations, and skipping `context.url`, timestamp, and `Content-Length` reads when those tokens are not in the format string.
