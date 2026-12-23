@@ -6553,6 +6553,149 @@ describe('asset-server', () => {
           }),
         /hmr\.moduleImporter must be a non-empty string/,
       )
+      assert.throws(
+        () =>
+          createWatchedTestServer(caseDir, {
+            hmr: {
+              channel: createTestBrowserHmrChannel,
+              errorOverlay: 'yes' as unknown as boolean,
+            },
+          }),
+        /hmr\.errorOverlay must be a boolean/,
+      )
+    } finally {
+      await fs.rm(caseDir, { recursive: true, force: true })
+    }
+  })
+
+  it('enables error overlay by default, omits it when disabled, and emits structured browser:error payloads', async () => {
+    let caseDir = await fs.realpath(await makeTmpDir())
+    try {
+      let entryPath = await write(
+        caseDir,
+        'app/entry.ts',
+        ['export const value = 1', 'if (import.meta.hot) import.meta.hot.accept()', ''].join('\n'),
+      )
+      let stylePath = await write(caseDir, 'app/styles.css', 'body { color: black; }\n')
+
+      let disabledServer = createWatchedTestServer(caseDir, {
+        hmr: { channel: createTestBrowserHmrChannel, errorOverlay: false },
+      })
+      try {
+        let disabledClient = await get(disabledServer, '/assets/__remix_hmr/client.js')
+        assert.ok(disabledClient)
+        assert.equal(disabledClient.status, 200)
+        assert.doesNotMatch(await disabledClient.text(), /remix-hmr-error-overlay/)
+      } finally {
+        await disabledServer.close()
+      }
+
+      let fileHandler: BrowserHmrFileEventHandler | undefined
+      let overlayServer = createWatchedTestServer(caseDir, {
+        hmr: () => ({
+          close() {},
+          onFileEvents(handler) {
+            fileHandler = handler
+            return () => {}
+          },
+          updateWatchedFiles() {},
+          url: 'http://127.0.0.1:1234/hmr',
+        }),
+      })
+      try {
+        let overlayClient = await get(overlayServer, '/assets/__remix_hmr/client.js')
+        assert.ok(overlayClient)
+        assert.equal(overlayClient.status, 200)
+        assert.match(await overlayClient.text(), /remix-hmr-error-overlay/)
+
+        await overlayServer.getScriptEntry('app/entry.ts')
+        await get(overlayServer, await overlayServer.getHref('app/styles.css'))
+        assert.ok(fileHandler)
+
+        await write(caseDir, 'app/entry.ts', 'export function broken( {\n')
+        let syntaxEvents = (await fileHandler([
+          { event: 'change', filePath: entryPath },
+        ])) as Array<{
+          data?: Record<
+            string,
+            {
+              error?: {
+                frame?: { column?: number; line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+                name?: string
+              }
+              path?: string
+              type?: string
+            }
+          >
+          type: string
+        }>
+        let syntaxPayload = Object.values(syntaxEvents[0]?.data ?? {})[0]
+        assert.equal(syntaxPayload?.type, 'browser:error')
+        assert.equal(syntaxPayload?.error?.name, 'SyntaxError')
+        assert.match(syntaxPayload?.error?.loc?.file ?? '', /app\/entry\.ts$/)
+        assert.ok((syntaxPayload?.error?.frame?.lines.length ?? 0) > 0)
+
+        await write(
+          caseDir,
+          'app/entry.ts',
+          "import './missing-module.ts'\nexport const value = 1\n",
+        )
+        let missingEvents = (await fileHandler([
+          { event: 'change', filePath: entryPath },
+        ])) as Array<{
+          data?: Record<
+            string,
+            {
+              error?: {
+                frame?: { line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+                stack?: string
+              }
+              type?: string
+            }
+          >
+          type: string
+        }>
+        let missingPayload = Object.values(missingEvents[0]?.data ?? {})[0]
+        assert.equal(missingPayload?.type, 'browser:error')
+        assert.match(missingPayload?.error?.message ?? '', /missing-module\.ts/)
+        assert.match(missingPayload?.error?.loc?.file ?? '', /app\/entry\.ts$/)
+        assert.equal(missingPayload?.error?.loc?.line, 1)
+        assert.ok((missingPayload?.error?.frame?.lines.length ?? 0) > 0)
+        assert.equal(missingPayload?.error?.stack, undefined)
+
+        await write(caseDir, 'app/styles.css', "@import './missing.css';\n")
+        let cssEvents = (await fileHandler([{ event: 'change', filePath: stylePath }])) as Array<{
+          data?: Record<
+            string,
+            {
+              error?: {
+                frame?: { line: number; lines: unknown[] }
+                loc?: { column?: number; file: string; line?: number }
+                message?: string
+              }
+              type?: string
+            }
+          >
+          type: string
+        }>
+        let cssPayload = Object.values(cssEvents[0]?.data ?? {})[0]
+        assert.equal(cssPayload?.type, 'browser:error')
+        assert.match(cssPayload?.error?.message ?? '', /missing\.css/)
+        assert.match(cssPayload?.error?.loc?.file ?? '', /app\/styles\.css$/)
+        assert.equal(cssPayload?.error?.loc?.line, 1)
+        assert.ok((cssPayload?.error?.frame?.lines.length ?? 0) > 0)
+
+        let tsconfigAppPath = path.join(caseDir, 'tsconfig.app.json')
+        await write(caseDir, 'tsconfig.app.json', '{}\n')
+        let tsconfigEvents = await fileHandler([{ event: 'change', filePath: tsconfigAppPath }])
+        assert.equal(tsconfigEvents[0]?.type, 'reload')
+      } finally {
+        await overlayServer.close()
+      }
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }

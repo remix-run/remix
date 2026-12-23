@@ -47,6 +47,19 @@ describe('createBrowserHmrEventChannel', () => {
     }
   })
 
+  it('sends the initial server state event when a client connects', async () => {
+    let channel = await createBrowserHmrEventChannel({}, () => ({ type: 'server:ready' }))
+    let response = await connectEventStream(channel.url)
+    let frames = readEventFrames(response)
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+      assert.equal((await frames.next()).value, 'data: {"type":"server:ready"}')
+    } finally {
+      response.destroy()
+      await channel.close()
+    }
+  })
+
   it('clears a disconnected client timer without affecting other clients', async (t) => {
     let timers = t.useFakeTimers()
     let setInterval = t.mock.method(globalThis, 'setInterval')
@@ -263,6 +276,23 @@ describe('createBrowserHmrFetchChannel', () => {
       assert.ok(channel.fetch(new Request('https://remix.run/hmr')))
       assert.equal(channel.fetch(new Request('https://remix.run/app/hmr')), null)
     } finally {
+      channel.close()
+    }
+  })
+
+  it('sends the initial server state event when a fetch client connects', async () => {
+    let initialEvent: { type: string } | undefined = { type: 'server:ready' }
+    let channel = createBrowserHmrFetchChannel({}, () => initialEvent)
+
+    let response = channel.fetch(new Request('https://remix.run/__remix_hmr'))
+    assert.ok(response)
+    let frames = readResponseEventFrames(response)
+
+    try {
+      assert.equal((await frames.next()).value, ': connected')
+      assert.equal((await frames.next()).value, 'data: {"type":"server:ready"}')
+    } finally {
+      await frames.return(undefined)
       channel.close()
     }
   })

@@ -3,7 +3,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { getTsconfig } from 'get-tsconfig'
 
-import { createAssetServerCompilationError } from '../compilation-error.ts'
+import {
+  createAssetServerCompilationError,
+  isAssetServerCompilationError,
+} from '../compilation-error.ts'
 import { createFileMatcher } from '../file-matcher.ts'
 import { formatFingerprintedPathname } from '../fingerprint.ts'
 import { emitResolvedModule } from './emit.ts'
@@ -119,6 +122,7 @@ type ResolvedScriptSpecifier = {
 export type ScriptHmrUpdate =
   | {
       accepted: false
+      error?: unknown
       filePath: string
       path: string
       timestamp: number
@@ -127,6 +131,7 @@ export type ScriptHmrUpdate =
       accepted: true
       acceptedFilePath: string
       acceptedUrlPathname: string
+      error?: unknown
       filePath: string
       path: string
       timestamp: number
@@ -331,16 +336,24 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
         ]
       }
 
-      let resolvedModule =
-        event === 'change' && updatePathname
-          ? await tryGetOrCreateResolvedScript(scriptStore.get(normalizedFilePath))
-          : undefined
+      let resolvedModule: ResolvedModule | undefined
+      let compilationError: unknown
+      if (event === 'change' && updatePathname) {
+        try {
+          resolvedModule = await getOrCreateResolvedScript(scriptStore.get(normalizedFilePath))
+        } catch (error) {
+          if (isAssetServerCompilationError(error)) {
+            compilationError = error
+          }
+        }
+      }
       return event === 'change' && updatePathname
         ? getHmrUpdatesForChange(
             resolvedModule ?? previousResolvedModule,
             previousResolvedModule,
             updatePathname,
             timestamp,
+            compilationError,
           )
         : []
     },
@@ -591,16 +604,6 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       if (resolveInFlightByCacheKey.get(cacheKey) === promise) {
         resolveInFlightByCacheKey.delete(cacheKey)
       }
-    }
-  }
-
-  async function tryGetOrCreateResolvedScript(
-    record: ScriptRecord,
-  ): Promise<ResolvedModule | undefined> {
-    try {
-      return await getOrCreateResolvedScript(record)
-    } catch {
-      return undefined
     }
   }
 
@@ -927,7 +930,10 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     previousResolvedModule: ResolvedModule | undefined,
     updatePathname: string,
     timestamp: number,
+    compilationError: unknown,
   ): ScriptHmrUpdate[] {
+    let errorField = compilationError !== undefined ? { error: compilationError } : undefined
+
     if (resolvedModule) {
       scriptStore.setHmrUpdateTimestamp(resolvedModule.identityPath, timestamp)
     }
@@ -938,6 +944,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
           accepted: true,
           acceptedFilePath: resolvedModule.identityPath,
           acceptedUrlPathname: updatePathname,
+          ...errorField,
           filePath: resolvedModule.identityPath,
           path: updatePathname,
           timestamp,
@@ -958,6 +965,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
         accepted: true,
         acceptedFilePath: acceptedModule.identityPath,
         acceptedUrlPathname: acceptedModule.stableUrlPathname,
+        ...errorField,
         filePath: sourceFilePath,
         path: boundaryModule.stableUrlPathname,
         timestamp,
@@ -967,6 +975,7 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
     return [
       {
         accepted: false,
+        ...errorField,
         filePath:
           resolvedModule?.identityPath ?? previousResolvedModule?.identityPath ?? updatePathname,
         path: updatePathname,

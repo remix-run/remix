@@ -18,6 +18,7 @@ import {
   type HmrEventPayload,
 } from './browser-events.ts'
 import { createModuleStore, type ModuleRecord } from './module-store.ts'
+import { formatServerErrorEvent } from './error-page.ts'
 
 interface BunHmrUpdate {
   acceptedUrl: string
@@ -26,7 +27,22 @@ interface BunHmrUpdate {
   url: string
 }
 
+interface SerializedChildError {
+  cause?: SerializedChildError
+  message: string
+  name: string
+  stack?: string
+}
+
 type ChildMessage =
+  | {
+      error: SerializedChildError
+      type: 'bun-hmr:child:fatal-error'
+    }
+  | {
+      requestId: number
+      type: 'bun-hmr:child:readiness-confirmed'
+    }
   | {
       requestId: number
       type: 'bun-hmr:child:browser-hmr-channel-requested'
@@ -100,6 +116,49 @@ const bunHmrCondition = 'bun-hmr'
 const bunHmrEnvVar = 'REMIX_BUN_HMR'
 const styles = createStyles()
 const windowsDriveLetterRE = /^[A-Za-z]:\//
+
+/**
+ * Options for waiting for a supervised server to become ready.
+ */
+export interface HmrReadyOptions {
+  /**
+   * Rejects with {@link HmrServerExitedError} if the child process exits unexpectedly
+   * instead of waiting for a replacement. (`false`)
+   */
+  rejectOnCrash?: boolean
+  /** Cancels this readiness wait without stopping the runner. */
+  signal?: AbortSignal
+}
+
+/**
+ * Error thrown by {@link BunHmrRunner.ready} when `rejectOnCrash` is enabled and the
+ * supervised child server exits unexpectedly.
+ */
+export class HmrServerExitedError extends Error {
+  /** Exit code of the child process, or `null` if terminated by a signal. */
+  readonly exitCode: number | null
+  /** Signal that terminated the child process, or `null` if it exited with a status code. */
+  readonly signal: NodeJS.Signals | null
+
+  constructor(
+    options: {
+      cause?: unknown
+      exitCode?: number | null
+      signal?: NodeJS.Signals | null
+    } = {},
+  ) {
+    let cause = options.cause
+    let summary =
+      cause instanceof Error && cause.message ? `${cause.name}: ${cause.message}` : undefined
+    let message = summary
+      ? `The development server stopped (${summary}).`
+      : 'The development server stopped. Check your terminal for error details.'
+    super(message, cause !== undefined ? { cause } : undefined)
+    this.name = 'HmrServerExitedError'
+    this.exitCode = options.exitCode ?? null
+    this.signal = options.signal ?? null
+  }
+}
 
 export function normalizeBrowserHmrFilePath(filePath: string): string {
   return filePath
@@ -212,7 +271,13 @@ type SupervisorState =
   // Waiting for the previous child to exit before spawning a replacement.
   | { status: 'restarting'; child: ChildProcess | undefined }
   // The child exited unexpectedly. Any file change spawns a replacement.
-  | { status: 'crashed' }
+  | {
+      status: 'crashed'
+      error?: Error
+      errorEvent: HmrEventPayload
+      exitCode: number | null
+      signal: NodeJS.Signals | null
+    }
   // `stop()` was called. Nothing is respawned.
   | { status: 'stopping' }
 
@@ -243,13 +308,14 @@ export function createHmrSupervisor(options: {
 }): {
   fetch?(request: Request): Response | null
   readonly generation: number
-  ready(): Promise<void>
+  getBrowserHmrUrl(): string | undefined | Promise<string | undefined>
+  ready(options?: HmrReadyOptions): Promise<void>
   start(): Promise<void>
   stop(signal?: NodeJS.Signals): Promise<void>
 } {
   let browserHmrEventChannel: BrowserHmrEventChannel | null =
     options.browserHmrChannel?.mode === 'fetch'
-      ? createBrowserHmrFetchChannel(options.browserHmrChannel)
+      ? createBrowserHmrFetchChannel(options.browserHmrChannel, getInitialBrowserHmrEvent)
       : null
   let browserHmrEventChannelPromise: Promise<BrowserHmrEventChannel | null> | undefined =
     browserHmrEventChannel ? Promise.resolve(browserHmrEventChannel) : undefined
@@ -278,7 +344,15 @@ export function createHmrSupervisor(options: {
   let pendingBrowserHmrEventServerPaths = new Set<string>()
   let browserHmrEventFlushTimer: NodeJS.Timeout | undefined
   let serverGeneration = 0
-  let readyWaiters: Array<() => void> = []
+  let announcedReady = false
+  let lastChildError: Error | undefined
+  let readyWaiters = new Set<{
+    resolve(): void
+    reject(error: unknown): void
+    rejectOnCrash: boolean
+    probeId: number | undefined
+  }>()
+  let readyProbeId = 0
   let browserHmrRequestId = 0
   let pendingBrowserHmrRequests = new Map<
     number,
@@ -310,6 +384,9 @@ export function createHmrSupervisor(options: {
   }
 
   function spawnChild() {
+    announcedReady = false
+    lastChildError = undefined
+    for (let waiter of readyWaiters) waiter.probeId = undefined
     for (let directory of directoryWatchers.keys()) {
       retainedWatchedDirectories.add(directory)
     }
@@ -346,8 +423,8 @@ export function createHmrSupervisor(options: {
     })
 
     // Wait for `'close'` rather than `'exit'` so buffered IPC messages (such as
-    // `module-load-failed`) are delivered before transitioning to `'crashed'`.
-    nextChild.once('close', () => {
+    // `module-load-failed` and `fatal-error`) are delivered before transitioning to `'crashed'`.
+    nextChild.once('close', (code, signal) => {
       if (getChild() !== nextChild) return
 
       if (state.status === 'starting' || state.status === 'running') {
@@ -360,7 +437,24 @@ export function createHmrSupervisor(options: {
           failedLoadDirectories.clear()
           syncWatchedDirectories()
         }
-        state = { status: 'crashed' }
+        announcedReady = false
+        let exitedError = createServerExitedError({
+          error: lastChildError,
+          exitCode: code,
+          signal,
+        })
+        let errorEvent = formatServerErrorEvent(exitedError, options.cwd, serverGeneration)
+        state = {
+          status: 'crashed',
+          error: lastChildError,
+          errorEvent,
+          exitCode: code,
+          signal,
+        }
+        browserHmrEventChannel?.send(errorEvent)
+        for (let waiter of [...readyWaiters]) {
+          if (waiter.rejectOnCrash) waiter.reject(exitedError)
+        }
         if (startingDirectoryWatchers.size === 0) {
           logCrash()
         }
@@ -408,6 +502,19 @@ export function createHmrSupervisor(options: {
 
   function handleChildMessage(message: unknown) {
     if (!isChildMessage(message)) return
+
+    if (message.type === 'bun-hmr:child:fatal-error') {
+      lastChildError ??= deserializeChildError(message.error)
+      return
+    }
+
+    if (message.type === 'bun-hmr:child:readiness-confirmed') {
+      for (let waiter of readyWaiters) {
+        if (waiter.probeId === message.requestId) waiter.probeId = undefined
+      }
+      resolveReadyWaiters()
+      return
+    }
 
     if (message.type === 'bun-hmr:child:browser-event-emitted') {
       browserHmrEventChannel?.send(message.payload)
@@ -463,12 +570,12 @@ export function createHmrSupervisor(options: {
     if (message.type === 'bun-hmr:child:server-ready') {
       if (state.status !== 'starting' && state.status !== 'running') return
       state = { status: 'running', child: state.child }
+      flushPendingServerUpdateEvent()
+      flushAcceptedHotUpdateBrowserEvent()
       if (retainedWatchedDirectories.size > 0) {
         retainedWatchedDirectories.clear()
         syncWatchedModuleFiles()
       }
-      flushPendingServerUpdateEvent()
-      flushAcceptedHotUpdateBrowserEvent()
       resolveReadyWaiters()
       return
     }
@@ -666,6 +773,7 @@ export function createHmrSupervisor(options: {
       }
 
       if (state.status === 'crashed') {
+        serverGeneration += 1
         logRestart(formatChangedPaths([...restartPaths, ...changedPaths], options.cwd))
         pendingServerUpdateEvent = true
         spawnChild()
@@ -952,14 +1060,21 @@ export function createHmrSupervisor(options: {
     if (options.browserHmrChannel.mode === 'fetch') return null
 
     let serverOptions = options.browserHmrChannel
-    browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(serverOptions).then(
-      (channel) => {
-        browserHmrEventChannel = channel
-        return channel
-      },
-    )
+    browserHmrEventChannelPromise ??= createBrowserHmrEventChannel(
+      serverOptions,
+      getInitialBrowserHmrEvent,
+    ).then((channel) => {
+      browserHmrEventChannel = channel
+      return channel
+    })
 
     return browserHmrEventChannelPromise
+  }
+
+  function getInitialBrowserHmrEvent(): HmrEventPayload | undefined {
+    if (state.status === 'crashed') return state.errorEvent
+    if (isReady()) return { type: 'server:ready' }
+    return undefined
   }
 
   function flushBrowserHmrEvents(options: { serverReady: boolean }): 'events' | 'reload' | 'none' {
@@ -1008,7 +1123,10 @@ export function createHmrSupervisor(options: {
     let isEntryUpdate = updates.some(
       (update) => (update.acceptedUrl ?? update.url) === pathToFileURL(getEntryPath()).href,
     )
-    if (isEntryUpdate && state.status === 'running') state = { status: 'starting', child }
+    if (isEntryUpdate && state.status === 'running') {
+      announcedReady = false
+      state = { status: 'starting', child }
+    }
     let messages = updates.map((update) => ({
       acceptedUrl: update.acceptedUrl,
       invalidatedUrls: update.invalidatedUrls,
@@ -1022,20 +1140,56 @@ export function createHmrSupervisor(options: {
     return sendHotUpdates([update])
   }
 
-  function ready(): Promise<void> {
-    if (isReady()) return Promise.resolve()
-    return new Promise((resolvePromise) => {
-      readyWaiters.push(resolvePromise)
+  function ready(options: HmrReadyOptions = {}): Promise<void> {
+    if (options.signal?.aborted) return Promise.reject(options.signal.reason)
+    if (options.rejectOnCrash && state.status === 'crashed') {
+      return Promise.reject(createServerExitedError(state))
+    }
+    let probeId = isReady() ? readyProbeId++ : undefined
+
+    return new Promise((resolvePromise, reject) => {
+      let waiter = {
+        rejectOnCrash: options.rejectOnCrash ?? false,
+        probeId,
+        resolve() {
+          cleanup()
+          resolvePromise()
+        },
+        reject(error: unknown) {
+          cleanup()
+          reject(error)
+        },
+      }
+      function abort() {
+        waiter.reject(options.signal?.reason)
+      }
+      function cleanup() {
+        readyWaiters.delete(waiter)
+        options.signal?.removeEventListener('abort', abort)
+      }
+      readyWaiters.add(waiter)
+      options.signal?.addEventListener('abort', abort, { once: true })
+      if (probeId !== undefined) {
+        // A failed upstream socket can close before the parent's child-close event arrives.
+        // Require a reply from the child so cached readiness cannot hide that crash.
+        let child = getChild()
+        if (child?.connected) {
+          child.send({ type: 'bun-hmr:parent:confirm-readiness', requestId: probeId }, () => {})
+        }
+      }
     })
   }
 
   function resolveReadyWaiters(options: { force?: boolean } = {}): void {
     if (!options.force && !isReady()) return
 
-    let waiters = readyWaiters
-    readyWaiters = []
-    for (let waiter of waiters) {
-      waiter()
+    if (!options.force && !announcedReady) {
+      announcedReady = true
+      browserHmrEventChannel?.send({ type: 'server:ready' })
+    }
+
+    for (let waiter of [...readyWaiters]) {
+      if (options.force || waiter.probeId === undefined) waiter.resolve()
     }
   }
 
@@ -1104,6 +1258,12 @@ export function createHmrSupervisor(options: {
       return serverGeneration
     },
 
+    getBrowserHmrUrl(): string | undefined | Promise<string | undefined> {
+      if (options.browserHmrChannel === null) return undefined
+      if (browserHmrEventChannel) return browserHmrEventChannel.url
+      return getBrowserHmrEventChannel().then((channel) => channel?.url)
+    },
+
     ready,
 
     start() {
@@ -1144,7 +1304,7 @@ const browserHmrEventHeaders = {
   'X-Accel-Buffering': 'no',
 } as const
 
-function createBrowserHmrEventHub() {
+function createBrowserHmrEventHub(getInitialEvent?: () => HmrEventPayload | undefined) {
   let clients = new Set<HmrEventClient>()
   let closed = false
 
@@ -1191,6 +1351,18 @@ function createBrowserHmrEventHub() {
       } catch {
         disconnect()
       }
+
+      if (active) {
+        let initialEvent = getInitialEvent?.()
+        if (initialEvent) {
+          try {
+            client.send(initialEvent)
+          } catch {
+            disconnect()
+          }
+        }
+      }
+
       return disconnect
     },
 
@@ -1213,10 +1385,11 @@ function createBrowserHmrEventHub() {
 
 export function createBrowserHmrFetchChannel(
   options: { pathname?: string; publicUrl?: string } = {},
+  getInitialEvent?: () => HmrEventPayload | undefined,
 ): BrowserHmrEventChannel & { fetch(request: Request): Response | null } {
   let pathname = options.pathname ?? defaultBrowserHmrFetchPathname
   let url = options.publicUrl ?? pathname
-  let hub = createBrowserHmrEventHub()
+  let hub = createBrowserHmrEventHub(getInitialEvent)
   let encoder = new TextEncoder()
 
   return {
@@ -1295,14 +1468,16 @@ export function createBrowserHmrFetchChannel(
 
 // TODO(next-major): Remove server mode (`createBrowserHmrEventChannel`, `mode: 'server'`, `host`,
 // `port`, and the `'server'`/`'fetch'` shorthands) so fetch mode is the only built-in mode. Make
-// `BunHmrRunner.fetch` always present (non-optional) and remove the `run()` overload.
+// `BunHmrRunner.fetch` non-optional, make `BunHmrRunner.getBrowserHmrUrl` synchronous (or
+// replace it with `readonly browserHmrUrl?: string`), and remove the `run()` overloads.
 export async function createBrowserHmrEventChannel(
   options: Extract<BrowserHmrChannelOptions, { mode?: 'server' }>,
+  getInitialEvent?: () => HmrEventPayload | undefined,
 ): Promise<Omit<BrowserHmrEventChannel, 'close'> & { close(): Promise<void> }> {
   let host = options.host ?? '127.0.0.1'
   let pathname = options.pathname ?? defaultBrowserHmrPathname
   let port = options.port ?? 0
-  let hub = createBrowserHmrEventHub()
+  let hub = createBrowserHmrEventHub(getInitialEvent)
   let server: Server
 
   server = createServer((request, response) => {
@@ -1510,6 +1685,14 @@ function isChildMessage(message: unknown): message is ChildMessage {
     return 'payload' in message && isHmrEventPayload(message.payload)
   }
 
+  if (message.type === 'bun-hmr:child:fatal-error') {
+    return 'error' in message && isSerializedChildError(message.error)
+  }
+
+  if (message.type === 'bun-hmr:child:readiness-confirmed') {
+    return 'requestId' in message && typeof message.requestId === 'number'
+  }
+
   if (message.type === 'bun-hmr:child:browser-hmr-channel-requested') {
     return 'requestId' in message && typeof message.requestId === 'number'
   }
@@ -1691,4 +1874,38 @@ function isHmrEventPayload(value: unknown): value is HmrEventPayload {
   return (
     typeof value === 'object' && value !== null && 'type' in value && typeof value.type === 'string'
   )
+}
+
+function isSerializedChildError(value: unknown, depth = 0): value is SerializedChildError {
+  if (depth > 4 || typeof value !== 'object' || value === null) return false
+  return (
+    'name' in value &&
+    typeof value.name === 'string' &&
+    'message' in value &&
+    typeof value.message === 'string' &&
+    (!('stack' in value) || value.stack === undefined || typeof value.stack === 'string') &&
+    (!('cause' in value) ||
+      value.cause === undefined ||
+      isSerializedChildError(value.cause, depth + 1))
+  )
+}
+
+function deserializeChildError(serialized: SerializedChildError): Error {
+  let cause = serialized.cause ? deserializeChildError(serialized.cause) : undefined
+  let error = new Error(serialized.message, cause ? { cause } : undefined)
+  error.name = serialized.name
+  error.stack = serialized.stack ?? `${serialized.name}: ${serialized.message}`
+  return error
+}
+
+function createServerExitedError(crashed: {
+  error?: Error
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+}): HmrServerExitedError {
+  return new HmrServerExitedError({
+    cause: crashed.error,
+    exitCode: crashed.exitCode,
+    signal: crashed.signal,
+  })
 }
