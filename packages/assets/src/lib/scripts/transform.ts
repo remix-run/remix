@@ -31,6 +31,7 @@ import type {
 } from '../loaders.ts'
 import { normalizeFilePath } from '../paths.ts'
 import type { CompiledRoutes } from '../routes.ts'
+import { getScriptStableUrlPathname } from './url-pathname.ts'
 import { composeSourceMaps, rewriteSourceMapSources, stringifySourceMap } from '../source-maps.ts'
 import type { EmittedModule } from './emit.ts'
 import type { ResolvedScriptTarget } from '../target.ts'
@@ -222,7 +223,7 @@ export async function transformModule(
   }
 
   try {
-    let stableUrlPathname = args.routes.toUrlPathname(record.identityPath)
+    let stableUrlPathname = getScriptStableUrlPathname(args.routes, record.identityPath)
     if (!stableUrlPathname) {
       throw createAssetServerCompilationError(
         `File ${record.identityPath} is outside all configured mounts.`,

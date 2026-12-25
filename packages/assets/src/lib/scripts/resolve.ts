@@ -14,6 +14,10 @@ import {
 import type { ModuleRecord, ModuleTracking } from '../module-store.ts'
 import { normalizeFilePath } from '../paths.ts'
 import type { CompiledRoutes } from '../routes.ts'
+import {
+  assertNoCompiledScriptUrlCollision,
+  getScriptStableUrlPathname,
+} from './url-pathname.ts'
 import type { ResolveModuleResult, TransformedModule } from './transform.ts'
 import type { EmittedModule } from './emit.ts'
 import { isBareImportSpecifier } from './specifiers.ts'
@@ -220,7 +224,7 @@ export async function resolveModule(
       )
     }
 
-    let stableUrlPathname = args.routes.toUrlPathname(resolvedImport.identityPath)
+    let stableUrlPathname = getScriptStableUrlPathname(args.routes, resolvedImport.identityPath)
     if (!stableUrlPathname) {
       return failResolve(
         createAssetServerCompilationError(
@@ -377,7 +381,7 @@ export async function resolveModule(
       )
     }
 
-    let stableUrlPathname = args.routes.toUrlPathname(resolvedImport.identityPath)
+    let stableUrlPathname = getScriptStableUrlPathname(args.routes, resolvedImport.identityPath)
     if (!stableUrlPathname) {
       return failResolve(
         createAssetServerCompilationError(
@@ -424,6 +428,20 @@ export async function resolveModule(
     if (!args.isWatchIgnored(candidatePath)) resolveTrackingFiles.add(candidatePath)
   }
   for (let trackedFile of trackedFiles) resolveTrackingFiles.add(trackedFile)
+
+  let collision = assertNoCompiledScriptUrlCollision(
+    record.identityPath,
+    (filePath) => args.resolveModulePath(filePath)?.identityPath ?? null,
+  )
+  if (!collision.ok) {
+    return failResolve(
+      collision.error,
+      trackedFiles,
+      trackedResolutions,
+      transformed.resolvedPath,
+      { isWatchIgnored: args.isWatchIgnored },
+    )
+  }
 
   return {
     ok: true,

@@ -1,5 +1,5 @@
 import * as assert from '@remix-run/assert'
-import { after, before, describe, it } from '@remix-run/test'
+import { after, afterEach, before, describe, it } from '@remix-run/test'
 import { createFsFileStorage } from '@remix-run/file-storage/fs'
 import { createMemoryFileStorage } from '@remix-run/file-storage/memory'
 import * as nodeFs from 'node:fs'
@@ -37,7 +37,7 @@ const packageRoot = path.resolve(import.meta.dirname, '../..')
 const virtualStorePackageDir =
   '@remix-run+__allowed-package@1.0.0/node_modules/@remix-run/__allowed-package'
 const virtualStorePackageUrlPath =
-  '%40remix-run%2B__allowed-package%401.0.0/node_modules/%40remix-run/__allowed-package/index.ts'
+  '%40remix-run%2B__allowed-package%401.0.0/node_modules/%40remix-run/__allowed-package/index.js'
 
 function createAssetServerForTest(
   options: Omit<AssetServerOptions<AssetRequestTransformMap>, 'basePath'> & {
@@ -254,7 +254,7 @@ async function assertNoImportMapImport(
 
 async function assertCharacterAccurateImportRewriteSourceMap(
   rootDir: string,
-  sourceText = 'import { dep } from "./dep.ts"\nexport function value() {\n  return dep + 1\n}\n',
+  sourceText = 'import { dep } from "./dep.js"\nexport function value() {\n  return dep + 1\n}\n',
 ) {
   await write(rootDir, 'app/dep.ts', 'export const dep = 1')
   await write(rootDir, 'app/entry.ts', sourceText)
@@ -268,9 +268,9 @@ async function assertCharacterAccurateImportRewriteSourceMap(
     let { compiledCode, sourceMap } = await getCompiledCodeAndSourceMap(assetServer, 'app/entry.ts')
     let consumer = new SourceMapConsumer(sourceMap)
 
-    let generatedImport = getLineAndColumn(compiledCode, './dep.ts')
+    let generatedImport = getLineAndColumn(compiledCode, './dep.js')
     let originalImport = consumer.originalPositionFor(generatedImport)
-    let expectedImport = getLineAndColumn(sourceText, '"./dep.ts"')
+    let expectedImport = getLineAndColumn(sourceText, '"./dep.js"')
     assert.equal(originalImport.line, expectedImport.line)
     assert.equal(originalImport.column, expectedImport.column)
 
@@ -361,7 +361,7 @@ async function writeVirtualStorePackage(projectDir: string, storeDir: string): P
     name: '@remix-run/__allowed-package',
     type: 'module',
     exports: {
-      '.': './index.ts',
+      '.': './index.js',
     },
   })
   await write(storeDir, `${virtualStorePackageDir}/index.ts`, 'export const value = true')
@@ -385,6 +385,12 @@ describe('asset-server', () => {
 
   after(async () => {
     await fs.rm(dir, { recursive: true, force: true })
+  })
+
+  afterEach(async () => {
+    for (let entry of await fs.readdir(dir)) {
+      await fs.rm(path.join(dir, entry), { recursive: true, force: true })
+    }
   })
 
   it('lists browser-reachable assets using the configured mapping and access policy', async () => {
@@ -414,7 +420,7 @@ describe('asset-server', () => {
           asset.type,
         ])
         assert.deepEqual(actual, [
-          ['/assets/app/public/entry.ts', 'app/public/entry.ts', 'script'],
+          ['/assets/app/public/entry.js', 'app/public/entry.ts', 'script'],
           ['/assets/app/public/logo.svg', 'app/public/logo.svg', 'file'],
           ['/assets/app/public/styles.css', 'app/public/styles.css', 'style'],
         ])
@@ -440,7 +446,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let reachable = await assetServer.getAssetDetails('/assets/app/public/entry.ts')
+        let reachable = await assetServer.getAssetDetails('/assets/app/public/entry.js')
         assert.equal(reachable.status, 'reachable')
         assert.equal(reachable.type, 'script')
         assert.equal(reachable.fileRoot, 'app')
@@ -451,17 +457,17 @@ describe('asset-server', () => {
         })
 
         let byFile = await assetServer.getAssetDetails('app/public/entry.ts')
-        assert.equal(byFile.url, '/assets/app/public/entry.ts')
+        assert.equal(byFile.url, '/assets/app/public/entry.js')
         assert.equal(byFile.status, 'reachable')
 
-        let denied = await assetServer.getAssetDetails('/assets/app/public/entry.test.ts')
+        let denied = await assetServer.getAssetDetails('/assets/app/public/entry.test.js')
         assert.equal(denied.status, 'denied')
         assert.equal(denied.access?.deniedBy, 'app/**/*.test.*')
 
         let unsupported = await assetServer.getAssetDetails('/assets/app/public/readme.txt')
         assert.equal(unsupported.status, 'unsupported')
 
-        let missing = await assetServer.getAssetDetails('/assets/app/public/missing.ts')
+        let missing = await assetServer.getAssetDetails('/assets/app/public/missing.js')
         assert.equal(missing.status, 'missing')
 
         let unmapped = await assetServer.getAssetDetails('/other/entry.ts')
@@ -478,16 +484,16 @@ describe('asset-server', () => {
     await write(dir, 'app/entry.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
-    let getResponse = await get(assetServer, '/assets/app/entry.ts')
+    let getResponse = await get(assetServer, '/assets/app/entry.js')
     assert.ok(getResponse)
     assert.equal(getResponse.status, 200)
 
-    let headResponse = await head(assetServer, '/assets/app/entry.ts')
+    let headResponse = await head(assetServer, '/assets/app/entry.js')
     assert.ok(headResponse)
     assert.equal(headResponse.status, 200)
     assert.equal(await headResponse.text(), '')
 
-    let postResponse = await post(assetServer, '/assets/app/entry.ts')
+    let postResponse = await post(assetServer, '/assets/app/entry.js')
     assert.equal(postResponse, null)
   })
 
@@ -495,13 +501,13 @@ describe('asset-server', () => {
     await write(dir, 'app/entry.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     assert.equal(response.headers.get('Cache-Control'), 'no-cache')
     assert.equal(response.headers.get('Vary'), null)
     assert.ok(response.headers.get('ETag'))
 
-    let notModified = await get(assetServer, '/assets/app/entry.ts', {
+    let notModified = await get(assetServer, '/assets/app/entry.js', {
       'If-None-Match': response.headers.get('ETag')!,
     })
     assert.ok(notModified)
@@ -512,10 +518,10 @@ describe('asset-server', () => {
     await write(dir, 'app/entry.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
 
-    let notModified = await get(assetServer, '/assets/app/entry.ts', {
+    let notModified = await get(assetServer, '/assets/app/entry.js', {
       'If-None-Match': response.headers.get('ETag')!.replace(/^W\//, ''),
     })
     assert.ok(notModified)
@@ -523,11 +529,11 @@ describe('asset-server', () => {
   })
 
   it('serves allow-listed internal modules directly by default with ETags', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir)
 
-    let response = await get(assetServer, '/assets/app/dep.ts')
+    let response = await get(assetServer, '/assets/app/dep.js')
     assert.ok(response)
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('Cache-Control'), 'no-cache')
@@ -544,29 +550,44 @@ describe('asset-server', () => {
   })
 
   it('resolves explicit .js, .jsx, and .mjs imports to TypeScript files when needed', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
-    await write(dir, 'app/dep.ts', 'export const dep = "ts"')
-    await write(dir, 'app/entry.tsx', 'import "./dep.jsx"\nexport const entry = <div />')
-    await write(dir, 'app/dep.tsx', 'export const dep = <div />')
-    await write(dir, 'app/entry.mts', 'import "./dep.mjs"\nexport const entry = true')
-    await write(dir, 'app/dep.mts', 'export const dep = "mts"')
+    for (let [entrySource, depSource, importSource, emittedImport] of [
+      ['app/entry.ts', 'app/dep.ts', './dep.js', './dep.js'],
+      ['app/entry.tsx', 'app/dep.tsx', './dep.jsx', './dep.js'],
+      ['app/entry.mts', 'app/dep.mts', './dep.mjs', './dep.mjs'],
+    ] as const) {
+      let caseDir = await makeTmpDir()
+      try {
+        await write(caseDir, entrySource, `import "${importSource}"\nexport const entry = true\n`)
+        await write(caseDir, depSource, 'export const dep = 1\n')
+        let assetServer = createTestServer(caseDir)
+
+        let response = await get(assetServer, await assetServer.getHref(entrySource))
+        assert.ok(response)
+        assert.ok((await response.text()).includes(`"${emittedImport}"`))
+        assert.equal(await assetServer.getHref(depSource), '/assets/app/dep.js')
+        await assetServer.close()
+      } finally {
+        await fs.rm(caseDir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('serves compiled TypeScript modules at .js URLs for static hosting', async () => {
+    await write(dir, 'app/entry.ts', 'import "./prompt-button.tsx"\nexport const entry = true')
+    await write(dir, 'app/prompt-button.tsx', 'export const button = true')
     let assetServer = createTestServer(dir)
 
-    for (let [entryFile, authored, target] of [
-      ['app/entry.ts', './dep.js', /\/assets\/app\/dep\.ts/],
-      ['app/entry.tsx', './dep.jsx', /\/assets\/app\/dep\.tsx/],
-      ['app/entry.mts', './dep.mjs', /\/assets\/app\/dep\.mts/],
-    ] as const) {
-      let response = await get(assetServer, `/assets/${entryFile}`)
-      assert.ok(response)
-      assert.ok((await response.text()).includes(`"${authored}"`))
-      await assertImportMapImport(
-        assetServer,
-        entryFile,
-        `/assets/app/${authored.slice(2)}`,
-        target,
-      )
-    }
+    let entryHref = await assetServer.getHref('app/entry.ts')
+    assert.equal(entryHref, '/assets/app/entry.js')
+
+    let entryResponse = await get(assetServer, entryHref)
+    assert.ok(entryResponse)
+    assert.equal(entryResponse.headers.get('Content-Type'), 'application/javascript; charset=utf-8')
+    assert.match(await entryResponse.text(), /"\.\/prompt-button\.js"/)
+
+    let buttonResponse = await get(assetServer, '/assets/app/prompt-button.js')
+    assert.ok(buttonResponse)
+    assert.equal(buttonResponse.headers.get('Content-Type'), 'application/javascript; charset=utf-8')
   })
 
   it('resolves explicit .js imports to directory indexes when needed', async () => {
@@ -576,7 +597,7 @@ describe('asset-server', () => {
       await write(caseDir, 'app/dep.js/index.js', 'export const dep = "dir"')
       let assetServer = createTestServer(caseDir)
 
-      let response = await get(assetServer, '/assets/app/entry.ts')
+      let response = await get(assetServer, '/assets/app/entry.js')
       assert.ok(response)
       assert.match(await response.text(), /"\.\/dep\.js"/)
       await assertImportMapImport(
@@ -888,7 +909,7 @@ describe('asset-server', () => {
     await write(dir, 'app/styles.css', 'body { color: red; }\n')
     let assetServer = createTestServer(dir)
 
-    for (let pathname of ['/assets/app/entry.ts', '/assets/app/styles.css']) {
+    for (let pathname of ['/assets/app/entry.js', '/assets/app/styles.css']) {
       let directResponse = await get(assetServer, pathname)
       assert.ok(directResponse)
       assert.equal(directResponse.status, 200)
@@ -2784,14 +2805,14 @@ describe('asset-server', () => {
   })
 
   it('uses immutable caching for fingerprinted script requests', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let entryResponse = await getByFile(assetServer, 'app/entry.ts')
     assert.ok(entryResponse)
     let importMap = await assetServer.getImportMap('app/entry.ts')
-    let depHref = importMap.imports['/assets/app/dep.ts']
+    let depHref = importMap.imports['/assets/app/dep.js']
     assert.ok(depHref)
 
     let depResponse = await get(assetServer, depHref)
@@ -2801,7 +2822,7 @@ describe('asset-server', () => {
   })
 
   it('fingerprints all modules with filename.@fingerprint.ext urls and returns null on mismatch', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -2810,27 +2831,27 @@ describe('asset-server', () => {
     assert.ok(entryResponse)
     let body = await entryResponse.text()
     let importMap = await assetServer.getImportMap('app/entry.ts')
-    let depHref = importMap.imports['/assets/app/dep.ts']
+    let depHref = importMap.imports['/assets/app/dep.js']
     assert.ok(depHref)
-    assert.match(body, /"\.\/dep\.ts"/)
-    assert.match(entryHref, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/)
-    assert.equal(entryHref.match(/\.@([A-Za-z0-9_-]+)\.ts/)?.[1], await hashContent(body))
-    assert.match(depHref, /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(body, /"\.\/dep\.js"/)
+    assert.match(entryHref, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/)
+    assert.equal(entryHref.match(/\.@([A-Za-z0-9_-]+)\.js/)?.[1], await hashContent(body))
+    assert.match(depHref, /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.js/)
 
     let depResponse = await get(assetServer, depHref)
     assert.ok(depResponse)
     assert.equal(depResponse.status, 200)
     assert.ok(depResponse.headers.get('ETag'))
 
-    let nonFingerprinted = await get(assetServer, '/assets/app/dep.ts')
+    let nonFingerprinted = await get(assetServer, '/assets/app/dep.js')
     assert.equal(nonFingerprinted, null)
 
-    let mismatch = await get(assetServer, '/assets/app/dep.@wronghash.ts')
+    let mismatch = await get(assetServer, '/assets/app/dep.@wronghash.js')
     assert.equal(mismatch, null)
   })
 
   it('resolves content-fingerprinted script dependencies via import maps', async () => {
-    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.ts"\nexport const entry = dep')
+    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.js"\nexport const entry = dep')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -2840,12 +2861,12 @@ describe('asset-server', () => {
     let entryBody = await entryResponse.text()
     let importMap = await assetServer.getImportMap('app/entry.ts')
 
-    assert.match(entryHref, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/)
-    assert.ok(entryBody.includes('"./dep.ts"'), entryBody)
-    assert.equal(importMap.imports['/assets/app/entry.ts'], undefined)
-    assert.match(importMap.imports['/assets/app/dep.ts'] ?? '', /\/assets\/app\/dep\.@/)
+    assert.match(entryHref, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/)
+    assert.ok(entryBody.includes('"./dep.js"'), entryBody)
+    assert.equal(importMap.imports['/assets/app/entry.js'], undefined)
+    assert.match(importMap.imports['/assets/app/dep.js'] ?? '', /\/assets\/app\/dep\.@/)
 
-    let depHref = importMap.imports['/assets/app/dep.ts']
+    let depHref = importMap.imports['/assets/app/dep.js']
     assert.ok(depHref)
     let depResponse = await get(assetServer, depHref)
     assert.ok(depResponse)
@@ -2853,7 +2874,7 @@ describe('asset-server', () => {
   })
 
   it('gets href, preloads, and import map for a script entry', async () => {
-    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.ts"\nexport const entry = dep')
+    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.js"\nexport const entry = dep')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -2862,15 +2883,15 @@ describe('asset-server', () => {
     assert.equal(href, await assetServer.getHref('app/entry.ts'))
     assert.deepEqual(preloads, await assetServer.getPreloads('app/entry.ts'))
     assert.deepEqual(importMap, await assetServer.getImportMap('app/entry.ts'))
-    assert.match(href, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(href, /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/)
     assert.match(
-      importMap.imports['/assets/app/dep.ts'] ?? '',
-      /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.ts/,
+      importMap.imports['/assets/app/dep.js'] ?? '',
+      /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.js/,
     )
   })
 
   it('reuses script entry metadata across concurrent and later requests', async () => {
-    await write(dir, 'app/cached-entry.ts', 'import "./cached-dep.ts"')
+    await write(dir, 'app/cached-entry.ts', 'import "./cached-dep.js"')
     await write(dir, 'app/cached-dep.ts', 'export const value = 1')
     let loadedUrls: string[] = []
     let assetServer = createTestServer(dir, {
@@ -2901,7 +2922,7 @@ describe('asset-server', () => {
       assert.equal(loadedUrls.filter((url) => url.endsWith('/cached-dep.ts')).length, 1)
 
       first.preloads.length = 0
-      first.importMap.imports['/assets/app/cached-dep.ts'] = '/changed.ts'
+      first.importMap.imports['/assets/app/cached-dep.js'] = '/changed.ts'
       let unchanged = await assetServer.getScriptEntry('app/cached-entry.ts')
       assert.deepEqual(unchanged, later)
     } finally {
@@ -2935,25 +2956,25 @@ describe('asset-server', () => {
   })
 
   it('refreshes cached script entry metadata after a watched dependency changes', async () => {
-    await write(dir, 'app/watched-entry.ts', 'import "./watched-dep.ts"')
+    await write(dir, 'app/watched-entry.ts', 'import "./watched-dep.js"')
     let depPath = await write(dir, 'app/watched-dep.ts', 'export const value = 1')
     let assetServer = createWatchedTestServer(dir)
 
     try {
       let before = await assetServer.getScriptEntry('app/watched-entry.ts')
-      assert.ok(!before.preloads.includes('/assets/app/added-dep.ts'))
+      assert.ok(!before.preloads.includes('/assets/app/added-dep.js'))
       await write(dir, 'app/added-dep.ts', 'export const added = true')
-      await write(dir, 'app/watched-dep.ts', 'import "./added-dep.ts"\nexport const value = 2')
+      await write(dir, 'app/watched-dep.ts', 'import "./added-dep.js"\nexport const value = 2')
       await emitWatchEvent(assetServer, depPath, 'change')
       let after = await assetServer.getScriptEntry('app/watched-entry.ts')
-      assert.ok(after.preloads.includes('/assets/app/added-dep.ts'))
+      assert.ok(after.preloads.includes('/assets/app/added-dep.js'))
     } finally {
       await assetServer.close()
     }
   })
 
   it('refreshes cached script entries after browser HMR events', async () => {
-    await write(dir, 'app/hmr-entry.ts', 'import "./hmr-dep.ts"')
+    await write(dir, 'app/hmr-entry.ts', 'import "./hmr-dep.js"')
     let depPath = await write(dir, 'app/hmr-dep.ts', 'export const value = 1')
     let handleFileEvents: BrowserHmrFileEventHandler | undefined
     let assetServer = createWatchedTestServer(dir, {
@@ -2972,20 +2993,20 @@ describe('asset-server', () => {
 
     try {
       let before = await assetServer.getScriptEntry('app/hmr-entry.ts')
-      assert.ok(!before.preloads.includes('/assets/app/hmr-added.ts'))
+      assert.ok(!before.preloads.includes('/assets/app/hmr-added.js'))
       await write(dir, 'app/hmr-added.ts', 'export const added = true')
-      await write(dir, 'app/hmr-dep.ts', 'import "./hmr-added.ts"\nexport const value = 2')
+      await write(dir, 'app/hmr-dep.ts', 'import "./hmr-added.js"\nexport const value = 2')
       assert.ok(handleFileEvents)
       await handleFileEvents([{ filePath: getWatchEventFilePath(depPath), event: 'change' }])
       let after = await assetServer.getScriptEntry('app/hmr-entry.ts')
-      assert.ok(after.preloads.some((href) => href.startsWith('/assets/app/hmr-added.ts')))
+      assert.ok(after.preloads.some((href) => href.startsWith('/assets/app/hmr-added.js')))
     } finally {
       await assetServer.close()
     }
   })
 
   it('does not cache script entries computed while a browser HMR event is pending', async () => {
-    await write(dir, 'app/hmr-race-entry.ts', 'import "./hmr-race-dep.ts"')
+    await write(dir, 'app/hmr-race-entry.ts', 'import "./hmr-race-dep.js"')
     let depPath = await write(dir, 'app/hmr-race-dep.ts', 'export const value = 1')
     let handleFileEvents: BrowserHmrFileEventHandler | undefined
     let assetServer = createWatchedTestServer(dir, {
@@ -3039,47 +3060,47 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { shared } from "./shared.ts"\nexport const entry = shared',
+      'import { shared } from "./shared.js"\nexport const entry = shared',
     )
     await write(
       dir,
       'app/lazy.ts',
-      'import { shared } from "./shared.ts"\nexport const lazy = shared',
+      'import { shared } from "./shared.js"\nexport const lazy = shared',
     )
     await write(dir, 'app/shared.ts', 'export const shared = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let importMap = await assetServer.getImportMap(['app/entry.ts', 'app/lazy.ts'])
 
-    assert.equal(importMap.imports['/assets/app/entry.ts'], undefined)
-    assert.equal(importMap.imports['/assets/app/lazy.ts'], undefined)
-    assert.match(importMap.imports['/assets/app/shared.ts'] ?? '', /\/assets\/app\/shared\.@/)
+    assert.equal(importMap.imports['/assets/app/entry.js'], undefined)
+    assert.equal(importMap.imports['/assets/app/lazy.js'], undefined)
+    assert.match(importMap.imports['/assets/app/shared.js'] ?? '', /\/assets\/app\/shared\.@/)
   })
 
   it('maps a script root when it is imported by another module in its graph', async () => {
-    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.ts"\nexport const entry = dep')
+    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.js"\nexport const entry = dep')
     await write(
       dir,
       'app/dep.ts',
-      'import { entry } from "./entry.ts"\nexport const dep = () => entry',
+      'import { entry } from "./entry.js"\nexport const dep = () => entry',
     )
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let importMap = await assetServer.getImportMap('app/entry.ts')
 
-    assert.match(importMap.imports['/assets/app/entry.ts'] ?? '', /\/assets\/app\/entry\.@/)
-    assert.match(importMap.imports['/assets/app/dep.ts'] ?? '', /\/assets\/app\/dep\.@/)
+    assert.match(importMap.imports['/assets/app/entry.js'] ?? '', /\/assets\/app\/entry\.@/)
+    assert.match(importMap.imports['/assets/app/dep.js'] ?? '', /\/assets\/app\/dep\.@/)
   })
 
   it('maps an explicit script root when it is imported by another explicit root', async () => {
-    await write(dir, 'app/entry.ts', 'import { lazy } from "./lazy.ts"\nexport const entry = lazy')
+    await write(dir, 'app/entry.ts', 'import { lazy } from "./lazy.js"\nexport const entry = lazy')
     await write(dir, 'app/lazy.ts', 'export const lazy = true')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let importMap = await assetServer.getImportMap(['app/entry.ts', 'app/lazy.ts'])
 
-    assert.equal(importMap.imports['/assets/app/entry.ts'], undefined)
-    assert.match(importMap.imports['/assets/app/lazy.ts'] ?? '', /\/assets\/app\/lazy\.@/)
+    assert.equal(importMap.imports['/assets/app/entry.js'], undefined)
+    assert.match(importMap.imports['/assets/app/lazy.js'] ?? '', /\/assets\/app\/lazy\.@/)
   })
 
   it('maps an explicit script root reached through an optimized barrel file import', async () => {
@@ -3087,17 +3108,17 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { value } from "./barrel.ts"\nexport const entry = value',
+      'import { value } from "./barrel.js"\nexport const entry = value',
     )
-    await write(dir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+    await write(dir, 'app/barrel.ts', 'export { value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const value = true')
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let entryBody = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
     let importMap = await assetServer.getImportMap(['app/entry.ts', 'app/value.ts'])
 
-    assert.match(entryBody, /from "\/assets\/app\/value\.ts"/)
-    let valueHref = importMap.imports['/assets/app/value.ts']
+    assert.match(entryBody, /from "\/assets\/app\/value\.js"/)
+    let valueHref = importMap.imports['/assets/app/value.js']
     assert.match(valueHref ?? '', /\/assets\/app\/value\.@/)
     assert.ok(valueHref)
     assert.equal((await get(assetServer, valueHref))?.status, 200)
@@ -3108,7 +3129,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(
       dir,
@@ -3118,13 +3139,13 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/pkg/node_modules/dep/package.json', {
       name: 'dep',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/pkg/node_modules/dep/index.ts', 'export const value = 1')
     await writeJson(dir, 'app/node_modules/dep/package.json', {
       name: 'dep',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/dep/index.ts', 'export const value = 2')
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -3137,11 +3158,11 @@ describe('asset-server', () => {
     assert.match(packageBody, /from "dep"/)
     assert.match(
       importMap.scopes?.['/assets/app/']?.['pkg'] ?? '',
-      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.ts/,
+      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.js/,
     )
     assert.match(
       importMap.scopes?.['/assets/app/node_modules/pkg/']?.['dep'] ?? '',
-      /\/assets\/app\/node_modules\/pkg\/node_modules\/dep\/index\.@.*\.ts/,
+      /\/assets\/app\/node_modules\/pkg\/node_modules\/dep\/index\.@.*\.js/,
     )
     assert.deepEqual(Object.keys(importMap.scopes ?? {}).sort(), [
       '/assets/app/',
@@ -3154,7 +3175,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'node_modules/pkg/index.ts', 'export const value = 1')
     let assetServer = createAssetServerForTest({
@@ -3165,7 +3186,7 @@ describe('asset-server', () => {
 
     let importMap = await assetServer.getImportMap('client/entry.ts')
 
-    assert.equal(importMap.scopes?.['/assets/source/']?.['pkg'], '/assets/vendor/pkg/index.ts')
+    assert.equal(importMap.scopes?.['/assets/source/']?.['pkg'], '/assets/vendor/pkg/index.js')
   })
 
   it('broadens bare import scopes through the mount root', async () => {
@@ -3173,7 +3194,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'node_modules/pkg/index.ts', 'export const value = 1')
     let assetServer = createAssetServerForTest({
@@ -3186,7 +3207,7 @@ describe('asset-server', () => {
 
     assert.equal(
       importMap.scopes?.['/assets/source/']?.['pkg'],
-      '/assets/source/node_modules/pkg/index.ts',
+      '/assets/source/node_modules/pkg/index.js',
     )
   })
 
@@ -3199,7 +3220,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'client/feature files/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'client/feature files/node_modules/pkg/index.ts', 'export const value = 1')
     let assetServer = createAssetServerForTest({
@@ -3212,7 +3233,7 @@ describe('asset-server', () => {
 
     assert.equal(
       importMap.scopes?.['/assets/source/feature%20files/']?.['pkg'],
-      '/assets/source/feature%20files/node_modules/pkg/index.ts',
+      '/assets/source/feature%20files/node_modules/pkg/index.js',
     )
   })
 
@@ -3225,13 +3246,13 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/multiple-scopes/node_modules/scope-a/package.json', {
       name: 'scope-a',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/multiple-scopes/node_modules/scope-a/index.ts', 'export const a = 1')
     await writeJson(dir, 'app/multiple-scopes/node_modules/scope-b/package.json', {
       name: 'scope-b',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/multiple-scopes/node_modules/scope-b/index.ts', 'export const b = 2')
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -3240,11 +3261,11 @@ describe('asset-server', () => {
 
     assert.match(
       importMap.scopes?.['/assets/app/multiple-scopes/']?.['scope-a'] ?? '',
-      /\/assets\/app\/multiple-scopes\/node_modules\/scope-a\/index\.@.*\.ts/,
+      /\/assets\/app\/multiple-scopes\/node_modules\/scope-a\/index\.@.*\.js/,
     )
     assert.match(
       importMap.scopes?.['/assets/app/multiple-scopes/']?.['scope-b'] ?? '',
-      /\/assets\/app\/multiple-scopes\/node_modules\/scope-b\/index\.@.*\.ts/,
+      /\/assets\/app\/multiple-scopes\/node_modules\/scope-b\/index\.@.*\.js/,
     )
   })
 
@@ -3257,13 +3278,13 @@ describe('asset-server', () => {
         featurePath,
         `import { value } from "pkg"\nexport const value${index} = value`,
       )
-      featureImports.push(`import "./features/feature-${index}/index.ts"`)
+      featureImports.push(`import "./features/feature-${index}/index.js"`)
     }
     await write(dir, 'app/entry.ts', featureImports.join('\n'))
     await writeJson(dir, 'app/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/pkg/index.ts', 'export const value = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -3273,7 +3294,7 @@ describe('asset-server', () => {
     assert.deepEqual(Object.keys(importMap.scopes ?? {}), ['/assets/app/'])
     assert.match(
       importMap.scopes?.['/assets/app/']?.['pkg'] ?? '',
-      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.ts/,
+      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.js/,
     )
   })
 
@@ -3287,13 +3308,13 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/pkg/index.ts', 'export const value = "root"')
     await writeJson(dir, 'app/features/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/features/node_modules/pkg/index.ts', 'export const value = "feature"')
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -3304,12 +3325,12 @@ describe('asset-server', () => {
     assert.deepEqual(Object.keys(initialImportMap.scopes ?? {}), ['/assets/app/'])
     assert.match(
       initialImportMap.scopes?.['/assets/app/']?.['pkg'] ?? '',
-      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.ts/,
+      /\/assets\/app\/node_modules\/pkg\/index\.@.*\.js/,
     )
     assert.deepEqual(Object.keys(lateImportMap.scopes ?? {}), ['/assets/app/features/'])
     assert.match(
       lateImportMap.scopes?.['/assets/app/features/']?.['pkg'] ?? '',
-      /\/assets\/app\/features\/node_modules\/pkg\/index\.@.*\.ts/,
+      /\/assets\/app\/features\/node_modules\/pkg\/index\.@.*\.js/,
     )
   })
 
@@ -3327,7 +3348,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/same-target/node_modules/same-target-pkg/package.json', {
       name: 'same-target-pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(
       dir,
@@ -3361,13 +3382,13 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/masked-pkg/package.json', {
       name: 'masked-pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/masked-pkg/index.ts', 'export const value = "root"')
     await writeJson(dir, 'app/masked/node_modules/masked-pkg/package.json', {
       name: 'masked-pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(
       dir,
@@ -3396,14 +3417,14 @@ describe('asset-server', () => {
       files: ['app/a.ts'],
       compilerOptions: {
         baseUrl: '.',
-        paths: { alias: ['./app/a-target.ts'] },
+        paths: { alias: ['./app/a-target.js'] },
       },
     })
     await writeJson(dir, 'tsconfig.b.json', {
       files: ['app/b.ts'],
       compilerOptions: {
         baseUrl: '.',
-        paths: { alias: ['./app/b-target.ts'] },
+        paths: { alias: ['./app/b-target.js'] },
       },
     })
     await write(dir, 'app/a.ts', 'import { value } from "alias"\nexport { value }')
@@ -3423,7 +3444,7 @@ describe('asset-server', () => {
       files: ['a.ts'],
       compilerOptions: {
         baseUrl: '.',
-        paths: { alias: ['./target.ts'] },
+        paths: { alias: ['./target.js'] },
       },
     })
     await write(
@@ -3446,7 +3467,7 @@ describe('asset-server', () => {
 
     assert.match(
       importMap.scopes?.['/assets/app/directory-uniform/']?.['alias'] ?? '',
-      /\/assets\/app\/directory-uniform\/target\.@.*\.ts/,
+      /\/assets\/app\/directory-uniform\/target\.@.*\.js/,
     )
   })
 
@@ -3460,8 +3481,8 @@ describe('asset-server', () => {
       compilerOptions: {
         baseUrl: '.',
         paths: {
-          'first-alias': ['./app/first-target.ts'],
-          'second-alias': ['./app/second-target.ts'],
+          'first-alias': ['./app/first-target.js'],
+          'second-alias': ['./app/second-target.js'],
         },
       },
     })
@@ -3477,7 +3498,7 @@ describe('asset-server', () => {
   })
 
   it('does not cascade script fingerprints through importers when a dependency changes', async () => {
-    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.ts"\nexport const entry = dep')
+    await write(dir, 'app/entry.ts', 'import { dep } from "./dep.js"\nexport const entry = dep')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let firstServer = createTestServer(dir, { fingerprint: true })
 
@@ -3492,14 +3513,14 @@ describe('asset-server', () => {
 
     assert.equal(secondEntryHref, firstEntryHref)
     assert.notEqual(
-      secondImportMap.imports['/assets/app/dep.ts'],
-      firstImportMap.imports['/assets/app/dep.ts'],
+      secondImportMap.imports['/assets/app/dep.js'],
+      firstImportMap.imports['/assets/app/dep.js'],
     )
   })
 
   it('keeps fingerprinted script import URLs stable when dependencies change', async () => {
-    await write(dir, 'app/entry.ts', 'import "./mid.ts"\nexport const entry = true')
-    await write(dir, 'app/mid.ts', 'import "./leaf.ts"\nexport const mid = true')
+    await write(dir, 'app/entry.ts', 'import "./mid.js"\nexport const entry = true')
+    await write(dir, 'app/mid.ts', 'import "./leaf.js"\nexport const mid = true')
     await write(dir, 'app/leaf.ts', 'export const leaf = 1')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -3519,15 +3540,15 @@ describe('asset-server', () => {
   })
 
   it('keeps authored relative imports in fingerprinted scripts', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.match(body, /import "\.\/dep\.ts"/)
-    assert.doesNotMatch(body, /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(body, /import "\.\/dep\.js"/)
+    assert.doesNotMatch(body, /\/assets\/app\/dep\.@[A-Za-z0-9_-]+\.js/)
   })
 
   it('optimizes barrel file imports by rewriting named imports', async () => {
@@ -3535,15 +3556,15 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { value as localValue } from "./barrel.ts"\nconsole.log(localValue)',
+      'import { value as localValue } from "./barrel.js"\nconsole.log(localValue)',
     )
-    await write(dir, 'app/barrel.ts', 'export * from "./nested-barrel.ts"')
+    await write(dir, 'app/barrel.ts', 'export * from "./nested-barrel.js"')
     await write(
       dir,
       'app/nested-barrel.ts',
       [
-        'export { internalValue as value } from "./value.ts"',
-        'export { unused } from "./unused.ts"',
+        'export { internalValue as value } from "./value.js"',
+        'export { unused } from "./unused.js"',
       ].join('\n'),
     )
     await write(dir, 'app/value.ts', 'export const internalValue = 1')
@@ -3555,8 +3576,8 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /import \{ internalValue as localValue \} from "\/assets\/app\/value\.ts"/)
-    assert.deepEqual(entry.preloads, ['/assets/app/entry.ts', '/assets/app/value.ts'])
+    assert.match(body, /import \{ internalValue as localValue \} from "\/assets\/app\/value\.js"/)
+    assert.deepEqual(entry.preloads, ['/assets/app/entry.js', '/assets/app/value.js'])
     assert.doesNotMatch(JSON.stringify(entry), /barrel|unused/)
 
     let etag = response.headers.get('ETag')
@@ -3571,43 +3592,43 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      ['import "./consumer-a.ts"', 'import "./consumer-b.ts"'].join('\n'),
+      ['import "./consumer-a.js"', 'import "./consumer-b.js"'].join('\n'),
     )
     await write(
       dir,
       'app/consumer-a.ts',
-      ['import { first } from "./barrel.ts"', 'export const a = first'].join('\n'),
+      ['import { first } from "./barrel.js"', 'export const a = first'].join('\n'),
     )
     await write(
       dir,
       'app/consumer-b.ts',
-      ['import { second } from "./barrel.ts"', 'console.log(second)'].join('\n'),
+      ['import { second } from "./barrel.js"', 'console.log(second)'].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(dir, 'app/first.ts', 'export const first = 1')
     await write(
       dir,
       'app/second.ts',
-      ['import { a } from "./consumer-a.ts"', 'export const second = a'].join('\n'),
+      ['import { a } from "./consumer-a.js"', 'export const second = a'].join('\n'),
     )
     let assetServer = createTestServer(dir)
 
     let consumerA = await (await getByFile(assetServer, 'app/consumer-a.ts'))!.text()
     let consumerB = await (await getByFile(assetServer, 'app/consumer-b.ts'))!.text()
 
-    assert.match(consumerA, /from "\.\/barrel\.ts"/)
-    assert.match(consumerB, /from "\.\/barrel\.ts"/)
+    assert.match(consumerA, /from "\.\/barrel\.js"/)
+    assert.match(consumerB, /from "\.\/barrel\.js"/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/consumer-a.ts',
-      '/assets/app/consumer-b.ts',
-      '/assets/app/barrel.ts',
-      '/assets/app/first.ts',
-      '/assets/app/second.ts',
+      '/assets/app/entry.js',
+      '/assets/app/consumer-a.js',
+      '/assets/app/consumer-b.js',
+      '/assets/app/barrel.js',
+      '/assets/app/first.js',
+      '/assets/app/second.js',
     ])
   })
 
@@ -3616,14 +3637,14 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { createStyleManager } from "./style/index.ts"\nconsole.log(createStyleManager)',
+      'import { createStyleManager } from "./style/index.js"\nconsole.log(createStyleManager)',
     )
     await write(
       dir,
       'app/style/index.ts',
       [
-        'import { internalManager as manager } from "./manager.ts"',
-        'export { processStyleClass } from "./style.ts"',
+        'import { internalManager as manager } from "./manager.js"',
+        'export { processStyleClass } from "./style.js"',
         'export { manager as createStyleManager }',
       ].join('\n'),
     )
@@ -3631,7 +3652,7 @@ describe('asset-server', () => {
       dir,
       'app/style/manager.ts',
       [
-        'import { createStyleManager as manager } from "./stylesheet.ts"',
+        'import { createStyleManager as manager } from "./stylesheet.js"',
         'export { manager as internalManager }',
       ].join('\n'),
     )
@@ -3644,8 +3665,8 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /from "\/assets\/app\/style\/stylesheet\.ts"/)
-    assert.deepEqual(entry.preloads, ['/assets/app/entry.ts', '/assets/app/style/stylesheet.ts'])
+    assert.match(body, /from "\/assets\/app\/style\/stylesheet\.js"/)
+    assert.deepEqual(entry.preloads, ['/assets/app/entry.js', '/assets/app/style/stylesheet.js'])
   })
 
   it('updates rewritten barrel file imports in watch mode', async () => {
@@ -3656,15 +3677,15 @@ describe('asset-server', () => {
         caseDir,
         'app/entry.ts',
         [
-          'import { second } from "./barrel.ts"',
-          'import { first } from "./barrel.ts"',
+          'import { second } from "./barrel.js"',
+          'import { first } from "./barrel.js"',
           'console.log(first, second)',
         ].join('\n'),
       )
       let barrelPath = await write(
         caseDir,
         'app/barrel.ts',
-        ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+        ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
       )
       await write(caseDir, 'app/first.ts', 'export const first = 1')
       await write(caseDir, 'app/second.ts', 'export const second = 2')
@@ -3677,14 +3698,14 @@ describe('asset-server', () => {
         let firstEtag = firstResponse.headers.get('ETag')
         let firstBody = await firstResponse.text()
         assert.ok(
-          getLineAndColumn(firstBody, '/assets/app/first.ts').line <
-            getLineAndColumn(firstBody, '/assets/app/second.ts').line,
+          getLineAndColumn(firstBody, '/assets/app/first.js').line <
+            getLineAndColumn(firstBody, '/assets/app/second.js').line,
         )
 
         await write(
           caseDir,
           'app/barrel.ts',
-          ['export { second } from "./second.ts"', 'export { first } from "./first.ts"'].join('\n'),
+          ['export { second } from "./second.js"', 'export { first } from "./first.js"'].join('\n'),
         )
         await emitWatchEvent(assetServer, barrelPath, 'change')
 
@@ -3694,31 +3715,31 @@ describe('asset-server', () => {
         let secondBody = await secondResponse.text()
         assert.notEqual(secondEtag, firstEtag)
         assert.ok(
-          getLineAndColumn(secondBody, '/assets/app/second.ts').line <
-            getLineAndColumn(secondBody, '/assets/app/first.ts').line,
+          getLineAndColumn(secondBody, '/assets/app/second.js').line <
+            getLineAndColumn(secondBody, '/assets/app/first.js').line,
         )
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/second.ts',
-          '/assets/app/first.ts',
+          '/assets/app/entry.js',
+          '/assets/app/second.js',
+          '/assets/app/first.js',
         ])
 
         await write(
           caseDir,
           'app/barrel.ts',
-          ['export { second } from "./second.ts"', 'export { first } from "./third.ts"'].join('\n'),
+          ['export { second } from "./second.js"', 'export { first } from "./third.js"'].join('\n'),
         )
         await emitWatchEvent(assetServer, barrelPath, 'change')
 
         let thirdResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(thirdResponse)
         let thirdBody = await thirdResponse.text()
-        assert.match(thirdBody, /from "\/assets\/app\/third\.ts"/)
-        assert.doesNotMatch(thirdBody, /from "\/assets\/app\/first\.ts"/)
+        assert.match(thirdBody, /from "\/assets\/app\/third\.js"/)
+        assert.doesNotMatch(thirdBody, /from "\/assets\/app\/first\.js"/)
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/second.ts',
-          '/assets/app/third.ts',
+          '/assets/app/entry.js',
+          '/assets/app/second.js',
+          '/assets/app/third.js',
         ])
       } finally {
         await assetServer.close()
@@ -3735,12 +3756,12 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        ['import { first } from "./barrel.ts"', 'console.log(first)'].join('\n'),
+        ['import { first } from "./barrel.js"', 'console.log(first)'].join('\n'),
       )
       await write(
         caseDir,
         'app/barrel.ts',
-        ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+        ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
       )
       let firstPath = await write(caseDir, 'app/first.ts', 'export const first = 1')
       await write(caseDir, 'app/second.ts', 'export const second = 2')
@@ -3749,7 +3770,7 @@ describe('asset-server', () => {
       try {
         let firstResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(firstResponse)
-        assert.match(await firstResponse.text(), /from "\/assets\/app\/first\.ts"/)
+        assert.match(await firstResponse.text(), /from "\/assets\/app\/first\.js"/)
 
         await write(caseDir, 'app/first.ts', 'export const first = 10')
         await emitWatchEvent(assetServer, firstPath, 'change')
@@ -3757,11 +3778,11 @@ describe('asset-server', () => {
         let secondResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
-        assert.match(secondBody, /from "\/assets\/app\/first\.ts"/)
-        assert.doesNotMatch(secondBody, /from "\/assets\/app\/barrel\.ts"/)
+        assert.match(secondBody, /from "\/assets\/app\/first\.js"/)
+        assert.doesNotMatch(secondBody, /from "\/assets\/app\/barrel\.js"/)
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/first.ts',
+          '/assets/app/entry.js',
+          '/assets/app/first.js',
         ])
       } finally {
         await assetServer.close()
@@ -3779,9 +3800,9 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      let barrelPath = await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      let barrelPath = await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
       await write(caseDir, 'app/unrelated.ts', 'export const unrelated = true')
       let assetServer = createWatchedTestServer(caseDir, {
@@ -3804,7 +3825,7 @@ describe('asset-server', () => {
         assert.ok(unrelatedUrl)
         let unrelatedLoadCount = loadCounts.get(unrelatedUrl)
 
-        await write(caseDir, 'app/barrel.ts', 'export { value } from "./next.ts"')
+        await write(caseDir, 'app/barrel.ts', 'export { value } from "./next.js"')
         await write(caseDir, 'app/next.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, barrelPath, 'change')
 
@@ -3814,7 +3835,7 @@ describe('asset-server', () => {
 
         let secondEntry = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(secondEntry)
-        assert.match(await secondEntry.text(), /from "\/assets\/app\/next\.ts"/)
+        assert.match(await secondEntry.text(), /from "\/assets\/app\/next\.js"/)
       } finally {
         await assetServer.close()
       }
@@ -3830,15 +3851,15 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { first, second } from "./outer.ts"\nconsole.log(first, second)',
+        'import { first, second } from "./outer.js"\nconsole.log(first, second)',
       )
-      await write(caseDir, 'app/outer.ts', 'export * from "./barrel.ts"')
+      await write(caseDir, 'app/outer.ts', 'export * from "./barrel.js"')
       let barrelPath = await write(
         caseDir,
         'app/barrel.ts',
         [
-          'import { secondValue as second } from "./second.ts"',
-          'import { firstValue as first } from "./first.ts"',
+          'import { secondValue as second } from "./second.js"',
+          'import { firstValue as first } from "./first.js"',
           'export { first, second }',
         ].join('\n'),
       )
@@ -3852,21 +3873,21 @@ describe('asset-server', () => {
         let firstEtag = firstResponse.headers.get('ETag')
         let firstBody = await firstResponse.text()
         assert.ok(
-          getLineAndColumn(firstBody, '/assets/app/second.ts').line <
-            getLineAndColumn(firstBody, '/assets/app/first.ts').line,
+          getLineAndColumn(firstBody, '/assets/app/second.js').line <
+            getLineAndColumn(firstBody, '/assets/app/first.js').line,
         )
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/second.ts',
-          '/assets/app/first.ts',
+          '/assets/app/entry.js',
+          '/assets/app/second.js',
+          '/assets/app/first.js',
         ])
 
         await write(
           caseDir,
           'app/barrel.ts',
           [
-            'import { firstValue as first } from "./first.ts"',
-            'import { secondValue as second } from "./second.ts"',
+            'import { firstValue as first } from "./first.js"',
+            'import { secondValue as second } from "./second.js"',
             // Export specifier order does not control module evaluation order.
             'export { second, first }',
           ].join('\n'),
@@ -3879,13 +3900,13 @@ describe('asset-server', () => {
         let reorderedBody = await reorderedResponse.text()
         assert.notEqual(reorderedEtag, firstEtag)
         assert.ok(
-          getLineAndColumn(reorderedBody, '/assets/app/first.ts').line <
-            getLineAndColumn(reorderedBody, '/assets/app/second.ts').line,
+          getLineAndColumn(reorderedBody, '/assets/app/first.js').line <
+            getLineAndColumn(reorderedBody, '/assets/app/second.js').line,
         )
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/first.ts',
-          '/assets/app/second.ts',
+          '/assets/app/entry.js',
+          '/assets/app/first.js',
+          '/assets/app/second.js',
         ])
 
         await write(caseDir, 'app/barrel.ts', 'export const first = 1\nexport const second = 2')
@@ -3894,11 +3915,11 @@ describe('asset-server', () => {
         let retainedResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(retainedResponse)
         let retainedBody = await retainedResponse.text()
-        assert.match(retainedBody, /from "\/assets\/app\/barrel\.ts"/)
-        assert.doesNotMatch(retainedBody, /from "\/assets\/app\/(?:first|second)\.ts"/)
+        assert.match(retainedBody, /from "\/assets\/app\/barrel\.js"/)
+        assert.doesNotMatch(retainedBody, /from "\/assets\/app\/(?:first|second)\.js"/)
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/barrel.ts',
+          '/assets/app/entry.js',
+          '/assets/app/barrel.js',
         ])
       } finally {
         await assetServer.close()
@@ -3915,27 +3936,27 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
         let optimizedResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(optimizedResponse)
-        assert.match(await optimizedResponse.text(), /from "\/assets\/app\/value\.ts"/)
+        assert.match(await optimizedResponse.text(), /from "\/assets\/app\/value\.js"/)
 
         await writeJson(caseDir, 'app/package.json', { sideEffects: true })
         await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
         let restoredResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(restoredResponse)
-        assert.match(await restoredResponse.text(), /from "\.\/barrel\.ts"/)
+        assert.match(await restoredResponse.text(), /from "\.\/barrel\.js"/)
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/barrel.ts',
-          '/assets/app/value.ts',
+          '/assets/app/entry.js',
+          '/assets/app/barrel.js',
+          '/assets/app/value.js',
         ])
 
         await writeJson(caseDir, 'app/package.json', { sideEffects: false })
@@ -3943,10 +3964,10 @@ describe('asset-server', () => {
 
         let optimizedAgainResponse = await getByFile(assetServer, 'app/entry.ts')
         assert.ok(optimizedAgainResponse)
-        assert.match(await optimizedAgainResponse.text(), /from "\/assets\/app\/value\.ts"/)
+        assert.match(await optimizedAgainResponse.text(), /from "\/assets\/app\/value\.js"/)
         assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-          '/assets/app/entry.ts',
-          '/assets/app/value.ts',
+          '/assets/app/entry.js',
+          '/assets/app/value.js',
         ])
       } finally {
         await assetServer.close()
@@ -3962,16 +3983,16 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import "./before.ts"',
-        'import { second as localSecond, first } from "./barrel.ts"',
-        'import "./after.ts"',
+        'import "./before.js"',
+        'import { second as localSecond, first } from "./barrel.js"',
+        'import "./after.js"',
         'console.log(first, localSecond)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(dir, 'app/first.ts', 'export const first = 1')
     await write(dir, 'app/second.ts', 'export const second = 2')
@@ -3983,20 +4004,20 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    let firstImport = getLineAndColumn(body, '/assets/app/first.ts')
-    let secondImport = getLineAndColumn(body, '/assets/app/second.ts')
-    assert.ok(getLineAndColumn(body, './before.ts').line < firstImport.line)
+    let firstImport = getLineAndColumn(body, '/assets/app/first.js')
+    let secondImport = getLineAndColumn(body, '/assets/app/second.js')
+    assert.ok(getLineAndColumn(body, './before.js').line < firstImport.line)
     assert.ok(firstImport.line < secondImport.line)
-    assert.ok(secondImport.line < getLineAndColumn(body, './after.ts').line)
-    assert.match(body, /import \{ first \} from "\/assets\/app\/first\.ts"/)
-    assert.match(body, /import \{ second as localSecond \} from "\/assets\/app\/second\.ts"/)
+    assert.ok(secondImport.line < getLineAndColumn(body, './after.js').line)
+    assert.match(body, /import \{ first \} from "\/assets\/app\/first\.js"/)
+    assert.match(body, /import \{ second as localSecond \} from "\/assets\/app\/second\.js"/)
     assert.doesNotMatch(body, /barrel/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/before.ts',
-      '/assets/app/first.ts',
-      '/assets/app/second.ts',
-      '/assets/app/after.ts',
+      '/assets/app/entry.js',
+      '/assets/app/before.js',
+      '/assets/app/first.js',
+      '/assets/app/second.js',
+      '/assets/app/after.js',
     ])
   })
 
@@ -4005,18 +4026,18 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { first, second } from "./outer.ts"\nconsole.log(first, second)',
+      'import { first, second } from "./outer.js"\nconsole.log(first, second)',
     )
     await write(
       dir,
       'app/outer.ts',
       [
-        'export { second } from "./second-barrel.ts"',
-        'export { first } from "./first-barrel.ts"',
+        'export { second } from "./second-barrel.js"',
+        'export { first } from "./first-barrel.js"',
       ].join('\n'),
     )
-    await write(dir, 'app/first-barrel.ts', 'export { first } from "./first.ts"')
-    await write(dir, 'app/second-barrel.ts', 'export { second } from "./second.ts"')
+    await write(dir, 'app/first-barrel.ts', 'export { first } from "./first.js"')
+    await write(dir, 'app/second-barrel.ts', 'export { second } from "./second.js"')
     await write(dir, 'app/first.ts', 'export const first = 1')
     await write(dir, 'app/second.ts', 'export const second = 2')
     let assetServer = createTestServer(dir)
@@ -4025,29 +4046,29 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    let secondImport = getLineAndColumn(body, '/assets/app/second.ts')
-    let firstImport = getLineAndColumn(body, '/assets/app/first.ts')
+    let secondImport = getLineAndColumn(body, '/assets/app/second.js')
+    let firstImport = getLineAndColumn(body, '/assets/app/first.js')
     assert.ok(secondImport.line < firstImport.line)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/second.ts',
-      '/assets/app/first.ts',
+      '/assets/app/entry.js',
+      '/assets/app/second.js',
+      '/assets/app/first.js',
     ])
   })
 
   it('preserves evaluation order for retained dependencies reached through removed branches', async () => {
-    await writeJson(dir, 'app/package.json', { sideEffects: ['./shared.ts', './other.ts'] })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
+    await writeJson(dir, 'app/package.json', { sideEffects: ['./shared.js', './other.js'] })
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
     await write(
       dir,
       'app/barrel.ts',
-      ['export { unused } from "./unused.ts"', 'export { value } from "./value.ts"'].join('\n'),
+      ['export { unused } from "./unused.js"', 'export { value } from "./value.js"'].join('\n'),
     )
-    await write(dir, 'app/unused.ts', 'import "./shared.ts"\nexport const unused = "unused"')
+    await write(dir, 'app/unused.ts', 'import "./shared.js"\nexport const unused = "unused"')
     await write(
       dir,
       'app/value.ts',
-      ['import "./other.ts"', 'import "./shared.ts"', 'export const value = "value"'].join('\n'),
+      ['import "./other.js"', 'import "./shared.js"', 'export const value = "value"'].join('\n'),
     )
     await write(dir, 'app/shared.ts', 'globalThis.order = ["shared"]')
     await write(dir, 'app/other.ts', 'globalThis.order.push("other")')
@@ -4056,46 +4077,46 @@ describe('asset-server', () => {
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
     assert.ok(
-      getLineAndColumn(body, '/assets/app/shared.ts').line <
-        getLineAndColumn(body, '/assets/app/value.ts').line,
+      getLineAndColumn(body, '/assets/app/shared.js').line <
+        getLineAndColumn(body, '/assets/app/value.js').line,
     )
-    assert.match(body, /import "\/assets\/app\/shared\.ts"/)
-    assert.match(body, /import \{ value \} from "\/assets\/app\/value\.ts"/)
+    assert.match(body, /import "\/assets\/app\/shared\.js"/)
+    assert.match(body, /import \{ value \} from "\/assets\/app\/value\.js"/)
     assert.doesNotMatch(body, /(?:barrel|unused)\.ts/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/shared.ts',
-      '/assets/app/value.ts',
-      '/assets/app/other.ts',
+      '/assets/app/entry.js',
+      '/assets/app/shared.js',
+      '/assets/app/value.js',
+      '/assets/app/other.js',
     ])
   })
 
   it('preserves first evaluation through implementation modules after nested imports are rewritten', async () => {
-    await writeJson(dir, 'app/package.json', { sideEffects: ['./shared.ts', './other.ts'] })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
+    await writeJson(dir, 'app/package.json', { sideEffects: ['./shared.js', './other.js'] })
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
     await write(
       dir,
       'app/barrel.ts',
-      ['export { unused } from "./unused.ts"', 'export { value } from "./value.ts"'].join('\n'),
+      ['export { unused } from "./unused.js"', 'export { value } from "./value.js"'].join('\n'),
     )
     await write(
       dir,
       'app/unused.ts',
-      'import { shared } from "./shared-barrel.ts"\nexport const unused = shared',
+      'import { shared } from "./shared-barrel.js"\nexport const unused = shared',
     )
     await write(
       dir,
       'app/value.ts',
       [
-        'import "./other.ts"',
-        'import { shared } from "./shared-barrel.ts"',
+        'import "./other.js"',
+        'import { shared } from "./shared-barrel.js"',
         'export const value = shared',
       ].join('\n'),
     )
     await write(
       dir,
       'app/shared-barrel.ts',
-      ['export { shared } from "./shared.ts"', 'export { extra } from "./extra.ts"'].join('\n'),
+      ['export { shared } from "./shared.js"', 'export { extra } from "./extra.js"'].join('\n'),
     )
     await write(dir, 'app/shared.ts', 'globalThis.order = ["shared"]\nexport let shared = 1')
     await write(dir, 'app/other.ts', 'globalThis.order.push("other")')
@@ -4104,17 +4125,17 @@ describe('asset-server', () => {
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.match(body, /import "\/assets\/app\/shared\.ts"/)
+    assert.match(body, /import "\/assets\/app\/shared\.js"/)
     assert.ok(
-      getLineAndColumn(body, '/assets/app/shared.ts').line <
-        getLineAndColumn(body, '/assets/app/value.ts').line,
+      getLineAndColumn(body, '/assets/app/shared.js').line <
+        getLineAndColumn(body, '/assets/app/value.js').line,
     )
     assert.doesNotMatch(body, /barrel|unused|extra/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/shared.ts',
-      '/assets/app/value.ts',
-      '/assets/app/other.ts',
+      '/assets/app/entry.js',
+      '/assets/app/shared.js',
+      '/assets/app/value.js',
+      '/assets/app/other.js',
     ])
   })
 
@@ -4124,18 +4145,18 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import "./before.ts"',
-        'import { second as localSecond } from "./barrel.ts"',
-        'import "./between.ts"',
-        'import { first as localFirst } from "./barrel.ts"',
-        'import "./after.ts"',
+        'import "./before.js"',
+        'import { second as localSecond } from "./barrel.js"',
+        'import "./between.js"',
+        'import { first as localFirst } from "./barrel.js"',
+        'import "./after.js"',
         'console.log(localFirst, localSecond)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(dir, 'app/first.ts', 'globalThis.order = ["first"]\nexport const first = 1')
     await write(dir, 'app/second.ts', 'globalThis.order.push("second")\nexport const second = 2')
@@ -4146,26 +4167,26 @@ describe('asset-server', () => {
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    let beforeImport = getLineAndColumn(body, './before.ts')
-    let firstImport = getLineAndColumn(body, '/assets/app/first.ts')
-    let secondImport = getLineAndColumn(body, '/assets/app/second.ts')
-    let betweenImport = getLineAndColumn(body, './between.ts')
-    let afterImport = getLineAndColumn(body, './after.ts')
+    let beforeImport = getLineAndColumn(body, './before.js')
+    let firstImport = getLineAndColumn(body, '/assets/app/first.js')
+    let secondImport = getLineAndColumn(body, '/assets/app/second.js')
+    let betweenImport = getLineAndColumn(body, './between.js')
+    let afterImport = getLineAndColumn(body, './after.js')
     assert.ok(beforeImport.line < firstImport.line)
     assert.ok(firstImport.line < secondImport.line)
     assert.ok(secondImport.line < betweenImport.line)
     assert.ok(betweenImport.line < afterImport.line)
-    assert.match(body, /import "\/assets\/app\/first\.ts";/)
-    assert.match(body, /import \{ first as localFirst \} from "\/assets\/app\/first\.ts"/)
-    assert.match(body, /import \{ second as localSecond \} from "\/assets\/app\/second\.ts"/)
+    assert.match(body, /import "\/assets\/app\/first\.js";/)
+    assert.match(body, /import \{ first as localFirst \} from "\/assets\/app\/first\.js"/)
+    assert.match(body, /import \{ second as localSecond \} from "\/assets\/app\/second\.js"/)
     assert.doesNotMatch(body, /barrel/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/before.ts',
-      '/assets/app/first.ts',
-      '/assets/app/second.ts',
-      '/assets/app/between.ts',
-      '/assets/app/after.ts',
+      '/assets/app/entry.js',
+      '/assets/app/before.js',
+      '/assets/app/first.js',
+      '/assets/app/second.js',
+      '/assets/app/between.js',
+      '/assets/app/after.js',
     ])
   })
 
@@ -4175,9 +4196,9 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { second as localSecond } from "./outer.ts"',
-        'import { first as localFirst } from "./outer.ts"',
-        'import { third as localThird } from "./outer.ts"',
+        'import { second as localSecond } from "./outer.js"',
+        'import { first as localFirst } from "./outer.js"',
+        'import { third as localThird } from "./outer.js"',
         'console.log(localFirst, localSecond, localThird)',
       ].join('\n'),
     )
@@ -4185,22 +4206,22 @@ describe('asset-server', () => {
       dir,
       'app/outer.ts',
       [
-        'export { nestedFirst as first, nestedThird as third } from "./first-barrel.ts"',
-        'export { nestedSecond as second } from "./second-barrel.ts"',
+        'export { nestedFirst as first, nestedThird as third } from "./first-barrel.js"',
+        'export { nestedSecond as second } from "./second-barrel.js"',
       ].join('\n'),
     )
     await write(
       dir,
       'app/first-barrel.ts',
       [
-        'import { rawFirst as localFirst, rawThird as localThird } from "./values.ts"',
+        'import { rawFirst as localFirst, rawThird as localThird } from "./values.js"',
         'export { localFirst as nestedFirst, localThird as nestedThird }',
       ].join('\n'),
     )
     await write(
       dir,
       'app/second-barrel.ts',
-      'export { rawSecond as nestedSecond } from "./second.ts"',
+      'export { rawSecond as nestedSecond } from "./second.js"',
     )
     await write(dir, 'app/values.ts', 'export const rawFirst = 1\nexport const rawThird = 3')
     await write(dir, 'app/second.ts', 'export const rawSecond = 2')
@@ -4209,17 +4230,17 @@ describe('asset-server', () => {
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
     assert.ok(
-      getLineAndColumn(body, '/assets/app/values.ts').line <
-        getLineAndColumn(body, '/assets/app/second.ts').line,
+      getLineAndColumn(body, '/assets/app/values.js').line <
+        getLineAndColumn(body, '/assets/app/second.js').line,
     )
-    assert.match(body, /import \{ rawFirst as localFirst \} from "\/assets\/app\/values\.ts"/)
-    assert.match(body, /import \{ rawThird as localThird \} from "\/assets\/app\/values\.ts"/)
-    assert.match(body, /import \{ rawSecond as localSecond \} from "\/assets\/app\/second\.ts"/)
+    assert.match(body, /import \{ rawFirst as localFirst \} from "\/assets\/app\/values\.js"/)
+    assert.match(body, /import \{ rawThird as localThird \} from "\/assets\/app\/values\.js"/)
+    assert.match(body, /import \{ rawSecond as localSecond \} from "\/assets\/app\/second\.js"/)
     assert.doesNotMatch(body, /(?:outer|barrel)\.ts/)
     assert.deepEqual(await assetServer.getPreloads('app/entry.ts'), [
-      '/assets/app/entry.ts',
-      '/assets/app/values.ts',
-      '/assets/app/second.ts',
+      '/assets/app/entry.js',
+      '/assets/app/values.js',
+      '/assets/app/second.js',
     ])
   })
 
@@ -4229,15 +4250,15 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { second } from "./nested/../barrel.ts"',
-        'import { first } from "./barrel.ts"',
+        'import { second } from "./nested/../barrel.js"',
+        'import { first } from "./barrel.js"',
         'console.log(first, second)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(dir, 'app/first.ts', 'export const first = 1')
     await write(dir, 'app/second.ts', 'export const second = 2')
@@ -4246,8 +4267,8 @@ describe('asset-server', () => {
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
     assert.ok(
-      getLineAndColumn(body, '/assets/app/first.ts').line <
-        getLineAndColumn(body, '/assets/app/second.ts').line,
+      getLineAndColumn(body, '/assets/app/first.js').line <
+        getLineAndColumn(body, '/assets/app/second.js').line,
     )
     assert.doesNotMatch(body, /barrel/)
   })
@@ -4258,19 +4279,19 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import * as namespace from "./barrel.ts"',
-        'import { value } from "./barrel.ts"',
+        'import * as namespace from "./barrel.js"',
+        'import { value } from "./barrel.js"',
         'console.log(value, namespace)',
       ].join('\n'),
     )
-    await write(dir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+    await write(dir, 'app/barrel.ts', 'export { value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.equal(body.match(/from "\.\/barrel\.ts"/g)?.length, 2)
-    assert.doesNotMatch(body, /from "\/assets\/app\/value\.ts"/)
+    assert.equal(body.match(/from "\.\/barrel\.js"/g)?.length, 2)
+    assert.doesNotMatch(body, /from "\/assets\/app\/value\.js"/)
   })
 
   it('leaves imports with attributes unchanged', async () => {
@@ -4279,50 +4300,50 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { value as attributedValue } from "./barrel.ts" with { type: "javascript" }',
-        'import { value } from "./barrel.ts"',
+        'import { value as attributedValue } from "./barrel.js" with { type: "javascript" }',
+        'import { value } from "./barrel.js"',
         'console.log(value, attributedValue)',
       ].join('\n'),
     )
-    await write(dir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+    await write(dir, 'app/barrel.ts', 'export { value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.equal(body.match(/from "\.\/barrel\.ts"/g)?.length, 2)
-    assert.match(body, /from "\.\/barrel\.ts" with \{ type: "javascript" \}/)
-    assert.doesNotMatch(body, /from "\/assets\/app\/value\.ts"/)
+    assert.equal(body.match(/from "\.\/barrel\.js"/g)?.length, 2)
+    assert.match(body, /from "\.\/barrel\.js" with \{ type: "javascript" \}/)
+    assert.doesNotMatch(body, /from "\/assets\/app\/value\.js"/)
   })
 
   it('leaves named re-exports with attributes unchanged', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
     await write(
       dir,
       'app/barrel.ts',
-      'export { value } from "./value.ts" with { type: "javascript" }',
+      'export { value } from "./value.js" with { type: "javascript" }',
     )
     await write(dir, 'app/value.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.match(body, /from "\.\/barrel\.ts"/)
-    assert.doesNotMatch(body, /from "\/assets\/app\/value\.ts"/)
+    assert.match(body, /from "\.\/barrel\.js"/)
+    assert.doesNotMatch(body, /from "\/assets\/app\/value\.js"/)
   })
 
   it('leaves star re-exports with attributes unchanged', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
-    await write(dir, 'app/barrel.ts', 'export * from "./value.ts" with { type: "javascript" }')
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
+    await write(dir, 'app/barrel.ts', 'export * from "./value.js" with { type: "javascript" }')
     await write(dir, 'app/value.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
     let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-    assert.match(body, /from "\.\/barrel\.ts"/)
-    assert.doesNotMatch(body, /from "\/assets\/app\/value\.ts"/)
+    assert.match(body, /from "\.\/barrel\.js"/)
+    assert.doesNotMatch(body, /from "\/assets\/app\/value\.js"/)
   })
 
   it('optimizes static barrel file imports independently from dynamic imports', async () => {
@@ -4331,28 +4352,28 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { value } from "./barrel.ts"',
-        'export const load = () => import("./barrel.ts")',
+        'import { value } from "./barrel.js"',
+        'export const load = () => import("./barrel.js")',
         'console.log(value)',
       ].join('\n'),
     )
-    await write(dir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+    await write(dir, 'app/barrel.ts', 'export { value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
 
     let entry = await assetServer.getScriptEntry('app/entry.ts')
     let body = await (await get(assetServer, entry.href))!.text()
 
-    assert.match(body, /import \{ value \} from "\/assets\/app\/value\.ts"/)
-    assert.match(body, /import\("\.\/barrel\.ts"\)/)
-    assert.deepEqual(entry.preloads, ['/assets/app/entry.ts', '/assets/app/value.ts'])
+    assert.match(body, /import \{ value \} from "\/assets\/app\/value\.js"/)
+    assert.match(body, /import\("\.\/barrel\.js"\)/)
+    assert.deepEqual(entry.preloads, ['/assets/app/entry.js', '/assets/app/value.js'])
   })
 
   it('keeps source maps aligned when repeated imports are reordered and split', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
     let sourceText = [
-      'import { second as localSecond } from "./barrel.ts"',
-      'import { first } from "./barrel.ts"',
+      'import { second as localSecond } from "./barrel.js"',
+      'import { first } from "./barrel.js"',
       'export function value() {',
       '  return first + localSecond',
       '}',
@@ -4362,11 +4383,11 @@ describe('asset-server', () => {
       dir,
       'app/barrel.ts',
       [
-        'export { middleFirst as first } from "./middle.ts"',
-        'export { rawSecond as second } from "./second.ts"',
+        'export { middleFirst as first } from "./middle.js"',
+        'export { rawSecond as second } from "./second.js"',
       ].join('\n'),
     )
-    await write(dir, 'app/middle.ts', 'export { rawFirst as middleFirst } from "./first.ts"')
+    await write(dir, 'app/middle.ts', 'export { rawFirst as middleFirst } from "./first.js"')
     await write(dir, 'app/first.ts', 'export const rawFirst = 1')
     await write(dir, 'app/second.ts', 'export const rawSecond = 2')
     let assetServer = createTestServer(dir, {
@@ -4379,7 +4400,7 @@ describe('asset-server', () => {
 
     let generatedFirstOrderingImport = getLineAndColumn(
       compiledCode,
-      'import "/assets/app/first.ts"',
+      'import "/assets/app/first.js"',
     )
     let originalFirstOrderingImport = consumer.originalPositionFor(generatedFirstOrderingImport)
     assert.equal(originalFirstOrderingImport.line, 1)
@@ -4391,14 +4412,14 @@ describe('asset-server', () => {
     assert.equal(originalFirstImport.column, expectedFirstImport.column)
     assert.equal(originalFirstImport.name, 'first')
 
-    let generatedLocalFirst = getLineAndColumn(compiledCode, 'first } from "/assets/app/first.ts"')
+    let generatedLocalFirst = getLineAndColumn(compiledCode, 'first } from "/assets/app/first.js"')
     let originalLocalFirst = consumer.originalPositionFor(generatedLocalFirst)
     assert.equal(originalLocalFirst.line, expectedFirstImport.line)
     assert.equal(originalLocalFirst.column, expectedFirstImport.column)
 
     let generatedSecondImport = getLineAndColumn(
       compiledCode,
-      'rawSecond as localSecond } from "/assets/app/second.ts"',
+      'rawSecond as localSecond } from "/assets/app/second.js"',
     )
     let originalSecondImport = consumer.originalPositionFor(generatedSecondImport)
     let expectedSecondImport = getLineAndColumn(sourceText, 'second as localSecond')
@@ -4412,9 +4433,9 @@ describe('asset-server', () => {
     assert.equal(originalLocalSecond.column, expectedLocalSecond.column)
     assert.equal(originalLocalSecond.name, 'localSecond')
 
-    let generatedFirstUrl = getLineAndColumn(compiledCode, '/assets/app/first.ts')
+    let generatedFirstUrl = getLineAndColumn(compiledCode, '/assets/app/first.js')
     let originalFirstUrl = consumer.originalPositionFor(generatedFirstUrl)
-    let expectedFirstUrl = getLineAndColumn(sourceText, '"./barrel.ts"')
+    let expectedFirstUrl = getLineAndColumn(sourceText, '"./barrel.js"')
     assert.equal(originalFirstUrl.line, expectedFirstUrl.line)
     assert.equal(originalFirstUrl.column, expectedFirstUrl.column)
 
@@ -4428,11 +4449,11 @@ describe('asset-server', () => {
   it('keeps rewritten import binding columns aligned through minification', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
     let sourceText = [
-      'import { value as localValue } from "./barrel.ts"',
+      'import { value as localValue } from "./barrel.js"',
       'console.log(localValue)',
     ].join('\n')
     await write(dir, 'app/entry.ts', sourceText)
-    await write(dir, 'app/barrel.ts', 'export { rawValue as value } from "./value.ts"')
+    await write(dir, 'app/barrel.ts', 'export { rawValue as value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const rawValue = 1')
     let assetServer = createTestServer(dir, {
       minify: true,
@@ -4448,9 +4469,9 @@ describe('asset-server', () => {
     assert.equal(originalBinding.line, expectedBinding.line)
     assert.equal(originalBinding.column, expectedBinding.column)
 
-    let generatedUrl = getLineAndColumn(compiledCode, '/assets/app/value.ts')
+    let generatedUrl = getLineAndColumn(compiledCode, '/assets/app/value.js')
     let originalUrl = consumer.originalPositionFor(generatedUrl)
-    let expectedUrl = getLineAndColumn(sourceText, '"./barrel.ts"')
+    let expectedUrl = getLineAndColumn(sourceText, '"./barrel.js"')
     assert.equal(originalUrl.line, expectedUrl.line)
     assert.equal(originalUrl.column, expectedUrl.column)
   })
@@ -4461,15 +4482,15 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import value from "./barrel.ts"',
-        'import * as values from "./barrel.ts"',
+        'import value from "./barrel.js"',
+        'import * as values from "./barrel.js"',
         'console.log(value, values)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { default } from "./value.ts"', 'export * from "./value.ts"'].join('\n'),
+      ['export { default } from "./value.js"', 'export * from "./value.js"'].join('\n'),
     )
     await write(dir, 'app/value.ts', 'export default 1\nexport const named = 2')
     let assetServer = createTestServer(dir)
@@ -4478,7 +4499,7 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.equal(body.match(/from "\.\/barrel\.ts"/g)?.length, 2)
+    assert.equal(body.match(/from "\.\/barrel\.js"/g)?.length, 2)
   })
 
   it('preserves barrel file requests for ambiguous star exports while honoring explicit exports', async () => {
@@ -4487,23 +4508,23 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { value as ambiguous } from "./ambiguous.ts"',
-        'import { value as explicit } from "./explicit.ts"',
+        'import { value as ambiguous } from "./ambiguous.js"',
+        'import { value as explicit } from "./explicit.js"',
         'console.log(ambiguous, explicit)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/ambiguous.ts',
-      ['export * from "./first.ts"', 'export * from "./second.ts"'].join('\n'),
+      ['export * from "./first.js"', 'export * from "./second.js"'].join('\n'),
     )
     await write(
       dir,
       'app/explicit.ts',
       [
-        'export * from "./first.ts"',
-        'export * from "./second.ts"',
-        'export { value } from "./first.ts"',
+        'export * from "./first.js"',
+        'export * from "./second.js"',
+        'export { value } from "./first.js"',
       ].join('\n'),
     )
     await write(dir, 'app/first.ts', 'export const value = 1')
@@ -4514,23 +4535,23 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /import \{ value as ambiguous \} from "\.\/ambiguous\.ts"/)
-    assert.match(body, /import \{ value as explicit \} from "\/assets\/app\/first\.ts"/)
+    assert.match(body, /import \{ value as ambiguous \} from "\.\/ambiguous\.js"/)
+    assert.match(body, /import \{ value as explicit \} from "\/assets\/app\/first\.js"/)
   })
 
   it('leaves cyclic re-export chains unchanged', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
-    await write(dir, 'app/entry.ts', 'import { first } from "./outer.ts"\nconsole.log(first)')
-    await write(dir, 'app/outer.ts', 'export * from "./barrel.ts"')
+    await write(dir, 'app/entry.ts', 'import { first } from "./outer.js"\nconsole.log(first)')
+    await write(dir, 'app/outer.ts', 'export * from "./barrel.js"')
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(
       dir,
       'app/first.ts',
-      'import { second } from "./barrel.ts"\nexport const first = second',
+      'import { second } from "./barrel.js"\nexport const first = second',
     )
     await write(dir, 'app/second.ts', 'export const second = 2')
     let assetServer = createTestServer(dir)
@@ -4539,7 +4560,7 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /from "\.\/outer\.ts"/)
+    assert.match(body, /from "\.\/outer\.js"/)
   })
 
   it('uses resolved URLs when a re-exported package is not importable from the original module', async () => {
@@ -4547,7 +4568,7 @@ describe('asset-server', () => {
       name: 'public-pkg',
       sideEffects: false,
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
       dependencies: { 'nested-pkg': '1.0.0' },
     })
     await write(dir, 'app/node_modules/public-pkg/index.ts', 'export * from "nested-pkg"')
@@ -4555,12 +4576,12 @@ describe('asset-server', () => {
       name: 'nested-pkg',
       sideEffects: false,
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(
       dir,
       'app/node_modules/public-pkg/node_modules/nested-pkg/index.ts',
-      'export { value } from "./value.ts"',
+      'export { value } from "./value.js"',
     )
     await write(
       dir,
@@ -4577,7 +4598,7 @@ describe('asset-server', () => {
     assert.doesNotMatch(body, /from "nested-pkg"/)
     assert.match(
       body,
-      /from "\/assets\/app\/node_modules\/public-pkg\/node_modules\/nested-pkg\/value\.ts"/,
+      /from "\/assets\/app\/node_modules\/public-pkg\/node_modules\/nested-pkg\/value\.js"/,
     )
   })
 
@@ -4588,14 +4609,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/barrel\.ts"/)
+      assert.match(body, /from "\.\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4606,20 +4627,20 @@ describe('asset-server', () => {
     let caseDir = await makeTmpDir()
     let assetServer = createTestServer(caseDir)
     try {
-      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./unused.ts'] })
-      await write(caseDir, 'app/entry.ts', 'import { value } from "./outer.ts"\nconsole.log(value)')
-      await write(caseDir, 'app/outer.ts', 'export * from "./barrel.ts"')
+      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./unused.js'] })
+      await write(caseDir, 'app/entry.ts', 'import { value } from "./outer.js"\nconsole.log(value)')
+      await write(caseDir, 'app/outer.ts', 'export * from "./barrel.js"')
       await write(
         caseDir,
         'app/barrel.ts',
-        ['export { value } from "./value.ts"', 'export * from "./unused.ts"'].join('\n'),
+        ['export { value } from "./value.js"', 'export * from "./unused.js"'].join('\n'),
       )
       await write(caseDir, 'app/value.ts', 'export const value = 1')
       await write(caseDir, 'app/unused.ts', 'globalThis.unusedLoaded = true')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/outer\.ts"/)
+      assert.match(body, /from "\.\/outer\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4630,27 +4651,27 @@ describe('asset-server', () => {
     let caseDir = await makeTmpDir()
     let assetServer = createTestServer(caseDir)
     try {
-      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./effect.ts'] })
+      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./effect.js'] })
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
       await write(
         caseDir,
         'app/barrel.ts',
-        ['export { value } from "./value.ts"', 'export * from "./effect.ts"'].join('\n'),
+        ['export { value } from "./value.js"', 'export * from "./effect.js"'].join('\n'),
       )
       await write(
         caseDir,
         'app/value.ts',
-        'export const value = 1\nexport function loadEffect() { return import("./effect.ts") }',
+        'export const value = 1\nexport function loadEffect() { return import("./effect.js") }',
       )
       await write(caseDir, 'app/effect.ts', 'globalThis.effectLoaded = true')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/barrel\.ts"/)
+      assert.match(body, /from "\.\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4659,11 +4680,11 @@ describe('asset-server', () => {
 
   it('treats sideEffects metadata as authoritative after loaders run', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: false })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
     await write(
       dir,
       'app/barrel.ts',
-      ['export { value } from "./value.ts"', 'export * from "./unused.ts"'].join('\n'),
+      ['export { value } from "./value.js"', 'export * from "./unused.js"'].join('\n'),
     )
     await write(dir, 'app/value.ts', 'export const value = 1')
     await write(dir, 'app/unused.ts', 'export const unused = 2')
@@ -4684,7 +4705,7 @@ describe('asset-server', () => {
 
     let response = await getByFile(assetServer, 'app/entry.ts')
     assert.ok(response)
-    assert.match(await response.text(), /from "\/assets\/app\/value\.ts"/)
+    assert.match(await response.text(), /from "\/assets\/app\/value\.js"/)
   })
 
   it('derives split import order after loaders run', async () => {
@@ -4692,12 +4713,12 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'import { first, second } from "./barrel.ts"\nconsole.log(first, second)',
+      'import { first, second } from "./barrel.js"\nconsole.log(first, second)',
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { second } from "./second.ts"'].join('\n'),
+      ['export { first } from "./first.js"', 'export { second } from "./second.js"'].join('\n'),
     )
     await write(dir, 'app/first.ts', 'export const first = 1')
     await write(dir, 'app/second.ts', 'export const second = 2')
@@ -4710,8 +4731,8 @@ describe('asset-server', () => {
             return {
               ...result,
               source: [
-                'export { second } from "./second.ts"',
-                'export { first } from "./first.ts"',
+                'export { second } from "./second.js"',
+                'export { first } from "./first.js"',
               ].join('\n'),
             }
           },
@@ -4724,8 +4745,8 @@ describe('asset-server', () => {
     let body = await response.text()
 
     assert.ok(
-      getLineAndColumn(body, '/assets/app/second.ts').line <
-        getLineAndColumn(body, '/assets/app/first.ts').line,
+      getLineAndColumn(body, '/assets/app/second.js').line <
+        getLineAndColumn(body, '/assets/app/first.js').line,
     )
   })
 
@@ -4737,14 +4758,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\/assets\/app\/value\.ts"/)
+      assert.match(body, /from "\/assets\/app\/value\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4759,14 +4780,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./feature/barrel.ts"\nconsole.log(value)',
+        'import { value } from "./feature/barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/feature/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/feature\/barrel\.ts"/)
+      assert.match(body, /from "\.\/feature\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4781,14 +4802,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./feature/barrel.ts"\nconsole.log(value)',
+        'import { value } from "./feature/barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/feature/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/feature\/barrel\.ts"/)
+      assert.match(body, /from "\.\/feature\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4799,18 +4820,18 @@ describe('asset-server', () => {
     let caseDir = await makeTmpDir()
     let assetServer = createTestServer(caseDir)
     try {
-      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./barrel.ts'] })
+      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./barrel.js'] })
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/barrel\.ts"/)
+      assert.match(body, /from "\.\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4820,19 +4841,19 @@ describe('asset-server', () => {
   it('treats leading ./ sideEffects patterns as package-root-relative', async () => {
     let caseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'assets-test-'))
     try {
-      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./barrel.ts'] })
+      await writeJson(caseDir, 'app/package.json', { sideEffects: ['./barrel.js'] })
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./feature/barrel.ts"\nconsole.log(value)',
+        'import { value } from "./feature/barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/feature/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/feature/value.ts', 'export const value = 1')
       let assetServer = createTestServer(caseDir)
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\/assets\/app\/feature\/value\.ts"/)
+      assert.match(body, /from "\/assets\/app\/feature\/value\.js"/)
       assert.doesNotMatch(body, /barrel/)
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4847,14 +4868,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\/assets\/app\/value\.ts"/)
+      assert.match(body, /from "\/assets\/app\/value\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4869,14 +4890,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/barrel\.ts"/)
+      assert.match(body, /from "\.\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4891,14 +4912,14 @@ describe('asset-server', () => {
       await write(
         caseDir,
         'app/entry.ts',
-        'import { value } from "./barrel.ts"\nconsole.log(value)',
+        'import { value } from "./barrel.js"\nconsole.log(value)',
       )
-      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+      await write(caseDir, 'app/barrel.ts', 'export { value } from "./value.js"')
       await write(caseDir, 'app/value.ts', 'export const value = 1')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\.\/barrel\.ts"/)
+      assert.match(body, /from "\.\/barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4914,25 +4935,25 @@ describe('asset-server', () => {
         caseDir,
         'app/entry.ts',
         [
-          'import { safe } from "./safe-barrel.ts"',
-          'import { unsafe } from "./unsafe-barrel.ts"',
+          'import { safe } from "./safe-barrel.js"',
+          'import { unsafe } from "./unsafe-barrel.js"',
           'console.log(safe, unsafe)',
         ].join('\n'),
       )
-      await write(caseDir, 'app/safe-barrel.ts', 'export { safe } from "./safe.ts"')
+      await write(caseDir, 'app/safe-barrel.ts', 'export { safe } from "./safe.js"')
       await write(caseDir, 'app/safe.ts', 'export const safe = 1')
       await write(
         caseDir,
         'app/unsafe-barrel.ts',
-        ['export { unsafe } from "./unsafe.ts"', 'export * from "./unsafe-effect.ts"'].join('\n'),
+        ['export { unsafe } from "./unsafe.js"', 'export * from "./unsafe-effect.js"'].join('\n'),
       )
       await write(caseDir, 'app/unsafe.ts', 'export const unsafe = 2')
       await write(caseDir, 'app/unsafe-effect.ts', 'globalThis.unsafeLoaded = true')
 
       let body = await (await getByFile(assetServer, 'app/entry.ts'))!.text()
 
-      assert.match(body, /from "\/assets\/app\/safe\.ts"/)
-      assert.match(body, /from "\.\/unsafe-barrel\.ts"/)
+      assert.match(body, /from "\/assets\/app\/safe\.js"/)
+      assert.match(body, /from "\.\/unsafe-barrel\.js"/)
     } finally {
       await assetServer.close()
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -4941,8 +4962,8 @@ describe('asset-server', () => {
 
   it('updates fingerprints and graph metadata when barrel file requests are restored', async () => {
     await writeJson(dir, 'app/package.json', { sideEffects: true })
-    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.ts"\nconsole.log(value)')
-    await write(dir, 'app/barrel.ts', 'export { value } from "./value.ts"')
+    await write(dir, 'app/entry.ts', 'import { value } from "./barrel.js"\nconsole.log(value)')
+    await write(dir, 'app/barrel.ts', 'export { value } from "./value.js"')
     await write(dir, 'app/value.ts', 'export const value = 1')
 
     let preservedServer = createTestServer(dir, {
@@ -4959,33 +4980,33 @@ describe('asset-server', () => {
     let firstResponse = await get(firstServer, firstEntry.href)
     assert.ok(firstResponse)
     let firstBody = await firstResponse.text()
-    let firstTargetHref = firstEntry.importMap.imports['/assets/app/value.ts']
+    let firstTargetHref = firstEntry.importMap.imports['/assets/app/value.js']
 
     assert.notEqual(firstEntry.href, preservedEntry.href)
     assert.equal(
-      preservedEntry.href.match(/\.@([A-Za-z0-9_-]+)\.ts/)?.[1],
+      preservedEntry.href.match(/\.@([A-Za-z0-9_-]+)\.js/)?.[1],
       await hashContent(preservedBody),
     )
     assert.equal(
-      firstEntry.href.match(/\.@([A-Za-z0-9_-]+)\.ts/)?.[1],
+      firstEntry.href.match(/\.@([A-Za-z0-9_-]+)\.js/)?.[1],
       await hashContent(firstBody),
     )
-    assert.match(preservedBody, /from "\.\/barrel\.ts"/)
-    assert.match(firstBody, /from "\/assets\/app\/value\.ts"/)
+    assert.match(preservedBody, /from "\.\/barrel\.js"/)
+    assert.match(firstBody, /from "\/assets\/app\/value\.js"/)
     assert.match(
-      preservedEntry.importMap.imports['/assets/app/barrel.ts'] ?? '',
-      /\/assets\/app\/barrel\.@[A-Za-z0-9_-]+\.ts/,
+      preservedEntry.importMap.imports['/assets/app/barrel.js'] ?? '',
+      /\/assets\/app\/barrel\.@[A-Za-z0-9_-]+\.js/,
     )
-    assert.equal(firstEntry.importMap.imports['/assets/app/barrel.ts'], undefined)
+    assert.equal(firstEntry.importMap.imports['/assets/app/barrel.js'], undefined)
     assert.equal(preservedEntry.preloads.length, 3)
     assert.equal(firstEntry.preloads.length, 2)
-    assert.match(firstTargetHref ?? '', /\/assets\/app\/value\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(firstTargetHref ?? '', /\/assets\/app\/value\.@[A-Za-z0-9_-]+\.js/)
 
     await write(dir, 'app/value.ts', 'export const value = 2')
     let secondServer = createTestServer(dir, { fingerprint: true })
     let secondHref = await secondServer.getHref('app/entry.ts')
     let secondImportMap = await secondServer.getImportMap('app/entry.ts')
-    let secondTargetHref = secondImportMap.imports['/assets/app/value.ts']
+    let secondTargetHref = secondImportMap.imports['/assets/app/value.js']
 
     assert.equal(secondHref, firstEntry.href)
     assert.notEqual(secondTargetHref, firstTargetHref)
@@ -4997,15 +5018,15 @@ describe('asset-server', () => {
       dir,
       'app/entry.ts',
       [
-        'import { secondValue } from "./barrel.ts"',
-        'import { first } from "./barrel.ts"',
+        'import { secondValue } from "./barrel.js"',
+        'import { first } from "./barrel.js"',
         'console.log(first, secondValue)',
       ].join('\n'),
     )
     await write(
       dir,
       'app/barrel.ts',
-      ['export { first } from "./first.ts"', 'export { secondValue } from "./second.ts"'].join(
+      ['export { first } from "./first.js"', 'export { secondValue } from "./second.js"'].join(
         '\n',
       ),
     )
@@ -5027,7 +5048,7 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/barrel.ts',
-      ['export { secondValue } from "./second.ts"', 'export { first } from "./first.ts"'].join(
+      ['export { secondValue } from "./second.js"', 'export { first } from "./first.js"'].join(
         '\n',
       ),
     )
@@ -5045,41 +5066,41 @@ describe('asset-server', () => {
     assert.ok(secondSourceMapResponse)
     let secondSourceMap = JSON.parse(await secondSourceMapResponse.text()) as RawSourceMap
     let consumer = new SourceMapConsumer(secondSourceMap)
-    let generatedSecondImport = getLineAndColumn(secondBody, '/assets/app/second.ts')
+    let generatedSecondImport = getLineAndColumn(secondBody, '/assets/app/second.js')
     let originalSecondImport = consumer.originalPositionFor(generatedSecondImport)
     assert.equal(originalSecondImport.line, 1)
-    assert.match(firstEntry.preloads[1] ?? '', /\/assets\/app\/first\.@.*\.ts/)
-    assert.match(firstEntry.preloads[2] ?? '', /\/assets\/app\/second\.@.*\.ts/)
-    assert.match(secondEntry.preloads[1] ?? '', /\/assets\/app\/second\.@.*\.ts/)
-    assert.match(secondEntry.preloads[2] ?? '', /\/assets\/app\/first\.@.*\.ts/)
+    assert.match(firstEntry.preloads[1] ?? '', /\/assets\/app\/first\.@.*\.js/)
+    assert.match(firstEntry.preloads[2] ?? '', /\/assets\/app\/second\.@.*\.js/)
+    assert.match(secondEntry.preloads[1] ?? '', /\/assets\/app\/second\.@.*\.js/)
+    assert.match(secondEntry.preloads[2] ?? '', /\/assets\/app\/first\.@.*\.js/)
   })
 
   it('keeps cached source output stable until the server restarts', async () => {
     await write(dir, 'app/entry.ts', 'export const value = 1')
     let firstServer = createTestServer(dir)
 
-    let firstResponse = await get(firstServer, '/assets/app/entry.ts')
+    let firstResponse = await get(firstServer, '/assets/app/entry.js')
     assert.ok(firstResponse)
     assert.match(await firstResponse.text(), /value = 1/)
 
     await write(dir, 'app/entry.ts', 'export const value = 2')
 
-    let sameServer = await get(firstServer, '/assets/app/entry.ts')
+    let sameServer = await get(firstServer, '/assets/app/entry.js')
     assert.ok(sameServer)
     assert.match(await sameServer.text(), /value = 1/)
 
     let secondServer = createTestServer(dir)
-    let afterRestart = await get(secondServer, '/assets/app/entry.ts')
+    let afterRestart = await get(secondServer, '/assets/app/entry.js')
     assert.ok(afterRestart)
     assert.match(await afterRestart.text(), /value = 2/)
   })
 
   it('keeps cached importer output stable when dependency contents change', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir)
 
-    let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+    let firstResponse = await get(assetServer, '/assets/app/entry.js')
     assert.ok(firstResponse)
     let firstBody = await firstResponse.text()
     let firstEtag = firstResponse.headers.get('ETag')
@@ -5087,7 +5108,7 @@ describe('asset-server', () => {
 
     await write(dir, 'app/dep.ts', 'export const dep = 2')
 
-    let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+    let secondResponse = await get(assetServer, '/assets/app/entry.js')
     assert.ok(secondResponse)
     let secondBody = await secondResponse.text()
     let secondEtag = secondResponse.headers.get('ETag')
@@ -5097,7 +5118,7 @@ describe('asset-server', () => {
   })
 
   it('omits identity import map entries for stable script URLs', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
     let assetServer = createTestServer(dir)
 
@@ -5111,7 +5132,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/pkg/package.json', {
       name: 'pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/pkg/index.ts', 'export const value = 1')
     let assetServer = createTestServer(dir)
@@ -5121,13 +5142,13 @@ describe('asset-server', () => {
     assert.deepEqual(importMap.imports, {})
     assert.deepEqual(importMap.scopes, {
       '/assets/app/': {
-        pkg: '/assets/app/node_modules/pkg/index.ts',
+        pkg: '/assets/app/node_modules/pkg/index.js',
       },
     })
   })
 
   it('supports external source maps for fingerprinted request URLs', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry: number = 1')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry: number = 1')
     await write(dir, 'app/dep.ts', 'export const dep: number = 2')
     let assetServer = createTestServer(dir, {
       fingerprint: true,
@@ -5138,24 +5159,24 @@ describe('asset-server', () => {
     assert.ok(entryResponse)
     let entryBody = await entryResponse.text()
     let entryHref = await assetServer.getHref('app/entry.ts')
-    assert.equal(entryHref.match(/\.@([A-Za-z0-9_-]+)\.ts/)?.[1], await hashContent(entryBody))
-    let entryMapMatch = entryBody.match(/\/assets\/app\/entry\.@([A-Za-z0-9_-]+)\.ts\.map/)
+    assert.equal(entryHref.match(/\.@([A-Za-z0-9_-]+)\.js/)?.[1], await hashContent(entryBody))
+    let entryMapMatch = entryBody.match(/\/assets\/app\/entry\.@([A-Za-z0-9_-]+)\.js\.map/)
     assert.ok(entryMapMatch)
 
     let importMap = await assetServer.getImportMap('app/entry.ts')
-    let depHref = importMap.imports['/assets/app/dep.ts']
+    let depHref = importMap.imports['/assets/app/dep.js']
     assert.ok(depHref)
-    let depMatch = depHref.match(/\/assets\/app\/dep\.@([A-Za-z0-9_-]+)\.ts/)
+    let depMatch = depHref.match(/\/assets\/app\/dep\.@([A-Za-z0-9_-]+)\.js/)
     assert.ok(depMatch)
 
     let depResponse = await get(assetServer, depHref)
     assert.ok(depResponse)
     let depBody = await depResponse.text()
-    let depMapMatch = depBody.match(/\/assets\/app\/dep\.@([A-Za-z0-9_-]+)\.ts\.map/)
+    let depMapMatch = depBody.match(/\/assets\/app\/dep\.@([A-Za-z0-9_-]+)\.js\.map/)
     assert.ok(depMapMatch)
 
-    let entryMap = await get(assetServer, `/assets/app/entry.@${entryMapMatch[1]}.ts.map`)
-    let depMap = await get(assetServer, `/assets/app/dep.@${depMapMatch[1]}.ts.map`)
+    let entryMap = await get(assetServer, `/assets/app/entry.@${entryMapMatch[1]}.js.map`)
+    let depMap = await get(assetServer, `/assets/app/dep.@${depMapMatch[1]}.js.map`)
     assert.ok(entryMap && depMap)
     assert.equal(entryMap.status, 200)
     assert.equal(depMap.status, 200)
@@ -5182,7 +5203,7 @@ describe('asset-server', () => {
       let original = consumer.originalPositionFor(generated)
       let expected = getLineAndColumn(source, 'console.log(value)')
 
-      assert.equal(original.source, '/assets/app/entry.ts')
+      assert.equal(original.source, '/assets/app/entry.js')
       assert.equal(original.line, expected.line)
       assert.equal(original.column, expected.column)
     } finally {
@@ -5191,13 +5212,17 @@ describe('asset-server', () => {
   })
 
   it('accounts for injected HMR setup code in external source maps', async (t) => {
+    let caseDir = await makeTmpDir()
     let source = 'console.log("ASSETS_ONLY");\nif (import.meta.hot) import.meta.hot.accept();\n'
-    await write(dir, 'app/entry.js', source)
-    let assetServer = createWatchedTestServer(dir, {
+    await write(caseDir, 'app/entry.js', source)
+    let assetServer = createWatchedTestServer(caseDir, {
       hmr: createTestBrowserHmrChannel,
       sourceMaps: 'external',
     })
-    t.after(() => assetServer.close())
+    t.after(async () => {
+      await assetServer.close()
+      await fs.rm(caseDir, { recursive: true, force: true })
+    })
 
     let { compiledCode, sourceMap } = await getCompiledCodeAndSourceMap(assetServer, 'app/entry.js')
     let consumer = new SourceMapConsumer(sourceMap)
@@ -5216,13 +5241,17 @@ describe('asset-server', () => {
   })
 
   it('accounts for injected HMR setup code in inline source maps', async (t) => {
+    let caseDir = await makeTmpDir()
     let source = 'console.log("ASSETS_ONLY");\nif (import.meta.hot) import.meta.hot.accept();\n'
-    await write(dir, 'app/entry.js', source)
-    let assetServer = createWatchedTestServer(dir, {
+    await write(caseDir, 'app/entry.js', source)
+    let assetServer = createWatchedTestServer(caseDir, {
       hmr: createTestBrowserHmrChannel,
       sourceMaps: 'inline',
     })
-    t.after(() => assetServer.close())
+    t.after(async () => {
+      await assetServer.close()
+      await fs.rm(caseDir, { recursive: true, force: true })
+    })
 
     let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
@@ -5245,7 +5274,7 @@ describe('asset-server', () => {
 
   it('accounts for injected HMR setup code in source maps with loaders and minification', async (t) => {
     let source = [
-      'import { value } from "./dep.ts"',
+      'import { value } from "./dep.js"',
       'console.log(value)',
       'if (import.meta.hot) import.meta.hot.accept()',
       '',
@@ -5267,7 +5296,7 @@ describe('asset-server', () => {
     let original = consumer.originalPositionFor(getLineAndColumn(compiledCode, 'console.log'))
     let expected = getLineAndColumn(source, 'console.log')
 
-    assert.equal(original.source, '/assets/app/entry.ts')
+    assert.equal(original.source, '/assets/app/entry.js')
     assert.equal(original.line, expected.line)
     assert.equal(original.column, expected.column)
     assert.equal(
@@ -5279,9 +5308,9 @@ describe('asset-server', () => {
 
   it('accounts for injected HMR setup code in source maps after rewriting dependency accepts', async (t) => {
     let source = [
-      'import { value } from "./dep.ts"',
+      'import { value } from "./dep.js"',
       'console.log(value)',
-      'if (import.meta.hot) import.meta.hot.accept("./dep.ts", () => {})',
+      'if (import.meta.hot) import.meta.hot.accept("./dep.js", () => {})',
       '',
     ].join('\n')
     await write(dir, 'app/entry.ts', source)
@@ -5297,8 +5326,8 @@ describe('asset-server', () => {
     let original = consumer.originalPositionFor(getLineAndColumn(compiledCode, 'console.log'))
     let expected = getLineAndColumn(source, 'console.log')
 
-    assert.match(compiledCode, /accept\("\/assets\/app\/dep\.ts"/)
-    assert.equal(original.source, '/assets/app/entry.ts')
+    assert.match(compiledCode, /accept\("\/assets\/app\/dep\.js"/)
+    assert.equal(original.source, '/assets/app/entry.js')
     assert.equal(original.line, expected.line)
     assert.equal(original.column, expected.column)
   })
@@ -5310,7 +5339,7 @@ describe('asset-server', () => {
       sourceMapSourcePaths: 'absolute',
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     let body = await response.text()
     let sourceMapMatch = body.match(
@@ -5338,7 +5367,7 @@ describe('asset-server', () => {
       sourceMaps: 'inline',
     })
     try {
-      let response = await get(assetServer, '/assets/app/entry.ts')
+      let response = await get(assetServer, '/assets/app/entry.js')
       assert.ok(response)
       let compiledCode = await response.text()
       let sourceMap = decodeInlineSourceMap(compiledCode) as RawSourceMap
@@ -5348,7 +5377,7 @@ describe('asset-server', () => {
       let original = consumer.originalPositionFor(generated)
       let expected = getLineAndColumn(source, 'console.log(value)')
 
-      assert.equal(original.source, '/assets/app/entry.ts')
+      assert.equal(original.source, '/assets/app/entry.js')
       assert.equal(original.line, expected.line)
       assert.equal(original.column, expected.column)
     } finally {
@@ -5387,7 +5416,7 @@ describe('asset-server', () => {
 
   it('updates source map mappings after import rewriting', async () => {
     await write(dir, 'app/dep.ts', 'export const dep = 1')
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"; console.log(1)')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"; console.log(1)')
     let assetServer = createTestServer(dir, {
       fingerprint: true,
       sourceMaps: 'external',
@@ -5416,7 +5445,7 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'export let load = () => import("./dep.ts").then((mod) => mod.dep)',
+      'export let load = () => import("./dep.js").then((mod) => mod.dep)',
     )
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -5424,7 +5453,7 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /import\("\.\/dep\.ts"\)/)
+    assert.match(body, /import\("\.\/dep\.js"\)/)
   })
 
   it('preserves static template-literal dynamic imports with import maps', async () => {
@@ -5432,7 +5461,7 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'export let load = () => import(`./dep.ts`).then((mod) => mod.dep)',
+      'export let load = () => import(`./dep.js`).then((mod) => mod.dep)',
     )
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -5440,7 +5469,7 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
 
-    assert.match(body, /import\((["`])\.\/dep\.ts\1\)/)
+    assert.match(body, /import\((["`])\.\/dep\.js\1\)/)
   })
 
   it('includes statically analyzable dynamic import graphs in the entry import map', async () => {
@@ -5452,12 +5481,12 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'export let load = () => import("./features/lazy.ts").then((mod) => mod.lazy)',
+      'export let load = () => import("./features/lazy.js").then((mod) => mod.lazy)',
     )
     await writeJson(dir, 'app/node_modules/dynamic-pkg/package.json', {
       name: 'dynamic-pkg',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/dynamic-pkg/index.ts', 'export const value = 1')
     let assetServer = createTestServer(dir, { fingerprint: true })
@@ -5465,12 +5494,12 @@ describe('asset-server', () => {
     let importMap = await assetServer.getImportMap('app/entry.ts')
 
     assert.match(
-      importMap.imports['/assets/app/features/lazy.ts'] ?? '',
-      /\/assets\/app\/features\/lazy\.@.*\.ts/,
+      importMap.imports['/assets/app/features/lazy.js'] ?? '',
+      /\/assets\/app\/features\/lazy\.@.*\.js/,
     )
     assert.match(
       importMap.scopes?.['/assets/app/']?.['dynamic-pkg'] ?? '',
-      /\/assets\/app\/node_modules\/dynamic-pkg\/index\.@.*\.ts/,
+      /\/assets\/app\/node_modules\/dynamic-pkg\/index\.@.*\.js/,
     )
   })
 
@@ -5478,23 +5507,23 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/features/lazy.ts',
-      'import { value } from "./dep.ts"\nexport const lazy = value',
+      'import { value } from "./dep.js"\nexport const lazy = value',
     )
     await write(dir, 'app/features/dep.ts', 'export const value = 1')
-    await write(dir, 'app/static.ts', 'import { value } from "./static-dep.ts"\nexport { value }')
+    await write(dir, 'app/static.ts', 'import { value } from "./static-dep.js"\nexport { value }')
     await write(dir, 'app/static-dep.ts', 'export const value = 2')
     await write(
       dir,
       'app/entry.ts',
-      'import "./static.ts"\nexport let load = () => import("./features/lazy.ts").then((mod) => mod.lazy)',
+      'import "./static.js"\nexport let load = () => import("./features/lazy.js").then((mod) => mod.lazy)',
     )
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let preloads = await assetServer.getPreloads('app/entry.ts')
 
-    assert.match(preloads[0] ?? '', /\/assets\/app\/entry\.@.*\.ts/)
-    assert.match(preloads[1] ?? '', /\/assets\/app\/static\.@.*\.ts/)
-    assert.match(preloads[2] ?? '', /\/assets\/app\/static-dep\.@.*\.ts/)
+    assert.match(preloads[0] ?? '', /\/assets\/app\/entry\.@.*\.js/)
+    assert.match(preloads[1] ?? '', /\/assets\/app\/static\.@.*\.js/)
+    assert.match(preloads[2] ?? '', /\/assets\/app\/static-dep\.@.*\.js/)
     assert.equal(preloads.length, 3)
   })
 
@@ -5502,7 +5531,7 @@ describe('asset-server', () => {
     await writeJson(dir, 'app/node_modules/@remix-run/__example/package.json', {
       name: '@remix-run/__example',
       type: 'module',
-      exports: './index.ts',
+      exports: './index.js',
     })
     await write(dir, 'app/node_modules/@remix-run/__example/index.ts', 'export const value = 1')
     await write(dir, 'app/bridge.ts', 'export * from "@remix-run/__example"')
@@ -5516,7 +5545,7 @@ describe('asset-server', () => {
     assert.match(body, /export \* from "@remix-run\/__example"/)
     assert.match(
       importMap.scopes?.['/assets/app/']?.['@remix-run/__example'] ?? '',
-      /\/assets\/app\/node_modules\/%40remix-run\/__example\/index\.ts/,
+      /\/assets\/app\/node_modules\/%40remix-run\/__example\/index\.js/,
     )
   })
 
@@ -5526,7 +5555,7 @@ describe('asset-server', () => {
       'app/entry.ts',
       [
         'export let loadVar = (specifier) => import(specifier)',
-        'export let loadTemplate = (name) => import(`./${name}.ts`).then((mod) => mod.value)',
+        'export let loadTemplate = (name) => import(`./${name}.js`).then((mod) => mod.value)',
         'export let loadConcat = (fileName) => import("./" + fileName).then((mod) => mod.value)',
       ].join('\n'),
     )
@@ -5537,7 +5566,7 @@ describe('asset-server', () => {
     let body = await response.text()
 
     assert.match(body, /import\(specifier\)/)
-    assert.match(body, /import\(`\.\/\$\{name\}\.ts`\)/)
+    assert.match(body, /import\(`\.\/\$\{name\}\.js`\)/)
     assert.match(body, /import\("\.\/" \+ fileName\)/)
   })
 
@@ -5546,7 +5575,7 @@ describe('asset-server', () => {
     await write(
       dir,
       'app/entry.ts',
-      'export let load = () => import("./dep.ts").then((mod) => mod.dep)',
+      'export let load = () => import("./dep.js").then((mod) => mod.dep)',
     )
     let assetServer = createTestServer(dir, {
       fingerprint: true,
@@ -5564,7 +5593,7 @@ describe('asset-server', () => {
     let sourceMap = JSON.parse(await sourceMapResponse.text()) as RawSourceMap
     let consumer = new SourceMapConsumer(sourceMap)
 
-    let generatedImport = getLineAndColumn(compiledCode, './dep.ts')
+    let generatedImport = getLineAndColumn(compiledCode, './dep.js')
     let originalImport = consumer.originalPositionFor(generatedImport)
     assert.equal(originalImport.line, 1)
     assert.equal(originalImport.column, 31)
@@ -5637,7 +5666,7 @@ describe('asset-server', () => {
     await fs.mkdir(path.join(dir, 'app/alias'), { recursive: true })
     await fs.rm(path.join(dir, 'app/alias/value.ts'), { force: true })
     await fs.symlink(path.join(dir, 'app/shared/value.ts'), path.join(dir, 'app/alias/value.ts'))
-    await write(dir, 'app/entry.ts', 'import { value } from "./alias/value.ts"\nexport { value }')
+    await write(dir, 'app/entry.ts', 'import { value } from "./alias/value.js"\nexport { value }')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
@@ -5645,14 +5674,14 @@ describe('asset-server', () => {
     assert.ok(response)
     let body = await response.text()
     let importMap = await assetServer.getImportMap('app/entry.ts')
-    assert.ok(body.includes('./alias/value.ts'))
-    assert.ok(!body.includes('/assets/app/shared/value.ts'))
+    assert.ok(body.includes('./alias/value.js'))
+    assert.ok(!body.includes('/assets/app/shared/value.js'))
     assert.match(
-      importMap.imports['/assets/app/shared/value.ts'] ?? '',
+      importMap.imports['/assets/app/shared/value.js'] ?? '',
       /\/assets\/app\/shared\/value\.@/,
     )
     assert.match(
-      importMap.imports['/assets/app/alias/value.ts'] ?? '',
+      importMap.imports['/assets/app/alias/value.js'] ?? '',
       /\/assets\/app\/shared\/value\.@/,
     )
   })
@@ -5751,73 +5780,73 @@ describe('asset-server', () => {
 
     assert.match(
       await assetServer.getHref('app/entry.ts'),
-      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/,
+      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/,
     )
     assert.match(
       await assetServer.getHref(path.join(dir, 'app/entry.ts')),
-      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/,
+      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/,
     )
     assert.match(
       await assetServer.getHref(new URL(`file://${path.join(dir, 'app/entry.ts')}`).href),
-      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/,
+      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/,
     )
     assert.match(
       await assetServer.getHref(entryUrl.href),
-      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/,
+      /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/,
     )
   })
 
   it('getPreloads is file-oriented and returns the fingerprinted root href first', async () => {
-    await write(dir, 'app/entry.ts', 'import "./a.ts"\nimport "./b.ts"\nexport const entry = true')
-    await write(dir, 'app/a.ts', 'import "./c.ts"\nexport const a = true')
+    await write(dir, 'app/entry.ts', 'import "./a.js"\nimport "./b.js"\nexport const entry = true')
+    await write(dir, 'app/a.ts', 'import "./c.js"\nexport const a = true')
     await write(dir, 'app/b.ts', 'export const b = true')
     await write(dir, 'app/c.ts', 'export const c = true')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let urls = await assetServer.getPreloads('app/entry.ts')
-    assert.match(urls[0] ?? '', /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.ts/)
-    assert.match(urls[1], /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.ts/)
-    assert.match(urls[2], /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.ts/)
-    assert.match(urls[3], /\/assets\/app\/c\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(urls[0] ?? '', /\/assets\/app\/entry\.@[A-Za-z0-9_-]+\.js/)
+    assert.match(urls[1], /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.js/)
+    assert.match(urls[2], /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.js/)
+    assert.match(urls[3], /\/assets\/app\/c\.@[A-Za-z0-9_-]+\.js/)
   })
 
   it('getPreloads accepts arbitrary file roots', async () => {
-    await write(dir, 'app/entry.ts', 'import "./a.ts"\nexport const entry = true')
-    await write(dir, 'app/a.ts', 'import "./b.ts"\nexport const a = true')
+    await write(dir, 'app/entry.ts', 'import "./a.js"\nexport const entry = true')
+    await write(dir, 'app/a.ts', 'import "./b.js"\nexport const a = true')
     await write(dir, 'app/b.ts', 'export const b = true')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let urls = await assetServer.getPreloads('app/a.ts')
-    assert.match(urls[0] ?? '', /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.ts/)
-    assert.match(urls[1], /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(urls[0] ?? '', /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.js/)
+    assert.match(urls[1], /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.js/)
   })
 
   it('getPreloads accepts multiple file paths and dedupes shared dependencies', async () => {
-    await write(dir, 'app/a.ts', 'import "./shared.ts"\nexport const a = true')
-    await write(dir, 'app/b.ts', 'import "./shared.ts"\nexport const b = true')
+    await write(dir, 'app/a.ts', 'import "./shared.js"\nexport const a = true')
+    await write(dir, 'app/b.ts', 'import "./shared.js"\nexport const b = true')
     await write(dir, 'app/shared.ts', 'export const shared = true')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     let urls = await assetServer.getPreloads(['app/a.ts', 'app/b.ts'])
-    assert.match(urls[0] ?? '', /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.ts/)
-    assert.match(urls[1] ?? '', /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(urls[0] ?? '', /\/assets\/app\/a\.@[A-Za-z0-9_-]+\.js/)
+    assert.match(urls[1] ?? '', /\/assets\/app\/b\.@[A-Za-z0-9_-]+\.js/)
     assert.equal(
-      urls.filter((url) => /\/assets\/app\/shared\.@[A-Za-z0-9_-]+\.ts/.test(url)).length,
+      urls.filter((url) => /\/assets\/app\/shared\.@[A-Za-z0-9_-]+\.js/.test(url)).length,
       1,
     )
-    assert.match(urls[2] ?? '', /\/assets\/app\/shared\.@[A-Za-z0-9_-]+\.ts/)
+    assert.match(urls[2] ?? '', /\/assets\/app\/shared\.@[A-Za-z0-9_-]+\.js/)
   })
 
   it('getPreloads stays shallowest-first across multiple roots', async () => {
-    await write(dir, 'app/a.ts', 'import "./a-1.ts"\nexport const a = true')
-    await write(dir, 'app/b.ts', 'import "./b-1.ts"\nexport const b = true')
-    await write(dir, 'app/c.ts', 'import "./c-1.ts"\nexport const c = true')
-    await write(dir, 'app/a-1.ts', 'import "./a-2.ts"\nexport const a1 = true')
-    await write(dir, 'app/b-1.ts', 'import "./b-2.ts"\nexport const b1 = true')
-    await write(dir, 'app/c-1.ts', 'import "./c-2.ts"\nexport const c1 = true')
+    await write(dir, 'app/a.ts', 'import "./a-1.js"\nexport const a = true')
+    await write(dir, 'app/b.ts', 'import "./b-1.js"\nexport const b = true')
+    await write(dir, 'app/c.ts', 'import "./c-1.js"\nexport const c = true')
+    await write(dir, 'app/a-1.ts', 'import "./a-2.js"\nexport const a1 = true')
+    await write(dir, 'app/b-1.ts', 'import "./b-2.js"\nexport const b1 = true')
+    await write(dir, 'app/c-1.ts', 'import "./c-2.js"\nexport const c1 = true')
     await write(dir, 'app/a-2.ts', 'export const a2 = true')
     await write(dir, 'app/b-2.ts', 'export const b2 = true')
     await write(dir, 'app/c-2.ts', 'export const c2 = true')
@@ -5829,15 +5858,15 @@ describe('asset-server', () => {
     assert.deepEqual(
       urls.map((url) => url.replace(/\.@[A-Za-z0-9_-]+(?=\.)/, '')),
       [
-        '/assets/app/a.ts',
-        '/assets/app/b.ts',
-        '/assets/app/c.ts',
-        '/assets/app/a-1.ts',
-        '/assets/app/b-1.ts',
-        '/assets/app/c-1.ts',
-        '/assets/app/a-2.ts',
-        '/assets/app/b-2.ts',
-        '/assets/app/c-2.ts',
+        '/assets/app/a.js',
+        '/assets/app/b.js',
+        '/assets/app/c.js',
+        '/assets/app/a-1.js',
+        '/assets/app/b-1.js',
+        '/assets/app/c-1.js',
+        '/assets/app/a-2.js',
+        '/assets/app/b-2.js',
+        '/assets/app/c-2.js',
       ],
     )
   })
@@ -5858,10 +5887,10 @@ describe('asset-server', () => {
   })
 
   it('getPreloads stays shallowest-first across mixed asset roots', async () => {
-    await write(dir, 'app/a.ts', 'import "./a-1.ts"\nexport const a = true')
-    await write(dir, 'app/a-1.ts', 'import "./shared.ts"\nexport const a1 = true')
-    await write(dir, 'app/b.ts', 'import "./b-1.ts"\nexport const b = true')
-    await write(dir, 'app/b-1.ts', 'import "./shared.ts"\nexport const b1 = true')
+    await write(dir, 'app/a.ts', 'import "./a-1.js"\nexport const a = true')
+    await write(dir, 'app/a-1.ts', 'import "./shared.js"\nexport const a1 = true')
+    await write(dir, 'app/b.ts', 'import "./b-1.js"\nexport const b = true')
+    await write(dir, 'app/b-1.ts', 'import "./shared.js"\nexport const b1 = true')
     await write(
       dir,
       'app/styles/app.css',
@@ -5889,39 +5918,39 @@ describe('asset-server', () => {
     assert.deepEqual(
       urls.map((url) => url.replace(/\.@[A-Za-z0-9_-]+(?=\.)/, '')),
       [
-        '/assets/app/a.ts',
-        '/assets/app/b.ts',
+        '/assets/app/a.js',
+        '/assets/app/b.js',
         '/assets/app/styles/app.css',
         '/assets/app/images/logo.svg',
-        '/assets/app/a-1.ts',
-        '/assets/app/b-1.ts',
+        '/assets/app/a-1.js',
+        '/assets/app/b-1.js',
         '/assets/app/styles/reset.css',
         '/assets/app/styles/shared.css',
-        '/assets/app/shared.ts',
+        '/assets/app/shared.js',
       ],
     )
   })
 
   it('getPreloads rejects script request URLs', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     await assert.rejects(
-      () => assetServer.getPreloads('/assets/app/dep.@abc123.ts'),
+      () => assetServer.getPreloads('/assets/app/dep.@abc123.js'),
       /File not found:/,
     )
   })
 
   it('getPreloads rejects script request URLs in arrays', async () => {
-    await write(dir, 'app/entry.ts', 'import "./dep.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
     await write(dir, 'app/dep.ts', 'export const dep = 1')
 
     let assetServer = createTestServer(dir, { fingerprint: true })
 
     await assert.rejects(
-      () => assetServer.getPreloads(['app/entry.ts', '/assets/app/dep.@abc123.ts']),
+      () => assetServer.getPreloads(['app/entry.ts', '/assets/app/dep.@abc123.js']),
       /File not found:/,
     )
   })
@@ -6012,8 +6041,8 @@ describe('asset-server', () => {
       let firstServer = createTestServer(caseDir)
 
       let before = await firstServer.getPreloads('app/entry.tsx')
-      assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
-      assert.ok(!before.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.ts')))
+      assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
+      assert.ok(!before.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.js')))
 
       await writeJson(caseDir, 'tsconfig.base.json', {
         compilerOptions: {
@@ -6023,14 +6052,14 @@ describe('asset-server', () => {
       })
 
       let sameServer = await firstServer.getPreloads('app/entry.tsx')
-      assert.ok(sameServer.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
-      assert.ok(!sameServer.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.ts')))
+      assert.ok(sameServer.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
+      assert.ok(!sameServer.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.js')))
 
       let secondServer = createTestServer(caseDir)
       let afterRestart = await secondServer.getPreloads('app/entry.tsx')
-      assert.ok(afterRestart.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.ts')))
+      assert.ok(afterRestart.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.js')))
       assert.ok(
-        !afterRestart.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')),
+        !afterRestart.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')),
       )
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -6093,7 +6122,7 @@ describe('asset-server', () => {
 
       let firstServer = createTestServer(caseDir)
 
-      let before = await get(firstServer, '/assets/app/entry.ts')
+      let before = await get(firstServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep"/)
       await assertImportMapImport(
@@ -6107,7 +6136,7 @@ describe('asset-server', () => {
       await write(caseDir, 'app/dep/index.ts', 'export const dep = "ts"')
 
       let secondServer = createTestServer(caseDir)
-      let afterRestart = await get(secondServer, '/assets/app/entry.ts')
+      let afterRestart = await get(secondServer, '/assets/app/entry.js')
       assert.ok(afterRestart)
       let afterRestartBody = await afterRestart.text()
       assert.match(afterRestartBody, /"\.\/dep"/)
@@ -6115,7 +6144,7 @@ describe('asset-server', () => {
         secondServer,
         'app/entry.ts',
         '/assets/app/dep',
-        /\/assets\/app\/dep\/index\.ts/,
+        /\/assets\/app\/dep\/index\.js/,
       )
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -6131,7 +6160,7 @@ describe('asset-server', () => {
 
       let assetServer = createTestServer(caseDir)
 
-      let before = await get(assetServer, '/assets/app/entry.ts')
+      let before = await get(assetServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep"/)
       await assertImportMapImport(
@@ -6143,7 +6172,7 @@ describe('asset-server', () => {
 
       await fs.rm(path.join(caseDir, 'app/dep/index.js'))
       await write(caseDir, 'app/dep/index.ts', 'export const dep = "ts"')
-      let after = await get(assetServer, '/assets/app/entry.ts')
+      let after = await get(assetServer, '/assets/app/entry.js')
       assert.ok(after)
       let afterBody = await after.text()
       assert.match(afterBody, /"\.\/dep"/)
@@ -6165,14 +6194,14 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 1/)
 
         let entryPath = await write(caseDir, 'app/entry.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, entryPath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+        let secondResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
 
@@ -6196,14 +6225,14 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 1/)
 
         let entryPath = await write(caseDir, 'app/entry.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, entryPath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+        let secondResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
 
@@ -6238,7 +6267,7 @@ describe('asset-server', () => {
         assert.equal(eventsResponse, null)
 
         let webKitHeaders = { 'User-Agent': 'AppleWebKit/605.1.15 Safari/605.1.15' }
-        let entryResponse = await get(assetServer, '/assets/app/entry.ts', webKitHeaders)
+        let entryResponse = await get(assetServer, '/assets/app/entry.js', webKitHeaders)
         assert.ok(entryResponse)
         assert.equal(entryResponse.headers.get('Vary'), '*')
         let entryBody = await entryResponse.text()
@@ -6246,12 +6275,12 @@ describe('asset-server', () => {
         assert.match(entryBody, /from "\/assets\/__remix_hmr\/client\.js"/)
         assert.match(
           entryBody,
-          /import\.meta\.hot = __remixCreateHotContext\("\/assets\/app\/entry\.ts"\)/,
+          /import\.meta\.hot = __remixCreateHotContext\("\/assets\/app\/entry\.js"\)/,
         )
 
         let etag = entryResponse.headers.get('ETag')
         assert.ok(etag)
-        let notModified = await get(assetServer, '/assets/app/entry.ts', {
+        let notModified = await get(assetServer, '/assets/app/entry.js', {
           ...webKitHeaders,
           'If-None-Match': etag,
         })
@@ -6260,12 +6289,12 @@ describe('asset-server', () => {
         assert.equal(notModified.headers.get('Vary'), '*')
 
         let chromeHeaders = { 'User-Agent': 'AppleWebKit/537.36 Chrome/153.0.0.0 Safari/537.36' }
-        let chromeEntry = await get(assetServer, '/assets/app/entry.ts', chromeHeaders)
+        let chromeEntry = await get(assetServer, '/assets/app/entry.js', chromeHeaders)
         assert.ok(chromeEntry)
         assert.equal(chromeEntry.status, 200)
         assert.equal(chromeEntry.headers.get('Vary'), 'User-Agent, Accept-Encoding')
 
-        let chromeNotModified = await get(assetServer, '/assets/app/entry.ts', {
+        let chromeNotModified = await get(assetServer, '/assets/app/entry.js', {
           ...chromeHeaders,
           'If-None-Match': etag,
         })
@@ -6285,7 +6314,7 @@ describe('asset-server', () => {
     let assetServer = createWatchedTestServer(dir, { hmr: async () => undefined })
     t.after(() => assetServer.close())
 
-    let response = await get(assetServer, '/assets/app/entry.ts', {
+    let response = await get(assetServer, '/assets/app/entry.js', {
       'User-Agent': 'AppleWebKit/605.1.15 Safari/605.1.15',
     })
     assert.ok(response)
@@ -6304,30 +6333,30 @@ describe('asset-server', () => {
         caseDir,
         'app/nested/entry.ts',
         [
-          'import { first, second } from "./outer.ts"',
+          'import { first, second } from "./outer.js"',
           'if (import.meta.hot) import.meta.hot.accept()',
           'console.log(first, second)',
         ].join('\n'),
       )
-      let outerPath = await write(caseDir, 'app/nested/outer.ts', 'export * from "./barrel.ts"')
+      let outerPath = await write(caseDir, 'app/nested/outer.ts', 'export * from "./barrel.js"')
       let barrelPath = await write(
         caseDir,
         'app/nested/barrel.ts',
         [
-          'export { unused } from "./unused.ts"',
-          'export { first } from "./first.ts"',
-          'export { second } from "./second.ts"',
+          'export { unused } from "./unused.js"',
+          'export { first } from "./first.js"',
+          'export { second } from "./second.js"',
         ].join('\n'),
       )
       let unusedPath = await write(
         caseDir,
         'app/nested/unused.ts',
-        'import "./shared.ts"\nexport const unused = 0',
+        'import "./shared.js"\nexport const unused = 0',
       )
       let firstPath = await write(
         caseDir,
         'app/nested/first.ts',
-        'import "./other.ts"\nimport "./shared.ts"\nexport const first = 1',
+        'import "./other.js"\nimport "./shared.js"\nexport const first = 1',
       )
       let secondPath = await write(caseDir, 'app/nested/second.ts', 'export const second = 2')
       let sharedPath = await write(caseDir, 'app/nested/shared.ts', 'export const shared = 1')
@@ -6370,8 +6399,8 @@ describe('asset-server', () => {
         assert.ok(watchedFiles.has(getBrowserHmrWatchedFilePath(nestedPackageJsonPath)))
 
         assert.ok(
-          getLineAndColumn(entryBody, '/assets/app/nested/shared.ts').line <
-            getLineAndColumn(entryBody, '/assets/app/nested/first.ts').line,
+          getLineAndColumn(entryBody, '/assets/app/nested/shared.js').line <
+            getLineAndColumn(entryBody, '/assets/app/nested/first.js').line,
         )
         await write(caseDir, 'app/nested/unused.ts', 'export const unused = 0')
         let unusedEvents = await handleFileEvents([
@@ -6390,9 +6419,9 @@ describe('asset-server', () => {
           caseDir,
           'app/nested/barrel.ts',
           [
-            'export { second } from "./second.ts"',
-            'export { unused } from "./unused.ts"',
-            'export { first } from "./first.ts"',
+            'export { second } from "./second.js"',
+            'export { unused } from "./unused.js"',
+            'export { first } from "./first.js"',
           ].join('\n'),
         )
         let barrelEvents = await handleFileEvents([
@@ -6407,8 +6436,8 @@ describe('asset-server', () => {
         assert.ok(reorderedResponse)
         let reorderedBody = await reorderedResponse.text()
         assert.ok(
-          getLineAndColumn(reorderedBody, '/assets/app/nested/second.ts').line <
-            getLineAndColumn(reorderedBody, '/assets/app/nested/first.ts').line,
+          getLineAndColumn(reorderedBody, '/assets/app/nested/second.js').line <
+            getLineAndColumn(reorderedBody, '/assets/app/nested/first.js').line,
         )
 
         await writeJson(caseDir, 'app/nested/package.json', { sideEffects: true })
@@ -6423,7 +6452,7 @@ describe('asset-server', () => {
         let restoredResponse = await getByFile(assetServer, 'app/nested/entry.ts')
         assert.ok(restoredResponse)
         let outerHref = await assetServer.getHref(outerPath)
-        assert.match(outerHref, /^\/assets\/app\/nested\/outer\.ts\?t=\d{13}$/)
+        assert.match(outerHref, /^\/assets\/app\/nested\/outer\.js\?t=\d{13}$/)
         assert.ok((await restoredResponse.text()).includes(`from ${JSON.stringify(outerHref)}`))
         assert.ok((await assetServer.getPreloads(entryPath)).includes(outerHref))
 
@@ -6431,7 +6460,7 @@ describe('asset-server', () => {
           caseDir,
           'app/nested/entry.ts',
           [
-            'import { first, second } from "./outer.ts"',
+            'import { first, second } from "./outer.js"',
             'if (import.meta.hot) import.meta.hot.accept()',
             'console.log(first, second, "changed")',
           ].join('\n'),
@@ -6473,7 +6502,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir, {
         hmr: {
           channel: createTestBrowserHmrChannel,
-          moduleImporter: './app/module-importer.ts',
+          moduleImporter: './app/module-importer.js',
         },
       })
 
@@ -6482,7 +6511,7 @@ describe('asset-server', () => {
         assert.ok(clientResponse)
         assert.match(
           await clientResponse.text(),
-          /import \{ importModule as __remixImport \} from "\/assets\/app\/module-importer\.ts"/,
+          /import \{ importModule as __remixImport \} from "\/assets\/app\/module-importer\.js"/,
         )
       } finally {
         await assetServer.close()
@@ -6499,7 +6528,7 @@ describe('asset-server', () => {
         compilerOptions: {
           baseUrl: '.',
           paths: {
-            'module-importer-package': ['./app/module-importer-package.ts'],
+            'module-importer-package': ['./app/module-importer-package.js'],
           },
         },
       })
@@ -6518,7 +6547,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir, {
         hmr: {
           channel: createTestBrowserHmrChannel,
-          moduleImporter: './app/module-importer.ts',
+          moduleImporter: './app/module-importer.js',
         },
       })
 
@@ -6529,7 +6558,7 @@ describe('asset-server', () => {
           entryPaths,
           '/assets/app/',
           'module-importer-package',
-          /\/assets\/app\/module-importer-package\.ts$/,
+          /\/assets\/app\/module-importer-package\.js$/,
         )
         assert.deepEqual(entryPaths, [entryPath])
       } finally {
@@ -6581,7 +6610,7 @@ describe('asset-server', () => {
         let eventsResponse = await get(assetServer, '/assets/__remix_hmr/events')
         assert.equal(eventsResponse, null)
 
-        let entryResponse = await get(assetServer, '/assets/app/entry.ts')
+        let entryResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(entryResponse)
       } finally {
         await assetServer.close()
@@ -6694,7 +6723,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 200)
         let body = await response.text()
@@ -6702,7 +6731,7 @@ describe('asset-server', () => {
         assert.match(body, /import\.meta\.hot\.accept\(/)
         assert.match(
           body,
-          /import\.meta\.hot = __remixCreateHotContext\("\/assets\/app\/entry\.ts"\)/,
+          /import\.meta\.hot = __remixCreateHotContext\("\/assets\/app\/entry\.js"\)/,
         )
       } finally {
         await assetServer.close()
@@ -6738,7 +6767,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 200)
         let body = await response.text()
@@ -6756,7 +6785,7 @@ describe('asset-server', () => {
     let caseDir = await makeTmpDir()
     try {
       await write(caseDir, 'app/dep.ts', 'export const dep = 1')
-      await write(caseDir, 'app/entry.ts', "import { dep } from './dep.ts'\nexport { dep }")
+      await write(caseDir, 'app/entry.ts', "import { dep } from './dep.js'\nexport { dep }")
       let seenLoadContext: unknown
       let assetServer = createTestServer(caseDir, {
         scripts: {
@@ -6770,7 +6799,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 200)
 
@@ -6812,7 +6841,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 200)
         let body = await response.text()
@@ -6846,7 +6875,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 500)
         assert.equal(await response.text(), 'Internal Server Error')
@@ -6883,7 +6912,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 500)
         assert.equal(await response.text(), 'Internal Server Error')
@@ -6910,12 +6939,12 @@ describe('asset-server', () => {
           errors.push(error)
         },
         scripts: {
-          loaders: [(url, context, nextLoad) => nextLoad(new URL('./other.ts', url).href, context)],
+          loaders: [(url, context, nextLoad) => nextLoad(new URL('./other.js', url).href, context)],
         },
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 500)
         assert.equal(await response.text(), 'Internal Server Error')
@@ -6953,7 +6982,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 500)
         assert.equal(await response.text(), 'Internal Server Error')
@@ -6994,7 +7023,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 500)
         assert.equal(await response.text(), 'Internal Server Error')
@@ -7032,14 +7061,14 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstResponse = await get(assetServer, '/assets/packages/shared/value.ts')
+        let firstResponse = await get(assetServer, '/assets/packages/shared/value.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 1/)
 
         await write(caseDir, 'packages/shared/value.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, packageFilePath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/packages/shared/value.ts')
+        let secondResponse = await get(assetServer, '/assets/packages/shared/value.js')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
 
@@ -7063,14 +7092,14 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/dep.ts')
+        let firstResponse = await get(assetServer, '/assets/app/dep.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 1/)
 
         let depPath = await write(caseDir, 'app/dep.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, depPath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/app/dep.ts')
+        let secondResponse = await get(assetServer, '/assets/app/dep.js')
         assert.ok(secondResponse)
         assert.match(await secondResponse.text(), /value = 1/)
       } finally {
@@ -7084,7 +7113,7 @@ describe('asset-server', () => {
   it('recovers in watch mode when a previously missing import is created', async () => {
     let caseDir = await makeTmpDir()
     try {
-      await write(caseDir, 'app/entry.ts', 'import "./missing.ts"\nexport const entry = true')
+      await write(caseDir, 'app/entry.ts', 'import "./missing.js"\nexport const entry = true')
       let assetServer = createWatchedTestServer(caseDir, {
         onError() {
           return
@@ -7092,20 +7121,20 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         await assertInternalServerError(before)
 
         let missingPath = await write(caseDir, 'app/missing.ts', 'export const value = "ready"')
         await emitWatchEvent(assetServer, missingPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         assert.equal(after.status, 200)
         let afterBody = await after.text()
 
-        assert.match(afterBody, /"\.\/missing\.ts"/)
-        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/missing.ts')
+        assert.match(afterBody, /"\.\/missing\.js"/)
+        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/missing.js')
       } finally {
         await assetServer.close()
       }
@@ -7406,14 +7435,14 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         await assertInternalServerError(before)
 
         let missingPath = await write(caseDir, 'app/missing.ts', 'export const value = "ready"')
         await emitWatchEvent(assetServer, missingPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         await assertInternalServerError(after)
       } finally {
@@ -7429,7 +7458,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'package.json', {
         imports: {
-          '#dep': './app/dep-a.ts',
+          '#dep': './app/dep-a.js',
         },
         name: '@remix-run/__watch-test',
         type: 'module',
@@ -7440,7 +7469,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /"#dep"/)
         await assertImportMapScopeImport(
@@ -7448,19 +7477,19 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-a\.ts/,
+          /\/assets\/app\/dep-a\.js/,
         )
 
         let packageJsonPath = await writeJson(caseDir, 'package.json', {
           imports: {
-            '#dep': './app/dep-b.ts',
+            '#dep': './app/dep-b.js',
           },
           name: '@remix-run/__watch-test',
           type: 'module',
         })
         await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+        let secondResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
 
@@ -7470,7 +7499,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-b\.ts/,
+          /\/assets\/app\/dep-b\.js/,
         )
       } finally {
         await assetServer.close()
@@ -7485,7 +7514,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'package.json', {
         imports: {
-          '#dep': './app/dep-a.ts',
+          '#dep': './app/dep-a.js',
         },
         name: '@remix-run/__watch-test',
         type: 'module',
@@ -7500,7 +7529,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"#dep"/)
         await assertImportMapScopeImport(
@@ -7508,19 +7537,19 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-a\.ts/,
+          /\/assets\/app\/dep-a\.js/,
         )
 
         let packageJsonPath = await writeJson(caseDir, 'package.json', {
           imports: {
-            '#dep': './app/dep-b.ts',
+            '#dep': './app/dep-b.js',
           },
           name: '@remix-run/__watch-test',
           type: 'module',
         })
         await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
         assert.match(afterBody, /"#dep"/)
@@ -7529,7 +7558,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-a\.ts/,
+          /\/assets\/app\/dep-a\.js/,
         )
       } finally {
         await assetServer.close()
@@ -7551,20 +7580,20 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         await assertInternalServerError(before)
 
         let packageJsonPath = await writeJson(caseDir, 'package.json', {
           imports: {
-            '#dep': './app/dep.ts',
+            '#dep': './app/dep.js',
           },
           name: '@remix-run/__watch-test',
           type: 'module',
         })
         await emitWatchEvent(assetServer, packageJsonPath, 'add')
 
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         let body = await response.text()
 
@@ -7574,7 +7603,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
       } finally {
         await assetServer.close()
@@ -7589,7 +7618,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'package.json', {
         imports: {
-          '#dep': './app/dep.ts',
+          '#dep': './app/dep.js',
         },
         name: '@remix-run/__watch-test',
         type: 'module',
@@ -7606,7 +7635,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"#dep"/)
         await assertImportMapScopeImport(
@@ -7614,14 +7643,14 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
 
         let packageJsonPath = path.join(caseDir, 'package.json')
         await fs.rm(packageJsonPath)
         await emitWatchEvent(assetServer, packageJsonPath, 'unlink')
 
-        let afterResponse = await get(assetServer, '/assets/app/entry.ts')
+        let afterResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(afterResponse)
         let after = {
           code: errorCodes.at(-1),
@@ -7645,7 +7674,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 0/)
 
@@ -7654,7 +7683,7 @@ describe('asset-server', () => {
           await emitWatchEvent(assetServer, entryPath, 'change')
         }
 
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         let body = await response.text()
 
@@ -7681,7 +7710,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 0/)
 
@@ -7692,7 +7721,7 @@ describe('asset-server', () => {
         let brokenEntryPath = await write(caseDir, 'app/entry.ts', 'export const value =')
         await emitWatchEvent(assetServer, brokenEntryPath, 'change')
 
-        let failureResponse = await get(assetServer, '/assets/app/entry.ts')
+        let failureResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(failureResponse)
 
         let failure = {
@@ -7708,7 +7737,7 @@ describe('asset-server', () => {
         let fixedEntryPath = await write(caseDir, 'app/entry.ts', 'export const value = 7')
         await emitWatchEvent(assetServer, fixedEntryPath, 'change')
 
-        let recoveredResponse = await get(assetServer, '/assets/app/entry.ts')
+        let recoveredResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(recoveredResponse)
 
         let recovered = {
@@ -7731,7 +7760,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'package.json', {
         imports: {
-          '#dep': './app/dep-a.ts',
+          '#dep': './app/dep-a.js',
         },
         name: '@remix-run/__watch-test',
         type: 'module',
@@ -7744,17 +7773,17 @@ describe('asset-server', () => {
       try {
         for (let index = 0; index < 8; index++) {
           let useA = index % 2 === 0
-          let expected = useA ? /\/assets\/app\/dep-a\.ts/ : /\/assets\/app\/dep-b\.ts/
+          let expected = useA ? /\/assets\/app\/dep-a\.js/ : /\/assets\/app\/dep-b\.js/
           let packageJsonPath = await writeJson(caseDir, 'package.json', {
             imports: {
-              '#dep': useA ? './app/dep-a.ts' : './app/dep-b.ts',
+              '#dep': useA ? './app/dep-a.js' : './app/dep-b.js',
             },
             name: '@remix-run/__watch-test',
             type: 'module',
           })
           await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           let body = await response.text()
 
@@ -7778,7 +7807,7 @@ describe('asset-server', () => {
   it('recovers in watch mode when a previously broken transform is fixed', async () => {
     let caseDir = await makeTmpDir()
     try {
-      await write(caseDir, 'app/entry.ts', 'import "./broken.ts"\nexport const entry = true')
+      await write(caseDir, 'app/entry.ts', 'import "./broken.js"\nexport const entry = true')
       await write(caseDir, 'app/broken.ts', 'export const nope =')
       let errorCodes: string[] = []
       let assetServer = createWatchedTestServer(caseDir, {
@@ -7790,7 +7819,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         await assertInternalServerError(before)
         assert.equal(errorCodes.at(-1), 'TRANSFORM_FAILED')
@@ -7798,12 +7827,12 @@ describe('asset-server', () => {
         let brokenPath = await write(caseDir, 'app/broken.ts', 'export const nope = 1')
         await emitWatchEvent(assetServer, brokenPath, 'change')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
-        assert.match(afterBody, /"\.\/broken\.ts"/)
-        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/broken.ts')
+        assert.match(afterBody, /"\.\/broken\.js"/)
+        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/broken.js')
       } finally {
         await assetServer.close()
       }
@@ -7815,7 +7844,7 @@ describe('asset-server', () => {
   it('keeps serving healthy modules while another module fails and recovers through multiple watch-mode errors', async () => {
     let caseDir = await makeTmpDir()
     try {
-      await write(caseDir, 'app/entry.ts', 'import "./broken.ts"\nexport const entry = true')
+      await write(caseDir, 'app/entry.ts', 'import "./broken.js"\nexport const entry = true')
       await write(caseDir, 'app/healthy.ts', 'export const healthy = true')
       await write(caseDir, 'app/broken.ts', 'export const nope =')
       let errorCodes: string[] = []
@@ -7828,17 +7857,17 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstFailure = await get(assetServer, '/assets/app/entry.ts')
+        let firstFailure = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstFailure)
         await assertInternalServerError(firstFailure)
         assert.equal(errorCodes.at(-1), 'TRANSFORM_FAILED')
 
-        let repeatedFailure = await get(assetServer, '/assets/app/entry.ts')
+        let repeatedFailure = await get(assetServer, '/assets/app/entry.js')
         assert.ok(repeatedFailure)
         await assertInternalServerError(repeatedFailure)
         assert.equal(errorCodes.at(-1), 'TRANSFORM_FAILED')
 
-        let healthyResponse = await get(assetServer, '/assets/app/healthy.ts')
+        let healthyResponse = await get(assetServer, '/assets/app/healthy.js')
         assert.ok(healthyResponse)
         assert.equal(healthyResponse.status, 200)
         assert.match(await healthyResponse.text(), /healthy = true/)
@@ -7846,11 +7875,11 @@ describe('asset-server', () => {
         let brokenPath = await write(
           caseDir,
           'app/broken.ts',
-          'import "./missing.ts"\nexport const nope = true',
+          'import "./missing.js"\nexport const nope = true',
         )
         await emitWatchEvent(assetServer, brokenPath, 'change')
 
-        let missingFailure = await get(assetServer, '/assets/app/entry.ts')
+        let missingFailure = await get(assetServer, '/assets/app/entry.js')
         assert.ok(missingFailure)
         assert.equal(missingFailure.status, 500)
         assert.equal(errorCodes.at(-1), 'IMPORT_RESOLUTION_FAILED')
@@ -7858,12 +7887,12 @@ describe('asset-server', () => {
         let missingPath = await write(caseDir, 'app/missing.ts', 'export const missing = true')
         await emitWatchEvent(assetServer, missingPath, 'add')
 
-        let recovered = await get(assetServer, '/assets/app/entry.ts')
+        let recovered = await get(assetServer, '/assets/app/entry.js')
         assert.ok(recovered)
         let recoveredBody = await recovered.text()
 
-        assert.match(recoveredBody, /"\.\/broken\.ts"/)
-        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/broken.ts')
+        assert.match(recoveredBody, /"\.\/broken\.js"/)
+        await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/broken.js')
         assert.match(recoveredBody, /entry = true/)
         assert.ok(errorCodes.includes('TRANSFORM_FAILED'))
         assert.ok(errorCodes.includes('IMPORT_RESOLUTION_FAILED'))
@@ -7903,7 +7932,7 @@ describe('asset-server', () => {
 
       try {
         let before = await assetServer.getPreloads('app/entry.tsx')
-        assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
+        assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
 
         let tsconfigPath = await writeJson(caseDir, 'tsconfig.base.json', {
           compilerOptions: {
@@ -7915,8 +7944,8 @@ describe('asset-server', () => {
 
         let after = await assetServer.getPreloads('app/entry.tsx')
 
-        assert.ok(after.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.ts')))
-        assert.ok(!after.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
+        assert.ok(after.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.js')))
+        assert.ok(!after.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
       } finally {
         await assetServer.close()
       }
@@ -7956,7 +7985,7 @@ describe('asset-server', () => {
 
       try {
         let before = await assetServer.getPreloads('app/entry.tsx')
-        assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
+        assert.ok(before.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
 
         let tsconfigPath = await writeJson(caseDir, 'tsconfig.base.json', {
           compilerOptions: {
@@ -7967,8 +7996,8 @@ describe('asset-server', () => {
         await emitWatchEvent(assetServer, tsconfigPath, 'change')
 
         let after = await assetServer.getPreloads('app/entry.tsx')
-        assert.ok(after.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.ts')))
-        assert.ok(!after.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.ts')))
+        assert.ok(after.some((url) => url.includes('%40remix-run/component-a/jsx-runtime.js')))
+        assert.ok(!after.some((url) => url.includes('%40remix-run/component-b/jsx-runtime.js')))
       } finally {
         await assetServer.close()
       }
@@ -7984,7 +8013,7 @@ describe('asset-server', () => {
         compilerOptions: {
           baseUrl: '.',
           paths: {
-            '#dep': ['./app/dep-a.ts'],
+            '#dep': ['./app/dep-a.js'],
           },
         },
       })
@@ -7995,7 +8024,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"#dep"/)
         await assertImportMapScopeImport(
@@ -8003,20 +8032,20 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-a\.ts/,
+          /\/assets\/app\/dep-a\.js/,
         )
 
         let tsconfigPath = await writeJson(caseDir, 'tsconfig.json', {
           compilerOptions: {
             baseUrl: '.',
             paths: {
-              '#dep': ['./app/dep-b.ts'],
+              '#dep': ['./app/dep-b.js'],
             },
           },
         })
         await emitWatchEvent(assetServer, tsconfigPath, 'change')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8026,7 +8055,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep-b\.ts/,
+          /\/assets\/app\/dep-b\.js/,
         )
       } finally {
         await assetServer.close()
@@ -8048,7 +8077,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         await assertInternalServerError(before)
 
@@ -8056,13 +8085,13 @@ describe('asset-server', () => {
           compilerOptions: {
             baseUrl: '.',
             paths: {
-              '#dep': ['./app/dep.ts'],
+              '#dep': ['./app/dep.js'],
             },
           },
         })
         await emitWatchEvent(assetServer, tsconfigPath, 'add')
 
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         let body = await response.text()
 
@@ -8072,7 +8101,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
       } finally {
         await assetServer.close()
@@ -8089,7 +8118,7 @@ describe('asset-server', () => {
         compilerOptions: {
           baseUrl: '.',
           paths: {
-            '#dep': ['./app/dep.ts'],
+            '#dep': ['./app/dep.js'],
           },
         },
       })
@@ -8105,7 +8134,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"#dep"/)
         await assertImportMapScopeImport(
@@ -8113,14 +8142,14 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '#dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
 
         let tsconfigPath = path.join(caseDir, 'tsconfig.json')
         await fs.rm(tsconfigPath)
         await emitWatchEvent(assetServer, tsconfigPath, 'unlink')
 
-        let afterResponse = await get(assetServer, '/assets/app/entry.ts')
+        let afterResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(afterResponse)
         let after = {
           code: errorCodes.at(-1),
@@ -8144,7 +8173,7 @@ describe('asset-server', () => {
         compilerOptions: {
           baseUrl: '.',
           paths: {
-            '#dep': ['./app/dep-a.ts'],
+            '#dep': ['./app/dep-a.js'],
           },
         },
       })
@@ -8156,18 +8185,18 @@ describe('asset-server', () => {
       try {
         for (let index = 0; index < 8; index++) {
           let useA = index % 2 === 0
-          let expected = useA ? /\/assets\/app\/dep-a\.ts/ : /\/assets\/app\/dep-b\.ts/
+          let expected = useA ? /\/assets\/app\/dep-a\.js/ : /\/assets\/app\/dep-b\.js/
           let tsconfigPath = await writeJson(caseDir, 'tsconfig.json', {
             compilerOptions: {
               baseUrl: '.',
               paths: {
-                '#dep': [useA ? './app/dep-a.ts' : './app/dep-b.ts'],
+                '#dep': [useA ? './app/dep-a.js' : './app/dep-b.js'],
               },
             },
           })
           await emitWatchEvent(assetServer, tsconfigPath, 'change')
 
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           let body = await response.text()
 
@@ -8193,7 +8222,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'app/node_modules/@remix-run/__example/package.json', {
         exports: {
-          '.': './a.ts',
+          '.': './a.js',
         },
         name: '@remix-run/__example',
       })
@@ -8210,7 +8239,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /"@remix-run\/__example"/)
         await assertImportMapScopeImport(
@@ -8218,7 +8247,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '@remix-run/__example',
-          /%40remix-run\/__example\/a\.ts/,
+          /%40remix-run\/__example\/a\.js/,
         )
 
         let packageJsonPath = await writeJson(
@@ -8226,14 +8255,14 @@ describe('asset-server', () => {
           'app/node_modules/@remix-run/__example/package.json',
           {
             exports: {
-              '.': './b.ts',
+              '.': './b.js',
             },
             name: '@remix-run/__example',
           },
         )
         await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
-        let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+        let secondResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(secondResponse)
         let secondBody = await secondResponse.text()
 
@@ -8243,7 +8272,7 @@ describe('asset-server', () => {
           'app/entry.ts',
           '/assets/app/',
           '@remix-run/__example',
-          /%40remix-run\/__example\/b\.ts/,
+          /%40remix-run\/__example\/b\.js/,
         )
       } finally {
         await assetServer.close()
@@ -8258,7 +8287,7 @@ describe('asset-server', () => {
     try {
       await writeJson(caseDir, 'app/node_modules/@remix-run/__example/package.json', {
         exports: {
-          '.': './a.ts',
+          '.': './a.js',
         },
         name: '@remix-run/__example',
       })
@@ -8277,21 +8306,21 @@ describe('asset-server', () => {
       try {
         for (let index = 0; index < 8; index++) {
           let useA = index % 2 === 0
-          let expected = useA ? /%40remix-run\/__example\/a\.ts/ : /%40remix-run\/__example\/b\.ts/
+          let expected = useA ? /%40remix-run\/__example\/a\.js/ : /%40remix-run\/__example\/b\.js/
 
           let packageJsonPath = await writeJson(
             caseDir,
             'app/node_modules/@remix-run/__example/package.json',
             {
               exports: {
-                '.': useA ? './a.ts' : './b.ts',
+                '.': useA ? './a.js' : './b.js',
               },
               name: '@remix-run/__example',
             },
           )
           await emitWatchEvent(assetServer, packageJsonPath, 'change')
 
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           let body = await response.text()
 
@@ -8321,7 +8350,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/dep"/)
         await assertImportMapImport(
@@ -8331,10 +8360,11 @@ describe('asset-server', () => {
           /\/assets\/app\/dep\.js/,
         )
 
+        await fs.rm(path.join(caseDir, 'app/dep.js'))
         let depPath = await write(caseDir, 'app/dep.ts', 'export const dep = "ts"')
         await emitWatchEvent(assetServer, depPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8343,7 +8373,7 @@ describe('asset-server', () => {
           assetServer,
           'app/entry.ts',
           '/assets/app/dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
       } finally {
         await assetServer.close()
@@ -8356,28 +8386,28 @@ describe('asset-server', () => {
   it('falls back to the next valid extensionless candidate in watch mode', async () => {
     let caseDir = await makeTmpDir()
     try {
-      await write(caseDir, 'app/dep.js', 'export const dep = "js"')
       await write(caseDir, 'app/dep.ts', 'export const dep = "ts"')
       await write(caseDir, 'app/entry.ts', 'import "./dep"\nexport const entry = true')
 
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/dep"/)
         await assertImportMapImport(
           assetServer,
           'app/entry.ts',
           '/assets/app/dep',
-          /\/assets\/app\/dep\.ts/,
+          /\/assets\/app\/dep\.js/,
         )
 
         let depPath = path.join(caseDir, 'app/dep.ts')
         await fs.rm(depPath)
+        await write(caseDir, 'app/dep.js', 'export const dep = "js"')
         await emitWatchEvent(assetServer, depPath, 'unlink')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8405,7 +8435,7 @@ describe('asset-server', () => {
       let appDir = normalizeWindowsPath(nodeFs.realpathSync(path.join(caseDir, 'app')))
 
       try {
-        let response = await get(assetServer, '/assets/app/nested/only.ts')
+        let response = await get(assetServer, '/assets/app/nested/only.js')
         assert.ok(response)
         await response.text()
 
@@ -8420,7 +8450,7 @@ describe('asset-server', () => {
         await emitWatchEvent(assetServer, deletedPath, 'unlink')
 
         let afterDelete = {
-          response: await get(assetServer, '/assets/app/nested/only.ts'),
+          response: await get(assetServer, '/assets/app/nested/only.js'),
           targets: getInternalWatchTargets(assetServer).map((target) =>
             normalizeWindowsPath(target),
           ),
@@ -8443,14 +8473,14 @@ describe('asset-server', () => {
       await write(caseDir, 'app/entry.ts', 'export const value = 1')
       let assetServer = createWatchedTestServer(caseDir)
 
-      let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+      let firstResponse = await get(assetServer, '/assets/app/entry.js')
       assert.ok(firstResponse)
       assert.match(await firstResponse.text(), /value = 1/)
 
       await assetServer.close()
       await write(caseDir, 'app/entry.ts', 'export const value = 2')
 
-      let secondResponse = await get(assetServer, '/assets/app/entry.ts')
+      let secondResponse = await get(assetServer, '/assets/app/entry.js')
       assert.ok(secondResponse)
       assert.match(await secondResponse.text(), /value = 1/)
     } finally {
@@ -8482,7 +8512,7 @@ describe('asset-server', () => {
       assert.ok(after)
       let afterBody = await after.text()
       assert.match(afterBody, /"\.\/dep"/)
-      assert.doesNotMatch(afterBody, /\/assets\/app\/dep\/index\.ts/)
+      assert.doesNotMatch(afterBody, /\/assets\/app\/dep\/index\.js/)
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
@@ -8496,7 +8526,7 @@ describe('asset-server', () => {
 
       let firstServer = createTestServer(caseDir)
 
-      let before = await get(firstServer, '/assets/app/entry.ts')
+      let before = await get(firstServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/styles\.css"/)
       await assertImportMapImport(
@@ -8510,7 +8540,7 @@ describe('asset-server', () => {
       await write(caseDir, 'app/styles.css.ts', 'export const styles = "ts"')
 
       let secondServer = createTestServer(caseDir)
-      let afterRestart = await get(secondServer, '/assets/app/entry.ts')
+      let afterRestart = await get(secondServer, '/assets/app/entry.js')
       assert.ok(afterRestart)
       let afterRestartBody = await afterRestart.text()
       assert.match(afterRestartBody, /"\.\/styles\.css"/)
@@ -8518,7 +8548,7 @@ describe('asset-server', () => {
         secondServer,
         'app/entry.ts',
         '/assets/app/styles.css',
-        /\/assets\/app\/styles\.css\.ts/,
+        /\/assets\/app\/styles\.css\.js/,
       )
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
@@ -8533,7 +8563,7 @@ describe('asset-server', () => {
 
       let assetServer = createTestServer(caseDir)
 
-      let before = await get(assetServer, '/assets/app/entry.ts')
+      let before = await get(assetServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/styles\.css"/)
       await assertImportMapImport(
@@ -8546,7 +8576,7 @@ describe('asset-server', () => {
       await fs.rm(path.join(caseDir, 'app/styles.css.js'))
       await write(caseDir, 'app/styles.css.ts', 'export const styles = "ts"')
 
-      let after = await get(assetServer, '/assets/app/entry.ts')
+      let after = await get(assetServer, '/assets/app/entry.js')
       assert.ok(after)
       let afterBody = await after.text()
       assert.match(afterBody, /"\.\/styles\.css"/)
@@ -8570,7 +8600,7 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/styles\.css"/)
         await assertImportMapImport(
@@ -8583,7 +8613,7 @@ describe('asset-server', () => {
         let stylesPath = await write(caseDir, 'app/styles.css.ts', 'export const styles = "ts"')
         await emitWatchEvent(assetServer, stylesPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8592,7 +8622,7 @@ describe('asset-server', () => {
           assetServer,
           'app/entry.ts',
           '/assets/app/styles.css',
-          /\/assets\/app\/styles\.css\.ts/,
+          /\/assets\/app\/styles\.css\.js/,
         )
       } finally {
         await assetServer.close()
@@ -8612,21 +8642,21 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/styles\.css"/)
         await assertImportMapImport(
           assetServer,
           'app/entry.ts',
           '/assets/app/styles.css',
-          /\/assets\/app\/styles\.css\.ts/,
+          /\/assets\/app\/styles\.css\.js/,
         )
 
         let stylesPath = path.join(caseDir, 'app/styles.css.ts')
         await fs.rm(stylesPath)
         await emitWatchEvent(assetServer, stylesPath, 'unlink')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8671,7 +8701,7 @@ describe('asset-server', () => {
       assert.ok(after)
       let afterBody = await after.text()
       assert.match(afterBody, /"\.\/styles\.css"/)
-      assert.doesNotMatch(afterBody, /\/assets\/app\/styles\.css\.ts/)
+      assert.doesNotMatch(afterBody, /\/assets\/app\/styles\.css\.js/)
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
@@ -8685,24 +8715,20 @@ describe('asset-server', () => {
 
       let firstServer = createTestServer(caseDir)
 
-      let before = await get(firstServer, '/assets/app/entry.ts')
+      let before = await get(firstServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep\.js"/)
-      await assertImportMapImport(
-        firstServer,
-        'app/entry.ts',
-        '/assets/app/dep.js',
-        /\/assets\/app\/dep\.ts/,
-      )
+      assert.equal(await firstServer.getHref('app/dep.ts'), '/assets/app/dep.js')
 
+      await fs.rm(path.join(caseDir, 'app/dep.ts'))
       await write(caseDir, 'app/dep.js', 'export const dep = "js"')
 
       let secondServer = createTestServer(caseDir)
-      let afterRestart = await get(secondServer, '/assets/app/entry.ts')
+      let afterRestart = await get(secondServer, '/assets/app/entry.js')
       assert.ok(afterRestart)
       let afterRestartBody = await afterRestart.text()
       assert.match(afterRestartBody, /"\.\/dep\.js"/)
-      await assertNoImportMapImport(secondServer, 'app/entry.ts', '/assets/app/dep.js')
+      assert.equal(await secondServer.getHref('app/dep.js'), '/assets/app/dep.js')
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
@@ -8716,21 +8742,16 @@ describe('asset-server', () => {
 
       let firstServer = createTestServer(caseDir)
 
-      let before = await get(firstServer, '/assets/app/entry.ts')
+      let before = await get(firstServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep\.js"/)
-      await assertImportMapImport(
-        firstServer,
-        'app/entry.ts',
-        '/assets/app/dep.js',
-        /\/assets\/app\/dep\.ts/,
-      )
+      assert.equal(await firstServer.getHref('app/dep.ts'), '/assets/app/dep.js')
 
       await fs.rm(path.join(caseDir, 'app/dep.ts'))
       await write(caseDir, 'app/dep.js/index.js', 'export const dep = "dir"')
 
       let secondServer = createTestServer(caseDir)
-      let afterRestart = await get(secondServer, '/assets/app/entry.ts')
+      let afterRestart = await get(secondServer, '/assets/app/entry.js')
       assert.ok(afterRestart)
       let afterRestartBody = await afterRestart.text()
       assert.match(afterRestartBody, /"\.\/dep\.js"/)
@@ -8753,28 +8774,18 @@ describe('asset-server', () => {
 
       let assetServer = createTestServer(caseDir)
 
-      let before = await get(assetServer, '/assets/app/entry.ts')
+      let before = await get(assetServer, '/assets/app/entry.js')
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep\.js"/)
-      await assertImportMapImport(
-        assetServer,
-        'app/entry.ts',
-        '/assets/app/dep.js',
-        /\/assets\/app\/dep\.ts/,
-      )
+      assert.equal(await assetServer.getHref('app/dep.ts'), '/assets/app/dep.js')
 
-      await write(caseDir, 'app/dep.js', 'export const dep = "js"')
+      await write(caseDir, 'app/other.js', 'export const other = "js"')
 
-      let after = await get(assetServer, '/assets/app/entry.ts')
+      let after = await get(assetServer, '/assets/app/entry.js')
       assert.ok(after)
       let afterBody = await after.text()
       assert.match(afterBody, /"\.\/dep\.js"/)
-      await assertImportMapImport(
-        assetServer,
-        'app/entry.ts',
-        '/assets/app/dep.js',
-        /\/assets\/app\/dep\.ts/,
-      )
+      assert.equal(await assetServer.getHref('app/dep.ts'), '/assets/app/dep.js')
     } finally {
       await fs.rm(caseDir, { recursive: true, force: true })
     }
@@ -8789,20 +8800,16 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/dep\.js"/)
-        await assertImportMapImport(
-          assetServer,
-          'app/entry.ts',
-          '/assets/app/dep.js',
-          /\/assets\/app\/dep\.ts/,
-        )
+        assert.equal(await assetServer.getHref('app/dep.ts'), '/assets/app/dep.js')
 
+        await fs.rm(path.join(caseDir, 'app/dep.ts'))
         let depPath = await write(caseDir, 'app/dep.js', 'export const dep = "js"')
         await emitWatchEvent(assetServer, depPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8820,32 +8827,28 @@ describe('asset-server', () => {
     let caseDir = await makeTmpDir()
     try {
       await write(caseDir, 'app/dep.ts', 'export const dep = "ts"')
-      await write(caseDir, 'app/dep.js', 'export const dep = "js"')
       await write(caseDir, 'app/entry.ts', 'import "./dep.js"\nexport const entry = true')
 
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/dep\.js"/)
         await assertNoImportMapImport(assetServer, 'app/entry.ts', '/assets/app/dep.js')
 
-        let depPath = path.join(caseDir, 'app/dep.js')
+        let depPath = path.join(caseDir, 'app/dep.ts')
         await fs.rm(depPath)
         await emitWatchEvent(assetServer, depPath, 'unlink')
+        let jsPath = await write(caseDir, 'app/dep.js', 'export const dep = "js"')
+        await emitWatchEvent(assetServer, jsPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
         assert.match(afterBody, /"\.\/dep\.js"/)
-        await assertImportMapImport(
-          assetServer,
-          'app/entry.ts',
-          '/assets/app/dep.js',
-          /\/assets\/app\/dep\.ts/,
-        )
+        assert.equal(await assetServer.getHref('app/dep.js'), '/assets/app/dep.js')
       } finally {
         await assetServer.close()
       }
@@ -8863,15 +8866,10 @@ describe('asset-server', () => {
       let assetServer = createWatchedTestServer(caseDir)
 
       try {
-        let before = await get(assetServer, '/assets/app/entry.ts')
+        let before = await get(assetServer, '/assets/app/entry.js')
         assert.ok(before)
         assert.match(await before.text(), /"\.\/dep\.js"/)
-        await assertImportMapImport(
-          assetServer,
-          'app/entry.ts',
-          '/assets/app/dep.js',
-          /\/assets\/app\/dep\.ts/,
-        )
+        assert.equal(await assetServer.getHref('app/dep.ts'), '/assets/app/dep.js')
 
         let depPath = path.join(caseDir, 'app/dep.ts')
         await fs.rm(depPath)
@@ -8879,7 +8877,7 @@ describe('asset-server', () => {
         let depIndexPath = await write(caseDir, 'app/dep.js/index.js', 'export const dep = "dir"')
         await emitWatchEvent(assetServer, depIndexPath, 'add')
 
-        let after = await get(assetServer, '/assets/app/entry.ts')
+        let after = await get(assetServer, '/assets/app/entry.js')
         assert.ok(after)
         let afterBody = await after.text()
 
@@ -8912,7 +8910,7 @@ describe('asset-server', () => {
       assert.ok(before)
       assert.match(await before.text(), /"\.\/dep\.js"/)
       let importMap = await assetServer.getImportMap('app/entry.ts')
-      assert.match(importMap.imports['/assets/app/dep.js'] ?? '', /\/assets\/app\/dep\.@.*\.ts/)
+      assert.match(importMap.imports['/assets/app/dep.js'] ?? '', /\/assets\/app\/dep\.@.*\.js/)
 
       await write(caseDir, 'app/dep.js', 'export const dep = "js"')
 
@@ -9112,9 +9110,9 @@ describe('asset-server', () => {
       rootDir: dir,
     })
 
-    let allowedResponse = await get(assetServer, '/assets/app/allowed.ts')
-    let blockedResponse = await get(assetServer, '/assets/app/blocked.ts')
-    let dotfileResponse = await get(assetServer, '/assets/app/.dotfile.ts')
+    let allowedResponse = await get(assetServer, '/assets/app/allowed.js')
+    let blockedResponse = await get(assetServer, '/assets/app/blocked.js')
+    let dotfileResponse = await get(assetServer, '/assets/app/.dotfile.js')
     assert.ok(allowedResponse)
     assert.equal(allowedResponse.status, 200)
     assert.equal(blockedResponse, null)
@@ -9130,8 +9128,8 @@ describe('asset-server', () => {
       rootDir: dir,
     })
 
-    assert.equal(await assetServer.getHref('app/entry.ts'), '/assets/app/entry.ts')
-    assert.equal(await assetServer.getHref('node_modules/pkg/index.ts'), '/assets/npm/pkg/index.ts')
+    assert.equal(await assetServer.getHref('app/entry.ts'), '/assets/app/entry.js')
+    assert.equal(await assetServer.getHref('node_modules/pkg/index.ts'), '/assets/npm/pkg/index.js')
   })
 
   it('supports mount URL roots with multiple path segments', async () => {
@@ -9143,7 +9141,7 @@ describe('asset-server', () => {
     })
 
     let href = await assetServer.getHref('packages/runtime/entry.ts')
-    assert.equal(href, '/assets/internal/runtime/entry.ts')
+    assert.equal(href, '/assets/internal/runtime/entry.js')
 
     let response = await get(assetServer, href)
     assert.ok(response)
@@ -9219,8 +9217,8 @@ describe('asset-server', () => {
       rootDir: dir,
     })
 
-    let allowedResponse = await get(assetServer, '/assets/app/features/allowed.ts')
-    let blockedResponse = await get(assetServer, '/assets/app/features/private/blocked.ts')
+    let allowedResponse = await get(assetServer, '/assets/app/features/allowed.js')
+    let blockedResponse = await get(assetServer, '/assets/app/features/private/blocked.js')
     assert.ok(allowedResponse)
     assert.equal(allowedResponse.status, 200)
     assert.equal(blockedResponse, null)
@@ -9231,7 +9229,7 @@ describe('asset-server', () => {
       name: '@remix-run/__allowed-package',
       type: 'module',
       exports: {
-        '.': './index.ts',
+        '.': './index.js',
       },
     })
     await write(
@@ -9248,12 +9246,12 @@ describe('asset-server', () => {
 
     let response = await get(
       assetServer,
-      '/assets/node_modules/@remix-run/__allowed-package/index.ts',
+      '/assets/node_modules/@remix-run/__allowed-package/index.js',
     )
     assert.ok(response)
     assert.equal(response.status, 200)
     let details = await assetServer.getAssetDetails(
-      '/assets/node_modules/@remix-run/__allowed-package/index.ts',
+      '/assets/node_modules/@remix-run/__allowed-package/index.js',
     )
     assert.deepEqual(details.access?.allowedBy, {
       kind: 'package',
@@ -9266,7 +9264,7 @@ describe('asset-server', () => {
       name: '@remix-run/__allowed-package',
       type: 'module',
       exports: {
-        '.': './index.ts',
+        '.': './index.js',
       },
     })
     await write(
@@ -9290,7 +9288,7 @@ describe('asset-server', () => {
       'app/entry.ts',
       '/assets/app/',
       '@remix-run/__allowed-package',
-      /\/assets\/app\/node_modules\/%40remix-run\/__allowed-package\/index\.ts/,
+      /\/assets\/app\/node_modules\/%40remix-run\/__allowed-package\/index\.js/,
     )
   })
 
@@ -9382,23 +9380,23 @@ describe('asset-server', () => {
     try {
       let dependencyResponse = await get(
         restartedAssetServer,
-        '/assets/app/node_modules/@remix-run/__dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__dep-of-allowed-package/index.js',
       )
       let nestedDependencyResponse = await get(
         restartedAssetServer,
-        '/assets/app/node_modules/@remix-run/__nested-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__nested-dep-of-allowed-package/index.js',
       )
       let optionalDependencyResponse = await get(
         restartedAssetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       let peerDependencyResponse = await get(
         restartedAssetServer,
-        '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.js',
       )
       let devDependencyResponse = await get(
         restartedAssetServer,
-        '/assets/app/node_modules/@remix-run/__dev-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__dev-dep-of-allowed-package/index.js',
       )
 
       assert.ok(dependencyResponse)
@@ -9477,19 +9475,19 @@ describe('asset-server', () => {
 
       let allowedPackageResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__allowed-package/index.js',
       )
       let allowedDependencyResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__dep-of-allowed-package/index.js',
       )
       let nonAllowedPackageResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__non-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__non-allowed-package/index.js',
       )
       let nonAllowedDependencyResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__dep-of-non-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__dep-of-non-allowed-package/index.js',
       )
 
       assert.ok(allowedPackageResponse)
@@ -9554,11 +9552,11 @@ describe('asset-server', () => {
 
       let peerDependencyResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.js',
       )
       let importerResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__allowed-package/index.js',
       )
 
       assert.equal(peerDependencyResponse, null)
@@ -9609,7 +9607,7 @@ describe('asset-server', () => {
 
     let response = await get(
       assetServer,
-      '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.ts',
+      '/assets/app/node_modules/@remix-run/__peer-of-allowed-package/index.js',
     )
     assert.ok(response)
     assert.equal(response.status, 200)
@@ -9637,7 +9635,7 @@ describe('asset-server', () => {
 
       let beforeResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.js',
       )
       assert.equal(beforeResponse, null)
 
@@ -9670,7 +9668,7 @@ describe('asset-server', () => {
 
       let unchangedResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.js',
       )
       assert.equal(unchangedResponse, null)
 
@@ -9679,7 +9677,7 @@ describe('asset-server', () => {
 
       let afterResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__new-dep-of-allowed-package/index.js',
       )
       assert.ok(afterResponse)
       assert.equal(afterResponse.status, 200)
@@ -9776,7 +9774,7 @@ describe('asset-server', () => {
 
       let beforeResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.equal(beforeResponse, null)
 
@@ -9798,7 +9796,7 @@ describe('asset-server', () => {
 
       let unchangedResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.equal(unchangedResponse, null)
 
@@ -9807,7 +9805,7 @@ describe('asset-server', () => {
 
       let afterResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.ok(afterResponse)
       assert.equal(afterResponse.status, 200)
@@ -9859,7 +9857,7 @@ describe('asset-server', () => {
 
       let beforeResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.equal(beforeResponse, null)
 
@@ -9885,7 +9883,7 @@ describe('asset-server', () => {
 
       let unchangedResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.equal(unchangedResponse, null)
 
@@ -9894,7 +9892,7 @@ describe('asset-server', () => {
 
       let afterResponse = await get(
         assetServer,
-        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.ts',
+        '/assets/app/node_modules/@remix-run/__optional-dep-of-allowed-package/index.js',
       )
       assert.ok(afterResponse)
       assert.equal(afterResponse.status, 200)
@@ -9929,11 +9927,11 @@ describe('asset-server', () => {
 
     let publicResponse = await get(
       assetServer,
-      '/assets/node_modules/@remix-run/__allowed-package/public.ts',
+      '/assets/node_modules/@remix-run/__allowed-package/public.js',
     )
     let privateResponse = await get(
       assetServer,
-      '/assets/node_modules/@remix-run/__allowed-package/private.ts',
+      '/assets/node_modules/@remix-run/__allowed-package/private.js',
     )
     assert.ok(publicResponse)
     assert.equal(publicResponse.status, 200)
@@ -9981,7 +9979,7 @@ describe('asset-server', () => {
         name: '@remix-run/__allowed-package',
         type: 'module',
         exports: {
-          '.': './index.ts',
+          '.': './index.js',
         },
       },
     )
@@ -10010,7 +10008,7 @@ describe('asset-server', () => {
       'app/entry.ts',
       '/assets/app/',
       '@remix-run/__allowed-package',
-      /\/assets\/app\/node_modules\/\.pnpm\/%40remix-run%2B__allowed-package%401\.0\.0\/node_modules\/%40remix-run\/__allowed-package\/index\.ts/,
+      /\/assets\/app\/node_modules\/\.pnpm\/%40remix-run%2B__allowed-package%401\.0\.0\/node_modules\/%40remix-run\/__allowed-package\/index\.js/,
     )
   })
 
@@ -10097,7 +10095,7 @@ describe('asset-server', () => {
         },
       })
 
-      let response = await get(assetServer, '/assets/app/entry.ts')
+      let response = await get(assetServer, '/assets/app/entry.js')
       assert.ok(response)
       await assertInternalServerError(response)
       assert.ok(isAssetServerCompilationError(receivedError))
@@ -10217,15 +10215,15 @@ describe('asset-server', () => {
 
     let allowedDependencyResponse = await get(
       assetServer,
-      '/assets/node_modules/.pnpm/@remix-run+__dep-of-allowed-package@1.0.0/node_modules/@remix-run/__dep-of-allowed-package/index.ts',
+      '/assets/node_modules/.pnpm/@remix-run+__dep-of-allowed-package@1.0.0/node_modules/@remix-run/__dep-of-allowed-package/index.js',
     )
     let otherDependencyResponse = await get(
       assetServer,
-      '/assets/node_modules/.pnpm/@remix-run+__dep-of-allowed-package@2.0.0/node_modules/@remix-run/__dep-of-allowed-package/index.ts',
+      '/assets/node_modules/.pnpm/@remix-run+__dep-of-allowed-package@2.0.0/node_modules/@remix-run/__dep-of-allowed-package/index.js',
     )
     let appDependencyResponse = await get(
       assetServer,
-      '/assets/node_modules/@remix-run/__dep-of-allowed-package/index.ts',
+      '/assets/node_modules/@remix-run/__dep-of-allowed-package/index.js',
     )
 
     assert.ok(allowedDependencyResponse)
@@ -10242,8 +10240,8 @@ describe('asset-server', () => {
       rootDir: dir,
     })
 
-    let dotfileResponse = await get(assetServer, '/assets/app/.dotfile.ts')
-    let dotdirResponse = await get(assetServer, '/assets/npm/.dotdir/example/index.ts')
+    let dotfileResponse = await get(assetServer, '/assets/app/.dotfile.js')
+    let dotdirResponse = await get(assetServer, '/assets/npm/.dotdir/example/index.js')
     assert.ok(dotfileResponse)
     assert.equal(dotfileResponse.status, 200)
     assert.ok(dotdirResponse)
@@ -10262,7 +10260,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/blocked.ts')
+    let response = await get(assetServer, '/assets/app/blocked.js')
     assert.equal(response, null)
     assert.equal(receivedError, undefined)
   })
@@ -10275,7 +10273,7 @@ describe('asset-server', () => {
     )
     let assetServer = createTestServer(dir, { minify: true })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     let body = await response.text()
     assert.ok(body.length < 60, `expected minified output, got:\n${body}`)
@@ -10294,7 +10292,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     let body = await response.text()
 
@@ -10316,7 +10314,7 @@ describe('asset-server', () => {
       minify: true,
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     let body = await response.text()
 
@@ -10356,7 +10354,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     assert.equal(response.status, 200)
 
@@ -10381,8 +10379,8 @@ describe('asset-server', () => {
       /\/assets\/__@remix\/injected\/@oxc-project\/runtime\/src\/helpers\/esm\/classPrivateMethodInitSpec\.js/,
     )
 
-    let servedUrls = await assertRecursivelyServedImports(assetServer, ['/assets/app/entry.ts'])
-    assert.deepEqual(servedUrls, new Set(['/assets/app/entry.ts']))
+    let servedUrls = await assertRecursivelyServedImports(assetServer, ['/assets/app/entry.js'])
+    assert.deepEqual(servedUrls, new Set(['/assets/app/entry.js']))
   })
 
   it('does not inherit target from tsconfig', async () => {
@@ -10398,7 +10396,7 @@ describe('asset-server', () => {
     )
     let assetServer = createTestServer(dir)
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     let body = await response.text()
 
@@ -10422,7 +10420,7 @@ describe('asset-server', () => {
         },
         async ({ assetServer }) => {
           let urls = await assetServer.getPreloads('app/entry.tsx')
-          assert.ok(urls.some((url) => url.includes('%40remix-run/component/jsx-runtime.ts')))
+          assert.ok(urls.some((url) => url.includes('%40remix-run/component/jsx-runtime.js')))
         },
       )
     })
@@ -10441,7 +10439,7 @@ describe('asset-server', () => {
         },
         async ({ assetServer }) => {
           let urls = await assetServer.getPreloads('app/entry.tsx')
-          assert.ok(urls.some((url) => url.includes('react/jsx-dev-runtime.ts')))
+          assert.ok(urls.some((url) => url.includes('react/jsx-dev-runtime.js')))
         },
       )
     })
@@ -10458,7 +10456,7 @@ describe('asset-server', () => {
           'app/entry.tsx': 'export let entry = <><span /></>',
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.tsx')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
 
@@ -10483,7 +10481,7 @@ describe('asset-server', () => {
           'app/entry.tsx': 'export let entry = <div />',
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.tsx')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           await assertInternalServerError(response)
         },
@@ -10513,7 +10511,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           await assertInternalServerError(response)
         },
@@ -10532,7 +10530,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           assert.match(await response.text(), /Example/)
@@ -10553,7 +10551,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           withoutDecoratorsBody = await response.text()
@@ -10576,7 +10574,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
 
@@ -10617,7 +10615,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           withoutMetadataBody = await response.text()
@@ -10640,7 +10638,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           withMetadataBody = await response.text()
@@ -10681,7 +10679,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           defaultBody = await response.text()
@@ -10706,7 +10704,7 @@ describe('asset-server', () => {
           'app/entry.ts': source,
         },
         async ({ assetServer }) => {
-          let response = await get(assetServer, '/assets/app/entry.ts')
+          let response = await get(assetServer, '/assets/app/entry.js')
           assert.ok(response)
           assert.equal(response.status, 200)
           assignBody = await response.text()
@@ -10853,7 +10851,7 @@ describe('asset-server', () => {
   })
 
   it('calls onError for unexpected compilation failures', async () => {
-    await write(dir, 'app/entry.ts', 'import "./broken.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./broken.js"\nexport const entry = true')
     await write(dir, 'app/broken.ts', 'export const nope =')
     let receivedError: unknown
     let assetServer = createTestServer(dir, {
@@ -10862,7 +10860,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
@@ -10883,7 +10881,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
@@ -10895,7 +10893,7 @@ describe('asset-server', () => {
   })
 
   it('calls onError for import resolution failures', async () => {
-    await write(dir, 'app/entry.ts', 'import "./missing.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./missing.js"\nexport const entry = true')
     let receivedError: unknown
     let assetServer = createTestServer(dir, {
       onError(error) {
@@ -10903,13 +10901,13 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
     assert.equal(receivedError.code, 'IMPORT_RESOLUTION_FAILED')
     assert.match(receivedError.message, /Failed to resolve import/)
-    assert.match(receivedError.message, /"\.\/missing\.ts"/)
+    assert.match(receivedError.message, /"\.\/missing\.js"/)
   })
 
   it('calls onError for CSS import resolution failures', async () => {
@@ -11312,7 +11310,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
@@ -11322,7 +11320,7 @@ describe('asset-server', () => {
   })
 
   it('calls onError for disallowed imported scripts', async () => {
-    await write(dir, 'app/entry.ts', 'import "../secret.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "../secret.js"\nexport const entry = true')
     await write(dir, 'secret.ts', 'export const secret = true')
     let receivedError: unknown
     let assetServer = createTestServer(dir, {
@@ -11331,7 +11329,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
@@ -11339,13 +11337,13 @@ describe('asset-server', () => {
     assert.match(receivedError.message, /not allowed by the asset server access configuration/)
     assert.match(receivedError.message, /allowFiles or allowPackages/)
     assert.match(receivedError.message, /denyFiles/)
-    assert.match(receivedError.message, /"\.\.\/secret\.ts"/)
+    assert.match(receivedError.message, /"\.\.\/secret\.js"/)
     assert.match(normalizeWindowsPath(receivedError.message), /app\/entry\.ts/)
     assert.match(normalizeWindowsPath(receivedError.message), /secret\.ts/)
   })
 
   it('calls onError when an imported module is outside configured mounts', async () => {
-    await write(dir, 'app/entry.ts', 'import "../shared/util.ts"\nexport const entry = util')
+    await write(dir, 'app/entry.ts', 'import "../shared/util.js"\nexport const entry = util')
     await write(dir, 'shared/util.ts', 'export const util = true')
     let receivedError: unknown
     let assetServer = createTestServer(dir, {
@@ -11355,19 +11353,19 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.ok(isAssetServerCompilationError(receivedError))
     assert.equal(receivedError.code, 'IMPORT_OUTSIDE_MOUNTS')
     assert.match(receivedError.message, /outside all configured mounts/)
-    assert.match(receivedError.message, /"\.\.\/shared\/util\.ts"/)
+    assert.match(receivedError.message, /"\.\.\/shared\/util\.js"/)
     assert.match(normalizeWindowsPath(receivedError.message), /app\/entry\.ts/)
     assert.match(normalizeWindowsPath(receivedError.message), /shared\/util\.ts/)
   })
 
   it('uses a custom response returned from onError', async () => {
-    await write(dir, 'app/entry.ts', 'import "./broken.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./broken.js"\nexport const entry = true')
     await write(dir, 'app/broken.ts', 'export const nope =')
     let assetServer = createTestServer(dir, {
       onError() {
@@ -11375,14 +11373,14 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     assert.equal(response.status, 418)
     assert.equal(await response.text(), 'Custom build error')
   })
 
   it('falls back to the default 500 when onError throws', async (t) => {
-    await write(dir, 'app/entry.ts', 'import "./broken.ts"\nexport const entry = true')
+    await write(dir, 'app/entry.ts', 'import "./broken.js"\nexport const entry = true')
     await write(dir, 'app/broken.ts', 'export const nope =')
     let consoleError = t.mock.method(console, 'error', () => {})
     let assetServer = createTestServer(dir, {
@@ -11391,7 +11389,7 @@ describe('asset-server', () => {
       },
     })
 
-    let response = await get(assetServer, '/assets/app/entry.ts')
+    let response = await get(assetServer, '/assets/app/entry.js')
     assert.ok(response)
     await assertInternalServerError(response)
     assert.equal(consoleError.mock.calls.length, 1)
@@ -11416,7 +11414,7 @@ describe('asset-server', () => {
           consoleError.mock.calls.every((call) => !/watcher\./i.test(String(call.arguments[0]))),
         )
 
-        let firstResponse = await get(assetServer, '/assets/app/entry.ts')
+        let firstResponse = await get(assetServer, '/assets/app/entry.js')
         assert.ok(firstResponse)
         assert.match(await firstResponse.text(), /value = 1/)
 
@@ -11460,7 +11458,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let response = await get(assetServer, '/assets/app/entry.ts')
+        let response = await get(assetServer, '/assets/app/entry.js')
         assert.ok(response)
         assert.equal(response.status, 200)
 
@@ -11483,7 +11481,7 @@ describe('asset-server', () => {
       })
 
       try {
-        let first = await get(assetServer, '/assets/app/entry.ts')
+        let first = await get(assetServer, '/assets/app/entry.js')
         assert.ok(first)
         assert.match(await first.text(), /value = 1/)
 
@@ -11491,7 +11489,7 @@ describe('asset-server', () => {
         await write(caseDir, 'app/entry.ts', 'export const value = 2')
         await emitWatchEvent(assetServer, entryPath, 'change')
 
-        let second = await get(assetServer, '/assets/app/entry.ts')
+        let second = await get(assetServer, '/assets/app/entry.js')
         assert.ok(second)
         assert.match(await second.text(), /value = 2/)
       } finally {
@@ -11509,7 +11507,7 @@ describe('asset-server', () => {
       sourceMaps: 'inline',
     })
 
-    let scriptResponse = await get(assetServer, '/assets/app/inline-only.ts')
+    let scriptResponse = await get(assetServer, '/assets/app/inline-only.js')
     assert.ok(scriptResponse)
     assert.equal(scriptResponse.status, 200)
     assert.match(await scriptResponse.text(), /sourceMappingURL=data:application\/json;base64,/)
