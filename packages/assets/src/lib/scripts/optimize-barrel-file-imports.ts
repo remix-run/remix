@@ -422,7 +422,17 @@ function isSideEffectFree(module: ResolvedModule, cache: Map<string, SideEffects
 
   let packageRoot = path.dirname(packageJsonPath)
   let relativePath = path.relative(packageRoot, module.resolvedPath).replaceAll('\\', '/')
-  return !sideEffects.some((matcher) => matcher(relativePath))
+  return !sideEffects.some((matcher) => matchesSideEffectPattern(matcher, relativePath))
+}
+
+function matchesSideEffectPattern(
+  matcher: (relativePath: string) => boolean,
+  relativePath: string,
+): boolean {
+  if (matcher(relativePath)) return true
+
+  let jsStylePath = relativePath.replace(/\.(tsx|ts|mts|cts|jsx)$/, '.js')
+  return jsStylePath !== relativePath && matcher(jsStylePath)
 }
 
 function readSideEffects(packageJsonPath: string): SideEffects {

@@ -15,6 +15,10 @@ import {
   resolverExtensions,
   supportedScriptExtensions,
 } from './resolve.ts'
+import {
+  getScriptStableUrlPathname,
+  rewriteRelativeScriptImportSpecifier,
+} from './url-pathname.ts'
 import type { ResolveArgs, ResolvedModule } from './resolve.ts'
 import { isBareImportSpecifier } from './specifiers.ts'
 import type { CompiledRoutes } from '../routes.ts'
@@ -895,11 +899,14 @@ export function createScriptCompiler(options: ScriptCompilerOptions): ScriptComp
       // HMR and fingerprinting are mutually exclusive, so updated imports use stable paths.
       return appendTimestampQuery(getStableUrl(identityPath), timestamp)
     }
-    return originalSpecifier ?? getStableUrl(identityPath)
+    if (originalSpecifier !== undefined) {
+      return rewriteRelativeScriptImportSpecifier(originalSpecifier)
+    }
+    return getStableUrl(identityPath)
   }
 
   function getStableUrl(identityPath: string): string {
-    let stableUrlPathname = resolvedOptions.routes.toUrlPathname(identityPath)
+    let stableUrlPathname = getScriptStableUrlPathname(resolvedOptions.routes, identityPath)
     if (!stableUrlPathname) {
       throw createAssetServerCompilationError(
         `File ${identityPath} is outside all configured mounts.`,

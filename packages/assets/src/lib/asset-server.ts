@@ -32,7 +32,12 @@ import { createAssetServerWatcher } from './watch.ts'
 import { createAssetInspector, type AssetDetails } from './inspection.ts'
 import type { AssetServerWatcher, ChokidarWatcher } from './watch.ts'
 import { getVirtualStoreMountConfigs } from './virtual-store.ts'
-import { createCompiledAssetResponse, createNotModifiedResponse } from './compiler-utils.ts'
+import {
+  createCompiledAssetResponse,
+  createNotModifiedResponse,
+  resolveRealFilePath,
+} from './compiler-utils.ts'
+import { resolveScriptFilePathFromUrlPathname } from './scripts/url-pathname.ts'
 
 interface AssetServerWatchOptions {
   /**
@@ -1368,7 +1373,12 @@ function parseAssetRequestPathname(
   let isSourceMapRequest = pathname.endsWith('.map')
   let pathWithoutMap = isSourceMapRequest ? pathname.slice(0, -4) : pathname
   let fingerprint = parseFingerprintSuffix(pathWithoutMap)
-  let filePath = options.routes.resolveUrlPathname(fingerprint.pathname)
+  let filePath =
+    resolveScriptFilePathFromUrlPathname(
+      options.routes,
+      fingerprint.pathname,
+      resolveRealFilePath,
+    ) ?? options.routes.resolveUrlPathname(fingerprint.pathname)
   if (!filePath) return null
   if (options.fingerprintAssets && fingerprint.requestedFingerprint === null) return null
 

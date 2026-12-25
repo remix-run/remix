@@ -1,0 +1,1 @@
+Compiled browser script modules are now served at `.js` URLs, and relative imports in emitted code are rewritten to match. This lets static hosts serve compiled TypeScript with a JavaScript `Content-Type` without extra MIME configuration.

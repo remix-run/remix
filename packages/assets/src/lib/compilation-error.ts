@@ -20,6 +20,7 @@ type AssetServerCompilationErrorCode =
   | 'URL_NOT_SUPPORTED'
   | 'URL_NOT_ALLOWED'
   | 'URL_OUTSIDE_MOUNTS'
+  | 'SCRIPT_URL_COLLISION'
 
 /**
  * Internal error used by the request-time asset compilation pipeline.

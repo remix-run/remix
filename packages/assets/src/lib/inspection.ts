@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 import type { AccessPolicy, AssetAccessDetails } from './access.ts'
 import { parseFingerprintSuffix } from './fingerprint.ts'
+import { matchScriptUrlPathname, toCompiledScriptUrlPathname } from './scripts/url-pathname.ts'
+import { resolveRealFilePath } from './compiler-utils.ts'
 import { getInjectedPackageRoots } from './injected-packages.ts'
 import { isAbsoluteFilePath, normalizeFilePath, resolveFilePath } from './paths.ts'
 import type { AssetRouteMatch, CompiledRoutes } from './routes.ts'
@@ -100,7 +102,10 @@ async function resolveInput(
 
   if (/^[A-Za-z][A-Za-z\d+.-]*:\/\//.test(input)) {
     let pathname = parseFingerprintSuffix(new URL(input).pathname).pathname
-    return options.routes.matchUrlPathname(pathname)
+    return (
+      matchScriptUrlPathname(options.routes, pathname, resolveRealFilePath) ??
+      options.routes.matchUrlPathname(pathname)
+    )
   }
 
   let filePath = resolveFilePath(options.rootDir, input)
@@ -110,7 +115,10 @@ async function resolveInput(
   }
 
   let pathname = parseFingerprintSuffix(new URL(input, 'http://remix.run').pathname).pathname
-  return options.routes.matchUrlPathname(pathname)
+  return (
+    matchScriptUrlPathname(options.routes, pathname, resolveRealFilePath) ??
+    options.routes.matchUrlPathname(pathname)
+  )
 }
 
 async function inspectRouteMatch(
@@ -129,7 +137,7 @@ async function inspectRouteMatch(
     filePath: routeMatch.filePath,
     fileRoot: routeMatch.fileRoot,
     type,
-    url: routeMatch.urlPathname,
+    url: toCompiledScriptUrlPathname(routeMatch.urlPathname),
     urlRoot: routeMatch.urlRoot,
   }
 
