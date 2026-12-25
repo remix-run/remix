@@ -234,6 +234,85 @@ describe('frames', () => {
     }
   })
 
+  it('rolls back client entry props when a streaming reload is stopped before hydration data arrives', async () => {
+    let renderCount = 0
+
+    function StreamingEntry(handle: Handle<{ label: string }>) {
+      return () =>
+        jsx('section', {
+          'data-entry': '',
+          'data-render-count': String(++renderCount),
+          children: handle.props.label,
+        })
+    }
+
+    document.documentElement.innerHTML = [
+      '<head><title>Initial</title></head>',
+      '<body>',
+      '<main>',
+      '<!-- rmx:h:h1 -->',
+      '<section data-entry="" data-render-count="1">initial</section>',
+      '<!-- /rmx:h -->',
+      '</main>',
+      rmxDataScript('initial'),
+      '</body>',
+    ].join('')
+
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    let responseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    })
+
+    let frame = createFrame(document, {
+      src: 'https://example.com/initial',
+      errorTarget: new EventTarget(),
+      loadModule() {
+        return StreamingEntry
+      },
+      resolveFrame() {
+        return responseStream
+      },
+      scheduler: createScheduler(document, new EventTarget()),
+      styleManager: createStyleManager(),
+      data: {},
+      registry: new FrameRegistry(),
+    })
+
+    try {
+      await frame.ready()
+      expect(document.querySelector('[data-entry]')?.textContent).toBe('initial')
+      expect(renderCount).toBe(1)
+
+      let controller = new AbortController()
+      let reload = reloadFrameForNavigation(frame.handle, { signal: controller.signal })
+      streamController.enqueue(
+        new TextEncoder().encode(
+          [
+            '<!doctype html><html><head><title>Next</title></head>',
+            '<body><main>',
+            '<!-- rmx:h:h1 -->',
+            '<section data-entry="">next</section>',
+            '<!-- /rmx:h -->',
+            appendFlushMarker('</main></body></html>', 'document'),
+          ].join(''),
+        ),
+      )
+      await reload.committed
+
+      expect(document.querySelector('[data-entry]')?.textContent).toBe('next')
+
+      controller.abort()
+      await reload.finished
+
+      expect(document.querySelector('[data-entry]')?.textContent).toBe('initial')
+      expect(renderCount).toBe(1)
+    } finally {
+      frame.dispose()
+    }
+  })
+
   it('reloads the document when streamed frame HTML carries no flush marker', async () => {
     document.documentElement.innerHTML =
       '<head><title>Initial</title></head><body><main>Initial</main></body>'
