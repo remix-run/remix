@@ -489,6 +489,58 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
     }
   }
 
+  function createStreamingDocumentRollback(options: ActiveRenderOptions) {
+    let snapshot: { html: string; data: RmxData } | undefined
+
+    return {
+      captureBeforeFlush(html: string, data: RmxData) {
+        if (snapshot || !documentFlushLeavesPendingHydration(html, data)) return
+        snapshot = {
+          html: container.doc.documentElement.outerHTML,
+          data: cloneRmxData(data),
+        }
+      },
+      async restoreIfNeeded(signal: AbortSignal) {
+        if (!snapshot || !signal.aborted) return
+        disposeDocumentClientContent(getContentNodes(), context)
+        restoreRmxData(context.data, snapshot.data)
+        await renderRecoveredDocument(snapshot.html, options)
+        snapshot = undefined
+      },
+    }
+  }
+
+  async function renderRecoveredDocument(html: string, options: ActiveRenderOptions): Promise<void> {
+    let source = parseDocument(container.doc, html)
+    if (
+      !(await consumeClientEntryResources(
+        source,
+        options.documentHref,
+        options.nonce,
+      ))
+    ) {
+      return
+    }
+    adoptFrameServerStyles(createElementContainer(source), context.styleManager)
+    mergeRmxDataFrom(options.data, source)
+    let head = source.querySelector('head')
+    let body = source.querySelector('body')
+    invariant(head && body, 'Missing document head or body')
+    diffElementAttributes(container.doc.documentElement, source)
+
+    let responseContext = { ...options, ...context, data: options.data }
+    let documentContext = {
+      ...responseContext,
+      regionParent: container.doc.documentElement,
+      regionTailRef: null,
+      shouldPreserveHeadNode: shouldPreserveManagedHeadNode,
+    }
+    diffNodes([container.doc.head], [head], documentContext)
+    diffNodes([container.doc.body], [body], documentContext)
+
+    await hydrateContainer(createElementContainer(container.doc.body), responseContext, options)
+  }
+
   async function renderContent(
     content: InternalFrameContent,
     options: ActiveRenderOptions,
@@ -505,14 +557,29 @@ export function createFrame(root: FrameRoot, init: FrameInit): FrameInstance {
       let signal = options.signal
         ? AbortSignal.any([lifecycleController.signal, options.signal])
         : lifecycleController.signal
+      let documentRollback =
+        isDocumentNode(container.root) && options.signal
+          ? createStreamingDocumentRollback(options)
+          : undefined
+      let applyStreamBatch = documentRollback
+        ? (html: string, kind: FlushKind) => {
+            if (kind === 'document') {
+              documentRollback.captureBeforeFlush(html, options.data)
+            }
+            return applyBatch(html, kind)
+          }
+        : applyBatch
       await renderFrameStream(
         content,
         container.doc,
-        applyBatch,
+        applyStreamBatch,
         options.nonce,
         signal,
         options.clientStreamSignal,
       )
+      if (documentRollback) {
+        await documentRollback.restoreIfNeeded(signal)
+      }
       return
     }
 
@@ -1785,6 +1852,65 @@ function copyOwnRmxEntries<T>(target: Record<string, T>, source: Record<string, 
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
     target[key] = source[key]!
   }
+}
+
+const HYDRATION_ID_IN_HTML = /rmx:h:([^\s]+)/g
+const RMX_DATA_SCRIPT_IN_HTML =
+  /<script\b[^>]*\bid=(?:"rmx-data"|'rmx-data')[^>]*>([\s\S]*?)<\/script>/gi
+
+function cloneRmxData(data: RmxData): RmxData {
+  let copy: RmxData = {}
+  if (data.h) {
+    copy.h = {}
+    for (let key of Object.keys(data.h)) {
+      let entry = data.h[key]!
+      copy.h[key] = {
+        moduleUrl: entry.moduleUrl,
+        exportName: entry.exportName,
+        props: { ...entry.props },
+      }
+    }
+  }
+  if (data.f) copy.f = { ...data.f }
+  if (data.e) copy.e = { ...data.e }
+  return copy
+}
+
+function mergeRmxDataFromHtml(into: RmxData, html: string): void {
+  for (let match of html.matchAll(RMX_DATA_SCRIPT_IN_HTML)) {
+    let script = document.createElement('script')
+    script.textContent = match[1] ?? ''
+    let parsed = parseRmxDataScript(script)
+    if (parsed.h) copyOwnRmxEntries((into.h ??= {}), parsed.h)
+    if (parsed.f) copyOwnRmxEntries((into.f ??= {}), parsed.f)
+    if (parsed.e) copyOwnRmxEntries((into.e ??= {}), parsed.e)
+  }
+}
+
+function documentFlushLeavesPendingHydration(html: string, data: RmxData): boolean {
+  let ids: string[] = []
+  for (let match of html.matchAll(HYDRATION_ID_IN_HTML)) {
+    let id = match[1]
+    if (id && id !== '/rmx:h') ids.push(id)
+  }
+  if (ids.length === 0) return false
+
+  let merged = cloneRmxData(data)
+  mergeRmxDataFromHtml(merged, html)
+  return ids.some((id) => !merged.h?.[id])
+}
+
+function restoreRmxData(into: RmxData, snapshot: RmxData): void {
+  clearRmxData(into)
+  if (snapshot.h) copyOwnRmxEntries((into.h ??= {}), snapshot.h)
+  if (snapshot.f) copyOwnRmxEntries((into.f ??= {}), snapshot.f)
+  if (snapshot.e) copyOwnRmxEntries((into.e ??= {}), snapshot.e)
+}
+
+function disposeDocumentClientContent(nodes: Node[], context: FrameContext): void {
+  removeVirtualRoots(nodes)
+  disposeSubFrames(nodes, context)
+  context.registry.entries.clear()
 }
 
 function hydrateContainer(
