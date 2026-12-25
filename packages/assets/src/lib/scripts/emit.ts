@@ -146,7 +146,9 @@ function rewriteImports(
     ) {
       continue
     }
-    let replacementSpecifier = options.getImportSpecifier(imported.depPath, imported.specifier)
+    let replacementSpecifier = imported.reifyBareSpecifier
+      ? options.getImportSpecifier(imported.depPath)
+      : options.getImportSpecifier(imported.depPath, imported.specifier)
     if (replacementSpecifier === imported.compiledSpecifier) continue
 
     overwrite(

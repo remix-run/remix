@@ -9,10 +9,11 @@ import type { AssetServerCompilationError } from '../compilation-error.ts'
 import {
   getInjectedPackageNameForSpecifier,
   getInjectedPackageImporterPath,
+  isInjectedPackageFilePath,
   restoreAuthoredInjectedPackageSpecifier,
 } from '../injected-packages.ts'
 import type { ModuleRecord, ModuleTracking } from '../module-store.ts'
-import { normalizeFilePath } from '../paths.ts'
+import { normalizeFilePath, resolveFilePath } from '../paths.ts'
 import type { CompiledRoutes } from '../routes.ts'
 import type { ResolveModuleResult, TransformedModule } from './transform.ts'
 import type { EmittedModule } from './emit.ts'
@@ -36,6 +37,7 @@ export type ResolvedImport = {
   dynamic?: boolean
   end: number
   quote?: '"' | "'" | '`'
+  reifyBareSpecifier?: boolean
   scopePathname?: string
   specifier: string
   start: number
@@ -267,6 +269,9 @@ export async function resolveModule(
     importsWithPaths.push(imported)
 
     if (isBareImportSpecifier(displaySpecifier)) {
+      if (isCrossMountBareImport(transformed.identityPath, resolvedImport.identityPath, args)) {
+        imported.reifyBareSpecifier = true
+      }
       pendingBareImportScopes.push({
         imported,
         resolvedIdentityPath: resolvedImport.identityPath,
@@ -553,6 +558,21 @@ async function getBareImportScopePathname(args: {
 
 function ensureTrailingSlash(value: string): string {
   return value.endsWith('/') ? value : `${value}/`
+}
+
+function isCrossMountBareImport(
+  importerIdentityPath: string,
+  depIdentityPath: string,
+  args: ResolveArgs,
+): boolean {
+  let importerMatch = args.routes.matchFilePath(
+    resolveFilePath(args.packageJsonSearchRoot, importerIdentityPath),
+  )
+  let depAbsolutePath = resolveFilePath(args.packageJsonSearchRoot, depIdentityPath)
+  let depMatch = args.routes.matchFilePath(depAbsolutePath)
+  if (!importerMatch || !depMatch) return false
+  if (isInjectedPackageFilePath(depAbsolutePath)) return false
+  return importerMatch.urlRoot !== depMatch.urlRoot
 }
 
 function getPackageJsonCandidatePaths(
